@@ -110,3 +110,22 @@ test("local admission handoff declares the executor and keeps its response hint"
     },
   });
 });
+
+test("final retry settings only bind manifests that opt in with both limits", () => {
+  const descriptor = manifest(["outbound-executor", "request-policy", "final-retry-settings"]);
+  descriptor.contract.version.minor = 16;
+  descriptor.providers = [{ id:"vendor", name:"Vendor", protocols:["chat"] }];
+  descriptor.settings = [
+    { name:"maxSameAccountRetries", title:"Retries", kind:"integer", default:-1, minimum:-1, maximum:64 },
+    { name:"maxRetryWaitMs", title:"Wait", kind:"integer", default:-1, minimum:-1, maximum:300000 },
+  ];
+  assert.deepEqual(validateManifest(descriptor).settings, descriptor.settings);
+  const incomplete = structuredClone(descriptor);
+  incomplete.settings.pop();
+  assert.throws(() => validateManifest(incomplete), /Invalid or missing final retry setting/);
+  const withoutPolicy = structuredClone(descriptor);
+  withoutPolicy.contract.capabilities.splice(1, 1);
+  assert.throws(() => validateManifest(withoutPolicy), /Final retry settings require request policy/);
+  incomplete.contract.capabilities.pop();
+  assert.deepEqual(validateManifest(incomplete).settings, incomplete.settings);
+});

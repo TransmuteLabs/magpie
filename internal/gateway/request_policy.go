@@ -331,7 +331,16 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 			decision.Reason = "local-admission-exhausted"
 		}
 	} else {
-		decision = budget.Disposition(policy, refusal.Facts(time.Now()), refusal.Classification, requestpolicy.Safety{NoEffect: refusal.NoEffect}, budget.Attempts(ctx, selected.p.ID))
+		again := budget.Attempts(ctx, selected.p.ID)
+		decision = budget.Disposition(policy, refusal.Facts(time.Now()), refusal.Classification, requestpolicy.Safety{NoEffect: refusal.NoEffect}, again)
+		if limits := refusal.FinalRetrySettings; limits != nil && decision.Action == requestpolicy.ActionWait {
+			switch {
+			case limits.Count >= 0 && again >= limits.Count:
+				decision.Retry, decision.Action, decision.Reason = false, requestpolicy.ActionNext, "plugin-attempt-limit"
+			case limits.WaitMS >= 0 && decision.Delay > time.Duration(limits.WaitMS)*time.Millisecond:
+				decision.Retry, decision.Action, decision.Reason = false, requestpolicy.ActionNext, "plugin-wait-limit"
+			}
+		}
 	}
 	if deadline, bounded := ctx.Deadline(); bounded && decision.Action == requestpolicy.ActionWait && !time.Now().Add(decision.Delay).Before(deadline) {
 		// The selected account cannot become ready within this request. A ready

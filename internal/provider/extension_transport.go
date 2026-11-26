@@ -406,7 +406,7 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			finish(&extensionhost.OutcomeError{Outcome: "uncertain", Cause: errors.New("invalid extension execution totals or status")})
 			return
 		}
-		refusal, refusalErr := binding.finalRequestRefusal(ctx, scope, model, result, raw, published)
+		refusal, refusalErr := binding.finalRequestRefusal(ctx, scope, model, result, raw, published, selected.config)
 		if refusalErr != nil {
 			finish(&extensionhost.OutcomeError{Outcome: "uncertain", Cause: refusalErr})
 			return

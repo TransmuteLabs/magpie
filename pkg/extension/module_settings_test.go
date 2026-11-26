@@ -9,6 +9,62 @@ import (
 	"github.com/yetone/magpie/pkg/protocolext"
 )
 
+func TestFinalRetrySettingsContract(t *testing.T) {
+	manifest := Manifest{
+		Schema: ManifestSchema, ID: "retry-settings", Version: "1.0.0", Runtime: "exec", Entry: "worker",
+		Contract: Contract{Version: APIVersion{Major: 1, Minor: ModuleSettingsAPIMinor},
+			Capabilities: []Capability{OutboundExecutor, RequestPolicy, FinalRetrySettingsCapability}},
+		Providers: []ProviderDescriptor{{ID: "example", Name: "Example", Protocols: []protocolext.Protocol{"chat"}}},
+		Settings: []FeatureSetting{
+			{Name: FinalRetryCountSetting, Kind: FeatureSettingInteger, Title: "Retries", Minimum: new(float64(-1)), Maximum: new(float64(64)), Default: -1},
+			{Name: FinalRetryWaitSetting, Kind: FeatureSettingInteger, Title: "Wait", Minimum: new(float64(-1)), Maximum: new(float64(300000)), Default: -1},
+		},
+	}
+	if err := manifest.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	withoutCapability := manifest.Clone()
+	withoutCapability.Contract.Capabilities = []Capability{OutboundExecutor, RequestPolicy}
+	if err := withoutCapability.Validate(); err != nil {
+		t.Fatalf("ordinary settings must remain valid without opting in: %v", err)
+	}
+	incomplete := manifest.Clone()
+	incomplete.Settings = incomplete.Settings[:1]
+	if incomplete.Validate() == nil {
+		t.Fatal("opt-in accepted without both retry settings")
+	}
+	withoutPolicy := manifest.Clone()
+	withoutPolicy.Contract.Capabilities = []Capability{OutboundExecutor, FinalRetrySettingsCapability}
+	if withoutPolicy.Validate() == nil {
+		t.Fatal("opt-in accepted without request policy")
+	}
+	oldHost := FullContract()
+	oldHost.Capabilities = withoutCapability.Contract.Capabilities
+	if err := oldHost.Check(manifest.Contract); err == nil {
+		t.Fatal("retry settings negotiated with an unsupported host")
+	}
+	if defaults, err := ReadFinalRetrySettings(json.RawMessage(`{}`)); err != nil || defaults != (FinalRetrySettings{Count: -1, WaitMS: -1}) {
+		t.Fatalf("settings did not inherit: %+v, %v", defaults, err)
+	}
+	if selected, err := ReadFinalRetrySettings(json.RawMessage(`{"maxSameAccountRetries":0,"maxRetryWaitMs":1200.0}`)); err != nil || selected != (FinalRetrySettings{Count: 0, WaitMS: 1200}) {
+		t.Fatalf("saved settings were not preserved: %+v, %v", selected, err)
+	}
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`{"maxSameAccountRetries":null}`),
+		json.RawMessage(`{"maxSameAccountRetries":1.5}`),
+		json.RawMessage(`{"maxSameAccountRetries":65}`),
+		json.RawMessage(`{"maxRetryWaitMs":"1000"}`),
+		json.RawMessage(`{"maxRetryWaitMs":300001}`),
+	} {
+		if manifest.ValidateModuleConfig(raw) == nil {
+			t.Fatalf("configuration save accepted %s", raw)
+		}
+		if _, err := ReadFinalRetrySettings(raw); err == nil {
+			t.Fatalf("refusal resolver accepted %s", raw)
+		}
+	}
+}
+
 func TestModuleSettingsContract(t *testing.T) {
 	manifest := Manifest{
 		Schema: ManifestSchema, ID: "settings-fixture", Version: "1.0.0", Runtime: "exec", Entry: "worker",

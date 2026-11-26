@@ -95,7 +95,7 @@ func TestFinalRequestRefusalClockDomains(t *testing.T) {
 						t.Fatal(err)
 					}
 					ctx := requestpolicy.WithConfig(context.Background(), nil)
-					refusal, err := binding.finalRequestRefusal(ctx, scope, "free", result, raw, false)
+					refusal, err := binding.finalRequestRefusal(ctx, scope, "free", result, raw, false, sdk.ConfigSnapshot{})
 					if err != nil || refusal == nil || !refusal.NoEffect {
 						t.Fatalf("valid selected final refusal was rejected: refusal=%+v err=%v", refusal, err)
 					}

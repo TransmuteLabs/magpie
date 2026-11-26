@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // Window applicability is exact model identity, as in SDK UsageWindow. A window
@@ -52,6 +54,7 @@ type Refusal struct {
 	Model                                string
 	NoEffect                             bool
 	Handoff                              bool
+	FinalRetrySettings                   *sdk.FinalRetrySettings
 	ObservedAt                           time.Time
 	NextAllowed                          time.Time
 	Windows                              []Window

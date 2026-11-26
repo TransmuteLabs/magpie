@@ -468,6 +468,9 @@ func (manifest Manifest) Validate() error {
 	if err := manifest.validateModuleSettings(); err != nil {
 		return err
 	}
+	if err := manifest.validateFinalRetrySettings(); err != nil {
+		return err
+	}
 	return manifest.validateHooks()
 }
 

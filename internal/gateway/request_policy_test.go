@@ -10,7 +10,43 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/settings"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
+
+func TestFinalRetrySettingsOnlyNarrowSharedWait(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		limits sdk.FinalRetrySettings
+		budget int
+		want   string
+	}{
+		{"inherit", sdk.FinalRetrySettings{Count: -1, WaitMS: -1}, 1, requestpolicy.ActionWait},
+		{"zero retries", sdk.FinalRetrySettings{Count: 0, WaitMS: -1}, 1, requestpolicy.ActionNext},
+		{"shorter ceiling", sdk.FinalRetrySettings{Count: -1, WaitMS: 100}, 1, requestpolicy.ActionNext},
+		{"root still owns budget", sdk.FinalRetrySettings{Count: 64, WaitMS: 300000}, 0, requestpolicy.ActionNext},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &scenario.budget}})
+			selected := candidateOf(provider.Provider{ID: "fixture"}, "free")
+			refusal := &requestpolicy.Refusal{Classification: requestpolicy.Classification{Class: requestpolicy.Rate, Scope: "model", Rule: "fixture.free"},
+				NoEffect: true, Status: 429, NextAllowed: time.Now().Add(time.Second), FinalRetrySettings: &scenario.limits}
+			waited := false
+			decision := resolveFinalPolicy(ctx, selected, refusal, true, func(_ context.Context, delay time.Duration) error {
+				waited = true
+				if delay < time.Until(refusal.NextAllowed) {
+					t.Fatal("wait was shorter than the vendor reset")
+				}
+				return nil
+			})
+			if decision.Action != scenario.want || waited != (scenario.want == requestpolicy.ActionWait) {
+				t.Fatalf("decision=%+v waited=%t", decision, waited)
+			}
+			if total, _ := requestpolicy.FromContext(ctx).Counts("fixture"); scenario.want == requestpolicy.ActionNext && total != 0 {
+				t.Fatal("denied wait reserved a shared retry", total)
+			}
+		})
+	}
+}
 
 func TestSharedPolicyGatewayDisable(t *testing.T) {
 	fresh(t)

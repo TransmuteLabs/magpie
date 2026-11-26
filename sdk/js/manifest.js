@@ -52,6 +52,7 @@ const capabilities = {
   "ledger-observer": ["ledger.observe"],
   "request-policy": [],
   "request-handoff": [],
+  "final-retry-settings": [],
 };
 
 export const CONTRACT = Object.freeze({
@@ -286,6 +287,15 @@ export function validateManifest(value) {
   validateAccountKeepAlives(manifest);
   validateProviderOptions(manifest);
   validateModuleSettings(manifest, fail);
+  if (has("final-retry-settings")) {
+    if (!has("request-policy") || !has("outbound-executor")) fail("Final retry settings require request policy and an outbound executor");
+    for (const [name, maximum] of [["maxSameAccountRetries", 64], ["maxRetryWaitMs", 300000]]) {
+      const setting = manifest.settings?.find(item => item.name === name);
+      if (setting?.kind !== "integer" || setting.default !== -1 || setting.minimum !== -1 || setting.maximum !== maximum) {
+        fail(`Invalid or missing final retry setting ${name}`);
+      }
+    }
+  }
   validateAccountTasks(manifest);
   validateActivation(manifest);
   validateHooks(manifest);

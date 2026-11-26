@@ -38,7 +38,7 @@ func (selected Provider) ExtensionAvailability(model string, now time.Time) (req
 	return extensionAvailability.Blocked(selected.Account.extension.cacheKey(), selected.OwnModelID(model), now)
 }
 
-func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope sdk.Scope, model string, result sdk.ExecuteResult, raw json.RawMessage, published bool) (*requestpolicy.Refusal, error) {
+func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope sdk.Scope, model string, result sdk.ExecuteResult, raw json.RawMessage, published bool, config sdk.ConfigSnapshot) (*requestpolicy.Refusal, error) {
 	final, err := extensionhost.DecodeFinalExecutionRefusal(binding.manifest, result, raw, model, published || extensionAttemptOf(ctx).Outcome(true) != nil)
 	if err != nil || final == nil {
 		return nil, err
@@ -61,6 +61,13 @@ func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope 
 		NoEffect: final.Evidence == "rejected-before-effect" && final.Facts.Complete && final.Facts.Validate() == nil && classification.Class != requestpolicy.Unknown && classification.Scope != "unknown"}
 	if !handoff && final.Facts.Complete && final.Facts.Validate() == nil {
 		refusal.Observation = requestpolicy.ObserveResponse(final.Facts.Status, final.Facts.Code, final.Facts.Type)
+	}
+	if refusal.NoEffect && !handoff && binding.manifest.Contract.Has(sdk.FinalRetrySettingsCapability) {
+		limits, err := sdk.ReadFinalRetrySettings(config.Values)
+		if err != nil {
+			return nil, err
+		}
+		refusal.FinalRetrySettings = &limits
 	}
 	refusal.SetTiming(final.Facts)
 	if refusal.NoEffect {

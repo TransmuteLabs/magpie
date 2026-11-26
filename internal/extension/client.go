@@ -233,6 +233,9 @@ func startWorker(ctx context.Context, root string, entry Installed, bun string,
 	}
 	if err == nil {
 		actual.Runtime, actual.Entry, actual.Args = entry.Manifest.Runtime, entry.Manifest.Entry, entry.Manifest.Args
+		if entry.Manifest.Contract.Has(sdk.FinalRetrySettingsCapability) {
+			actual.Settings = entry.Manifest.Settings
+		}
 		err = actual.Validate()
 	}
 	if err == nil {

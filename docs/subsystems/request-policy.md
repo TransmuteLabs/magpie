@@ -23,6 +23,17 @@ magpie settings set requestPolicy '{"defaults":{"maxRetries":1,"maxTotalRetries"
 These structured operator rules currently have no GUI editor. Other settings
 saves preserve them through the shared settings owner.
 
+An SDK module that declares `final-retry-settings` can expose two integer
+limits in **Plugins → Options**: `maxSameAccountRetries` (-1–64) and
+`maxRetryWaitMs` (-1–300000). Both default to -1 (inherit). The host uses
+the checked configuration of the refusing execution. These limits can only
+turn an admitted same-selection final wait into ordinary fallback; they
+cannot shorten the vendor's minimum delay, authorize another dispatch, or
+change the root budget. Zero retries skips same-account repeats; zero wait
+rejects a positive wait. The options do not affect SDK callback retries
+or requests that already produced output or effects. The SDK configuration
+is a versioned JSON object; the agent's own TOML files do not control it.
+
 `providers` maps canonical provider IDs to the same options. `models` and
 `windows` within defaults/provider options override limits for exact model and
 adapter window IDs. No new routing mode is introduced. Smart, order and other
