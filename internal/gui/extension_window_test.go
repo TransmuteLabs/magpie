@@ -88,9 +88,11 @@ func windowTestInstall(t *testing.T, catalog *extension.Catalog, version string)
 			"page":{"title":"Composite","file":"ui/index.html","icon":"ui/icon.svg","service":{"port":9999}},
 			"panels":[{"slot":"unknown","file":"ui/panel.html"},{"slot":"agents","file":"ui/panel.html","title":"Panel"}],
 			"actions":[{"id":"open","menu":"provider"}],"permissions":["providers:list","not-a-public-read"]}}`,
-		"ui/index.html": `<!doctype html><script src="_magpie/bridge.js"></script><script src="app.js"></script><p>version ` + version + `</p>`,
+		"ui/index.html": `<!doctype html><link rel="stylesheet" href="app.css"><script src="_magpie/bridge.js"></script><script src="app.js"></script><script src="extra.js" defer></script><p>version ` + version + `</p>`,
 		"ui/panel.html": `<p>panel</p>`,
 		"ui/app.js":     `window.FIXTURE_CHECKED="` + version + `";`,
+		"ui/extra.js":   `window.FIXTURE_EXTRA=true;`,
+		"ui/app.css":    `p { color: navy; }`,
 		"ui/icon.svg":   `<svg xmlns="http://www.w3.org/2000/svg"/>`,
 		"private.txt":   "not inside the window's folder",
 	} {

@@ -27,6 +27,7 @@ type extensionWindowHost interface {
 	WindowsWithMetadata(context.Context) ([]extension.WindowModule, error)
 	ReadWindowConfig(context.Context, string, string) (sdk.ConfigSnapshot, error)
 	ReadWindowFile(context.Context, string, string, string) ([]byte, error)
+	WithWindowFiles(context.Context, string, string, func(func(string) ([]byte, error)) error) error
 	CallWindowBinding(context.Context, string, string, string, string, json.RawMessage) (json.RawMessage, error)
 	CompareAndSwapWindowConfig(context.Context, string, string, string, json.RawMessage) (sdk.ConfigSnapshot, error)
 	ReadyWindowServiceTarget(context.Context, string, string, string, string) (extension.WindowServiceTarget, func(), error)
@@ -355,7 +356,7 @@ func serveExtensionWindowFile(w http.ResponseWriter, r *http.Request, web bool) 
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return true
 	}
-	read := func(rel string) ([]byte, error) {
+	read := func(rel string, readFile func(string) ([]byte, error)) ([]byte, error) {
 		if rel == pluginBridgePath {
 			return pageBridgeJS, nil
 		}
@@ -366,17 +367,30 @@ func serveExtensionWindowFile(w http.ResponseWriter, r *http.Request, web bool) 
 		if clean == ".." || strings.HasPrefix(clean, "../") {
 			return nil, errors.New("window file outside its part")
 		}
-		return extensionWindows().ReadWindowFile(r.Context(), part.id, part.revision, path.Join(part.dir, clean))
+		return readFile(path.Join(part.dir, clean))
 	}
-	data, err := read(rel)
+	host := extensionWindows()
+	ctx := r.Context()
+	var data []byte
+	var hashes []string
+	if web && rel == part.file && isHTML(rel) {
+		err = host.WithWindowFiles(ctx, part.id, part.revision, func(readFile func(string) ([]byte, error)) error {
+			page, err := read(rel, readFile)
+			if err != nil {
+				return err
+			}
+			data, hashes = inlinePageWithReader(page, func(asset string) ([]byte, error) { return read(asset, readFile) })
+			hashes = append(hashes, "data:")
+			return nil
+		})
+	} else {
+		data, err = read(rel, func(filename string) ([]byte, error) {
+			return host.ReadWindowFile(ctx, part.id, part.revision, filename)
+		})
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return true
-	}
-	var hashes []string
-	if web && rel == part.file && isHTML(rel) {
-		data, hashes = inlinePageWithReader(data, read)
-		hashes = append(hashes, "data:")
 	}
 	w.Header().Set("Content-Security-Policy", pagePolicy(r, ref, hashes...))
 	w.Header().Set("X-Content-Type-Options", "nosniff")

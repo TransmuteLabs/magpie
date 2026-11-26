@@ -5,10 +5,47 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestSDKWindowInlineAssetsBoundCatalogReads(t *testing.T) {
+	pagePlugins(t)
+	_, catalog := windowTestManager(t)
+	windowTestInstall(t, catalog, "1.0.0")
+	mux := http.NewServeMux()
+	pluginPageRoutes(mux, true)
+	pages, _ := windowTestPages(t, mux)
+	var url string
+	for _, page := range pages {
+		if page.Name == "our.module" {
+			url = page.URL
+			break
+		}
+	}
+	if url == "" {
+		t.Fatal("installed SDK page was not discovered")
+	}
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if _, err := unix.InotifyAddWatch(fd, filepath.Join(catalog.Root, "catalog.json"), unix.IN_OPEN|unix.IN_CLOSE_NOWRITE); err != nil {
+		t.Fatal(err)
+	}
+	response := do(mux, httptest.NewRequest(http.MethodGet, url, nil))
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, "FIXTURE_CHECKED") ||
+		!strings.Contains(body, "FIXTURE_EXTRA") || !strings.Contains(body, "color: navy") {
+		t.Fatalf("web page lost its inlined resources: %d %s", response.Code, body)
+	}
+	if reads := catalogWindowReadEvents(t, fd); reads != 4 {
+		t.Errorf("web page read catalog.json %d times; want 4", reads)
+	}
+}
 
 func TestSDKWindowDiscoveryBoundsCatalogReads(t *testing.T) {
 	pagePlugins(t)

@@ -118,6 +118,84 @@ type windowConfigDiscoveryHost struct {
 	afterDiscovery func()
 }
 
+type windowAssetPublicationHost struct {
+	*windowTestHost
+	afterRead func()
+}
+
+func (host *windowAssetPublicationHost) WithWindowFiles(ctx context.Context, id, revision string, use func(func(string) ([]byte, error)) error) error {
+	return host.Manager.WithWindowFiles(ctx, id, revision, func(read func(string) ([]byte, error)) error {
+		if err := use(read); err != nil {
+			return err
+		}
+		host.afterRead()
+		return nil
+	})
+}
+
+func TestSDKWindowInlineAssetsRejectRetiredSnapshot(t *testing.T) {
+	for _, change := range []string{"configuration", "disable-enable", "canceled"} {
+		t.Run(change, func(t *testing.T) {
+			pagePlugins(t)
+			host, catalog := windowTestManager(t)
+			entry := windowTestInstall(t, catalog, "1.0.0")
+			peer := extension.NewManager(catalog.Root)
+			t.Cleanup(func() {
+				if err := peer.Close(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			mux := http.NewServeMux()
+			pluginPageRoutes(mux, true)
+			findPage := func() string {
+				pages, _ := windowTestPages(t, mux)
+				for _, page := range pages {
+					if page.Name == entry.Manifest.ID {
+						return page.URL
+					}
+				}
+				t.Fatal("installed SDK page was not discovered")
+				return ""
+			}
+			oldURL := findPage()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			overridden := &windowAssetPublicationHost{windowTestHost: host, afterRead: func() {
+				switch change {
+				case "configuration":
+					if _, err := peer.CompareAndSwapModuleConfig(t.Context(), entry.Manifest.ID, "0", json.RawMessage(`{"label":"updated"}`)); err != nil {
+						t.Fatal(err)
+					}
+				case "disable-enable":
+					peerCatalog := extension.NewCatalog(catalog.Root)
+					for _, enabled := range []bool{false, true} {
+						if err := peerCatalog.SetEnabled(t.Context(), entry.Manifest.ID, enabled); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case "canceled":
+					cancel()
+				}
+			}}
+			extensionWindows = func() extensionWindowHost { return overridden }
+			response := do(mux, httptest.NewRequest(http.MethodGet, oldURL, nil).WithContext(ctx))
+			if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "FIXTURE_CHECKED") {
+				t.Fatalf("retired window asset was published: %d %s", response.Code, response.Body)
+			}
+			extensionWindows = func() extensionWindowHost { return host }
+			newURL := findPage()
+			if (newURL != oldURL) != (change == "configuration") {
+				t.Fatalf("unexpected reference change: before %q, after %q", oldURL, newURL)
+			}
+			response = do(mux, httptest.NewRequest(http.MethodGet, newURL, nil))
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "FIXTURE_CHECKED") ||
+				host.Running(entry.Manifest.ID) {
+				t.Fatalf("current asset not served without a worker: %d %s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
 func (host *windowConfigDiscoveryHost) WindowsWithMetadata(ctx context.Context) ([]extension.WindowModule, error) {
 	modules, err := host.Manager.WindowsWithMetadata(ctx)
 	if err == nil && host.afterDiscovery != nil {

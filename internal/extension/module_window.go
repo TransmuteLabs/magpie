@@ -128,17 +128,21 @@ func (m *Manager) checkWindowEntries(ctx context.Context, entries []Installed) e
 			return errContributionRevoked
 		}
 		for _, entry := range entries {
-			current, found := view.lookup(entry.Manifest.ID)
-			if !found || !activeRoot(current) || current.Revision != entry.Revision || current.Directory != entry.Directory {
-				return errContributionRevoked
-			}
-			current = view.enabledEntry(current)
-			if !activeRoot(current) || current.EnableGeneration != entry.EnableGeneration {
+			if !windowEntryCurrent(view, entry) {
 				return errContributionRevoked
 			}
 		}
 		return nil
 	})
+}
+
+func windowEntryCurrent(view catalogView, entry Installed) bool {
+	current, found := view.lookup(entry.Manifest.ID)
+	if !found || !activeRoot(current) || current.Revision != entry.Revision || current.Directory != entry.Directory {
+		return false
+	}
+	current = view.enabledEntry(current)
+	return activeRoot(current) && current.EnableGeneration == entry.EnableGeneration
 }
 
 func readWindowMetadata(ctx context.Context, root *os.Root, entry Installed, directory string) (*windowmeta.WindowSpec, error) {
@@ -201,6 +205,36 @@ func (m *Manager) ReadWindowFile(ctx context.Context, id, revision, filename str
 	}
 	defer root.Close()
 	return readWindowFile(ctx, root, entry, filename)
+}
+
+func (m *Manager) WithWindowFiles(ctx context.Context, id, revision string, use func(func(string) ([]byte, error)) error) error {
+	entry, config, err := m.windowEntry(ctx, id, revision)
+	if err != nil {
+		return err
+	}
+	root, err := m.catalog.open(false)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := use(func(filename string) ([]byte, error) {
+		return readWindowFile(ctx, root, entry, filename)
+	}); err != nil {
+		return err
+	}
+	return m.catalog.withView(ctx, func(view catalogView) error {
+		if m.isClosed() || !windowEntryCurrent(view, entry) {
+			return errContributionRevoked
+		}
+		current, err := m.readModuleConfigContext(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !sameModuleConfig(current, config) {
+			return errors.New("module window generation changed")
+		}
+		return nil
+	})
 }
 
 func readWindowFile(ctx context.Context, root *os.Root, entry Installed, filename string) ([]byte, error) {

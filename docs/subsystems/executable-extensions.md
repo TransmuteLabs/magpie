@@ -796,6 +796,10 @@ Old refs fail after update/config change/off rather than selecting new code.
 Window discovery and reference validation resolve enabled root modules
 through the same registry used by other SDK owners. Metadata reads, frozen
 assets, configuration access and account selection use the caller's deadline.
+For a browser document with inlined assets, the entry and all packaged assets
+use one selected package. Each asset still passes its frozen hash check; the
+assembled document is refused if the module's authority or configuration
+changed during assembly.
 
 Settings search matches a panel's displayed title, default title and package
 name. Each matching panel keeps its own frame visible and sibling panels
