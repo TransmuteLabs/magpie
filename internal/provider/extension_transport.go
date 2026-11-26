@@ -315,7 +315,11 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			return nil, err
 		}
 	}
-	extensionBegin(ctx, scope)
+	var native extensionNativeDispatch
+	if optionsValue.RequestID != "" {
+		native = extensionNativeDispatch{operation: scope.Operation, binding: bindingIdentity, model: model}
+	}
+	scope = extensionBeginDispatch(ctx, scope, native)
 	options, err := json.Marshal(optionsValue)
 	if err != nil {
 		return nil, err

@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sync"
 
@@ -20,8 +22,16 @@ type ExtensionAttempt struct {
 	usage     *sdk.Usage
 	scope     sdk.Scope
 	refusal   *requestpolicy.Refusal
+	native    extensionNativeDispatch
+	retrying  bool
 
 	projectRefusal *sdk.Error
+}
+
+type extensionNativeDispatch struct {
+	operation string
+	binding   string
+	model     string
 }
 
 func WithExtensionAttempt(ctx context.Context) (context.Context, *ExtensionAttempt) {
@@ -87,14 +97,28 @@ func (attempt *ExtensionAttempt) Operation() (string, string) {
 }
 
 func extensionBegin(ctx context.Context, scope sdk.Scope) {
+	extensionBeginDispatch(ctx, scope, extensionNativeDispatch{})
+}
+
+func extensionBeginDispatch(ctx context.Context, scope sdk.Scope, native extensionNativeDispatch) sdk.Scope {
 	if attempt := extensionAttemptOf(ctx); attempt != nil {
 		attempt.mu.Lock()
+		previous := attempt.scope
+		previous.Operation = scope.Operation
+		if attempt.retrying && native.operation != "" && attempt.native == native && previous == scope &&
+			attempt.err == nil && !attempt.accepted && !attempt.completed {
+			digest := sha256.Sum256([]byte(native.operation + "\x00retry\x00" + attempt.scope.Operation))
+			scope.Operation = "request-" + hex.EncodeToString(digest[:])
+		}
 		attempt.scope = scope
+		attempt.native = native
+		attempt.retrying = false
 		attempt.usage = nil
 		attempt.refusal = nil
 		attempt.projectRefusal = nil
 		attempt.mu.Unlock()
 	}
+	return scope
 }
 
 func extensionProjectRefusal(ctx context.Context, scope sdk.Scope, err error) {

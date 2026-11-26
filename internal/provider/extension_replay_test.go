@@ -10,8 +10,63 @@ import (
 	"testing"
 
 	extensionhost "github.com/yetone/magpie/internal/extension"
+	"github.com/yetone/magpie/internal/requestpolicy"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
+
+func TestNativeRetryReceiptRequiresTheSameProvedSelection(t *testing.T) {
+	base := sdk.Scope{Plugin: "fixture", Provider: "vendor", Account: "first", Generation: 1,
+		Session: "session", Operation: "request-original", Attempt: 1}
+	native := extensionNativeDispatch{operation: base.Operation, binding: "binding", model: "free-model"}
+	for _, test := range []struct {
+		name   string
+		change func(*ExtensionAttempt, *sdk.Scope, *extensionNativeDispatch)
+		retry  bool
+	}{
+		{name: "same selection", retry: true},
+		{name: "another request", change: func(_ *ExtensionAttempt, scope *sdk.Scope, native *extensionNativeDispatch) {
+			scope.Operation = "request-other"
+			native.operation = scope.Operation
+		}},
+		{name: "another model", change: func(_ *ExtensionAttempt, _ *sdk.Scope, native *extensionNativeDispatch) {
+			native.model = "other-model"
+		}},
+		{name: "another binding", change: func(_ *ExtensionAttempt, _ *sdk.Scope, native *extensionNativeDispatch) {
+			native.binding = "other-binding"
+		}},
+		{name: "changed account generation", change: func(_ *ExtensionAttempt, scope *sdk.Scope, _ *extensionNativeDispatch) {
+			scope.Generation++
+		}},
+		{name: "accepted", change: func(attempt *ExtensionAttempt, _ *sdk.Scope, _ *extensionNativeDispatch) {
+			attempt.accepted = true
+		}},
+		{name: "missing proof", change: func(attempt *ExtensionAttempt, _ *sdk.Scope, _ *extensionNativeDispatch) {
+			attempt.refusal.NoEffect = false
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, attempt := WithExtensionAttempt(t.Context())
+			first := extensionBeginDispatch(ctx, base, native)
+			attempt.refusal = &requestpolicy.Refusal{Operation: first.Operation, Attempt: first.Attempt, NoEffect: true}
+			selected, dispatch := base, native
+			if test.change != nil {
+				test.change(attempt, &selected, &dispatch)
+			}
+			attempt.RetryFinalRefusal()
+			otherContext, _ := WithExtensionAttempt(t.Context())
+			if other := extensionBeginDispatch(otherContext, selected, dispatch); other != selected {
+				t.Fatalf("retry receipt escaped into another request: %+v", other)
+			}
+			second := extensionBeginDispatch(ctx, selected, dispatch)
+			if (second.Operation != selected.Operation) != test.retry {
+				t.Fatalf("unexpected retry receipt: initial=%+v next=%+v", selected, second)
+			}
+			if third := extensionBeginDispatch(ctx, selected, dispatch); third != selected {
+				t.Fatalf("one refusal authorized more than one retry: %+v", third)
+			}
+		})
+	}
+}
 
 func TestExtensionProviderNativeReplayAfterReauthKeepsOriginalOperation(t *testing.T) {
 	host := fixtureExtensionProvider(t, true)

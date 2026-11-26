@@ -5177,7 +5177,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			})
 			watched.attempt(call, Try{Start: began, Model: c.model, Status: call.Status, Error: call.Error}, c.p.ID, sent, hw, capture)
 			if decision.Action == requestpolicy.ActionWait {
-				extensionAttempt.ClearFinalRefusal()
+				extensionAttempt.RetryFinalRefusal()
 				i--
 				continue
 			}

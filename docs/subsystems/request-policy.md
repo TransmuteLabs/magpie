@@ -163,7 +163,13 @@ optional windows. The host checks API negotiation, the original selected scope,
 publication before recording `not-started` in the operation journal. An
 invalid or contradictory refusal leaves an `uncertain` receipt. A repeat that
 reaches the same operation identity stops at that receipt before fallback.
-The accepted/uncertain/completed fence returns 409 before routing can continue.
+After the gateway waits on a proved final refusal on a native conversation,
+its one admitted same-selection retry gets a distinct operation receipt
+without changing the adapter's request ID. The retry authority is local to
+that gateway request and does not carry over to a changed account, model or
+binding. A separate incoming request follows the adapter's usual identity
+rules. The accepted/uncertain/completed fence still returns 409 before
+routing can continue.
 
 OpenCode's typed `project_required` and `invalid_project` errors are local
 inference rejections before any SDK response event. They can advance to an

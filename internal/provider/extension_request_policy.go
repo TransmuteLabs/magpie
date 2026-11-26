@@ -93,8 +93,22 @@ func (attempt *ExtensionAttempt) ClearFinalRefusal() {
 	if attempt != nil {
 		attempt.mu.Lock()
 		attempt.refusal = nil
+		attempt.retrying = false
 		attempt.mu.Unlock()
 	}
+}
+
+func (attempt *ExtensionAttempt) RetryFinalRefusal() {
+	if attempt == nil {
+		return
+	}
+	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
+	refusal := attempt.refusal
+	attempt.retrying = refusal != nil && refusal.NoEffect && !refusal.Handoff &&
+		refusal.Operation == attempt.scope.Operation && refusal.Attempt == attempt.scope.Attempt &&
+		attempt.native.operation != "" && attempt.err == nil && !attempt.accepted && !attempt.completed
+	attempt.refusal = nil
 }
 
 func refusalStatus(refusal *requestpolicy.Refusal) int {
