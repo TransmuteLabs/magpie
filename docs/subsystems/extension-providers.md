@@ -398,6 +398,8 @@ sanitized completion receipt. An orphaned dispatch is uncertain and cannot
 spend the same rotating token again. Caller cancellation after dispatch does
 not abandon the bounded owner. Manager shutdown cancels and joins that work.
 Publication stays in the originally selected Manager/Store.
+After a valid replacement, the same owner can retry a failed local write
+without another vendor request or a second stored credential copy.
 
 Stateful authentication continuation uses the module's scoped private state.
 API 1.4 permits that CAS for declared authentication lifecycle calls while

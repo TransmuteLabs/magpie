@@ -63,7 +63,11 @@ A retry of a successfully published generation returns its receipt without
 another exchange or generation increment. An orphaned dispatch is persisted
 as uncertain and blocks the same generation. Only a transport-proven or
 module-declared `not-started` outcome permits a later intentional attempt.
-There is no automatic refresh retry loop.
+The owner never retries the exchange. After a valid result it retries only
+local publication on storage errors, with bounded waits outside the Store
+and catalog locks. An already-renamed account document is acknowledged only
+after syncing the same operation's exact completed generation. No second
+credential record is created. A persistent failure still fails closed.
 
 ## Cancellation and shutdown
 

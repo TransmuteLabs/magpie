@@ -697,6 +697,82 @@ func TestRefreshPublicationIOFailureCannotReportSuccessOrReplay(t *testing.T) {
 	}
 }
 
+func TestRefreshPublicationReusesGrantAcrossStoreFailure(t *testing.T) {
+	store, root := storeTest(t)
+	scope := storeTestScope()
+	storeTestAccount(t, store, scope)
+	if _, err := store.claimRefresh(scope, "revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+	grant := sdk.AuthResult{ID: scope.Account, Name: "Renewed account", Credentials: json.RawMessage(`{"token":"rotated"}`)}
+	accounts := filepath.Join(root, "private", scope.Plugin, "accounts.json")
+	backup := accounts + ".fixture"
+	attempts := 0
+	receipt, err := retryRefreshPublication(t.Context(), func() (sdk.AuthResult, error) {
+		attempts++
+		if attempts != 1 {
+			return store.finishRefresh(scope, &grant, "completed")
+		}
+		if err := os.Rename(accounts, backup); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(accounts, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := store.finishRefresh(scope, &grant, "completed")
+		if removeErr := os.Remove(accounts); removeErr != nil {
+			t.Fatal(removeErr)
+		}
+		if restoreErr := os.Rename(backup, accounts); restoreErr != nil {
+			t.Fatal(restoreErr)
+		}
+		var storage *sdk.Error
+		if !errors.As(err, &storage) || storage.Code != "store_unreadable" {
+			t.Fatalf("publication fault = %v", err)
+		}
+		return receipt, err
+	})
+	if err != nil || attempts != 2 || receipt.ID != scope.Account || len(receipt.Credentials) != 0 {
+		t.Fatalf("local publication did not recover: attempts=%d receiptID=%q error=%v", attempts, receipt.ID, err)
+	}
+	listed, err := store.Accounts(scope.Plugin, scope.Provider)
+	if err != nil || len(listed) != 1 || listed[0].ID != scope.Account || listed[0].Name != grant.Name {
+		t.Fatalf("published account name was not listed: accounts=%d error=%v", len(listed), err)
+	}
+	labelPath := filepath.Join(root, "private", scope.Plugin, listed[0].labelFile())
+	if err := os.Remove(labelPath); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.finishRefresh(scope, &grant, "completed")
+	if err != nil || again.ID != receipt.ID || again.Name != receipt.Name || len(again.Credentials) != 0 {
+		t.Fatalf("same complete operation did not reconcile: receiptID=%q error=%v", again.ID, err)
+	}
+	labelBytes, err := os.ReadFile(labelPath)
+	var label accountLabel
+	if err != nil || json.Unmarshal(labelBytes, &label) != nil || label.Name != grant.Name || label.Generation != scope.Generation+1 {
+		t.Fatalf("reconciled generation label = %+v, %v", label, err)
+	}
+	foreign := scope
+	foreign.Operation = "other-operation"
+	if _, err := store.finishRefresh(foreign, &grant, "completed"); err == nil {
+		t.Fatal("another operation reconciled the committed grant")
+	}
+	account, err := store.GetAccount(scope.Plugin, scope.Provider, scope.Account)
+	if err != nil || account.Generation != scope.Generation+1 || !bytes.Equal(account.Auth, grant.Credentials) {
+		t.Fatalf("reconciliation rewrote the account: generation=%d error=%v", account.Generation, err)
+	}
+	next := scope
+	next.Generation++
+	next.Operation = "next-operation"
+	if _, err := store.claimRefresh(next, "revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+	grant.Name = ""
+	if nextReceipt, err := store.finishRefresh(next, &grant, "completed"); err != nil || nextReceipt.Name != label.Name {
+		t.Fatalf("unnamed refresh lost the recovered label: name=%q error=%v", nextReceipt.Name, err)
+	}
+}
+
 func TestRefreshNotStartedFinalizationFailureKeepsReplayFence(t *testing.T) {
 	exchanged, release := make(chan struct{}), make(chan struct{})
 	markExchange := sync.OnceFunc(func() { close(exchanged) })

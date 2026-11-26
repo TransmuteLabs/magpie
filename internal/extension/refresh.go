@@ -303,11 +303,14 @@ func (m *Manager) executeRefresh(caller context.Context, scope sdk.Scope, run *r
 	cause := errors.New("extension credential refresh did not publish replacement credentials")
 	if callErr == nil {
 		if result, err := decodeRefreshResult(scope, raw); err == nil {
-			var receipt sdk.AuthResult
-			err := m.withSubscriptionScope(run.ctx, scope, func() error {
-				var err error
-				receipt, err = m.store.finishRefresh(scope, &result, "completed")
-				return err
+			receipt, err := retryRefreshPublication(run.ctx, func() (sdk.AuthResult, error) {
+				var receipt sdk.AuthResult
+				err := m.withSubscriptionScope(run.ctx, scope, func() error {
+					var err error
+					receipt, err = m.store.finishRefreshContext(run.ctx, scope, &result, "completed")
+					return err
+				})
+				return receipt, err
 			})
 			if err == nil {
 				return receipt, nil
@@ -332,6 +335,24 @@ func (m *Manager) executeRefresh(caller context.Context, scope sdk.Scope, run *r
 		return sdk.AuthResult{}, &OutcomeError{Outcome: "uncertain", Cause: errors.Join(err, cause)}
 	}
 	return sdk.AuthResult{}, &OutcomeError{Outcome: state, Cause: cause}
+}
+
+func retryRefreshPublication(ctx context.Context, publish func() (sdk.AuthResult, error)) (sdk.AuthResult, error) {
+	for _, delay := range [...]time.Duration{50 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond} {
+		receipt, err := publish()
+		var storage *sdk.Error
+		if !errors.As(err, &storage) || storage.Code != "store_write" && storage.Code != "store_unreadable" {
+			return receipt, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return sdk.AuthResult{}, errors.Join(err, ctx.Err())
+		}
+	}
+	return publish()
 }
 
 func (lease *Lease) claimRefresh(ctx, caller context.Context, scope sdk.Scope) (Account, bool, error) {

@@ -201,8 +201,12 @@ func (s *Store) withClaimedRefresh(ctx context.Context, scope sdk.Scope, revisio
 }
 
 func (s *Store) finishRefresh(scope sdk.Scope, result *sdk.AuthResult, state string) (sdk.AuthResult, error) {
+	return s.finishRefreshContext(context.Background(), scope, result, state)
+}
+
+func (s *Store) finishRefreshContext(ctx context.Context, scope sdk.Scope, result *sdk.AuthResult, state string) (sdk.AuthResult, error) {
 	var receipt sdk.AuthResult
-	err := s.withStore(scope.Plugin, func(root *os.Root) error {
+	err := s.withStoreContext(ctx, scope.Plugin, func(root *os.Root) error {
 		records, err := storeReadAccounts(root, scope.Plugin)
 		if err != nil {
 			return err
@@ -213,6 +217,15 @@ func (s *Store) finishRefresh(scope sdk.Scope, result *sdk.AuthResult, state str
 		}
 		account := &records.Accounts[index]
 		record := account.Refresh
+		if result != nil && record.Scope == scope && record.State == "completed" &&
+			!account.Deleted && account.Generation == record.ToGeneration {
+			if err := storeSync(root); err != nil {
+				return err
+			}
+			account.namedAccount(root).writeLabel(root)
+			receipt = record.Receipt
+			return nil
+		}
 		if record.Scope != scope || record.State != "dispatched" {
 			return refreshConflict()
 		}
@@ -231,6 +244,7 @@ func (s *Store) finishRefresh(scope sdk.Scope, result *sdk.AuthResult, state str
 			if account.Name == "" {
 				account.Name = account.namedAccount(root).Name
 			}
+			receipt.Name = account.Name
 			account.Auth = bytes.Clone(result.Credentials)
 			account.ExpiresAt = result.ExpiresAt
 			account.Generation++
