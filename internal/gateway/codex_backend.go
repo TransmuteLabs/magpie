@@ -993,7 +993,8 @@ func (s *Server) codexUpstream(w http.ResponseWriter, r *http.Request, rest stri
 // codexUpstreamOn is codexUpstream signed by the account on instead of
 // Codex's own sign-in, when on isn't nil (compactOn).
 func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest string, body []byte, on *provider.Provider) {
-	r = r.WithContext(withRequestPolicy(r.Context()))
+	ctx, requestText := withRequestText(r.Context())
+	r = r.WithContext(withRequestPolicy(ctx))
 	policyProvider := "codex"
 	if on != nil {
 		policyProvider = on.ID
@@ -1156,7 +1157,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		first.onFirst = s.trace.firstContent(tr)
 		live = liveBegin(inflightOf(r.Context()), model, provider.Responses)
 		live.routed("openai", model)
-		promptRead := s.inspectPrompt(tr, provider.Responses, body, body, sentWhole)
+		promptRead := s.inspectPrompt(*requestText, tr, provider.Responses, body, body, sentWhole)
 		end = func(status int, msg string, tokens, out int) {
 			ms := time.Since(start).Milliseconds()
 			ttft, text := first.ms()
@@ -1506,7 +1507,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			writeError(w, provider.Responses, res.StatusCode, codexKeyRefused(msg))
 			s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: modelOf(body),
 				Provider: "openai", Agent: callerOf(r).agent, Status: res.StatusCode,
-				Millis: time.Since(start).Milliseconds(), Error: res.Status, headers: headerLogOf(r.Context())})
+				Millis: time.Since(start).Milliseconds(), Error: res.Status, headers: headerLogOf(r.Context()), requestText: requestText})
 			end(res.StatusCode, res.Status, 0, 0)
 			return
 		}
@@ -1543,7 +1544,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				failWith(res.StatusCode, said)
 				s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: modelOf(body),
 					Provider: "openai", Agent: callerOf(r).agent, Kind: callKind(r.Header), Status: res.StatusCode,
-					Millis: time.Since(start).Milliseconds(), Error: said, headers: headerLogOf(r.Context())})
+					Millis: time.Since(start).Milliseconds(), Error: said, headers: headerLogOf(r.Context()), requestText: requestText})
 				end(res.StatusCode, said, 0, 0)
 				return
 			}
@@ -1667,7 +1668,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	}
 	call := Call{Time: start, From: provider.Responses, To: provider.Responses, Model: modelOf(body),
 		Provider: "openai", Agent: callerOf(r).agent, Kind: kind, Status: res.StatusCode,
-		Millis: time.Since(start).Milliseconds(), Fallback: resetNote, headers: headerLogOf(r.Context())}
+		Millis: time.Since(start).Milliseconds(), Fallback: resetNote, headers: headerLogOf(r.Context()), requestText: requestText}
 	if len(tried) > 0 {
 		// the overloads it was asked again for, before the one that answered
 		call.Fallback = strings.Join(append(tried, call.Fallback), "; ")

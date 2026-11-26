@@ -6,7 +6,7 @@
 //
 // Smart, the default, is the core's. The others a provider or group can be
 // routed by (order, rotate, usage, pace, weight, free, fast, cheap,
-// drain, expiring) are here for a plugin to
+// drain, pace-drain, expiring, fit) are here for a plugin to
 // register: plugins/rotation does, and off, a pool routed by one of them is
 // tried in its listed order, as an unknown routing always was.
 package routes
@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -47,6 +48,7 @@ type registrations struct {
 	byID     map[string][]*registration
 	order    []*registration
 	rotation rotationState
+	refresh  atomic.Pointer[func()]
 }
 
 // Catalog resolves and lists strategies for one application. Linked and
@@ -155,6 +157,12 @@ func (c *Catalog) Served(routing string) bool {
 	return ok
 }
 
+// RefreshOnList binds the serving middleware observer to this runtime's catalog.
+func (c *Catalog) RefreshOnList(refresh func()) (remove func()) {
+	c.registered.refresh.Store(&refresh)
+	return func() { c.registered.refresh.CompareAndSwap(&refresh, nil) }
+}
+
 // List returns the serving registrations followed by the installed metadata.
 // Reading the installed source never starts a worker.
 func (c *Catalog) List() []Option {
@@ -163,6 +171,9 @@ func (c *Catalog) List() []Option {
 
 func (c *Catalog) ListContext(ctx context.Context) []Option {
 	reg := c.registered
+	if refresh := reg.refresh.Load(); refresh != nil {
+		(*refresh)()
+	}
 	reg.RLock()
 	options := make([]Option, 0, len(reg.byID))
 	for _, entry := range reg.order {

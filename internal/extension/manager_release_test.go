@@ -127,8 +127,8 @@ func TestManagerInstallsReleaseAndRetainsWorkingGenerationOnFailure(t *testing.T
 	}
 	broken := catalogTestPackage(t, "fixture", "2.0.0")
 	manager.ReleaseClient = managerReleaseFixtureClient("2.0.0", managerReleaseArchive(t, broken))
-	if _, err := manager.Install(t.Context(), "github:fixture/module@v2.0.0"); err == nil {
-		t.Fatal("release with invalid executable passed activation")
+	if rejected, err := manager.Install(t.Context(), "github:fixture/module@v2.0.0"); err == nil || rejected.Revision != "" {
+		t.Fatalf("failed handshake reported a published generation: %+v, %v", rejected, err)
 	}
 	entries, err := manager.List()
 	if err != nil || len(entries) != 1 || entries[0].Revision != first.Revision {
@@ -151,6 +151,110 @@ func TestManagerInstallsReleaseAndRetainsWorkingGenerationOnFailure(t *testing.T
 	}
 	if err := manager.catalog.Verify(first); err != nil {
 		t.Fatal("successful release removed the previous generation:", err)
+	}
+}
+
+func TestManagerReportsCatalogMutationWhenReloadCanceled(t *testing.T) {
+	for _, operation := range []string{"install", "update", "restart"} {
+		t.Run(operation, func(t *testing.T) {
+			manager := NewManager(t.TempDir())
+			t.Cleanup(func() { managerReleaseClose(t, manager) })
+			peer := NewCatalog(manager.Namespace())
+			source := fixturePackage(t)
+			var previous Installed
+			if operation != "install" {
+				manager.ReleaseClient = managerReleaseFixtureClient("1.0.0", managerReleaseArchive(t, source))
+				var err error
+				previous, err = manager.Install(t.Context(), "github:fixture/module")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if operation == "update" {
+				path := filepath.Join(source, sdk.ManifestFile)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var manifest sdk.Manifest
+				if err := json.Unmarshal(data, &manifest); err != nil {
+					t.Fatal(err)
+				}
+				manifest.Version = "2.0.0"
+				catalogTestWriteManifest(t, source, manifest)
+				manager.ReleaseClient = managerReleaseFixtureClient("2.0.0", managerReleaseArchive(t, source))
+			}
+			parent, stop := context.WithTimeout(t.Context(), 15*time.Second)
+			defer stop()
+			ctx, cancel := context.WithCancel(parent)
+			defer cancel()
+			type result struct {
+				entry Installed
+				err   error
+			}
+			done := make(chan result, 1)
+			manager.reloadMu.Lock()
+			locked := true
+			defer func() {
+				if locked {
+					manager.reloadMu.Unlock()
+				}
+			}()
+			go func() {
+				var got result
+				switch operation {
+				case "install":
+					got.entry, got.err = manager.Install(ctx, source)
+				case "restart":
+					got.err = manager.Restart(ctx, "fixture")
+				default:
+					got.entry, got.err = manager.Update(ctx, "fixture")
+				}
+				done <- got
+			}()
+
+			var published Installed
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for published.Revision == "" {
+				entries, err := peer.List()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) == 1 && entries[0].Revision != previous.Revision {
+					published = entries[0]
+					break
+				}
+				select {
+				case got := <-done:
+					t.Fatalf("operation finished before publication: %+v", got)
+				case <-ticker.C:
+				case <-parent.Done():
+					t.Fatal("peer did not observe publication:", parent.Err())
+				}
+			}
+			cancel()
+			manager.reloadMu.Unlock()
+			locked = false
+			select {
+			case got := <-done:
+				if !errors.Is(got.err, context.Canceled) || !strings.Contains(got.err.Error(), "published catalog revision "+published.Revision) {
+					t.Fatalf("post-publication reload outcome: %+v", got)
+				}
+				if operation != "restart" && got.entry.Revision != published.Revision {
+					t.Fatalf("returned revision %q, want %q", got.entry.Revision, published.Revision)
+				}
+			case <-parent.Done():
+				t.Fatal("canceled reload did not return:", parent.Err())
+			}
+			entries, err := peer.List()
+			if err != nil || len(entries) != 1 || entries[0].Revision != published.Revision {
+				t.Fatalf("catalog changed after failed reload: %+v, %v", entries, err)
+			}
+			if err := peer.Verify(published); err != nil {
+				t.Fatal("published generation is unusable:", err)
+			}
+		})
 	}
 }
 

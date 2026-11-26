@@ -22,6 +22,7 @@ import (
 	"github.com/yetone/magpie/internal/middleware"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/routes"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -247,6 +248,11 @@ type pluginsJSON struct {
 	// failed install's, from before magpie took them out), each with a
 	// Remove: Bun installs every one again at every install
 	Leftovers []plugin.Leftover `json:"leftovers"`
+	// JSRoutings: the routings JS gateway plugins serve now, as in the
+	// state, so one a plugin installed or switched on here serves is in
+	// every routing picker at once
+	RoutingOptions []routes.Option `json:"routingOptions"`
+	JSRoutings     []routes.Option `json:"jsRoutings"`
 }
 
 // registryJSON is plugin.Registry with its file's path as the page shows it.
@@ -443,6 +449,8 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		setTools(&row, plugin.ExtensionToolPrefix+entry.Manifest.ID)
 		s.Plugins = append(s.Plugins, row)
 	}
+	s.RoutingOptions = routingOptionsContext(ctx)
+	s.JSRoutings = pluginRoutingOptions(s.RoutingOptions)
 	return s
 }
 

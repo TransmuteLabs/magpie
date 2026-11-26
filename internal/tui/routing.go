@@ -90,6 +90,8 @@ func routingName(v string) string {
 		return tr("cheapest first")
 	case provider.Drain:
 		return tr("until used up")
+	case provider.PaceDrain:
+		return tr("before expiry, one by one")
 	case provider.FreeExpiring:
 		return tr("free, soonest to expire")
 	case provider.SmallFirst:

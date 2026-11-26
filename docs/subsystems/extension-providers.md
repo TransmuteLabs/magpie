@@ -286,15 +286,18 @@ projection. This lets Settings update its offered and automatic vision
 models after a peer refresh even when account and module configuration
 stay the same. The public list can change its filtered models and ETag
 under the same conditions. Root checks on a warm request use the saved
-paths. After calculating the vision pick and effort, Settings checks those
-roots and the provider stamp again. The same SDK metadata scan checks
+paths. Settings checks those roots and the provider stamp again after
+projecting the model lists, disabled matches, unmasked routes, search
+sources and automatic choices. The same SDK metadata scan checks
 accounts, module configuration, subscription ownership and the extension
 catalog. A peer can disable or enable an installed SDK during the request
 without changing its private state or model roots. When Settings observes
 that publication, it rebuilds the offered models, automatic pick and
 effort and reads the routing choices and check-in rows again. The
-compatibility routing list uses the accepted routing choices. Settling the
-pick waits until the check succeeds. An unavailable metadata scan leaves
+compatibility routing list uses the accepted routing choices. The built-in
+search row uses the same projected searcher and active APIs as Settings.
+Settling the automatic choices waits until the check succeeds and the
+request is still active. An unavailable metadata scan leaves
 the checked readers responsible for partial results.
 A second change returns a temporary error. After saving settings, this
 retry only reads the response and leaves the save applied.
@@ -684,6 +687,10 @@ unknown, stale and successfully empty account catalogs grant no decision
 operation. A cold empty catalog stays empty. The provider-wide display union
 can resolve a group or classifier, but the selected account's current
 catalog authorizes execution. No model is inferred from its name.
+For a System One request with audio, direct and group routing keep only
+otherwise eligible SDK accounts whose selected model advertises audio in
+`inputModalities`. Execution checks the same selected catalog again before
+calling the worker. Missing or superseded catalogs grant no audio support.
 
 The adapter enters ordinary `/v1/systemone`, `/v1/decisions`, decision groups
 and classifier routing. Each execution has its own acceptance state, usage

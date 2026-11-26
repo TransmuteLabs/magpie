@@ -141,6 +141,40 @@ func TestStrategiesFollowOwnWrite(t *testing.T) {
 	}
 }
 
+// Routings lists a plugin's routing the moment it is on, without waiting
+// for the observer to hear the write: a picker drawn just after the
+// plugin was installed offered it only once the page was read again
+// (guhailin3 on X). plugins.json is written here as another process would,
+// which the observer only looks for every few seconds.
+func TestRoutingsServeTheSetInForce(t *testing.T) {
+	e := file(t, `export const strategies = { a: (p, s) => s.map((_, i) => i) };`)
+	use(t, e)
+	first := serve(t)
+	other := Points(routes.NewCatalog()).(*observer)
+	stopOther := other.Serve()
+	t.Cleanup(stopOther)
+	catalog := first.routes.WithSource(routes.Source{})
+	if r := catalog.List()[1:]; len(r) != 1 || r[0].ID != "x/a" {
+		t.Fatalf("routings %+v", r)
+	}
+	p := filepath.Join(t.TempDir(), "pace-drain.middleware.js")
+	if err := os.WriteFile(p, []byte(`export const strategies = { pd: (p, s) => s.map((_, i) => i) };`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	use(t, e, plugin.Entry{Spec: p})
+	r := catalog.List()[1:]
+	if len(r) != 2 || !slices.ContainsFunc(r, func(x routes.Option) bool { return x.ID == "pace-drain/pd" }) {
+		t.Fatalf("a plugin just turned on isn't listed: %+v", r)
+	}
+	if !catalog.Served("pace-drain/pd") {
+		t.Fatal("listed but not served")
+	}
+	stopOther()
+	if other.routes.Served("pace-drain/pd") || !catalog.Served("pace-drain/pd") {
+		t.Fatal("disposing an observer changed the wrong catalog")
+	}
+}
+
 // Not served (plugins/middleware off), nothing is registered.
 func TestStrategiesStopWithServe(t *testing.T) {
 	use(t, file(t, `export const strategies = { a: (p, s) => s.map((_, i) => i) };`))
@@ -152,6 +186,35 @@ func TestStrategiesStopWithServe(t *testing.T) {
 	stop()
 	if o.routes.Served("x/a") || len(o.routes.List()) != 1 {
 		t.Fatal("served after stop")
+	}
+}
+
+func TestStrategiesSurviveEarlierServeStopping(t *testing.T) {
+	entry := file(t, `export const strategies = { a: (p, s) => s.map((_, i) => i) };`)
+	use(t, entry)
+	catalog := routes.NewCatalog()
+	observer := Points(catalog).(*observer)
+	firstStop := observer.Serve()
+	t.Cleanup(firstStop)
+	secondStop := observer.Serve()
+	t.Cleanup(secondStop)
+	firstStop()
+	if !catalog.Served("x/a") || len(catalog.List()) != 2 {
+		t.Fatal("stopping the earlier observer removed the running gateway's strategy")
+	}
+	entry.Off = true
+	use(t, entry)
+	if len(catalog.List()) != 1 || catalog.Served("x/a") {
+		t.Fatal("the running gateway's catalog stopped refreshing")
+	}
+	entry.Off = false
+	use(t, entry)
+	if len(catalog.List()) != 2 || !catalog.Served("x/a") {
+		t.Fatal("the running gateway did not pick up the re-enabled strategy")
+	}
+	secondStop()
+	if len(catalog.List()) != 1 || catalog.Served("x/a") {
+		t.Fatal("the last stop did not remove the strategy")
 	}
 }
 

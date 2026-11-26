@@ -98,6 +98,11 @@ class ReleaseGateTest(unittest.TestCase):
         workflow = root.joinpath(".github/workflows/fork-release.yml").read_text()
         release = workflow.split("\n  release:\n", 1)[1]
         self.assertIn("needs: [check, app, linux]", release)
+        self.assertIn("if: github.ref == 'refs/heads/devzeus' && needs.check.outputs.release == 'yes'", release)
+        for job in ("app", "linux"):
+            block = workflow.split(f"\n  {job}:\n", 1)[1].split("\n  windows:" if job == "app" else "\n  release:", 1)[0]
+            self.assertIn("if: github.event_name == 'workflow_dispatch' ||", block)
+            self.assertIn("format('0.0.0-{0}', github.sha)", block)
         self.assertNotIn("\n  verified:\n", workflow)
         self.assertNotIn("release_gate.py", workflow)
         test_workflow = root.joinpath(".github/workflows/test.yml").read_text()
@@ -122,6 +127,104 @@ class ReleaseGateTest(unittest.TestCase):
                         (root / "reply.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [value]}))
                         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
                         self.assertEqual(result.returncode == 0, conclusion == "success", result.stderr)
+
+
+class ForkVersionGateTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        workflow = Path(__file__).resolve().parents[1].joinpath(".github/workflows/fork-release.yml").read_text()
+        step = workflow.split("\n      - name: New upstream version merged?\n", 1)[1].split("\n  app:", 1)[0]
+        self.script = textwrap.dedent(step.split("\n        run: |\n", 1)[1])
+        for name, code in {
+            "gh": r"""#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/gh.calls"
+[ "$RELEASE_API_EXIT" = 0 ] || exit "$RELEASE_API_EXIT"
+printf '%s\n' "$RELEASE_TAGS"
+""",
+            "git": r"""#!/bin/sh
+case "$*" in
+    'fetch --no-tags https://github.com/yetone/magpie.git refs/tags/v*:refs/tags/v*') exit 0 ;;
+    'tag --list v* --merged HEAD'|'tag --list v* --merged HEAD --sort=-v:refname')
+        printf '%s\n' "$UPSTREAM_TAGS" ;;
+    *) exit 99 ;;
+esac
+""",
+        }.items():
+            path = self.root / name
+            path.write_text(code)
+            path.chmod(0o700)
+
+    def invoke(self, version="", publish="true", ref="refs/heads/devzeus",
+               event="workflow_dispatch", upstream="", releases="", api_exit=0):
+        output = self.root / "output"
+        calls = self.root / "gh.calls"
+        output.unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+        env = {
+            "PATH": os.pathsep.join((str(self.root), str(Path(sys.executable).parent), os.defpath)),
+            "HOME": str(self.root), "GITHUB_OUTPUT": str(output),
+            "GITHUB_REF": ref, "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": REPO,
+            "REQUESTED_VERSION": version, "REQUESTED_RELEASE": publish,
+            "UPSTREAM_TAGS": upstream, "RELEASE_TAGS": releases, "RELEASE_API_EXIT": str(api_exit),
+        }
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", self.script], cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=10)
+        return result, output.read_text() if output.exists() else "", calls.read_text() if calls.exists() else ""
+
+    def test_dispatch_publication_requires_exact_branch_and_opt_in(self):
+        for ref, publish in (("refs/heads/devzeus", "false"), ("refs/heads/main", "true"),
+                             ("refs/heads/DevZeus", "true"), ("refs/tags/devzeus", "true")):
+            with self.subTest(ref=ref, publish=publish):
+                result, output, calls = self.invoke("v0.1.1234", publish=publish, ref=ref, api_exit=1)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, "version=0.1.1234\nrelease=no\n")
+                self.assertEqual(calls, "")
+        result, output, calls = self.invoke("v0.1.1234")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "version=0.1.1234\nrelease=yes\n")
+        self.assertIn("api --paginate", calls)
+        self.assertIn(".draft == false and .prerelease == false", calls)
+
+    def test_manual_components_must_be_canonical_and_fit_updater_int(self):
+        limit = "9223372036854775807"
+        for version in (f"{limit}.0.0", f"0.{limit}.0", f"0.0.{limit}"):
+            with self.subTest(version=version):
+                result, output, _ = self.invoke(version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, f"version={version}\nrelease=yes\n")
+        for version in ("00.1.2", "0.01.2", "0.1.02", "0.1.2.3", "0.1.2-rc1", "0.1.2\n",
+                        "9223372036854775808.1.2", "0.9223372036854775808.2",
+                        "0.1.9223372036854775808", "0.1." + "9" * 5000):
+            with self.subTest(version=version[:40]):
+                result, output, calls = self.invoke(version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "")
+                self.assertEqual(calls, "")
+
+    def test_reachable_and_published_tags_use_the_same_numeric_order(self):
+        tags = "v0.1.10\nv0.1.9\nv0.1.99.1\nv0.1.099\nv0.1.9223372036854775808"
+        published = "f-v0.1.9\nf-v0.1.099\nf-v0.1.9223372036854775808"
+        for extra, decision in (("", "yes"), ("\nf-v0.1.10", "no"), ("\nf-v0.1.11", "no")):
+            with self.subTest(extra=extra):
+                result, output, _ = self.invoke(event="push", upstream=tags, releases=published + extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, f"version=0.1.10\nrelease={decision}\n")
+
+    def test_empty_manual_build_uses_reachable_version_or_sha_fallback(self):
+        for upstream, expected in (("v0.1.10", "version=0.1.10\n"), ("v0.1.10.1", "")):
+            with self.subTest(upstream=upstream):
+                result, output, calls = self.invoke(ref="refs/tags/devzeus", upstream=upstream)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, expected + "release=no\n")
+                self.assertEqual(calls, "")
+
+    def test_release_api_error_fails_publish_gate(self):
+        result, output, calls = self.invoke("0.1.1234", api_exit=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "")
+        self.assertIn("api --paginate", calls)
 
 
 class ReleaseFeedTest(unittest.TestCase):

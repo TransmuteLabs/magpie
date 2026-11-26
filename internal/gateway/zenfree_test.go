@@ -211,6 +211,28 @@ func TestZenFreeOnlyFreeModels(t *testing.T) {
 	}
 }
 
+func TestZenFreeUsesVendorModelWithLocalID(t *testing.T) {
+	s, got := zenServer(t, chatSSE("hi", "", ""))
+	for model, id := range map[string]string{
+		"mimo-v2.6-flash-free": "trial-chat",
+		"kimi-k2.6":            "kimi-chat-free",
+	} {
+		if _, _, err := provider.SetModelID("zen/"+model, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const body = `{"model":"%s","stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"Bash","parameters":{"type":"object"}}}]}`
+	zenSend(t, s, "/v1/chat/completions", strings.Replace(body, "%s", "zen/trial-chat", 1))
+	if sent := got["opencode.ai"][0]; sent["model"] != "mimo-v2.6-flash-free" ||
+		strings.Join(toolNames(sent), ",") != "Bash,edit,glob,grep,read,shell" {
+		t.Fatalf("free alias did not use Zen's free request shape: %v", sent)
+	}
+	zenSend(t, s, "/v1/chat/completions", strings.Replace(body, "%s", "zen/kimi-chat-free", 1))
+	if sent := got["opencode.ai"][1]; sent["model"] != "kimi-k2.6" || strings.Join(toolNames(sent), ",") != "Bash" {
+		t.Fatalf("paid alias used Zen's free request shape: %v", sent)
+	}
+}
+
 // Zen's free models whose ids don't end in -free are asked as OpenCode
 // asks too (361 on Discord: big-pickle answered 403 FreeTierError): one
 // known without the catalog, and one models.dev's opencode prices at

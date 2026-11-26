@@ -574,7 +574,8 @@ type Call struct {
 	wholeInCut, wholeOutCut bool
 	// maskIn: the request went as written (unredactedRoute) with masking
 	// on, so an observer is handed its body masked here, not as it went
-	maskIn *laterMasked
+	maskIn      *laterMasked
+	requestText *settings.RequestTextPolicy
 }
 
 // Server is the gateway.
@@ -735,16 +736,23 @@ func newServer(manager *extension.Manager, strategies *routes.Catalog) *Server {
 		sightFile:       sightsPath(),
 	}
 	s.loadSights()
+	registerRequestTextServer(s)
 	return s
 }
 
 // Recent lists the last calls, newest first.
 func (s *Server) Recent() []Call {
+	policy := settings.ReadRequestTextPolicy()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := make([]Call, len(s.recent))
 	for i, c := range s.recent {
 		out[len(s.recent)-1-i] = c
+	}
+	s.mu.Unlock()
+	if !policy.Use(nil) {
+		for i, c := range out {
+			out[i] = withoutText(c)
+		}
 	}
 	return out
 }
@@ -752,6 +760,19 @@ func (s *Server) Recent() []Call {
 // RouteCall is the call the Routing page's request route was, while it is
 // still in the ring.
 func (s *Server) RouteCall(route int64) (Call, bool) {
+	return s.RouteCallWithPolicy(settings.ReadRequestTextPolicy(), route)
+}
+
+// RouteCallWithPolicy reuses the HTTP reader's snapshot.
+func (s *Server) RouteCallWithPolicy(policy settings.RequestTextPolicy, route int64) (Call, bool) {
+	c, ok := s.routeCall(route)
+	if !policy.Use(nil) {
+		c = withoutText(c)
+	}
+	return c, ok
+}
+
+func (s *Server) routeCall(route int64) (Call, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := len(s.recent) - 1; i >= 0; i-- {
@@ -764,6 +785,19 @@ func (s *Server) RouteCall(route int64) (Call, bool) {
 
 // RecentCall is the call numbered id while it is still in the ring.
 func (s *Server) RecentCall(id uint64) (Call, bool) {
+	return s.RecentCallWithPolicy(settings.ReadRequestTextPolicy(), id)
+}
+
+// RecentCallWithPolicy reuses the HTTP reader's snapshot.
+func (s *Server) RecentCallWithPolicy(policy settings.RequestTextPolicy, id uint64) (Call, bool) {
+	c, ok := s.recentCall(id)
+	if !policy.Use(nil) {
+		c = withoutText(c)
+	}
+	return c, ok
+}
+
+func (s *Server) recentCall(id uint64) (Call, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.recent {
@@ -784,17 +818,29 @@ func (s *Server) record(c Call) {
 		archive(c)
 		c.wire = nil
 	}
+	policy := c.requestText
+	if policy == nil {
+		current := settings.ReadRequestTextPolicy()
+		policy = &current
+	}
+	c.requestText = nil
+	if !policy.Use(func() { s.keepCall(c) }) {
+		s.keepCall(withoutText(c))
+	}
+	if s.debug {
+		log.Printf("%s %s → %s (%s→%s) %d %dms %s", c.Model, c.Provider, c.Provider, c.From, c.To, c.Status, c.Millis, c.Error)
+	} else if line, ok := failedCallLine(c, time.Now()); ok {
+		log.Print(line)
+	}
+}
+
+func (s *Server) keepCall(c Call) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
 	c.ID = s.calls
 	s.recent = keepRecent(s.recent, c)
 	trimRecentPreviews(s.recent)
-	if s.debug {
-		log.Printf("%s %s → %s (%s→%s) %d %dms %s", c.Model, c.Provider, c.Provider, c.From, c.To, c.Status, c.Millis, c.Error)
-	} else if line, ok := failedCallLine(c, time.Now()); ok {
-		log.Print(line)
-	}
 }
 
 // failedCallLine is the app.log line of a call that failed: its status,
@@ -1121,17 +1167,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		// away, and its client opens a new one
 		s.realtimes.end()
 		go func() { defer close(sockets); s.sockets.drain(c); s.realtimes.wait(c) }()
-		if err := srv.Shutdown(c); err != nil {
-			// the requests still answering are cut where they are, and
-			// an agent streaming one reads a reply broken off (Codex:
-			// "error decoding response body")
-			log.Printf("gateway: ending after %s with requests still in flight; they are cut (%v)", s.drainFor(), err)
-			// Shutdown leaves them answering: closing their connections
-			// cancels each one's context, so its upstream call ends too
-			// and holds nothing (provider.Hold) past the gateway's end in
-			// a process that goes on (a restart, a test)
-			srv.Close()
-		}
+		s.shutdownServer(srv, c)
 		<-sockets
 		// An inline description may still have to save after its request
 		// ended, or was canceled: wait for every such description to save or
@@ -1167,6 +1203,32 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		}
 		ln = next
 	}
+}
+
+// shutdownServer ends srv's serving: the requests in flight are given
+// the drain to finish, and the ones still answering when the drain is
+// over are cut.
+//
+// A listener closed before the shutdown is not a cut request. On Windows
+// serveWSL closes the listeners it opened on the WSL networks when the
+// gateway's context ends, and the shutdown closes them again: its second
+// close says the network connection is closed, and the drain reads that
+// as a timeout and says the requests in flight were cut — every Windows
+// quit said so, with no request in flight (#7729).
+func (s *Server) shutdownServer(srv *http.Server, c context.Context) {
+	err := srv.Shutdown(c)
+	if err == nil || errors.Is(err, net.ErrClosed) {
+		return
+	}
+	// the requests still answering are cut where they are, and
+	// an agent streaming one reads a reply broken off (Codex:
+	// "error decoding response body")
+	log.Printf("gateway: ending after %s with requests still in flight; they are cut (%v)", s.drainFor(), err)
+	// Shutdown leaves them answering: closing their connections
+	// cancels each one's context, so its upstream call ends too
+	// and holds nothing (provider.Hold) past the gateway's end in
+	// a process that goes on (a restart, a test)
+	srv.Close()
 }
 
 // Handler routes the client APIs.
@@ -2849,7 +2911,8 @@ func estimate(req *Request) int {
 // serve routes one parsed-enough request to its provider.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte) (terminalOutcome error) {
 	parentContext := r.Context()
-	extensionContext, extensionAttempt := provider.WithExtensionAttempt(withRequestPolicy(r.Context()))
+	ctx, requestText := withRequestText(parentContext)
+	extensionContext, extensionAttempt := provider.WithExtensionAttempt(withRequestPolicy(ctx))
 	if inCompaction(parentContext) {
 		defer provider.MergeExtensionOutcome(parentContext, extensionAttempt, false)
 	}
@@ -2933,7 +2996,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	r = r.WithContext(withCodexPluginSubagent(r.Context(), pluginSubagent))
 	var clientResponseID string // only a reply released to the client owns this ID
 	call := Call{Time: start, From: from, Model: unprefixed(modelOf(body)), Agent: who.agent, Via: who.via, Kind: requestCallKind(r.Header, metadata),
-		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context())}
+		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context()), requestText: requestText}
 	// an agent compacting its conversation is recorded as the compaction
 	// it is, as Codex's are by their header: Claude Code's compaction is a
 	// call its transcript never records (skipTranscript), so this row is
@@ -3992,7 +4055,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	}
 	// the card's text is the masked body, even where the request went
 	// unmasked: masked by PromptText when it went whole (#3973)
-	promptRead := s.inspectPrompt(tr, from, body, body, sentWhole)
+	promptRead := s.inspectPrompt(*requestText, tr, from, body, body, sentWhole)
 	var lastTried provider.Provider // the last try's, for its model's context window and the usage's endpoint
 	var skipped []string
 	sent := ""       // the reasoning the last try's model was asked for
@@ -4270,6 +4333,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		var nearUsed, nearAhead float64
 		var near bool
+		// a slot of its lane this request took already, handed it
+		// as it left another's queue (waitMate), is its own turn,
+		// not one out on the account
+		own := 0
+		if handed.claim != nil && handed.who == c.who() {
+			own = 1
+		}
 		if _, _, watched := capWatched(c); watched {
 			// a turn found not near its cap is out on the account from
 			// its check, not from its lane, and the check and that count
@@ -4286,8 +4356,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				break
 			}
 			s.nearCap.check.Lock()
-			nearUsed, nearAhead, near = s.nearCapOf(c, time.Now())
-			if !near && handed.claim == nil {
+			nearUsed, nearAhead, near = s.nearCapOf(c, time.Now(), own)
+			if !near && own == 0 {
 				onWay = s.lanes.plan(c.who())
 			}
 			s.nearCap.check.Unlock()
@@ -4318,13 +4388,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				break
 			}
 			done, ok := s.nearCap.tryTake(c.who())
-			// a slot of its lane this request took already, handed it
-			// as it left another's queue (waitMate), is its own turn,
-			// not one out on the account
-			own := 0
-			if handed.claim != nil && handed.who == c.who() {
-				own = 1
-			}
 			out, _, _ := s.lanes.out(c.who())
 			if (!ok || out > own) && i < len(cands)-1 && !nearBehind[c.who()] {
 				if ok {
@@ -4381,8 +4444,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// at a reading 6 points under its cap, and the two went past
 			// it together. One step with the far turns' check and count
 			s.nearCap.check.Lock()
-			h := s.nearCapHeld(c, time.Now())
-			if h == nil {
+			h := s.nearCapHeld(c, time.Now(), own)
+			if h == nil && own == 0 {
 				onWay = s.lanes.plan(c.who())
 			}
 			s.nearCap.check.Unlock()
@@ -6695,7 +6758,7 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		relay, ownAPI = false, true
 	}
 	// Zen's free models are asked as OpenCode asks them (zenfree.go)
-	if p.OpenCodeFree(model) {
+	if isZenFree(r.Context(), p, model) {
 		relay = false
 	}
 	// Factory's generate route always answers SSE, and droid sends no stream
@@ -10484,7 +10547,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		fitAutoModeClassifier(p, model, request)
 	}
 	var zen *zenReply
-	if p.OpenCodeFree(model) {
+	if isZenFree(r.Context(), p, model) {
 		zen = &zenReply{z: zenFreeTools(request)}
 	}
 	search := request.WebSearch && !searching(r.Context()) && canSearchFor(p) && (!searchesFor(p, to, model, request) || magpieSearches(r.Context(), p))

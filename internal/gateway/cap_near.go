@@ -109,7 +109,7 @@ func releaseOnce(s chan struct{}) func() {
 // of it: added to its reading, what its turns not in the reading yet will
 // spend (turnSpends). It gives the share it is at for the model, and that
 // estimate.
-func (s *Server) nearCapOf(c candidate, now time.Time) (used, ahead float64, near bool) {
+func (s *Server) nearCapOf(c candidate, now time.Time, own int) (used, ahead float64, near bool) {
 	al, caps, ok := capWatched(c)
 	if !ok {
 		return 0, 0, false
@@ -117,7 +117,7 @@ func (s *Server) nearCapOf(c candidate, now time.Time) (used, ahead float64, nea
 	model := c.p.OwnModelID(c.model)
 	used, _ = al.For(model, now)
 	out, _, turns := s.lanes.out(c.who())
-	ahead = s.turnSpend.ahead(c.who(), used, turns, s.lanes.inReading(c.who()), out)
+	ahead = s.turnSpend.ahead(c.who(), used, turns, s.lanes.inReading(c.who()), max(out-own, 0))
 	return used, ahead, al.NearCap(model, caps, nearCapPoints+ahead, now)
 }
 
@@ -305,7 +305,7 @@ func nearCapAgain(ctx context.Context, c candidate, used, ahead float64, waited 
 // three or four of a small plan's five hours on its own (yalifesign on
 // X: capped at 90%, used to 100%), so the account stops short of the
 // cap by the most a turn spent there, not past it by that much.
-func (s *Server) nearCapHeld(c candidate, now time.Time) *capHold {
+func (s *Server) nearCapHeld(c candidate, now time.Time, own int) *capHold {
 	if h := capHeld(c.p, c.p, c.model, now); h != nil {
 		return h
 	}
@@ -313,7 +313,7 @@ func (s *Server) nearCapHeld(c candidate, now time.Time) *capHold {
 	if !ok {
 		return nil
 	}
-	_, ahead, _ := s.nearCapOf(c, now)
+	_, ahead, _ := s.nearCapOf(c, now, own)
 	turn := s.turnSpend.own(c.who())
 	if turn+ahead <= 0 {
 		return nil

@@ -289,22 +289,25 @@
     draw();
   };
 
-  async function refresh() {
+  async function refresh(checkUpdates) {
     // a plugin installed, switched on or off, or removed brings its
     // page's tab, or takes it, now: not on the Plugins page's next load
     window.loadPluginPages?.();
-    try {
-      const [m, p] = await Promise.all([api("plugins"), api("providers")]);
-      mine = m;
-      providers = p;
-      merge();
-      // the Providers page owns the dialog as it draws: only drawn when shown
-      if (view === "providers") renderProviders();
-    } catch (e) { statusErr(e); }
+    const [m, p] = await Promise.allSettled([api("plugins"), api("providers")]);
+    if (m.status === "fulfilled") mine = m.value;
+    else statusErr(m.reason);
+    if (p.status === "fulfilled") providers = p.value;
+    else if (m.status === "fulfilled") statusErr(p.reason);
+    merge();
+    // the Providers page owns the dialog as it draws: only drawn when shown
+    if (p.status === "fulfilled" && view === "providers") renderProviders();
     draw();
     window.renderPluginDot?.();
-    askNPM(true);
-    askGit(true);
+    if (checkUpdates !== false) {
+      askNPM(true);
+      askGit(true);
+    }
+    return m.status === "fulfilled";
   }
 
   async function act(pkg, op, body, done) {
@@ -315,11 +318,13 @@
       await api("plugins/" + op, body);
       busy.delete(pkg);
       for (const e of mine?.plugins || []) if (op === "update" || e.spec === body?.spec) delete heads[e.spec]; // stale once installed (#4802)
-      await refresh();
-      if (done) done();
+      const listed = await refresh();
+      if (listed && done) done();
     } catch (e) {
       busy.delete(pkg);
-      draw();
+      // A mutation can publish before the server reports a reload failure.
+      if (["add", "upgrade", "update", "off", "remove"].includes(op)) await refresh(false);
+      else draw();
       statusErr(e);
     }
   }
@@ -486,6 +491,7 @@
       const was = e.commit;
       act(pkg, "upgrade", { spec: e.spec }, () => {
         const next = mine?.plugins?.find((x) => x.spec === e.spec);
+        if (!next) return;
         const name = shownName(e);
         status(release && next?.version !== e.version && next?.version ? t("{name} updated to v{v}", { name, v: next.version }) : next?.commit && was && !sameCommit(next.commit, was) ? t("{name} updated to {commit}", { name, commit: next.commit }) : t("{name} is up to date", { name }), "ok");
       });

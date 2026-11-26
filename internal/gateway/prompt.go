@@ -26,6 +26,7 @@ import (
 
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // The kinds of a prompt's parts, in the order they are shown.
@@ -1570,12 +1571,12 @@ func livePrompt(p *Prompt, window int) *Prompt {
 // end to scale to what was counted. masked is the body as the vendor would
 // get it with masking on, kept a while for the card's text (PromptText);
 // plain when it went unmasked, so is masked only when the card asks.
-func (s *Server) inspectPrompt(tr *Route, from provider.Protocol, body, masked []byte, plain bool) (wait func() *Prompt) {
+func (s *Server) inspectPrompt(policy settings.RequestTextPolicy, tr *Route, from provider.Protocol, body, masked []byte, plain bool) (wait func() *Prompt) {
 	ch := make(chan *Prompt, 1)
 	go func() {
 		p := promptOf(from, body)
 		if p != nil {
-			s.trace.keepBody(tr.ID, from, masked, plain)
+			s.trace.keepPromptBody(policy, tr.ID, from, masked, plain)
 			s.trace.update(tr, func(t *Route) {
 				// under the trace's lock, as update calls it
 				p = anchored(s.trace.routes, t, p)

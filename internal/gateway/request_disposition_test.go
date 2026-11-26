@@ -85,7 +85,7 @@ func main(){
   if said,ok:=reply["chatAnswer"].(string);ok{answer=said}
   content,_:=json.Marshal(map[string]any{"id":"fixture","model":request.Model,"choices":[]any{map[string]any{"index":0,"message":map[string]string{"role":"assistant","content":answer},"finish_reason":"stop"}}})
   var usage *sdk.Usage
-  if request.Operation=="systemone" {content=[]byte("{\"answers\":{\"safe\":{\"type\":\"noul\",\"noul\":0.93},\"intent\":{\"choice\":\"safe\",\"confidence\":0.93},\"levels\":{\"noul\":0}},\"usage\":{\"input_tokens\":41,\"output_tokens\":3}}");usage=&sdk.Usage{InputTokens:41,OutputTokens:3}}
+  if request.Operation=="systemone" {content=[]byte("{\"answers\":{\"safe\":{\"type\":\"noul\",\"noul\":0.93},\"intent\":{\"type\":\"choice\",\"choice\":\"safe\",\"confidence\":0.93},\"levels\":{\"noul\":0}},\"usage\":{\"input_tokens\":41,\"output_tokens\":3}}");usage=&sdk.Usage{InputTokens:41,OutputTokens:3}}
   if err:=stream.Emit(ctx,"headers",sdk.HeadersEvent{Status:200,Headers:http.Header{"Content-Type":{"application/json"}}});err!=nil{return nil,err}
   if err:=stream.Emit(ctx,"data",content);err!=nil{return nil,err}
   return sdk.ExecuteResult{Status:200,Outcome:"completed",Usage:usage},nil

@@ -346,7 +346,7 @@ func (p Provider) paidOnly(ws []QuotaWindow) []QuotaWindow {
 		return ws
 	}
 	free := map[string]bool{}
-	for _, m := range p.Available() {
+	for _, m := range p.available() {
 		if p.costsNothing(m) {
 			free[strings.ToLower(m.ID)] = true
 		}

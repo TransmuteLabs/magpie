@@ -9,6 +9,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -71,8 +72,8 @@ func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidat
 		return nil, planned{}, nil
 	}
 	cs, pl := s.planGroup(g, ms, provider.Chat)
-	cs = slices.DeleteFunc(cs, func(c candidate) bool {
-		return c.p.IsExtension() && !c.p.DecidesModel(c.model)
+	cs, pl = keepDecisionCandidates(cs, pl, func(c candidate) bool {
+		return !c.p.IsExtension() || c.p.DecidesModel(c.model)
 	})
 	return cs, pl, ms
 }
@@ -120,6 +121,20 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 		writeError(w, provider.Chat, http.StatusServiceUnavailable, pausedError(asked, paused))
 		return
 	}
+	// a request with audio asks only the members that read it (#7790)
+	audio, msg := provider.SystemOneAudio(body)
+	if msg != "" {
+		writeError(w, provider.Chat, http.StatusBadRequest, msg)
+		return
+	} else if audio {
+		ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool {
+			return !m.Provider.IsExtension() && !(systemOneTarget{m.Provider, m.Model}).takesAudio(r.Context())
+		})
+		if len(ms) == 0 {
+			writeError(w, provider.Chat, http.StatusBadRequest, noGroupAudioError(g.Name))
+			return
+		}
+	}
 	cs, pl, ms := s.decideTries(g, ms)
 	if len(ms) == 0 {
 		writeError(w, provider.Chat, http.StatusNotFound, fmt.Sprintf("no decision model of the group %s can be asked now: their providers are switched off or gone", g.Name))
@@ -147,6 +162,13 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 			}
 		}
 	}
+	if audio && len(cs) > 0 {
+		cs, pl = systemOneAudioCandidates(r.Context(), cs, pl)
+		if len(cs) == 0 {
+			writeError(w, provider.Chat, http.StatusBadRequest, noGroupAudioError(g.Name))
+			return
+		}
+	}
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	if len(cs) == 0 {
 		writeError(w, provider.Chat, http.StatusServiceUnavailable, fmt.Sprintf("no key or account of the group %s's decision models may serve them now", g.Name))
@@ -165,14 +187,21 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 func (s *Server) decideKeys(p provider.Provider, model string) ([]candidate, planned) {
 	p.Fallback = nil
 	cs, pl := s.plan(p, model, provider.Chat)
+	// an OpenAI key's gpt-6-luna is asked at OpenAI's Decisions API
+	// (askClassifierIn): each of its keys there
+	for i := range cs {
+		if d, ok := cs[i].p.OpenAIDecider(cs[i].model); ok {
+			cs[i].p = d
+		}
+	}
 	// a key on another of its preset's plans is asked at that plan's
 	// endpoints, where there may be no System One (Volcengine's Coding
 	// Plan beside its pay as you go): never there
-	cs = slices.DeleteFunc(cs, func(c candidate) bool {
+	cs, pl = keepDecisionCandidates(cs, pl, func(c candidate) bool {
 		if c.p.IsExtension() {
-			return !c.p.DecidesModel(c.model)
+			return c.p.DecidesModel(c.model)
 		}
-		return !c.p.Decides()
+		return c.p.Decides()
 	})
 	return cs, pl
 }
@@ -183,7 +212,8 @@ func (s *Server) decideKeys(p provider.Provider, model string) ([]candidate, pla
 // try would rests, and every try is a Try of one route (group is the
 // group it was asked by, nil for a provider).
 func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body []byte, asked string, start time.Time, cs []candidate, pl planned, group *GroupRef) {
-	r = r.WithContext(withRequestPolicy(r.Context()))
+	ctx, requestText := withRequestText(r.Context())
+	r = r.WithContext(withRequestPolicy(ctx))
 	who := callerOf(r)
 	// the call is in Recent calls, and with the request archive on is kept
 	// there, as a chat's is (wangb on Discord: 请求存档开启, 但是 systemone
@@ -192,7 +222,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 	capture := &captureResponseWriter{ResponseWriter: w}
 	w = capture
 	call := Call{Time: start, From: provider.Chat, To: provider.Chat, Model: asked, Provider: cs[0].p.ID, Agent: who.agent, Via: who.via,
-		wire: archiving(r, capture, start, body), headers: headerLogOf(r.Context())}
+		wire: archiving(r, capture, start, body), headers: headerLogOf(r.Context()), requestText: requestText}
 	call.RequestBody, call.RequestTruncated = captureRequestBody(body)
 	defer discardArchive(capture)
 	tr := s.trace.beginFor(r, Route{Time: start, Agent: who.agent, Session: sessionOf(r.Header), Model: asked, Provider: cs[0].p.ID,
@@ -308,6 +338,13 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		if err == nil && status < 300 && c.p.IsExtension() {
 			if validate, ok := ctx.Value(decisionAnswerValidatorKey{}).(func([]byte) error); ok {
 				err = validate(b)
+			} else {
+				var reply struct {
+					Answers map[string]json.RawMessage `json:"answers"`
+				}
+				if decodeJSON(b, &reply) != nil || reply.Answers == nil {
+					err = errors.New("extension returned an invalid System One answer")
+				}
 			}
 		}
 		call.Provider = c.p.ID
@@ -385,6 +422,10 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		}
 		if status >= 400 {
 			fail, rest = s.decideFailed(c, status, header, b)
+			if !last && fail == failRestricted && riskRefused(c, status, header, b) {
+				cs = append(cs[:i+1:i+1], elsewhere(cs[i+1:], c)...)
+				last = i == len(cs)-1
+			}
 			if !last && retryable(status, b) {
 				tried(status, errMsg, fail, rest, used)
 				skipped = append(skipped, fmt.Sprintf("%s: %s", c.label(), errMsg))
@@ -554,11 +595,16 @@ func (s *Server) askDecideTriesWithContext(parent context.Context, wait time.Dur
 		var refused decideRefused
 		var answer answerError
 		switch {
+		case errors.Is(err, errDecisionDeclined):
+			// The model answered at the transport level and needs no account rest.
 		case wait < full && ctx.Err() != nil && !errors.As(err, &refused) && !errors.As(err, &answer):
 			// cut off by the request's wait running out, not its own
 			return verdict{}, cutShort(c.p.Name+"/"+c.model, wait, full)
 		case errors.As(err, &refused):
-			s.decideFailed(c, refused.status, refused.header, refused.body)
+			fail, _ := s.decideFailed(c, refused.status, refused.header, refused.body)
+			if index+1 < len(cs) && fail == failRestricted && riskRefused(c, refused.status, refused.header, refused.body) {
+				cs = append(cs[:index+1:index+1], elsewhere(cs[index+1:], c)...)
+			}
 		case errors.As(err, &answer), errors.Is(err, context.Canceled):
 			// it answered, not in System One's shape: nothing to rest for
 		default:

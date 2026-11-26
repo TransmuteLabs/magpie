@@ -54,6 +54,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/catalog"
 )
 
 // TakesUsageCap says whether p has usage windows a cap can hold it at: a
@@ -96,15 +98,41 @@ func AccountCapOf(id, user string) int {
 // nil when it has no cap, its windows aren't known (not read yet, or the
 // read failed: unknown is not spent) or each is below its share.
 func (p Provider) KeyCapHeld(k KeyAccount, model string, now time.Time, read func(Provider) (Allowance, bool)) *CapHold {
+	allowance, caps := p.keyCapAllowance(k, read)
+	if len(allowance) == 0 {
+		return nil
+	}
+	return allowance.CapHeld(p.OwnModelID(model), caps, now)
+}
+
+// KeyCapStatus describes a held key and the listed models it can still
+// serve, from the same allowance reading.
+func (p Provider) KeyCapStatus(k KeyAccount, models []catalog.Model, now time.Time, read func(Provider) (Allowance, bool)) *KeyCapState {
+	allowance, caps := p.keyCapAllowance(k, read)
+	hold := allowance.CapHeld("", caps, now)
+	if hold == nil {
+		return nil
+	}
+	state := &KeyCapState{Used: hold.Used, Cap: hold.Cap, Back: hold.Back}
+	ids := p.ids()
+	for _, m := range models {
+		if allowance.CapHeld(ids.ownOf(m.ID), caps, now) == nil {
+			state.Free = append(state.Free, m.ID)
+		}
+	}
+	return state
+}
+
+func (p Provider) keyCapAllowance(k KeyAccount, read func(Provider) (Allowance, bool)) (Allowance, WindowCaps) {
 	caps := p.CapsOf(keyID(k.Key))
 	if !caps.Holds() {
-		return nil
+		return nil, caps
 	}
-	al, ok := read(p.WithKey(k))
+	allowance, ok := read(p.WithKey(k))
 	if !ok {
-		return nil
+		return nil, caps
 	}
-	return al.CapHeld(p.OwnModelID(model), caps, now)
+	return allowance, caps
 }
 
 // KeyAccountOf is the key of p with the id ref (KeyInfo.ID), and whether

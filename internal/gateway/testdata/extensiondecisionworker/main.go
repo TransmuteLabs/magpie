@@ -58,7 +58,12 @@ func models(_ context.Context, call sdk.Call, _ *sdk.Stream) (any, error) {
 	if auth.Mode == "empty" {
 		return sdk.ModelsResult{Models: []sdk.Model{}}, nil
 	}
-	return sdk.ModelsResult{Models: module("exec").Manifest.Providers[0].Models}, nil
+	models := module("exec").Manifest.Providers[0].Models
+	models[0].InputModalities = []string{"text"}
+	if auth.Mode != "text input" {
+		models[0].InputModalities = append(models[0].InputModalities, "audio")
+	}
+	return sdk.ModelsResult{Models: models}, nil
 }
 
 func record(ctx context.Context, call sdk.Call, stream *sdk.Stream, request sdk.ExecuteRequest) error {
@@ -161,6 +166,16 @@ func execute(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error
 	answer := []byte(`{"model":"decision","answers":{"levels":{"type":"noul","noul":0},"intent":{"type":"choice","choice":"bug","confidence":0.99},"safe":{"type":"noul","noul":0.93}},"usage":{"input_tokens":41,"output_tokens":3}}`)
 	if auth.Mode == "invalid answer" {
 		answer = []byte(`{"model":"decision","answers":{}}`)
+	}
+	switch auth.Mode {
+	case "effort refused":
+		answer = []byte(`{"model":"decision","answers":{"intent":{"type":"choice","choice":"bug","confidence":0.99},"effort":{"type":"refusal"}}}`)
+	case "intent refused":
+		answer = []byte(`{"model":"decision","answers":{"intent":{"type":"refusal"},"effort":{"type":"score","score":2}}}`)
+	case "all refused":
+		answer = []byte(`{"model":"decision","answers":{"intent":{"type":"refusal"},"effort":{"type":"refusal"}}}`)
+	case "effort malformed":
+		answer = []byte(`{"model":"decision","answers":{"intent":{"type":"refusal"},"effort":{"type":"score"}}}`)
 	}
 	if auth.Mode == "malformed answer" {
 		answer = []byte(`{"model":"decision","answers":`)

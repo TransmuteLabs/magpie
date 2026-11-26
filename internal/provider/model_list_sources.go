@@ -89,11 +89,12 @@ func (observation ModelListObservation) Current(ctx context.Context) bool {
 func (observation ModelListObservation) CurrentWithAccountSources(ctx context.Context) bool {
 	if observation.stamp.roots[extensionCatalogStampIndex].ok {
 		accounts, valid := extensionAccountObservations.observeContext(ctx, extensionhost.AccountStamp)
-		if valid && ctx.Err() == nil {
-			held.Lock()
-			holdAccountSourcesLocked(accounts)
-			held.Unlock()
+		if !valid || ctx.Err() != nil {
+			return false
 		}
+		held.Lock()
+		holdAccountSourcesLocked(accounts)
+		held.Unlock()
 	}
 	return observation.Current(ctx)
 }

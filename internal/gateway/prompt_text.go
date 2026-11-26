@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 const (
@@ -45,19 +46,24 @@ type keptBody struct {
 	plain bool
 }
 
-// keepBody keeps a request's masked body for its prompt's text, dropping
+// keepPromptBody keeps a request's masked body for its prompt's text, dropping
 // the oldest past promptBodies or promptBodiesMax.
-func (t *trace) keepBody(id int64, from provider.Protocol, body []byte, plain bool) {
+func (t *trace) keepPromptBody(policy settings.RequestTextPolicy, id int64, from provider.Protocol, body []byte, plain bool) {
+	if policy.Hidden {
+		return
+	}
 	// its pictures kept apart, so a conversation of pictures keeps its
 	// text (leanImages)
 	body = retainedPromptBody(leanImages(body, true))
 	if body == nil {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.bodies = append(t.bodies, keptBody{id: id, from: from, body: body, plain: plain})
-	t.trimPromptBodies()
+	policy.Use(func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.bodies = append(t.bodies, keptBody{id: id, from: from, body: body, plain: plain})
+		t.trimPromptBodies()
+	})
 }
 
 func retainedPromptBody(body []byte) []byte {
@@ -147,6 +153,14 @@ const PromptKept = promptBodies
 // entry's text is there when withText; false when the request's body is no
 // longer kept, or its prompt can't be read.
 func (s *Server) PromptText(id int64, kind string, withText bool) (PromptText, bool) {
+	return s.PromptTextWithPolicy(settings.ReadRequestTextPolicy(), id, kind, withText)
+}
+
+// PromptTextWithPolicy reuses the HTTP reader's snapshot.
+func (s *Server) PromptTextWithPolicy(policy settings.RequestTextPolicy, id int64, kind string, withText bool) (PromptText, bool) {
+	if policy.Hidden {
+		return PromptText{}, false
+	}
 	kb, ok := s.trace.keptBodyOf(id)
 	if !ok || !slices.Contains(partOrder, kind) {
 		return PromptText{}, false
@@ -157,7 +171,9 @@ func (s *Server) PromptText(id int64, kind string, withText bool) (PromptText, b
 		if kb.body = maskedCopy(context.Background(), kb.body); kb.body == nil {
 			return PromptText{}, false
 		}
-		s.trace.maskedBody(id, kb.body)
+		if !policy.Use(func() { s.trace.maskedBody(id, kb.body) }) {
+			return PromptText{}, false
+		}
 	}
 	tokens := 0
 	s.trace.mu.Lock()
@@ -167,7 +183,11 @@ func (s *Server) PromptText(id int64, kind string, withText bool) (PromptText, b
 		}
 	}
 	s.trace.mu.Unlock()
-	return promptTextOf(kb.from, kb.body, id, kind, withText, tokens)
+	result, ok := promptTextOf(kb.from, kb.body, id, kind, withText, tokens)
+	if !policy.Use(nil) {
+		return PromptText{}, false
+	}
+	return result, ok
 }
 
 // ArchivedPromptText is PromptText read from the request archive's copy of

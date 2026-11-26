@@ -147,3 +147,71 @@ func TestPageAwayLetsStatsGo(t *testing.T) {
 		}
 	}
 }
+
+func TestPageAwayIgnoresSupersededTimer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	oldDelay, oldScheduler := pageAwayFor, pageAwayAfterFunc
+	pageAwayFor = time.Hour
+	var callbacks []func()
+	var timers []*time.Timer
+	pageAwayAfterFunc = func(delay time.Duration, callback func()) *time.Timer {
+		timer := time.NewTimer(delay)
+		timers = append(timers, timer)
+		callbacks = append(callbacks, callback)
+		return timer
+	}
+	t.Cleanup(func() {
+		pageAway.Lock()
+		for _, timer := range timers {
+			timer.Stop()
+		}
+		pageAway.t, pageAway.at = nil, time.Time{}
+		pageAwayFor, pageAwayAfterFunc = oldDelay, oldScheduler
+		pageAway.Unlock()
+		forgetStats()
+	})
+	statsMemo.Lock()
+	statsMemo.m = map[int]*statsKept{0: {}}
+	statsMemo.Unlock()
+	kept := func() bool {
+		statsMemo.Lock()
+		defer statsMemo.Unlock()
+		return statsMemo.m[0] != nil
+	}
+	pending := func() *time.Timer {
+		pageAway.Lock()
+		defer pageAway.Unlock()
+		return pageAway.t
+	}
+	handler := Handler(nil, nil)
+	post := func() {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequest(http.MethodPost, "/api/page-away", nil))
+		if reply.Code != http.StatusNoContent {
+			t.Fatalf("page-away returned %d: %s", reply.Code, reply.Body)
+		}
+	}
+	post()
+	if len(callbacks) != 1 {
+		t.Fatalf("first page-away scheduled %d callbacks, want one", len(callbacks))
+	}
+	stale := callbacks[0]
+	post()
+	newer := pending()
+	// The first callback was already running when the second POST arrived.
+	stale()
+	if !kept() || newer == nil || pending() != newer {
+		t.Fatal("superseded page-away callback cleared the cache or the newer timer")
+	}
+	if len(callbacks) != 2 {
+		t.Fatalf("second page-away left %d callbacks, want two", len(callbacks))
+	}
+	callbacks[1]()
+	if kept() || pending() != nil {
+		t.Fatal("current page-away callback did not clear the cache and timer")
+	}
+}

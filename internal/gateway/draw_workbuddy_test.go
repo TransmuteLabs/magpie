@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -256,5 +260,146 @@ func TestWorkBuddyPluginDraws(t *testing.T) {
 			res.Body.Close()
 		}
 		t.Fatalf("sent elsewhere: %v", err)
+	}
+}
+
+func TestWorkBuddyImageRiskRefusalSkipsSameProvider(t *testing.T) {
+	const first = "hunyuan-image-alpha"
+	const sibling = "hunyuan-image-v3.0-art"
+	const backup = "gpt-image-1"
+	const imagePath = "/v1/images/generations"
+	image := `{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString(pngBytes) + `"}]}`
+	st := &wbStudio{models: wbHunyuanModels}
+	var mu sync.Mutex
+	var asked []string
+	note := func(key, model string) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, key+"/"+model)
+	}
+	p := wbSignedIn(t, "workbuddy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != imagePath {
+			if r.URL.Path == "/v3/config" {
+				st.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		var q struct{ Model, Prompt string }
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		note(key, q.Model)
+		w.Header().Set("Content-Type", "application/json")
+		if q.Prompt == "ordinary refusal" {
+			if key == "k2" {
+				io.WriteString(w, image)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":{"message":"key cannot draw"}}`)
+			return
+		}
+		code := http.StatusForbidden
+		if q.Prompt == "restricted at 405" {
+			code = http.StatusMethodNotAllowed
+		}
+		w.WriteHeader(code)
+		io.WriteString(w, `{"error":{"code":11140,"message":"request illegal — `+provider.WBRestrictedHint+`"}}`)
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := plugin.APIKey(ctx, "workbuddy", 0, nil, "k2", plugin.NewAccount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugin.Providers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetRouting(p.ID, provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	current, err := provider.Find(p.ID)
+	if err != nil || len(current.AlsoOn()) != 1 {
+		t.Fatalf("need two image accounts: %v", err)
+	}
+	if _, err := wbImageModelsOf(ctx, wbConfigClient, *current, true); err != nil {
+		t.Fatal(err)
+	}
+	if !drawsModel(*current, first) || !drawsModel(*current, sibling) {
+		t.Fatal("both WorkBuddy group members must be eligible drawers")
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != imagePath {
+			http.NotFound(w, r)
+			return
+		}
+		var q struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		note(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), q.Model)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, image)
+	}))
+	t.Cleanup(up.Close)
+	other := provider.Provider{ID: "art", Name: "Art", Responses: up.URL + "/v1", Key: "art-key"}
+	if err := provider.Save(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive(other.ID, other.Responses, []catalog.Model{{ID: backup, Draws: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{ID: "images", Name: "Images", Routing: provider.Ordered,
+		Members: []string{p.ID + "/" + first, p.ID + "/" + sibling, other.ID + "/" + backup}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, model   string
+		code, refusal int
+		order, models []string
+	}{
+		{"ordinary refusal", p.ID + "/" + first, 200, 403, []string{"k1/" + first, "k2/" + first}, []string{first, first}},
+		{"restricted alone", p.ID + "/" + first, 403, 403, []string{"k1/" + first}, []string{first}},
+		{"restricted at 403", "group/images", 200, 403, []string{"k1/" + first, "art-key/" + backup}, []string{first, backup}},
+		{"restricted at 405", "group/images", 200, 405, []string{"k1/" + first, "art-key/" + backup}, []string{first, backup}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New()
+			b, err := json.Marshal(map[string]string{"model": tc.model, "prompt": tc.name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := mediaFixtureCall(s.Front(), http.MethodPost, imagePath, string(b))
+			mu.Lock()
+			got := asked
+			asked = nil
+			mu.Unlock()
+			if rec.Code != tc.code || !slices.Equal(got, tc.order) {
+				t.Fatalf("status %d %s, asked %v; want %d and %v", rec.Code, rec.Body, got, tc.code, tc.order)
+			}
+			route := lastRoute(s)
+			if !route.Done || route.Status != tc.code || len(route.Tries) != len(tc.models) {
+				t.Fatalf("route status %d, done %v, tries %+v", route.Status, route.Done, route.Tries)
+			}
+			for i, try := range route.Tries {
+				want := http.StatusOK
+				if i == 0 {
+					want = tc.refusal
+				}
+				if try.Model != tc.models[i] || try.Status != want || !try.Done {
+					t.Errorf("try %d = %+v; want model %s, status %d", i, try, tc.models[i], want)
+				}
+			}
+			if tc.name != "ordinary refusal" && !strings.Contains(route.Tries[0].Error, provider.WBRestrictedHint) {
+				t.Errorf("restriction hint missing from first try: %q", route.Tries[0].Error)
+			}
+			if tc.code == 403 && !strings.Contains(rec.Body.String(), provider.WBRestrictedHint) {
+				t.Errorf("restriction hint missing from terminal response: %s", rec.Body)
+			}
+		})
 	}
 }

@@ -355,3 +355,28 @@ func TestZenPublicTestAsksFreeModels(t *testing.T) {
 		t.Errorf("own key's Responses model %q, a chat model", m)
 	}
 }
+
+func TestZenPublicProbeUsesVendorModelWithLocalID(t *testing.T) {
+	asked := zenFake(t)
+	p, err := FromPreset("opencode-zen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := Add(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetModelID(id+"/big-pickle", "trial-chat"); err != nil {
+		t.Fatal(err)
+	}
+	q, err := Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range q.Test(context.Background()) {
+		if r.Protocol == Chat && r.OK && r.Model == "trial-chat" {
+			return
+		}
+	}
+	t.Fatalf("public key did not probe the renamed free model: %v", asked())
+}

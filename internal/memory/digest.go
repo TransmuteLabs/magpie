@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -47,12 +48,46 @@ func digestRequest(f *file) sdk.MemoryDigestRequest {
 	}
 	for _, m := range f.Memories {
 		if m.Status == Active {
+			why := m.Why
+			if f.DigestNoWhy {
+				why = ""
+			}
 			request.Records = append(request.Records, sdk.MemoryDigestRecord{
-				Text: m.Text, Why: m.Why, Kind: m.Kind, Scope: m.Scope, Pinned: m.Pinned, Updated: m.Updated,
+				Text: m.Text, Why: why, Kind: m.Kind, Scope: m.Scope, Pinned: m.Pinned, Updated: m.Updated,
 			})
 		}
 	}
 	return request
+}
+
+// DigestOmitWhy reports whether published digests omit "(why: ...)" rationale
+// suffixes while keeping each memory's Why stored (#7780).
+func DigestOmitWhy() (bool, error) {
+	if !mu.LockChecked() {
+		return false, errStoreLock
+	}
+	defer mu.Unlock()
+	if err := replay(); err != nil {
+		return false, err
+	}
+	metadata, _, err := readMeta()
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return metadata.DigestNoWhy, err
+}
+
+// SetDigestOmitWhy sets whether published digests omit "(why: ...)" rationale
+// suffixes and republishes the digest at once. It reports whether the
+// published digest changed.
+func SetDigestOmitWhy(omit bool) (changed bool, err error) {
+	err = change(func(f *file) error {
+		f.DigestNoWhy = omit
+		var publishErr error
+		changed, publishErr = publishSnapshot(f, now())
+		return publishErr
+	})
+	return changed && err == nil, err
 }
 
 // Publish makes what memory holds now the digest agents are given. It
@@ -75,36 +110,42 @@ func publish(due bool) (changed bool, err error) {
 		if due && at.Sub(f.Published) < 24*time.Hour {
 			return errSkip
 		}
-		if len(f.broken) != 0 {
-			return errors.New("Memory digest snapshot has unreadable records")
-		}
-		if due && len(f.Memories) == 0 && len(f.Digest) == 0 {
+		if due && len(f.broken) == 0 && len(f.Memories) == 0 && len(f.Digest) == 0 {
 			return errSkip
 		}
-		renderer := linkedDigestRenderer
-		request := digestRequest(f)
-		scopes := make(map[string]bool)
-		for _, record := range request.Records {
-			scopes[record.Scope] = true
-		}
-		result, err := renderer.Render(request)
-		if err != nil {
-			return fmt.Errorf("render Memory digest with %s: %w", renderer.Source, err)
-		}
-		for scope := range result.ByScope {
-			if !scopes[scope] {
-				return fmt.Errorf("render Memory digest with %s: unselected scope %q", renderer.Source, scope)
-			}
-		}
-		changed = !maps.Equal(f.Digest, result.ByScope)
-		f.Digest = result.ByScope
-		f.Published = at
-		return nil
+		var publishErr error
+		changed, publishErr = publishSnapshot(f, at)
+		return publishErr
 	})
 	if errors.Is(err, errSkip) {
 		return false, nil
 	}
 	return changed && err == nil, err
+}
+
+func publishSnapshot(f *file, at time.Time) (bool, error) {
+	if len(f.broken) != 0 {
+		return false, errors.New("Memory digest snapshot has unreadable records")
+	}
+	renderer := linkedDigestRenderer
+	request := digestRequest(f)
+	scopes := make(map[string]bool)
+	for _, record := range request.Records {
+		scopes[record.Scope] = true
+	}
+	result, err := renderer.Render(request)
+	if err != nil {
+		return false, fmt.Errorf("render Memory digest with %s: %w", renderer.Source, err)
+	}
+	for scope := range result.ByScope {
+		if !scopes[scope] {
+			return false, fmt.Errorf("render Memory digest with %s: unselected scope %q", renderer.Source, scope)
+		}
+	}
+	changed := !maps.Equal(f.Digest, result.ByScope)
+	f.Digest = result.ByScope
+	f.Published = at
+	return changed, nil
 }
 
 // Digest is the published digest an agent is given: the global part, the

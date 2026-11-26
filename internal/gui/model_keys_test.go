@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
@@ -75,5 +76,32 @@ func TestModelKeysCapped(t *testing.T) {
 	}
 	if ids, n := keysApart([]string{"k0002", "k0001", "k0002"}, on, at); n != 2 || !slices.Equal(ids, []string{"k0001", "k0002"}) {
 		t.Fatalf("in the keys' order, once each: %v, %d", ids, n)
+	}
+}
+
+func TestProviderKeyCapUsesOneReading(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	p := provider.Provider{ID: "go", Name: "OpenCode Go", Preset: "opencode-go", Key: "sk-fixture",
+		Chat: provider.OpenCodeGoChat, AccountCaps: map[string]int{provider.KeyID("sk-fixture"): 50}}
+	old := keyAllowance
+	t.Cleanup(func() { keyAllowance = old })
+	reads := 0
+	keyAllowance = func(selected provider.Provider) (provider.Allowance, bool) {
+		reads++
+		if selected.Key != p.Key {
+			t.Fatal("allowance was read for another key")
+		}
+		return provider.Allowance{{Name: "5 hours", Used: 80, Resets: time.Now().Add(time.Hour)}}, true
+	}
+	models := provider.Listing{Available: []catalog.Model{{ID: "glm-5.3"}}}
+	keys := providerInfoWith(p, models, nil, nil).KeyList
+	if len(keys) != 1 || keys[0].CapHeld == nil || keys[0].CapHeld.Used != 80 || keys[0].CapHeld.Cap != 50 {
+		t.Fatalf("unexpected key cap in providers response: %+v", keys)
+	}
+	if reads != 1 {
+		t.Fatalf("key allowance reads: %d, want 1", reads)
 	}
 }

@@ -141,6 +141,7 @@ func SearcherUnused() string {
 // and what they found is merged (askSearchAPIsTogether); the others are
 // asked, in order, only when none of those found anything.
 func (s *Server) apiSearch(ctx context.Context, query string) (string, []Hit, error) {
+	ctx, _ = withRequestText(ctx)
 	query, err := maskedQuery(ctx, query, nil)
 	if err != nil {
 		return "", nil, err

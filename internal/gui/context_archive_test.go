@@ -95,6 +95,26 @@ func TestContextTextFromTheArchive(t *testing.T) {
 	if code, body := get("/api/context/reply?id=41&day=2026-10-02"); code != http.StatusNotFound || !strings.Contains(body, `"archive":"unread"`) || strings.Contains(body, phone) {
 		t.Fatalf("unmasked: %d %s", code, body)
 	}
+	broken()
+	// Show request content off (llxth1 on X): the card's text and reply
+	// say so, and the archive's copy isn't read for them
+	if err := settings.Save(settings.Settings{Redact: true, RedactPersonal: true, RequestArchiveLocal: true, HideRequestText: true}); err != nil {
+		t.Fatal(err)
+	}
+	lastCall.Lock()
+	retained := lastCall.c.name
+	lastCall.Unlock()
+	if retained != "" {
+		t.Fatalf("hidden: the context archive reader still holds %q", retained)
+	}
+	for _, url := range []string{"/api/context/text?id=41&kind=chat&item=0&day=2026-10-02", "/api/context/reply?id=41&day=2026-10-02"} {
+		if code, body := get(url); code != http.StatusNotFound || !strings.Contains(body, `"archive":"hidden"`) || strings.Contains(body, "ships") {
+			t.Fatalf("hidden %s: %d %s", url, code, body)
+		}
+	}
+	if code, body := get("/api/archive?date=2026-10-02&id=101010-00000000000000aa"); code != http.StatusOK || !strings.Contains(body, "once it ships") {
+		t.Fatalf("explicit archive read: %d %s", code, body)
+	}
 }
 
 // failingMasker is a masker that can't mask: Safely takes its panic as a

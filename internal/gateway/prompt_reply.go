@@ -12,6 +12,7 @@ import (
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // PromptReply is a request's reply, piece by piece: the answer's text, its
@@ -28,7 +29,15 @@ type PromptReply struct {
 // ReplyBody is the reply to request route id as the Recent calls keep it,
 // with the protocol it was written in; false once the call has left them.
 func (s *Server) ReplyBody(id int64) (provider.Protocol, []byte, bool, bool) {
-	c, ok := s.RouteCall(id)
+	return s.ReplyBodyWithPolicy(settings.ReadRequestTextPolicy(), id)
+}
+
+// ReplyBodyWithPolicy reuses the HTTP reader's snapshot.
+func (s *Server) ReplyBodyWithPolicy(policy settings.RequestTextPolicy, id int64) (provider.Protocol, []byte, bool, bool) {
+	if policy.Hidden {
+		return "", nil, false, false
+	}
+	c, ok := s.RouteCallWithPolicy(policy, id)
 	if !ok || c.ResponseBody == "" {
 		return "", nil, false, false
 	}

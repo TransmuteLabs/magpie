@@ -19,8 +19,8 @@ name: Fork release
 # из воркфлоу, не будят воркфлоу, а префикс f-v не матчит их v*-триггеры.
 # Расписания апстрима (notes-mirror, docker-*) на форке не тикают: GitHub
 # выключает schedules на форках по умолчанию.
-# workflow_dispatch собирает без релиза (артефакты рана) — ручная
-# установка и проверка.
+# workflow_dispatch собирает артефакты на любой ветке или теге.
+# Публикация вручную доступна только с ветки devzeus и флагом release.
 
 on:
   push:
@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version label for the build (e.g. 0.1.4000); empty: 0.0.0-<sha>'
+        description: 'Version label (e.g. 0.1.4000); empty: reachable upstream version or 0.0.0-<sha>'
         required: false
         default: ''
       release:
@@ -65,49 +65,61 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_VERSION: ${{ github.event.inputs.version }}
+          REQUESTED_RELEASE: ${{ github.event.inputs.release }}
         run: |
-          # теги апстрима — источник номеров версий (своих на форке нет).
-          # Только строгие X.Y.Z: в апстриме бывают v0.1.3833.1 — для
-          # update.parse (три части) такая версия не версия, и фид с ней
-          # приложение отклонит «нет обновления». По ним — обычный
-          # буквальный X.Y.Z-тег следующего мержа, который и встанет.
-          if [ -n "$REQUESTED_VERSION" ]; then
-            VER=${REQUESTED_VERSION#v}
-            if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "The version must have exactly three numeric components"
-              exit 1
-            fi
-          else
-            git fetch --no-tags https://github.com/yetone/magpie.git 'refs/tags/v*:refs/tags/v*'
-            VER=$(git tag --list 'v*' --merged HEAD --sort=-v:refname |
-                  awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
-            VER=${VER#v}
-          fi
-          if [ -z "$VER" ]; then
-            echo "release=no" >> "$GITHUB_OUTPUT"
-            echo "HEAD reaches no three-part upstream v-tag"
-            exit 0
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          # больше не «latest релиз»: последний по метке может быть старше —
-          # сравниваем со старшим опубликованным f-vX.Y.Z, сортировка по
-          # номеру, по одному тегу на релиз
-          RELEASES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                     --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          CUR=$(printf '%s\n' "$RELEASES" |
-                sed -n '/^f-v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$/p' |
-                sort -V | tail -1)
-          CUR=${CUR#f-v}
-          if [ -z "$CUR" ]; then
-            REL=yes
-          elif [ "$CUR" = "$VER" ]; then
-            REL=no
-          else
-            MAX=$(printf '%s\n%s\n' "$CUR" "$VER" | sort -V | tail -1)
-            REL=$([ "$MAX" = "$VER" ] && echo yes || echo no)
-          fi
-          echo "release=$REL" >> "$GITHUB_OUTPUT"
-          echo "merged: v$VER, released: ${CUR:-none} -> release=$REL"
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          # The updater parses components with strconv.Atoi. All supported
+          # release architectures use 64-bit int; bound before converting.
+          def version_key(version):
+              if not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})(?:\.(?:0|[1-9][0-9]{0,18})){2}", version):
+                  return None
+              parts = tuple(map(int, version.split(".")))
+              if max(parts) > (1 << 63) - 1:
+                  return None
+              return parts
+
+          def highest_version(tags, prefix):
+              versions = (tag.removeprefix(prefix) for tag in tags if tag.startswith(prefix))
+              valid = (version for version in versions if version_key(version) is not None)
+              return max(valid, key=version_key, default="")
+
+          def read(*command):
+              return subprocess.check_output(command, text=True).splitlines()
+
+          requested = os.environ["REQUESTED_VERSION"]
+          if requested:
+              version = requested.removeprefix("v")
+              if version_key(version) is None:
+                  raise SystemExit("Expected canonical X.Y.Z with each component in 0..9223372036854775807")
+          else:
+              subprocess.run(
+                  ["git", "fetch", "--no-tags", "https://github.com/yetone/magpie.git",
+                   "refs/tags/v*:refs/tags/v*"], check=True,
+              )
+              version = highest_version(read("git", "tag", "--list", "v*", "--merged", "HEAD"), "v")
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          # Actions expression string comparisons are case-insensitive.
+          may_publish = os.environ["GITHUB_REF"] == "refs/heads/devzeus" and (
+              event == "push" or (event == "workflow_dispatch" and os.environ["REQUESTED_RELEASE"] == "true")
+          )
+          release = "no"
+          if may_publish and version:
+              releases = read(
+                  "gh", "api", "--paginate", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100",
+                  "--jq", ".[] | select(.draft == false and .prerelease == false) | .tag_name",
+              )
+              current = highest_version(releases, "f-v")
+              if not current or version_key(version) > version_key(current):
+                  release = "yes"
+              print(f"merged: v{version}, released: {current or 'none'} -> release={release}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              if version:
+                  print(f"version={version}", file=output)
+              print(f"release={release}", file=output)
+          PY
 
   app:
     needs: check
@@ -204,7 +216,7 @@ jobs:
     # пуш с новой версией; или ручной запуск с флагом release — пуш-события
     # GitHub иногда роняет (ран по коммиту push может не появиться вовсе)
     # тесты на CI при сборке отключены (гоняются на usbox/локально или вручную через Test)
-    if: needs.check.outputs.release == 'yes' &&
+    if: github.ref == 'refs/heads/devzeus' && needs.check.outputs.release == 'yes' &&
         (github.event_name == 'push' ||
          (github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true'))
     # при возврате windows добавить её в needs

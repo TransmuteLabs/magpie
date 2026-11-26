@@ -758,10 +758,11 @@ func restrictedSaid(status int, body []byte) bool {
 // built-in's or the plugin's. Another vendor's code 11140 is its own, and
 // isn't read so.
 func restrictedRefused(p provider.Provider, status int, body []byte) bool {
-	if restrictedSaid(status, body) {
+	w := wordsOf(body)
+	if restrictedSaid(status, w) {
 		return true
 	}
-	return isWorkBuddy(p) && provider.WBRestricted(status, wordsOf(body)) || googleSuspended(p, status, body) || claudeAccountOff(p, status, body)
+	return isWorkBuddy(p) && provider.WBRestricted(status, w) || googleSuspended(p, status, body) || claudeAccountOff(p, status, body)
 }
 
 // claudeOffWords are Anthropic's, and Claude Code's, words for an account
@@ -1770,6 +1771,8 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// a failure rested by a full window that counts some models only
 	// (below): that model is out, not the account
 	windowModel := false
+	var rateKey string
+	remoteModel := remoteModelRest(c, why, header)
 	if why == failProxy {
 		// the account is as good as it was; the proxy is the user's to start
 		return r
@@ -1893,24 +1896,20 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		}
 		d = min(d, longest)
 	case failRate:
-		id := c.restKey()
+		rateKey = c.restKey()
 		if freeTier {
-			id = c.openRouterFreeRestID()
-		} else if sharedPool || remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) {
-			id = c.restID()
+			rateKey = c.openRouterFreeRestID()
+		} else if sharedPool || remoteModel || modelLimitedBy(c, why, header, body) || c.p.FreeBesidePaid(c.model) {
+			rateKey = c.restID()
 		}
-		d, r.By, r.Failures = rateRest(c, id, header, body, now)
+		d, r.By, r.Failures = rateRest(c, rateKey, header, body, now)
 		// rate limited with quota left: to the back, where the order sinks
 		if !freeTier && !sharedPool && c.full(now).IsZero() {
 			// a remote magpie's rest is the model's alone (caa53673, the
 			// key's own limit apart): the sink keeps the same scope, or
 			// one model's 429 would send the remote's other models, never
 			// limited, behind the others too
-			if remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) {
-				sink(c.restID(), now)
-			} else {
-				sink(c.restKey(), now)
-			}
+			sink(rateKey, now)
 		}
 	case failRestricted:
 		// out until the vendor lifts it: an appeal, not a wait (#1849).
@@ -2039,8 +2038,8 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		r.user = provider.KeyAllowanceID(c.p)
 	}
 	id := c.restKey()
-	if why == failRate && sharedPool {
-		id = c.restID()
+	if rateKey != "" {
+		id = rateKey
 	}
 	// a refusal that names its reset and points to the account's other
 	// models is the model's limit: the others still answer (WorkBuddy's
@@ -2068,7 +2067,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// that model's: its siblings on the same key still answer upstream,
 	// and the model's own sentence rests with the model, not on every
 	// sibling's refusal (#3039)
-	if modelLimitedBy(c, why, header, body) {
+	if why != failRate && modelLimitedBy(c, why, header, body) {
 		id = c.restID()
 	}
 	// out of credit, or of a quota, on a model that costs credits where
@@ -2080,11 +2079,13 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// rested the key, and its free models, which Go still served, were
 	// answered the kept 429 in a millisecond). A free model the vendor
 	// refuses all the same rests on its own refusal, which says nothing
-	// of the paid ones (ggbdpq).
+	// of the paid ones (ggbdpq). Its rate limit is its own too (xzhih on
+	// X): a 429 on hy4-flash-free held glm-5.3, which the key's windows
+	// still had room for, for the rate limit's time
 	if (why == failCredit || why == failQuota) && (c.p.PaidBesideFree(c.model) || c.p.FreeBesidePaid(c.model)) {
 		id = c.restID()
 	}
-	if remoteModelRest(c, why, header) {
+	if remoteModel {
 		id, r.there = c.restID(), true
 	}
 	if freeTier {
@@ -2915,10 +2916,11 @@ func (s *Server) routingOf(routing string) string {
 }
 
 // keepsWeek: routed so, a pool keeps an account running low on its week
-// alone with those that have room (routes.Seat.WeekLow): Smart and Use
-// before expiry, which spend what a reset would lose.
+// alone with those that have room (routes.Seat.WeekLow): Smart, Use
+// before expiry and Before expiry, one by one (which picks as Use before
+// expiry does), which spend what a reset would lose.
 func (s *Server) keepsWeek(routing string) bool {
-	return routing == "" || routing == provider.Pace && s.routingCatalog().Served(routing)
+	return routing == "" || (routing == provider.Pace || routing == provider.PaceDrain) && s.routingCatalog().Served(routing)
 }
 
 // goesRound: routed so, a pool goes round by itself (in turn, by weight),

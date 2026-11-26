@@ -345,6 +345,7 @@ type stateJSON struct {
 	ConfigBlocked  string            `json:"configBlocked,omitempty"`
 	Settings       settings.Settings `json:"settings"`
 	RoutingOptions []routes.Option   `json:"routingOptions,omitempty"`
+	JSRoutings     []routes.Option   `json:"jsRoutings"`
 	// FX is the dollar-to-yuan rate the cny currency choice shows costs at,
 	// here too (not only in settingsJSON) so a cost drawn before the reader
 	// ever opens Settings already converts, if cny was chosen last time.
@@ -498,6 +499,9 @@ type settingsJSON struct {
 	// WSL is whether there is WSL to look in for agents (Windows), for
 	// Settings' Detect agents in WSL (#1264)
 	WSL bool `json:"wsl,omitempty"`
+	// GPU is Linux's GPU rendering row (gpurender.go): magpie's pick,
+	// this run's, and the WEBKIT_* variables the user set; nil elsewhere
+	GPU *gpuJSON `json:"gpu,omitempty"`
 	// Rekeyed is what an agent beyond loopback, given the sharing key,
 	// couldn't be set again with when sharing changed (agent.Rekey)
 	Rekeyed string `json:"rekeyed,omitempty"`
@@ -807,6 +811,7 @@ func applySearchState(s *settingsJSON, providers []provider.Provider, models []p
 	s.SearchProvider = projection.Searcher
 	s.SearchAuto, s.SearchUnused = projection.Auto, projection.Unused
 	s.SearchEfforts, s.SearchEffortNow = projection.Efforts, projection.EffortNow
+	s.SearchFailed = nil
 	if f, ok := gateway.SearcherFailed(); ok {
 		s.SearchFailed = &searchFailedJSON{Searcher: f.Searcher, Why: f.Why, NothingFound: f.NothingFound, NotSearched: f.NotSearched, Instead: f.Instead, At: f.At}
 	}
@@ -911,20 +916,39 @@ func routingOptionsContext(ctx context.Context) []routes.Option {
 	return gateway.RoutingOptionsContext(ctx)
 }
 
+func pluginRoutingOptions(options []routes.Option) []routes.Option {
+	out := []routes.Option{}
+	for _, option := range options {
+		if strings.Contains(option.ID, "/") {
+			out = append(out, option)
+		}
+	}
+	return out
+}
+
 func settingsState() settingsJSON {
 	state, _ := settingsStateContext(context.Background(), false)
 	return state
 }
 
-func writeSettingsState(rw http.ResponseWriter, r *http.Request) {
+func writeSettingsState(rw http.ResponseWriter, r *http.Request, web bool) {
 	ctx := r.Context()
 	s, consistent := settingsStateContext(ctx, true)
 	if ctx.Err() != nil {
 		return
 	}
 	if !consistent {
-		http.Error(rw, "model catalog changed while preparing Settings", http.StatusServiceUnavailable)
+		if r.Method == http.MethodPost {
+			writeJSON(rw, map[string]bool{"saved": true})
+		} else {
+			http.Error(rw, "model catalog changed while preparing Settings", http.StatusServiceUnavailable)
+		}
 		return
+	}
+	if web {
+		s.GPURendering = nil
+	} else {
+		s.GPU = gpuRow()
 	}
 	writeJSON(rw, s)
 }
@@ -935,6 +959,9 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 		modelSources = provider.RefreshModelListSources(ctx)
 	}
 	s := settingsJSON{Settings: settings.Load(), Version: Version, Dir: tilde(settings.Dir()), Portable: settings.Portable() != "", Gateway: gateway.URL()}
+	if s.TimeZone != "" && !settings.ValidTimeZone(s.TimeZone) {
+		s.TimeZone = ""
+	}
 	providers, models, groups := provider.AllContext(ctx), provider.ServedContext(ctx), provider.GroupsContext(ctx)
 	providers = provider.HoldExtensionModels(ctx, providers)
 	s.CheckinPlugins, s.CheckinAccounts = provider.CheckinSettingsContext(ctx)
@@ -944,7 +971,7 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
 	s.NameEnv = settings.EnvName()
 	s.Log = tilde(applog.Current())
-	s.Builtins = builtinsState()
+	s.Builtins = builtinRows()
 	s.PanelKeys = panelKeysState()
 	s.RoutingOptions = routingOptionsContext(ctx)
 	if ctx.Err() != nil {
@@ -1012,7 +1039,7 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 	s.CodexCompactKeys = codexKeysText(agent.CodexCompactHeld(""))
 	s.ClaudeCache = claudeCacheState()
 	s.ClaudeAttribution = agent.ClaudeAttribution("")
-	s.CodexWindow = codexWindowUnder(s.Settings.ForAgent("codex"), agent.CodexModel(""))
+	codexSettings, codexModel := s.Settings.ForAgent("codex"), agent.CodexModel("")
 	s.WorkBuddy, s.WorkBuddyCheckins = provider.HasWorkBuddy(), provider.WorkBuddyCheckins()
 	s.Trae, s.TraeCheckins = provider.HasTrae(), provider.TraeCheckins()
 	s.MiniMax, s.MiniMaxCheckins = provider.HasMiniMax(), provider.MiniMaxCheckins()
@@ -1031,6 +1058,18 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 		}
 		videoModels := videoSettingsModels(s.VideoGen, providers)
 		imageModels, imageShown, imageHidden := imageSettingsModels(s.ImageGen, providers, models, groups, &drawers)
+		applySearchState(&s, providers, models, search)
+		if row := builtinSearchRow(s.Builtins); row != nil {
+			var apis []string
+			for _, api := range s.SearchAPIs {
+				if api.Ready && !api.Off {
+					apis = append(apis, api.Name)
+				}
+			}
+			row.Searches = orderSearches(apis, search.Searcher, s.SearchFirst)
+		}
+		s.CodexWindow = codexWindowUnder(codexSettings, codexModel)
+		applySettingsModelLists(ctx, &s, providers, models, groups)
 		if !checkModelSources || modelSources.CurrentWithAccountSources(ctx) {
 			if ctx.Err() != nil {
 				return s, false
@@ -1038,7 +1077,6 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 			s.VisionAuto, s.VisionMissing, s.VisionEfforts, s.VisionEffortNow = vision.Auto, vision.Missing, vision.Levels, vision.Effort
 			s.VideoGenAuto, s.VideoGenMissing, s.VideoGenModels = video.Auto, video.Missing, videoModels
 			s.ImageGenAuto, s.ImageGenMissing, s.ImageGenModels, s.ImageGenShown, s.ImageGenHidden = drawer.Auto, drawer.Missing, imageModels, imageShown, imageHidden
-			applySearchState(&s, providers, models, search)
 			search.Settle()
 			drawer.Settle()
 			video.Settle()
@@ -1057,13 +1095,19 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 		}
 		s.RoutingOptions = routingOptionsContext(ctx)
 	}
-	s.JSRoutings = []routes.Option{}
-	for _, option := range s.RoutingOptions {
-		if strings.Contains(option.ID, "/") {
-			s.JSRoutings = append(s.JSRoutings, option)
-		}
+	s.JSRoutings = pluginRoutingOptions(s.RoutingOptions)
+	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
+	// Codex where its own multi_agent_v2 is on in the config magpie routes, and
+	// magpie writes nothing there — the setting is the user's to turn off
+	// (#141). Shown on every read, so the row carries it after a reload too.
+	if s.CodexAgentsV1 {
+		s.Notice = agent.CodexSubAgentsV1Warning()
 	}
-	s.VisionModels = []modelRef{}
+	return s, true
+}
+
+func applySettingsModelLists(ctx context.Context, s *settingsJSON, providers []provider.Provider, models []provider.Entry, groups []provider.Group) {
+	s.VisionModels, s.VisionNotMarked = []modelRef{}, nil
 	for _, e := range models {
 		if e.Images && (e.ImageInput == nil || *e.ImageInput) && (e.Group != "" || e.Provider.Ready()) {
 			m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon}
@@ -1101,14 +1145,6 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 			}
 		}
 	}
-	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
-	// Codex where its own multi_agent_v2 is on in the config magpie routes, and
-	// magpie writes nothing there — the setting is the user's to turn off
-	// (#141). Shown on every read, so the row carries it after a reload too.
-	if s.CodexAgentsV1 {
-		s.Notice = agent.CodexSubAgentsV1Warning()
-	}
-	return s, true
 }
 
 func videoSettingsModels(picked string, providers []provider.Provider) []modelRef {
@@ -1388,9 +1424,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			boot["pin"] = true
 			boot["onTop"] = s.OnTop
 		}
-		// a browser tab keeps its own font choice (fonts.js)
+		// Desktop fonts and the WebKit startup decision belong to native windows.
 		if !isWeb(w) {
 			boot["uiFont"], boot["codeFont"] = s.UIFont, s.CodeFont
+			if gpu := gpuRow(); gpu != nil {
+				boot["gpu"] = gpu
+			}
 		}
 		// and whether this app's webview would crash on a <video> (Linux
 		// without gst-plugins-good, webkitPlaysVideo), so the pages show
@@ -1407,7 +1446,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		// and the built-in plugins it leaves out (builtins.go), gone
 		// before the first paint rather than after the settings come
-		list := builtinsState()
+		list := builtinRows()
 		boot["featuresOff"] = builtinsOff(list)
 		// and where the gateway listens, so the sidebar's line at its foot
 		// is drawn from the start, not held back until providers has come
@@ -1447,6 +1486,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		// and the accent and wallpaper of the user's own (appearance.go),
 		// drawn before the first paint
 		boot["look"] = lookKey(s)
+		// and the time zone this magpie is set to (Settings' timeZone,
+		// JackyFill on X), the page's from the first line: tzshim.js
+		// puts Date and Intl in it, after bootPrefs, below
+		if s.TimeZone != "" && settings.ValidTimeZone(s.TimeZone) {
+			boot["timeZone"] = s.TimeZone
+		}
 		b, _ := json.Marshal(boot)
 		rw.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		rw.Header().Set("Cache-Control", "no-store")
@@ -1462,6 +1507,11 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			c, _ := json.Marshal(css)
 			out = append(out, `(function(){var e=document.createElement("style");e.id="lookCSS";e.textContent=`...)
 			out = append(append(out, c...), ";document.head.appendChild(e)})();\n"...)
+		}
+		if _, ok := boot["timeZone"]; ok {
+			if js, err := fs.ReadFile(staticFS(), "tzshim.js"); err == nil {
+				out = append(out, js...)
+			}
 		}
 		rw.Write(out)
 	})
@@ -1855,7 +1905,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	builtinRoutes(mux)
 	mux.HandleFunc("GET /api/settings", func(rw http.ResponseWriter, r *http.Request) {
 		access.MigrateLegacyLANKeyBestEffort()
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	mux.HandleFunc("POST /api/settings", func(rw http.ResponseWriter, r *http.Request) {
 		// read, checked and saved as `magpie settings set` saves (#4745)
@@ -1910,7 +1960,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.UpdateChannel != cur.UpdateChannel && (!in.NoAutoUpdate || updates.json().Latest != "") && updates.begin() {
 			go updates.run()
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether usage reads as used or left: the Usage page's toggle and
 	// Settings', for every meter and the menu bar alike (#122)
@@ -2645,7 +2695,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// and Trae CN's (#694)
 	mux.HandleFunc("POST /api/settings/trae-checkin", func(rw http.ResponseWriter, r *http.Request) {
@@ -2660,7 +2710,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// and MiniMax Code's (#811)
 	mux.HandleFunc("POST /api/settings/minimax-checkin", func(rw http.ResponseWriter, r *http.Request) {
@@ -2675,7 +2725,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// and Qoder's daily credits
 	mux.HandleFunc("POST /api/settings/qoder-checkin", func(rw http.ResponseWriter, r *http.Request) {
@@ -2690,7 +2740,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// and a plugin's own daily check-in, by its provider
 	mux.HandleFunc("POST /api/settings/plugin-checkin", func(rw http.ResponseWriter, r *http.Request) {
@@ -2716,7 +2766,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// and a switch a plugin declares for its provider (auth.options, #2038),
 	// by the plugin's own provider id, handed to the running host at once
@@ -2776,7 +2826,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeSettingsState(rw, r)
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// how large the window and the panel are drawn: Settings' choice and
 	// Ctrl/Cmd +, − and 0 in either, set on its own so a key pressed while
@@ -3502,6 +3552,7 @@ func held(h http.Handler) http.Handler {
 // polled state and the startup state built by lastKnown.
 func stateSettings(s settings.Settings) settings.Settings {
 	s.Proxies, s.LANKey, s.BarkKey, s.GitHubToken = nil, "", "", ""
+	s.GPURendering = nil
 	s.Proxy, s.ProxyCustom = "", ""
 	s.PluginProxy, s.PluginProxyCustom = "", ""
 	s.UpdateProxy, s.UpdateProxyCustom = "", ""
@@ -3516,6 +3567,7 @@ func stateContext(ctx context.Context) stateJSON {
 	s := stateJSON{Agents: []agentJSON{}, Profiles: []profileJSON{}, Catalog: catalog.Source(), Settings: settings.Shared()} // only encoded, never changed
 	s.Settings = stateSettings(s.Settings)
 	s.RoutingOptions = routingOptionsContext(ctx)
+	s.JSRoutings = pluginRoutingOptions(s.RoutingOptions)
 	s.Unlisted = unlistedModelsContext(ctx)
 	for _, e := range provider.ServedContext(ctx) {
 		if e.Group == "" {

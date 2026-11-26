@@ -4,25 +4,52 @@
 // body has left memory is read from the request archive, when it kept one,
 // and the reply beside it (wangbinyq on Discord).
 const TEXT_STEP = 20000, ITEM_STEP = 100;
+const identity = () => [!!prefs?.hideRequestText, prefs?.requestTextGeneration].join("|");
+let activeText;
+addEventListener("request-text", () => {
+  if (activeText && activeText.editor === confirmAsk && activeText.identity !== identity()) closeConfirmAsk();
+  if (activeText?.editor !== confirmAsk) activeText = null;
+});
+
+export function requestTextRow(slot, s, rowIn, onOff) {
+  if (!slot.isConnected) return;
+  const row = rowIn(slot.parentNode, t("Show request content"), t("What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it"),
+    onOff(!s.hideRequestText, (on) => savePrefs({ hideRequestText: !on })));
+  row.id = "hideRequestTextRow";
+  slot.replaceWith(row);
+}
 const ROLE_NAMES = {
   system: "System prompt", user: "You", assistant: "Assistant", thinking: "Thinking",
   call: "Tool call", result: "Tool result", tool: "Tool definition", image: "Image", sealed: "Sealed",
 };
 // read: /api/context/<what>; a 404 is {archive: why}, why it is gone
 async function read(what, q) {
+  const before = identity();
   // fetched, not api(): the text isn't looked through for accounts
   const res = await fetch("/api/context/" + what + "?" + new URLSearchParams(q));
   if (res.status === 404) return { gone: (await res.json().catch(() => ({}))).archive || "off" };
   if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
-  return res.json();
+  const result = await res.json();
+  return before !== identity() || prefs?.hideRequestText ? { gone: "hidden" } : result;
 }
 const GONE = {
   off: "This request's text is no longer kept: magpie keeps the text of the last {n} requests, in memory only, while it runs.",
   missing: "Not in the request archive: it is saved just after the call, the oldest are removed past the archive's size, or the save failed (magpie's log says why)",
   cut: "The request archive kept only the start of this request, so it can't be read",
   unread: "The request archive's copy couldn't be read or masked, so none of it is shown",
+  hidden: "Show request content is off in Settings › Privacy: magpie keeps none of what requests said",
 };
-const gone = (why, n) => el("p", "ctx-view-gone", t(GONE[why] || GONE.off, { n }));
+// gone: why the text isn't here; off by the switch, the way to it
+// (llxth1 on X)
+const gone = (why, n) => {
+  const p = el("p", "ctx-view-gone", t(GONE[why] || GONE.off, { n }));
+  if (why !== "hidden") return p;
+  const go = el("button", "text", t("Settings › Privacy"));
+  go.type = "button";
+  go.onclick = (e) => { e.stopPropagation(); closeConfirmAsk(); openSettingsAt(e, "privacy", "#hideRequestTextRow"); };
+  p.append(" ", go);
+  return p;
+};
 // a stretch of text, and a button for the next
 function longText(text) {
   const box = el("div", "ctx-text-box");
@@ -131,6 +158,7 @@ export async function open(kit, route, kind, pick) {
   bar.append(reply, el("span", "grow"), close);
   ed.append(head, body, bar);
   confirmAsk = ed;
+  activeText = { editor: ed, identity: identity() };
   openModal(ed);
   $("#modal").classList.add("lib");
   let list;

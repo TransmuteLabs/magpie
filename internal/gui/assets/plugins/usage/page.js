@@ -107,10 +107,10 @@ function archiveBodyPanel(label, part, id, key = id) {
 // row on the Usage page, and under a Routing trace's (plugins/routing draws
 // it once this file has loaded; the Gateway page's recent calls show their
 // own bodies, and no longer the archive's copy as well).
-function archivePanel(name, id, redraw) {
+function archivePanel(name, id, redraw, cache = archivedCalls) {
   const box = el("section", "call-archive");
   const [date, aid] = name.split("/");
-  const got = archivedCalls.get(name);
+  const got = cache.get(name);
   const head = el("div", "call-body-head");
   head.append(el("span", "call-body-label", t("Request archive")), el("code", "call-archive-id", name), el("span", "grow"));
   box.append(head);
@@ -121,11 +121,15 @@ function archivePanel(name, id, redraw) {
     b.disabled = !!got?.busy;
     b.onclick = (ev) => {
       ev.stopPropagation();
-      archivedCalls.set(name, { busy: true });
+      const pending = { busy: true };
+      cache.set(name, pending);
       redraw();
+      const finish = (value) => {
+        if (cache.get(name) === pending) cache.set(name, value);
+      };
       api(`archive?date=${encodeURIComponent(date)}&id=${encodeURIComponent(aid)}`)
-        .then((a) => archivedCalls.set(name, a))
-        .catch((e) => archivedCalls.set(name, { error: t(e.message) }))
+        .then(finish)
+        .catch((e) => finish({ error: t(e.message) }))
         .finally(redraw);
     };
     head.append(b);

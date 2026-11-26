@@ -74,6 +74,11 @@ type modelJSON struct {
 	// Inputs are the media beyond text and images its source listed it
 	// takes, video and audio (catalog.Model.InputModalities; pingqipai3 on X)
 	Inputs []string `json:"inputs,omitempty"`
+	// Maker is the logo of the model's maker, as its id or else its name
+	// says (agent.ModelIcon, what the agents' pickers draw beside it), ""
+	// for one magpie doesn't know: the editor draws its models by maker
+	// (modelorder.js; WJaunita45604 on X)
+	Maker string `json:"maker,omitempty"`
 	// Headers are the request headers the user gave the model, sent after
 	// the provider's (provider.SetModelHeaders)
 	Headers map[string]string `json:"headers,omitempty"`
@@ -1189,6 +1194,7 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 			out.KeyList[i].Rest = noticeRest(n)
 		}
 	}
+	keyModelRests(p.ID, out.KeyList, restKey)
 	// and one with a spend cap, what it has spent of it (the gateway
 	// holds it at the cap by the same count, gateway.spendHeld)
 	for i, k := range out.KeyList {
@@ -1215,9 +1221,7 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 			if !ok {
 				continue
 			}
-			if h := p.KeyCapHeld(ka, "", now, provider.KeyAllowance); h != nil {
-				out.KeyList[i].CapHeld = &provider.KeyCapState{Used: h.Used, Cap: h.Cap, Back: h.Back}
-			}
+			out.KeyList[i].CapHeld = p.KeyCapStatus(ka, avail, now, keyAllowance)
 		}
 	}
 	// and one with a balance typed, what is left of it (the card on the
@@ -1335,6 +1339,9 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 		}
 		window := p.WindowIn(m, set)
 		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: provider.EffortsOf(m), On: on, Context: window, Output: provider.OutputWithin(window, p.ReplyLimitIn(m, set)), Listed: provider.ListedWindow(m), ListedOutput: provider.OutputWithin(provider.ListedWindow(m), p.ReplyLimitIn(m, settings.Settings{})), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID], Inputs: mediaInputs(provider.InputsOf(m))}
+		if j.Maker = agent.ModelIcon(m.ID); j.Maker == "" && m.Name != "" {
+			j.Maker = agent.ModelIcon(m.Name)
+		}
 		list, listed, free := pricer.Prices(set, m.ID)
 		j.Zero = !m.Free && free
 		if j.Keys, j.KeyCount = keysApart(m.Keys, onKeys, keyAt); j.KeyCount == len(j.Keys) {
@@ -1570,6 +1577,49 @@ var (
 	limitNoticeOf     = gateway.LimitNoticeOf
 	limitNoticesUnder = gateway.LimitNoticesUnder
 )
+
+// keyAllowance is provider.KeyAllowance, swapped in tests.
+var keyAllowance = provider.KeyAllowance
+
+// keyModelRests puts on each key of ks that is on its models' own rests
+// in force, then the notices of those whose rests ended before the limit
+// did, as the gateway keys them (restKey(k)/model, gateway.restID). A
+// refusal at OpenCode Go or Zen rests the paid model alone since
+// v0.1.4818, and the key row showed only a whole key's rest, so it said
+// nothing of which models were out, or, with an old whole-key notice,
+// that all of them were (xzhih on X, #7773).
+func keyModelRests(id string, ks []provider.KeyInfo, restKey func(provider.KeyInfo) string) {
+	of := map[string]int{}
+	for i, k := range ks {
+		if k.On {
+			of[restKey(k)] = i
+		}
+	}
+	if len(of) == 0 {
+		return
+	}
+	add := func(key string, r provider.KeyRest) bool {
+		base, model, ok := strings.Cut(key, "/")
+		i, mine := of[base]
+		if !ok || !mine || model == "" {
+			return false
+		}
+		r.Model = cmp.Or(r.Model, model)
+		ks[i].Rests = append(ks[i].Rests, r)
+		return true
+	}
+	resting := map[string]bool{}
+	for _, r := range restsUnder(id) {
+		if add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Model: r.Model, Error: r.Error, Rate: r.Rate}) {
+			resting[r.Key] = true
+		}
+	}
+	for _, n := range limitNoticesUnder(id) {
+		if !resting[n.Key] {
+			add(n.Key, *noticeRest(n))
+		}
+	}
+}
 
 // noticeRest is a rate limit or quota the gateway rests on no more, as
 // the row shows it: Notice set, Until when the vendor said it lifts.
@@ -1914,24 +1964,35 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	// Discord: a request there is opened to its request and response).
 	mux.HandleFunc("GET /api/gateway/call", func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Cache-Control", "no-store")
+		policy := settings.ReadRequestTextPolicy()
+		var c gateway.Call
+		ok := false
 		if gw := served.Load(); gw != nil {
-			var c gateway.Call
-			ok := false
 			if id, err := strconv.ParseUint(r.URL.Query().Get("id"), 10, 64); err == nil {
-				c, ok = gw.RecentCall(id)
+				c, ok = gw.RecentCallWithPolicy(policy, id)
 			} else if route, err := strconv.ParseInt(r.URL.Query().Get("route"), 10, 64); err == nil {
-				c, ok = gw.RouteCall(route)
+				c, ok = gw.RouteCallWithPolicy(policy, route)
 			}
+		}
+		var headers any
+		if ok {
+			headers = c.Headers()
+		}
+		if !policy.Use(nil) {
+			out := map[string]any{"hidden": true}
 			if ok {
-				writeJSON(rw, map[string]any{
-					"requestBody": c.RequestBody, "responseBody": c.ResponseBody,
-					"requestTruncated": c.RequestTruncated, "responseTruncated": c.ResponseTruncated,
-					// the headers both ways, the client's and each upstream
-					// request's, masked (usrname1833 on Discord)
-					"headers": c.Headers(),
-				})
-				return
+				out["headers"] = headers
 			}
+			writeJSON(rw, out)
+			return
+		}
+		if ok {
+			writeJSON(rw, map[string]any{
+				"requestBody": c.RequestBody, "responseBody": c.ResponseBody,
+				"requestTruncated": c.RequestTruncated, "responseTruncated": c.ResponseTruncated,
+				"headers": headers,
+			})
+			return
 		}
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(http.StatusNotFound)

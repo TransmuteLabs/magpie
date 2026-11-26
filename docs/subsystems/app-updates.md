@@ -60,12 +60,16 @@ package-global version does not rebase an already running lookup.
 ## Fork release publishing
 
 The [fork workflow](../../.github/workflows/fork-release.yml) publishes from
-`devzeus` pushes. Its version gate selects a strict reachable upstream
-`vX.Y.Z` tag, or validates an explicitly requested manual version. It reads
-every page of the repository's published, non-prerelease releases and
-compares the highest strict `f-vX.Y.Z` version before allowing publication.
-An API failure stops the gate; drafts and prereleases do not suppress a
-normal release. The app and feed use the same gate output.
+pushes to `refs/heads/devzeus` or an explicit `release=true` dispatch on
+that exact branch. Its version gate selects the highest reachable upstream
+`vX.Y.Z` tag or accepts an explicit manual `X.Y.Z` with optional leading
+`v`. Each component is canonical decimal, with no leading zero unless
+the component is zero, and fits the updater's signed 64-bit integer range
+on supported architectures. The gate applies the same validation and
+numeric ordering to published `f-vX.Y.Z` tags. Before publishing, it
+reads every release page and compares against the highest normal
+release. An API failure stops publication. The app and feed use the same
+gate output.
 
 Hosted CI tests are disabled on `devzeus` pushes and do not gate fork releases
 so builds stay within runner quotas; `release` depends directly on `check`,
@@ -81,9 +85,10 @@ and both must succeed before publication. Feed generation requires exactly
 among the collected `magpie-*` entries. A missing, invalid or unexpected
 platform asset stops the release before it writes `latest.json`. Publication
 uploads those two files and the feed. The Windows job remains parked.
-A manual build without release enabled keeps the build artifacts in the
-workflow run. Local commits do not publish anything until pushed or selected
-by an explicit release dispatch.
+Manual builds are available on any ref and keep their artifacts in the
+workflow run. Build-only dispatches skip the published-release lookup.
+An empty version input uses the highest eligible reachable upstream tag
+or `0.0.0-<sha>` when no such tag exists.
 
 ## Selecting a local identity
 

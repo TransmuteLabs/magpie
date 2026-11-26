@@ -1006,7 +1006,14 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			// a group's next member is asked as a chat's would be: while
 			// this one's vendor fails, is out of quota or doesn't serve the
 			// model; a refusal of the request itself is the request's
-			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !retryable(code, []byte(err.Error())) {
+			restricted := drawRiskRefused(err)
+			if restricted {
+				left := slices.DeleteFunc(tries[i+1:], func(next provider.Member) bool {
+					return next.Provider.ID == drew.ID
+				})
+				tries = tries[:i+1+len(left)]
+			}
+			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !restricted && !retryable(code, []byte(err.Error())) {
 				break
 			}
 			skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
@@ -1586,6 +1593,9 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 			}
 			return p, out, policyStatus(refusal), decision.NextAllowed, errors.New(finalPolicyMessage(refusal))
 		}
+		if drawRiskRefused(err) {
+			break
+		}
 		if err != nil && ctx.Err() == nil {
 			restDrawer(c, code, err.Error())
 		}
@@ -1686,11 +1696,11 @@ func accountRefusedDrawing(code int) bool {
 // from being drawn.
 func (s *Server) draw(ctx context.Context, p provider.Provider, model string, d drawing) (drawn, int, error) {
 	out, code, err := s.drawAsked(ctx, p, model, d)
-	if tierRefused(d, code, err) && ctx.Err() == nil {
+	if tierRefused(d, code, err) && ctx.Err() == nil && !drawRiskRefused(err) {
 		plain := d
 		plain.Tier = ""
 		plain.Size = d.shape()
-		if o, c, e := s.drawAsked(ctx, p, model, plain); e == nil {
+		if o, c, e := s.drawAsked(ctx, p, model, plain); e == nil || drawRiskRefused(e) {
 			return o, c, e
 		}
 	}
@@ -1846,9 +1856,27 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		if drawsCodex(p) && res.StatusCode == http.StatusForbidden {
 			hint = fmt.Sprintf(" — ChatGPT turned %s's images away: its plan or workspace may not draw, or not with this model (Codex CLI draws with %s)", p.Name, codexDrawer)
 		}
-		return b, res.StatusCode, fmt.Errorf("%s: %d %s%s%s", provider.HostOf(url), res.StatusCode, http.StatusText(res.StatusCode), errorSaid(b), hint)
+		said := fmt.Errorf("%s: %d %s%s%s", provider.HostOf(url), res.StatusCode, http.StatusText(res.StatusCode), errorSaid(b), hint)
+		if drawsWorkBuddy(p) && (strings.HasSuffix(req.URL.Path, "/images/generations") || strings.HasSuffix(req.URL.Path, "/images/edits")) {
+			head := res.Header
+			if who := head.Get(providerHeader); who != "" {
+				head = head.Clone()
+				head.Set(answeredThereHeader, who)
+			}
+			if riskRefused(candidate{p: p}, res.StatusCode, head, b) {
+				return b, res.StatusCode, drawRiskRefusal{said}
+			}
+		}
+		return b, res.StatusCode, said
 	}
 	return b, res.StatusCode, nil
+}
+
+type drawRiskRefusal struct{ error }
+
+func drawRiskRefused(err error) bool {
+	_, restricted := err.(drawRiskRefusal)
+	return restricted
 }
 
 // tracked is a body that notes when its last bytes came.

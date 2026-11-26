@@ -204,7 +204,7 @@ func (s *Server) keepSearch(ctx context.Context, rec *usage.Record, start time.T
 	tr := s.trace.begin(rt)
 	rec.RouteID = tr.ID
 	c := Call{Route: tr.ID, Time: start, Agent: rt.Agent, Kind: "web_search", For: rt.For, Model: rec.Requested,
-		Provider: where, Status: rec.Status, Millis: rec.Millis, Error: err}
+		Provider: where, Status: rec.Status, Millis: rec.Millis, Error: err, requestText: requestTextOf(ctx)}
 	if sent, body, status, head, answer, cut, ok := searchWireOf(ctx).taken(); ok {
 		if c.Status == 0 {
 			c.Status = status

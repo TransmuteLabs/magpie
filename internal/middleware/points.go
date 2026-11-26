@@ -361,12 +361,13 @@ func (m *mw) use(row []byte) {
 func Points(catalog *routes.Catalog) usage.Observer { return &observer{routes: catalog} }
 
 type observer struct {
-	routes  *routes.Catalog
-	mu      sync.Mutex
-	queue   chan *usage.Record // a pointer each: a 1024-row queue of Records held ~1 MB from the start, for every user, with or without an onUsage
-	using   atomic.Bool        // the set served has an onUsage
-	serving *set
-	removes []func()
+	routes    *routes.Catalog
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	queue     chan *usage.Record // a pointer each: a 1024-row queue of Records held ~1 MB from the start, for every user, with or without an onUsage
+	using     atomic.Bool        // the set served has an onUsage
+	serving   *set
+	removes   []func()
 }
 
 func (o *observer) Bodies() usage.Bodies            { return usage.NoBodies }
@@ -409,6 +410,7 @@ func (o *observer) Serve() (stop func()) {
 	o.mu.Unlock()
 	written := filememo.Written() // before the look, so a write made during it isn't missed
 	o.refresh()
+	removeRefresh := o.routes.RefreshOnList(o.refresh)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -459,11 +461,14 @@ func (o *observer) Serve() (stop func()) {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			removeRefresh()
 			close(done)
 			wg.Wait()
 			o.mu.Lock()
-			o.queue = nil
-			o.swap(nil)
+			if o.queue == q {
+				o.queue = nil
+				o.swap(nil)
+			}
 			o.mu.Unlock()
 		})
 	}
@@ -471,6 +476,8 @@ func (o *observer) Serve() (stop func()) {
 
 // refresh serves the set in force now, when it isn't served yet.
 func (o *observer) refresh() {
+	o.refreshMu.Lock()
+	defer o.refreshMu.Unlock()
 	s := current()
 	o.mu.Lock()
 	defer o.mu.Unlock()

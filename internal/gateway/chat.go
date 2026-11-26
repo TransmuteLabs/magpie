@@ -1223,6 +1223,14 @@ type cUsage struct {
 }
 
 func (u cUsage) usage() Usage {
+	out, _ := u.counted()
+	return out
+}
+
+// counted is the usage, and whether prompt_tokens took in what was read
+// from the cache and written to it (OpenAI's way, and every other's but
+// a relay's in Anthropic's names that counts less than its cache).
+func (u cUsage) counted() (Usage, bool) {
 	out := Usage{Output: u.CompletionTokens, cacheUnknown: u.MagpieCacheUnknown}
 	if d := u.PromptTokensDetails; d != nil {
 		out.CacheRead, out.CacheWrite = d.CachedTokens, d.CacheWriteTokens
@@ -1256,7 +1264,19 @@ func (u cUsage) usage() Usage {
 		out.Deferred = &Usage{Input: max(d.PromptTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: d.CompletionTokens,
 			CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens}
 	}
-	return out
+	return out, whole
+}
+
+// streamed gives the reply's usage so far and whether this chunk adds a
+// reported count. Check the chunk before fitting inherited prompt counts.
+func (u cUsage) streamed(p *promptCount) (Usage, bool) {
+	out, whole := u.counted()
+	reported := u.PromptTokens > 0 || out.Output > 0 || out.CacheRead > 0 || out.CacheWrite > 0 ||
+		u.MagpieDeferred != nil || u.Credit != nil
+	if whole {
+		out = p.fit(out, u.PromptTokens)
+	}
+	return out, reported
 }
 
 func (u Usage) chat() map[string]any {
@@ -1286,6 +1306,7 @@ type chatDecoder struct {
 	toolDone  bool      // they are whole JSON: a call that starts now comes after it
 	held      []*heldCall
 	choice    string // index of the first choice seen; an empty string means none yet
+	prompt    promptCount
 	// Gemini's OpenAI-compatible API, asked for thoughts, may give them
 	// in the text as a leading <thought>…</thought>, and MiniMax's Chat
 	// API (#1267), like the open models served without a reasoning
@@ -1537,6 +1558,11 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		emit(Event{Kind: KError, Text: cmp.Or(ch.Error.Message, streamErrorText(data)), Code: code, Status: status, Said: said})
 		return nil
 	}
+	var use Usage
+	var reported bool
+	if ch.Usage != nil {
+		use, reported = ch.Usage.streamed(&d.prompt)
+	}
 	if !d.started {
 		d.started, d.tool = true, -1
 		// most streams count the prompt only at their end, but one that
@@ -1544,8 +1570,8 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		// Anthropic's message_start does (#1887)
 		var prompt Usage
 		if ch.Usage != nil && ch.Usage.PromptTokens > 0 {
-			u := ch.Usage.usage()
-			prompt = Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+			prompt = Usage{Input: use.Input, CacheRead: use.CacheRead, CacheWrite: use.CacheWrite,
+				inputCounted: use.inputCounted}
 		}
 		emit(Event{Kind: KStart, MsgID: ch.ID, Model: ch.Model, Usage: prompt})
 	}
@@ -1605,8 +1631,8 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 			emit(Event{Kind: KStop, Stop: stopFromChat(c.FinishReason)})
 		}
 	}
-	if ch.Usage != nil && (ch.Usage.PromptTokens > 0 || ch.Usage.CompletionTokens > 0 || ch.Usage.MagpieDeferred != nil || ch.Usage.Credit != nil) {
-		emit(Event{Kind: KUsage, Usage: ch.Usage.usage()})
+	if reported {
+		emit(Event{Kind: KUsage, Usage: use})
 	}
 	return nil
 }

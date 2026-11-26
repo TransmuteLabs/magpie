@@ -130,6 +130,7 @@ const readTags = new WeakMap();
 const prefSettingsRoutes = new Set(("quota-left quota-reads search-all search-count agent-telemetry account-discovery update-skip plain-names bare-ids busy-load codex-agents-v1 guide desktop-longest full-context context-cap context-cap-mode agent-compact agent-contexts agent-suffix codex-compact-held/drop codex-async-compact codex-descriptions codex-predictions codex-suggestions disabled-models codex-titles redact-route codex-auto-review codex-service-tier codex-client codex-open codex-warm-at codex-auto-reset codex-reset-lead codex-credits workbuddy-checkin trae-checkin minimax-checkin qoder-checkin plugin-checkin plugin-option checkin-account text-size panel-shortcut login lan cors allowips redact-rules redact-rule redact-actions redact-allow github-token bark update-mirror search-api gateway-mode join mtls mtls/issue mtls/revoke claude-cache claude-attribution").split(" "));
 const prefRequests = new Set(), prefResults = new WeakMap(), prefWaiters = new Set();
 let prefVersion = 0, prefRead = 0, prefReadAt = 0, prefSnapshot = null, prefAt = 0;
+let prefNeedsRead = false;
 function prefState(path) {
   path = path.split("?")[0];
   return ["state", "set", "sync", "agents/rescan", "settings/desktop-isolated", "settings/desktop-isolated-claude"].includes(path) ||
@@ -142,20 +143,29 @@ function prefShape(path) {
   return path === "settings" || path.startsWith("settings/") && prefSettingsRoutes.has(path.slice(9)) ||
     ["proxies/save", "proxies/delete", "masking/allow", "appearance/wallpaper"].includes(path) ? "full" : "";
 }
+async function readPrefSnapshot(signal) {
+  let version, read, snapshot;
+  do {
+    version = prefVersion; read = ++prefRead;
+    snapshot = await apiRequest("settings", undefined, undefined, signal);
+  } while (version !== prefVersion);
+  if (read > prefReadAt) {
+    prefSnapshot = snapshot; prefReadAt = read; prefAt = version;
+  }
+  return prefSnapshot;
+}
 async function prefDeliver(data, since, signal) {
   if (data && since != null && !prefsSettled(since)) prefResults.set(data, { shape: "settings", data, signal, stale: !prefSnapshot });
   const result = data && prefResults.get(data);
   if (!result) return data;
   if (result.stale || prefAt !== prefVersion) {
-    let version, read, snapshot;
-    try {
-      do {
-        version = prefVersion; read = ++prefRead;
-        snapshot = await apiRequest("settings", undefined, undefined, result.signal);
-      } while (version !== prefVersion);
-    } catch (error) { error.saved = true; throw error; }
-    if (read > prefReadAt) {
-      prefSnapshot = snapshot; prefReadAt = read; prefAt = version;
+    try { await readPrefSnapshot(result.signal); }
+    catch (error) {
+      if (result.saved) {
+        error.saved = true;
+        prefNeedsRead = true;
+      }
+      throw error;
     }
     result.stale = false;
   }
@@ -186,16 +196,20 @@ async function api(path, body, heads, signal) {
     try { data = await apiRequest(path, body, heads, signal); accepted = true; }
     finally { prefVersion++; }
     if (shape === "owned" || shape === "state" && !request.overlap) return data;
+    const stale = request.overlap || shape === "full" && data?.saved === true;
     const snapshot = shape === "settings" ? data.settings : data, read = ++prefRead;
-    if (!request.overlap && read > prefReadAt) {
+    if (!stale && read > prefReadAt) {
       prefSnapshot = { ...snapshot }; prefReadAt = read;
       prefAt = prefVersion;
       delete prefSnapshot.refused; delete prefSnapshot.rekeyed; delete prefSnapshot.mtlsSaved;
     }
-    prefResults.set(data, { shape: shape === "state" ? "settings" : shape, data, signal, stale: request.overlap });
+    prefResults.set(data, { shape: shape === "state" ? "settings" : shape, data, signal, stale, saved: true });
     return await prefDeliver(data);
   } catch (error) {
-    if (accepted) error.saved = true;
+    if (accepted) {
+      error.saved = true;
+      prefNeedsRead = true;
+    }
     throw error;
   } finally { prefRequests.delete(request); prefsWrites++; wakePrefs(); }
 }
@@ -209,7 +223,7 @@ async function apiRequest(path, body, heads, signal) {
   // reaches the default omp row (#1187). Only # is encoded: ? = & stay a
   // query string, which encodeURIComponent would turn into a 404.
   path = path.replace(/#/g, "%23");
-  const routeAsk = path === "state?last=1" ? 1 : /^(state|settings|providers|groups|caller-keys)(\?|$)/.test(path) ? ++routeRead : 0;
+  const routeAsk = path === "state?last=1" ? 1 : /^(state|settings|providers|groups|caller-keys|plugins)([/?]|$)/.test(path) ? ++routeRead : 0;
   const same = body === undefined && readsSame(path);
   const had = same ? sameReads.get(path) : undefined;
   const res = await fetch("/api/" + path, {
@@ -502,9 +516,11 @@ function icon(name, lazy) {
 
 // a change done: its line, with the agent's notice (a warning) when there is one
 const saidOk = (msg, ms) => state.notice ? status(withNotice(msg, state.notice), "warn", 9000) : status(msg, "ok", ms);
-// statusErr: a failed call's message, as the status line's error
-function statusErr(e) { status(e.message, "err"); }
-function statusTErr(e) { status(t(e.message), "err"); }
+function statusErr(e) {
+  if (e.saved) status(`${t("Saved")} · ${e.message}`, "warn", 8000);
+  else status(e.message, "err");
+}
+function statusTErr(e) { statusErr({ message: t(e.message), saved: e.saved }); }
 function settingsErr(e) { statusTErr(e); renderSettings(); }
 function status(msg, kind = "", ms = kind === "err" ? 8000 : 3500) {
   const s = $("#status");
@@ -11647,21 +11663,6 @@ function renderModels(p) {
     const on = set ? [set] : (m.auto || []);
     return on.length > 0 && !on.some((a) => p.speaks.includes(a));
   };
-  const pickAPI = (c, id) => {
-    const m = p.models.find((x) => x.id === id) || { id };
-    const auto = (m.auto || []).map(apiLabel).join(" · ");
-    const opts = [{ v: "", name: "Auto", note: auto ? t("As its vendor's list says: {apis}", { apis: auto }) : "Each API the provider has, as it answers" },
-      ...apis.map(([k, l, hint]) => ({ v: k, name: l, note: hint }))];
-    openProtoMenu(c, opts, apiNow(id), (v) => {
-      if (v === apiNow(id)) return;
-      const prefs = draft.modelPrefs = draft.modelPrefs || {};
-      prefs[id] = prefs[id] || {};
-      if (v === (m.api || "")) delete prefs[id].api; else prefs[id].api = v;
-      if (!Object.keys(prefs[id]).length) delete prefs[id];
-      draw();
-      status(v ? t("{model} is asked on {api} once saved", { model: id, api: apiLabel(v) }) : t("{model} is asked as its vendor's list says once saved", { model: id }), "ok");
-    }, "API this model is asked on", "model-api-menu");
-  };
   // staged as Model settings' tick stages it (archsiono on X)
   const setImages = (id, m, v) => {
     const P = draft.modelPrefs = draft.modelPrefs || {}, x = P[id] = P[id] || {};
@@ -11698,7 +11699,7 @@ function renderModels(p) {
       acts.push({ name: "Copy model ID", icon: COPY_ICON, tip: id, run: () => copy(id, id, null, t("Model ID {model} copied", { model: id })) });
       if (apis.length && (!decidesModel(p, id) || apiNow(id) === "decide")) {
         const now = apiNow(id);
-        acts.push({ name: now ? t("Asked on {api}…", { api: apiLabel(now) }) : t("Asked on: Auto…"), icon: "M2.5 5h11M2.5 11h11M10.5 2.5 13.5 5l-3 2.5M5.5 8.5 2.5 11l3 2.5", tip: t("Pick the API this model is asked on"), run: () => pickAPI(c, id) });
+        acts.push({ name: now ? t("Asked on {api}…", { api: apiLabel(now) }) : t("Asked on: Auto…"), icon: "M2.5 5h11M2.5 11h11M10.5 2.5 13.5 5l-3 2.5M5.5 8.5 2.5 11l3 2.5", tip: t("Pick the API this model is asked on"), run: () => import("./modelorder.js").then(() => modelAPIPick(c, p, id, apis, apiNow, draw), statusErr) });
       }
       if (!decidesModel(p, id)) {
         const m = p.models.find((x) => x.id === id) || {}, x = draft.modelPrefs?.[id];
@@ -11782,8 +11783,11 @@ function renderModels(p) {
     draft.dashed = [...served];
     // models that would read alike say what tells them apart (modelTells)
     const tells = modelTells(p.models);
+    // by maker, the newest first (modelorder.js; WJaunita45604 on X)
+    const mo = window.modelOrder ? modelOrder(p.models, chips) : void import("./modelorder.js").then(() => chips.isConnected && draw(), () => {});
+    const put = mo ? mo.put : (c) => chips.append(c);
     // a filter is a search: what it doesn't match is left out
-    for (const m of p.models) {
+    for (const m of mo ? mo.list : p.models) {
       const on = draft.chosen.includes(m.id);
       if (f && !m.id.toLowerCase().includes(f) && !(m.name || "").toLowerCase().includes(f) && !(m.default || "").toLowerCase().includes(f)) continue;
       // past the first 80 only the picked are drawn, till the rest are asked for (#685)
@@ -11838,7 +11842,7 @@ function renderModels(p) {
         unpickedShown = p.id;
         draw();
       };
-      chips.append(c);
+      put(c, m);
       shown++;
     }
     for (const id of draft.chosen) {
@@ -11849,7 +11853,7 @@ function renderModels(p) {
       tested(c, id);
       menu(c, id);
       c.onclick = () => { draft.chosen = draft.chosen.filter((x) => x !== id); draft.none = true; draw(); };
-      chips.append(c);
+      put(c, { id });
     }
     if (hidden || unpicked) chips.append(showRest(hidden || unpicked, () => { if (unpicked) unpickedShown = p.id; else showAll = true; draw(); }));
     if (!p.models.length && !draft.chosen[0]) chips.append(el("span", "hint", t(emptyModelsHint(p))));
@@ -12595,6 +12599,9 @@ const ROUTINGS = [
   ["drain", "Until used up", "Requests stay on one until it is used up, then go to the next in the list and stay there: one before it that renews meanwhile doesn't take them back. One rate limited or failing is passed over while it rests, and requests come back to it after."],
   // the unit that goes round is the user's message (affine's "new-turn"),
   // not a session (Wing8Aqua on X)
+  // picked as Use before expiry picks, kept as Until used up keeps
+  // (guhailin3 on X; routes.PaceDrain)
+  ["pace-drain", "Before expiry, one by one", "Requests go to the subscription with the most left per hour until it is lost, as Use before expiry picks, and stay on it until it is used up or fails; then the next is picked the same way."],
   ["rotate", "In turn", "Each message you send goes to the next one, round the list; the agent's tool calls for it stay on the same one. A move costs some prompt cache; with Stays on Session, a whole conversation stays on one instead."],
   ["usage", "Least used first", "Each request goes to the one used least: a subscription by the share of its allowance used, a key by the tokens it served in the last hours."],
   ["pace", "Use before expiry", "Each request goes to the subscription with the most left per hour until it is lost, at its reset or as credits expire; one at 90% of its five hours waits until the others can't answer, a week at 90% is still spent before its reset. A key goes by the tokens it served in the last hours."],
@@ -12669,7 +12676,7 @@ function renderRouting(p) {
       ? t("Routing picks the account for each request through magpie, in the accounts' order; {agent} on its own stays signed in to {user}, whatever it has left.", { agent: a.agentName, user: keptLogin(p) })
       : p.keepLogin && !p.switchOnly
       ? t("Routing picks the account for each request through magpie; {agent} on its own stays signed in to the first account, whatever it has left.", { agent: a.agentName })
-      : routing === "drain"
+      : routing === "drain" || routing === "pace-drain"
         // Until used up keeps the requests on the next, and the sign-in
         // with them (provider.returnsToFirst; WalterAIBuilder on X)
         ? t("Routing picks the account for each request through magpie; {agent} on its own uses the one it is signed in to, which magpie moves to the next ticked account with room once it is used up, and keeps it there till that one is used up too.", { agent: a.agentName })
@@ -13776,7 +13783,7 @@ function firstLogin(a, p) {
 }
 
 function byQuotaOf(p, r = p?.routing || "") {
-  return p?.account && ["", "usage", "pace"].includes(r) ? ROUTINGS.find(([id]) => id === r)?.[1] : "";
+  return p?.account && ["", "usage", "pace", "pace-drain"].includes(r) ? ROUTINGS.find(([id]) => id === r)?.[1] : "";
 }
 function firstNoteOf(p, user) {
   return t("{user} is first in the order; {routing} still goes by each account's quota, so the order only settles ties. In order uses the first first.", { user, routing: t(byQuotaOf(p)) });
@@ -19879,6 +19886,7 @@ function renderFonts(s) {
 // exchange rate given (rate, /api/state's fx) or the settings' own. A
 // ?theme= or ?locale= in the URL wins, so a forced look stays forced.
 function applyPrefs(s, rate) {
+  dispatchEvent(new Event("request-text"));
   s = s || {};
   if (!prefsBusy) window.desktopFonts?.apply(s);
   const root = document.documentElement;
@@ -20263,6 +20271,7 @@ function renderCLI(r) {
 // `magpie update mirror` writes; the feed and SHA-256 stay usemagpie.ai's
 let mirrorEditing = false, mirrorDraft = "", mirrorErr = "";
 function renderSettings() {
+  dispatchEvent(new Event("request-text"));
   const s = prefs;
   const keep = prefsKeep(s);
   prefsBase = keep;
@@ -20290,6 +20299,18 @@ function renderSettings() {
   $("#lightweightRow").hidden = web;
   $("#lightweightSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")]], s.lightweight === true ? "on" : "off",
     (v) => savePrefs({ ...keep, lightweight: v === "on" })));
+  // Linux's app alone: whether WebKitGTK draws on the GPU, read at the
+  // next start (webkit_linux.go; ZDegress on X). Unchosen it follows
+  // magpie's pick, and a choice equal to it is saved as none, so a
+  // later pick (a driver changed) still applies. WEBKIT_* variables the
+  // user set are theirs, and the row says so instead.
+  const gpu = !web && (s.gpu ?? window.bootPrefs?.gpu);
+  $("#generalMore").hidden = !gpu;
+  if (gpu) {
+    $("#gpuSub").textContent = gpu.env?.length ? t("Set by {vars} in the environment; magpie leaves it as it is", { vars: gpu.env.join(", ") }) : t("Takes effect when magpie next starts");
+    $("#gpuSegs").replaceChildren(gpu.env?.length ? "" : segs([["off", t("Off")], ["on", t("On")]], (s.gpuRendering ?? gpu.auto) ? "on" : "off",
+      (v) => savePrefs({ ...keep, gpuRendering: (v === "on") === gpu.auto ? null : v === "on" })));
+  }
   // the display kept on too (#975)
   $("#keepAwakeSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")], ["display", t("Screen on too")]],
     !s.keepAwake ? "off" : s.keepAwakeDisplay ? "display" : "on",
@@ -22195,6 +22216,10 @@ function renderRedact(s, keep) {
   rowIn(find, t("Rules"), masking ? t("Keys, tokens, emails and numbers whose checksum adds up: patterns that are certain, checked on every request") : why, always).id = "maskRulesRow";
   if (window.hideAccounts) rowIn(share, t("Hide accounts"), t("Email addresses and account names on every page are blurred, for a screenshot to share"),
     onOff(window.hideAccounts.on(), (on) => { window.hideAccounts.set(on); renderSettings(); }));
+  // what the last requests said, on Routing and Gateway (llxth1 on X);
+  // off, the gateway keeps none of it (gateway/request_text.go)
+  const textSlot = share.appendChild(document.createComment("request content"));
+  import("./ctxtext.js").then(({ requestTextRow }) => requestTextRow(textSlot, s, rowIn, onOff));
   rowIn(share, t("Turn off telemetry for all agents"), t("Over each agent's own Telemetry switch, an agent found later too"),
     onOff(s.agentTelemetryOff, (off) => writingPrefs(api("settings/agent-telemetry", { off })).then((ns) => {
       prefs = state.settings = ns;
@@ -23031,9 +23056,20 @@ function savePrefs(body) {
   prefsQueue = writingPrefs(prefsQueue.catch(() => {}).then(async () => {
     let failed = false;
     try {
+      if (prefNeedsRead) {
+        prefs = await readPrefSnapshot();
+        if (state) state.settings = prefs;
+        prefNeedsRead = false;
+      }
       prefs = await api("settings", { ...prefsKeep(prefs), ...change });
       if (state) state.settings = prefs;
     } catch (e) {
+      // The save succeeded but its replacement Settings read did not.
+      // Keep previews hidden until we can read the saved generation.
+      if (e.saved && change.hideRequestText) {
+        prefs = { ...prefs, hideRequestText: true };
+        if (state) state.settings = prefs;
+      }
       failed = true;
       statusErr(e);
     }

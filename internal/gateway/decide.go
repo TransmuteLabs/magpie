@@ -243,6 +243,9 @@ func effortAsk(prev before) string {
 	return q + priorAsk(prev)
 }
 
+// errDecisionDeclined lets the next classifier answer without resting this one.
+var errDecisionDeclined = errors.New("the decision model refused to answer")
+
 // readJev is the verdict in a System One reply to jevBody, the answer
 // without "none of these" counting when the intents are levels. The sure
 // an intent needs is the group's own (rulesOf applies it): Jev's likeliest
@@ -251,12 +254,17 @@ func effortAsk(prev before) string {
 // than a level every message is at, whose torn pick holds (the level half
 // below). Whether an intent came of it is decided where the group's own
 // sure is known, so the answer still tells why it went as it did.
-func readJev(b []byte, intents []string, levels bool, prev before) (verdict, error) {
+func readJev(b []byte, intents []string, levels, effort bool, prev before) (verdict, error) {
+	return readJevAnswer(b, intents, levels, effort, prev, false)
+}
+
+func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before, validate bool) (verdict, error) {
 	var out struct {
 		Model   string `json:"model"`
 		Answers map[string]struct {
+			Type          string         `json:"type"`
 			Choice        string         `json:"choice"`
-			Score         float64        `json:"score"`
+			Score         *float64       `json:"score"`
 			Confidence    float64        `json:"confidence"`
 			Probabilities map[string]any `json:"probabilities"`
 		} `json:"answers"`
@@ -268,8 +276,26 @@ func readJev(b []byte, intents []string, levels bool, prev before) (verdict, err
 	if err := decodeJSON(b, &out); err != nil {
 		return verdict{}, answerError{fmt.Errorf("not a System One answer")}
 	}
+	// Only questions used by the classifier count toward an answer.
+	intentQuestion := "intent"
+	if levels {
+		intentQuestion = "level"
+	}
+	intentAnswer, hasIntent := out.Answers[intentQuestion]
+	effortAnswer, hasEffort := out.Answers["effort"]
+	intentDeclined := len(intents) > 0 && intentAnswer.Type == "refusal"
+	effortDeclined := effort && effortAnswer.Type == "refusal"
+	intentAnswered := len(intents) > 0 && hasIntent && !intentDeclined
+	effortAnswered := effort && hasEffort && !effortDeclined
+	if validate && (len(intents) > 0 && !intentDeclined && (intentAnswer.Type != "choice" || intentAnswer.Choice == "") ||
+		effort && !effortDeclined && (effortAnswer.Type != "score" || effortAnswer.Score == nil)) {
+		return verdict{}, answerError{errors.New("not a System One answer to the requested questions")}
+	}
+	if (intentDeclined || effortDeclined) && !intentAnswered && !effortAnswered {
+		return verdict{}, errDecisionDeclined
+	}
 	var v verdict
-	if a, ok := out.Answers["intent"]; ok && len(intents) > 0 && !levels {
+	if a := intentAnswer; intentAnswered && !levels {
 		v.Sure = sureOf(a.Confidence, a.Probabilities)
 		v.Said = a.Choice // as it said it, no intent come of it or not (#4598)
 		v.Topic = true
@@ -277,7 +303,7 @@ func readJev(b []byte, intents []string, levels bool, prev before) (verdict, err
 			v.Intent = intentNamed(intents, a.Choice)
 		}
 	}
-	if a, ok := out.Answers["level"]; ok && len(intents) > 0 && levels {
+	if a := intentAnswer; intentAnswered && levels {
 		// every message is at one of them, however unsure Jev is: when it
 		// is torn, the conversation stays at the level of the turn before
 		// (继续，再加一个基准测试 after a 复杂任务 came out 0.54 to 0.46),
@@ -289,10 +315,13 @@ func readJev(b []byte, intents []string, levels bool, prev before) (verdict, err
 			v.Intent = was
 		}
 	}
-	if a, ok := out.Answers["effort"]; ok {
-		i := int(math.Round(a.Score))
+	if hasEffort && effortAnswer.Type != "refusal" {
+		if effortAnswer.Score != nil {
+			v.Score = *effortAnswer.Score
+		}
+		i := int(math.Round(v.Score))
 		i = max(0, min(i, len(jevLevels)-1))
-		v.Effort, v.Score = jevLevels[i].effort, a.Score
+		v.Effort = jevLevels[i].effort
 	}
 	return v, nil
 }
@@ -459,11 +488,10 @@ func (s *Server) askJev(ctx context.Context, wait time.Duration, p provider.Prov
 			return verdict{}, err
 		}
 	}
+	var parsed verdict
 	validate := func(answer []byte) error {
-		parsed, err := readJev(answer, intents, l.levels, prev)
-		if err == nil && (len(intents) > 0 && parsed.Said == "" || effort && parsed.Effort == "") {
-			err = answerError{errors.New("not a System One answer to the requested questions")}
-		}
+		var err error
+		parsed, err = readJevAnswer(answer, intents, l.levels, effort, prev, true)
 		return err
 	}
 	ctx = context.WithValue(ctx, decisionAnswerValidatorKey{}, validate)
@@ -471,7 +499,10 @@ func (s *Server) askJev(ctx context.Context, wait time.Duration, p provider.Prov
 	if err != nil {
 		return verdict{}, err
 	}
-	return readJev(b, intents, l.levels, prev)
+	if p.IsExtension() {
+		return parsed, nil // validated before systemOne recorded the outcome
+	}
+	return readJev(b, intents, l.levels, effort, prev)
 }
 
 // maskedState masks what Jev is told of a turn, each as maskedText does.
@@ -500,6 +531,7 @@ func maskedState(ctx context.Context, text, user, reply string) (string, string,
 // Discord: 请求存档开启, 但是 systemone 的请求没有记录下来), its usage row
 // naming it.
 func (s *Server) systemOne(ctx context.Context, p provider.Provider, model string, body []byte) ([]byte, error) {
+	ctx, requestText := withRequestText(ctx)
 	start := time.Now()
 	selected := candidate{p: p, model: model}
 	ctx = requestpolicy.WithSelection(withRequestPolicy(ctx), selected.restID(), p.OwnModelID(model))
@@ -549,7 +581,7 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 	archived := ""
 	if d.sent != nil {
 		c := Call{Time: start, From: provider.Chat, To: provider.Chat, Model: p.ID + "/" + model, Provider: p.ID,
-			Agent: usage.AgentOf(RouterAgent), Kind: "routing", Millis: time.Since(start).Milliseconds()}
+			Agent: usage.AgentOf(RouterAgent), Kind: "routing", Millis: time.Since(start).Milliseconds(), requestText: requestText}
 		c.Status, c.Usage = status, d.counted()
 		c.UpstreamFailure = observation
 		if err != nil {
@@ -653,7 +685,7 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 		return decided{}, err
 	}
 	via := p.DecideVia()
-	body = provider.DecideAsk(via, model, body)
+	body = p.DecisionRequest(via, model, body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return decided{}, err
@@ -769,6 +801,16 @@ func (s *Server) serveSystemOneBody(w http.ResponseWriter, r *http.Request, body
 		writeError(w, provider.Chat, st, msg)
 		return
 	}
+	// audio goes only to a model that reads it (#7790): any other is
+	// told so, never asked the question without what it was about
+	audio, msg := provider.SystemOneAudio(body)
+	if msg != "" {
+		writeError(w, provider.Chat, http.StatusBadRequest, msg)
+		return
+	} else if audio && !p.IsExtension() && !(systemOneTarget{p, model}).takesAudio(r.Context()) {
+		writeError(w, provider.Chat, http.StatusBadRequest, noAudioError(asked))
+		return
+	}
 	// its keys or accounts in its routing's order, each asked until one
 	// answers (decideKeys): one out of quota rests, and the next takes the
 	// request (fflake33 on Discord). One the user set not to serve the
@@ -792,6 +834,13 @@ func (s *Server) serveSystemOneBody(w http.ResponseWriter, r *http.Request, body
 	if barred {
 		writeError(w, provider.Chat, http.StatusForbidden, barredError(asked, pl.left))
 		return
+	}
+	if audio && len(cs) > 0 {
+		cs, pl = systemOneAudioCandidates(r.Context(), cs, pl)
+		if len(cs) == 0 {
+			writeError(w, provider.Chat, http.StatusBadRequest, noAudioError(asked))
+			return
+		}
 	}
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	if len(cs) == 0 {

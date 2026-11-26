@@ -100,7 +100,7 @@ func TestListedGatewayTailFoldDoesNotCopySealedMap(t *testing.T) {
 	checkPrefix()
 
 	fold := func(snapshot *logSnapshot) {
-		rows, next := foldGateway(snapshot, prefix.meta, alias, prefix.agents, prefix)
+		rows, next := foldGateway(snapshot, prefix.meta, prefix.zone, alias, prefix.agents, prefix)
 		if len(rows) != sessionCount || cap(rows) != sessionCount || next != prefix {
 			t.Fatal("measured fold changed output capacity or sealed prefix")
 		}

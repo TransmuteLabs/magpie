@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/extension"
+	"github.com/yetone/magpie/internal/settings"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -172,10 +173,11 @@ func ListWindowStorage(ctx context.Context, owner WindowStorageOwner, source, vi
 		catalog = &windowStorageCatalog{snapshot: snapshot, rootRef: rootRef, ref: hex.EncodeToString(random),
 			created: time.Now(), records: []*sessionSourceRecord{}}
 		seen := map[string]bool{}
+		zone := settings.Location()
 		for _, family := range root.descriptor.Families {
 			selected := root
 			selected.family = family.ID
-			records, err := selected.enumerate(ctx, sourceManager())
+			records, err := selected.enumerate(ctx, sourceManager(), zone)
 			if err != nil {
 				return WindowStoragePage{}, err
 			}

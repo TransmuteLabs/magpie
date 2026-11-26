@@ -11,6 +11,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // GatewaySessionWindow returns gateway sessions and their daily usage for a
@@ -91,10 +92,11 @@ func GatewaySessions(since time.Time, nativeKeys map[string]bool) []GatewaySessi
 		}
 		return out
 	}
-	if date, ok := localMidnight(since); ok {
+	zone := settings.Location()
+	if date, ok := localMidnight(since, zone); ok {
 		// a range of whole days is the all-time projection's days from
 		// its first on: no copy of it is kept per range (#2776)
-		e := gatewayProjection()
+		e := gatewayProjectionFor(readSessionAgents(), zone)
 		out := make([]GatewaySession, 0, len(e.sessions))
 		for _, s := range e.sessions {
 			if nativeKeys[s.Agent+"|"+s.ID] || !s.Last.After(since) {
@@ -162,9 +164,9 @@ func ListedGateway(nativeKeys map[string]bool, n int) []sessions.ExternalSession
 }
 
 // localMidnight is since's local date when since is that date's start.
-func localMidnight(since time.Time) (string, bool) {
-	date := since.In(time.Local).Format(time.DateOnly)
-	start, err := time.ParseInLocation(time.DateOnly, date, time.Local)
+func localMidnight(since time.Time, loc *time.Location) (string, bool) {
+	date := since.In(loc).Format(time.DateOnly)
+	start, err := time.ParseInLocation(time.DateOnly, date, loc)
 	return date, err == nil && start.Equal(since)
 }
 
@@ -240,7 +242,7 @@ func GatewaySessionByID(agent, id string, nativeKeys map[string]bool) (GatewaySe
 	if nativeKeys[agent+"|"+id] {
 		return GatewaySession{}, false
 	}
-	entry := gatewayProjectionFor(agents)
+	entry := gatewayProjectionFor(agents, settings.Location())
 	i, ok := entry.byID[agent+"|"+id]
 	if !ok {
 		return GatewaySession{}, false
@@ -269,21 +271,21 @@ var gatewayCache struct {
 }
 
 func gatewayProjection() gatewayProjectionEntry {
-	return gatewayProjectionFor(readSessionAgents())
+	return gatewayProjectionFor(readSessionAgents(), settings.Location())
 }
 
-func gatewayProjectionFor(agents *sessionAgents) gatewayProjectionEntry {
+func gatewayProjectionFor(agents *sessionAgents, zone *time.Location) gatewayProjectionEntry {
 	snapshot := readLogSnapshot()
 	meta := usagePriceCacheKey(time.Now())
 	// read before the lock: it reads settings.json
 	alias := provider.UsageAlias()
 	gatewayCache.Lock()
 	defer gatewayCache.Unlock()
-	if e := gatewayCache.entry; e != nil && e.version == snapshot.version && e.meta == meta && e.agents == agents && e.zone == time.Local {
+	if e := gatewayCache.entry; e != nil && e.version == snapshot.version && e.meta == meta && e.agents == agents && e.zone == zone {
 		return *e
 	}
-	ss, prefix := foldGateway(snapshot, meta, alias, agents, gatewayCache.prefix)
-	e := gatewayProjectionEntry{version: snapshot.version, meta: meta, agents: agents, zone: time.Local, sessions: ss, byID: make(map[string]int, len(ss))}
+	ss, prefix := foldGateway(snapshot, meta, zone, alias, agents, gatewayCache.prefix)
+	e := gatewayProjectionEntry{version: snapshot.version, meta: meta, agents: agents, zone: zone, sessions: ss, byID: make(map[string]int, len(ss))}
 	for i, s := range ss {
 		e.byID[s.Agent+"|"+s.ID] = i
 	}
@@ -312,12 +314,12 @@ var gatewayFolds int
 // foldGateway is the projection of every call in snapshot, sorted, and
 // the prefix to count the next one on from. Rows are counted in the log's
 // order either way, so its numbers are buildGatewaySessions' to the bit.
-func foldGateway(snapshot *logSnapshot, meta string, alias func(string) string, agents *sessionAgents, pre *gatewayPrefix) ([]GatewaySession, *gatewayPrefix) {
+func foldGateway(snapshot *logSnapshot, meta string, zone *time.Location, alias func(string) string, agents *sessionAgents, pre *gatewayPrefix) ([]GatewaySession, *gatewayPrefix) {
 	gatewayBuilds.Add(1)
 	blocks := snapshot.blocks
 	cut := max(len(blocks)-1, 0)
-	if pre == nil || pre.meta != meta || pre.agents != agents || pre.zone != time.Local || pre.n > cut || pre.n > 0 && blocks[pre.n-1] != pre.last {
-		pre = &gatewayPrefix{meta: meta, agents: agents, zone: time.Local, built: map[gatewayKey]GatewaySession{}}
+	if pre == nil || pre.meta != meta || pre.agents != agents || pre.zone != zone || pre.n > cut || pre.n > 0 && blocks[pre.n-1] != pre.last {
+		pre = &gatewayPrefix{meta: meta, agents: agents, zone: zone, built: map[gatewayKey]GatewaySession{}}
 	} else if pre.n > 0 {
 		gatewayFolds++
 	}
@@ -341,11 +343,11 @@ func foldGateway(snapshot *logSnapshot, meta string, alias func(string) string, 
 	next := pre
 	if pre.n < cut {
 		own := map[gatewayKey]*gatewayAcc{}
-		countGateway(blocks[pre.n:cut], time.Time{}, nil, alias, agents, priceOf, pre.built, own, nil, keep)
-		next = &gatewayPrefix{n: cut, last: blocks[cut-1], meta: meta, agents: agents, zone: time.Local, built: listed(pre.built, own)}
+		countGateway(blocks[pre.n:cut], time.Time{}, nil, zone, alias, agents, priceOf, pre.built, own, nil, keep)
+		next = &gatewayPrefix{n: cut, last: blocks[cut-1], meta: meta, agents: agents, zone: zone, built: listed(pre.built, own)}
 	}
 	tail := map[gatewayKey]*gatewayAcc{}
-	countGateway(blocks[cut:], time.Time{}, nil, alias, agents, priceOf, next.built, tail, nil, keep)
+	countGateway(blocks[cut:], time.Time{}, nil, zone, alias, agents, priceOf, next.built, tail, nil, keep)
 	size := len(next.built)
 	for key := range tail {
 		if _, sealed := next.built[key]; !sealed {
@@ -422,7 +424,7 @@ func buildGatewaySessions(snapshot *logSnapshot, since time.Time, nativeKeys map
 	gatewayBuilds.Add(1)
 	counted := map[gatewayKey]*gatewayAcc{}
 	daily := map[gatewayDayKey]*GatewayDayUsage{}
-	countGateway(snapshot.blocks, since, nativeKeys, alias, readSessionAgents(), Pricer(), nil, counted, daily, keptStrings{})
+	countGateway(snapshot.blocks, since, nativeKeys, settings.Location(), alias, readSessionAgents(), Pricer(), nil, counted, daily, keptStrings{})
 	out := make([]GatewaySession, 0, len(counted))
 	for _, a := range counted {
 		out = append(out, a.session())
@@ -505,7 +507,7 @@ func sortGatewaySessions(out []GatewaySession) {
 // countGateway counts blocks' calls into own, a session's counts begun
 // from its session in base (never written), and into daily when it is
 // not nil.
-func countGateway(blocks []*rowChunk, since time.Time, nativeKeys map[string]bool, alias func(string) string, agents *sessionAgents, priceOf func(Record) *catalog.Price, base map[gatewayKey]GatewaySession, own map[gatewayKey]*gatewayAcc, daily map[gatewayDayKey]*GatewayDayUsage, keep keptStrings) {
+func countGateway(blocks []*rowChunk, since time.Time, nativeKeys map[string]bool, loc *time.Location, alias func(string) string, agents *sessionAgents, priceOf func(Record) *catalog.Price, base map[gatewayKey]GatewaySession, own map[gatewayKey]*gatewayAcc, daily map[gatewayDayKey]*GatewayDayUsage, keep keptStrings) {
 	visitBlocks(blocks, since, func(r Record) {
 		if r.IsRejected() || r.IsReported() || r.Session == "" {
 			return
@@ -547,7 +549,7 @@ func countGateway(blocks []*rowChunk, since time.Time, nativeKeys map[string]boo
 		if alias != nil {
 			model = keep.of(alias(model))
 		}
-		dk := gatewayDayKey{r.Time.In(time.Local).Format(time.DateOnly), a, model}
+		dk := gatewayDayKey{r.Time.In(loc).Format(time.DateOnly), a, model}
 		for _, kept := range []map[gatewayDayKey]*GatewayDayUsage{daily, acc.days} {
 			if kept == nil {
 				continue

@@ -61,9 +61,20 @@ type builtinJSON struct {
 	Searches []string `json:"searches,omitempty"`
 }
 
-// builtinsState composes plugins.yml again, brings the runtime to it, and
-// says every built-in plugin, in their order.
 func builtinsState() []builtinJSON {
+	rows := builtinRows()
+	if row := builtinSearchRow(rows); row != nil {
+		var apis []string
+		for _, api := range provider.SearchAPIs() {
+			apis = append(apis, api.Name())
+		}
+		row.Searches = orderSearches(apis, gateway.Searcher(), settings.Shared().SearchFirst)
+	}
+	return rows
+}
+
+// builtinRows reconciles the runtime with plugins.yml and lists its plugins.
+func builtinRows() []builtinJSON {
 	snapshot, err := pluginrt.RefreshState()
 	byID := map[string]pluginrt.Composed{}
 	for _, c := range snapshot.Configuration {
@@ -88,9 +99,6 @@ func builtinsState() []builtinJSON {
 		if err != nil {
 			j.Broken = err.Error()
 		}
-		if j.ID == "search" && j.On {
-			j.Searches = searchesNow()
-		}
 		switch {
 		case j.InUse == 1:
 			j.Use = m.One
@@ -102,18 +110,20 @@ func builtinsState() []builtinJSON {
 	return out
 }
 
-// searchesNow names the provider that searches for a model that can't
-// and the search APIs on, in the order a search asks them.
-func searchesNow() []string {
-	var apis []string
-	for _, a := range provider.SearchAPIs() {
-		apis = append(apis, a.Name())
+func builtinSearchRow(rows []builtinJSON) *builtinJSON {
+	for i := range rows {
+		if rows[i].ID == "search" && rows[i].On {
+			return &rows[i]
+		}
 	}
-	by := gateway.Searcher()
+	return nil
+}
+
+func orderSearches(apis []string, by, first string) []string {
 	switch {
 	case by == "":
 		return apis
-	case settings.Shared().SearchFirst == settings.SearchFirstAPI:
+	case first == settings.SearchFirstAPI:
 		return append(apis, by)
 	}
 	return append([]string{by}, apis...)

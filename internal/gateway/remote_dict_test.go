@@ -343,6 +343,10 @@ func TestSentBodiesByteEvictionReleasesBody(t *testing.T) {
 	sent := newSentBodies()
 	buffer := make([]byte, dictClientBytes/4)
 	var sums [5]bodySum
+	// Keep every fixture timestamp within the TTL while testing the byte bound.
+	start := time.Unix(0, 0)
+	now := start.Add(time.Duration(len(sums)-1) * time.Second)
+	sent.now = func() time.Time { return now }
 	var keptBytes int
 	for i := range sums {
 		body := buffer[:len(buffer)-i]
@@ -351,11 +355,14 @@ func TestSentBodiesByteEvictionReleasesBody(t *testing.T) {
 		if i < 2 {
 			route = "oldest"
 		}
-		sent.put(route, &sentDict{sum: sums[i], body: body, when: time.Unix(int64(i), 0)})
+		sent.put(route, &sentDict{sum: sums[i], body: body, when: start.Add(time.Duration(i) * time.Second)})
 		if i != 0 {
 			keptBytes += len(body)
 		}
 	}
+	sent.mu.Lock()
+	defer sent.mu.Unlock()
+	sent.sweep.stop()
 	oldest, newer := sent.routes["oldest"], sent.routes["newer"]
 	if len(sent.routes) != 2 || sent.size != keptBytes || len(oldest) != 1 || len(newer) != 3 {
 		t.Fatalf("global eviction left %d routes of lengths %d and %d and %d bytes, want two routes of lengths 1 and 3 and %d bytes",

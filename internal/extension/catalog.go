@@ -269,6 +269,8 @@ func (catalog *Catalog) discardRootedSnapshot(root *os.Root, previous *validated
 	}
 }
 
+// Install returns the published generation with an error if the catalog rename
+// succeeds but syncing its directory fails.
 func (catalog *Catalog) Install(ctx context.Context, source string, check func(context.Context, Installed) error) (Installed, error) {
 	return catalog.install(ctx, source, check, installOptions{})
 }
@@ -474,8 +476,11 @@ func (catalog *Catalog) install(ctx context.Context, source string, check func(c
 		entries = append(entries, entry)
 	}
 	keep, err = catalogWrite(ctx, root, entries)
-	if err != nil {
+	if !keep {
 		return Installed{}, err
+	}
+	if err != nil {
+		return entry, fmt.Errorf("extension %q published catalog revision %s, but catalog sync failed: %w", entry.Manifest.ID, entry.Revision, err)
 	}
 	return entry, nil
 }

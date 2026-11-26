@@ -2274,15 +2274,47 @@ func (p Provider) PaidBesideFree(model string) bool {
 // others (ggbdpq, #7496). OpenCode's alone: WorkBuddy refuses even its
 // 0-rate models to an account with no package, a refusal of the account.
 func (p Provider) FreeBesidePaid(model string) bool {
+	if !p.IsOpenCode() {
+		return false
+	}
 	listed, free, _, paidToo := p.freeBeside(model)
-	return listed && free && paidToo && p.IsOpenCode()
+	return listed && free && paidToo
+}
+
+// ModelsRestAlone says a credit or quota refusal of any model on p's list
+// rests that model alone, never p's key as a whole: each is paid beside
+// free ones (PaidBesideFree) or free beside paid ones (FreeBesidePaid),
+// as at OpenCode Go and Zen. A magpie before v0.1.4818 rested such a key
+// whole, as nothing marked OpenCode's free models; a ladder rest or a
+// notice it left under the whole key held, or showed out, the free models
+// the key still serves (xzhih on X, #7773).
+func (p Provider) ModelsRestAlone() bool {
+	if !p.IsOpenCode() {
+		return false
+	}
+	free, paid := false, false
+	for _, m := range p.available() {
+		if p.costsNothing(m) {
+			free = true
+		} else {
+			paid = true
+		}
+	}
+	return free && paid
 }
 
 // freeBeside is whether p lists model, whether it costs nothing there
 // (costsNothing), and whether p lists another model that does, and one
 // that doesn't.
 func (p Provider) freeBeside(model string) (listed, free, freeToo, paidToo bool) {
-	for _, m := range p.Available() {
+	var models []catalog.Model
+	if p.IsOpenCode() {
+		model = p.OwnModelID(model)
+		models = p.available()
+	} else {
+		models = p.Available()
+	}
+	for _, m := range models {
 		f := p.costsNothing(m)
 		switch {
 		case strings.EqualFold(m.ID, model):
@@ -2303,7 +2335,8 @@ func (p Provider) freeBeside(model string) (listed, free, freeToo, paidToo bool)
 // (openCodeGoFree), for a list saved before Go's word was read from it.
 // Not the user's CountFree, which says how Usage counts the provider and
 // nothing of what the vendor holds back, nor another vendor's $0 price:
-// a free tier priced 0 may still draw on the key's limits.
+// a free tier priced 0 may still draw on the key's limits. OpenCode
+// passes native model IDs for the vendor and catalog lookups.
 func (p Provider) costsNothing(m catalog.Model) bool {
 	return m.Free || p.IsOpenCode() && (p.OpenCodeFree(m.ID) || p.openCodeGoFree(m.ID))
 }

@@ -30,17 +30,17 @@ var Keys = []string{
 	// Appearance
 	"theme", "accent", "colorblind", "reduceMotion", "noBird", "lang", "uiFont", "codeFont",
 	// the tray, the Dock and this computer
-	"tray", "dock", "dockWindow", "dockNever", "lightweight", "keepAwake", "keepAwakeDisplay",
+	"tray", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
 	"noWSLAgents", "sessionTerminal", "signInLinkOnly", "quitNoAsk", "restoreOnQuit", "name",
 	// the menu bar's allowance cards
 	"trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos", "trayAnthropicMark", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows",
 	// usage and alerts
-	"currency", "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "dayStart", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
+	"currency", "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "dayStart", "timeZone", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
 	// network
 	"proxy", "pluginProxy", "updateProxy", "updateSource",
 	// privacy
 	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactRuleSet",
-	"noStats", "noUsageStats", "otel",
+	"hideRequestText", "noStats", "noUsageStats", "otel",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "agyWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
@@ -143,11 +143,12 @@ func Apply(body []byte, web bool) (in, cur settings.Settings, err error) {
 	if err != nil {
 		return in, cur, err
 	}
-	in, err = Merge(body, cur, web)
+	var requestTextSent bool
+	in, err = merge(body, cur, web, &requestTextSent)
 	if err != nil {
 		return in, cur, err
 	}
-	if err := settings.Save(in); err != nil {
+	if err := settings.SaveForm(in, requestTextSent); err != nil {
 		return in, cur, err
 	}
 	// whether agents are told every model takes images follows Vision
@@ -161,6 +162,11 @@ func Apply(body []byte, web bool) (in, cur settings.Settings, err error) {
 // Merge is the settings body sets over cur: the page's own choices from
 // body, and everything else as cur has it. It writes nothing.
 func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, error) {
+	var sent bool
+	return merge(body, cur, web, &sent)
+}
+
+func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) (settings.Settings, error) {
 	var in settings.Settings
 	dec := json.NewDecoder(bytes.NewReader(body))
 	var raw json.RawMessage
@@ -201,6 +207,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["noAutoDownload"]; !sent {
 		in.NoAutoDownload = cur.NoAutoDownload
 	}
+	// nor the time zone, saved by its own row (JackyFill on X)
+	if _, sent := fields["timeZone"]; !sent {
+		in.TimeZone = cur.TimeZone
+	}
 	// nor the update channel (ssharpcc on X)
 	if _, sent := fields["updateChannel"]; !sent {
 		in.UpdateChannel = cur.UpdateChannel
@@ -213,6 +223,12 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["redactWordsWhole"]; !sent {
 		in.RedactWordsWhole = cur.RedactWordsWhole
 	}
+	// nor whether request content is shown (llxth1 on X)
+	_, *requestTextSent = fields["hideRequestText"]
+	if !*requestTextSent {
+		in.HideRequestText = cur.HideRequestText
+	}
+	in.RequestTextGeneration = cur.RequestTextGeneration
 	// nor whether a key goes as a made-up one of its form
 	if _, sent := fields["redactShape"]; !sent {
 		in.RedactShape = cur.RedactShape
@@ -268,6 +284,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// (zhujiu on Discord), which the Quit question sets too
 	if _, sent := fields["quitNoAsk"]; !sent {
 		in.QuitNoAsk = cur.QuitNoAsk
+	}
+	// nor whether the pages are drawn on the GPU (Linux), set from its
+	// own row in the app
+	if _, sent := fields["gpuRendering"]; !sent || web {
+		in.GPURendering = cur.GPURendering
 	}
 	// nor whether a quit puts the agents back as they were
 	if _, sent := fields["restoreOnQuit"]; !sent {

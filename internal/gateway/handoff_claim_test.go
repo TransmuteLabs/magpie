@@ -34,7 +34,7 @@ func incomingNearCapBehavior(t *testing.T, walkers int, requireProgress, denyPol
 	defer cancel()
 	walkerContext := ctx
 	var mu sync.Mutex
-	used := map[string]float64{"acct-1": 50, "acct-2": 20}
+	used := map[string]float64{"acct-1": 88, "acct-2": 20}
 	var turns []*incomingHeldTurn
 	expectedTurns := 3
 	arrived := make(chan *incomingHeldTurn, 16)
@@ -42,9 +42,7 @@ func incomingNearCapBehavior(t *testing.T, walkers int, requireProgress, denyPol
 		account := r.Header.Get("chatgpt-account-id")
 		switch r.URL.Path {
 		case "/backend-api/wham/usage":
-			mu.Lock()
 			value := used[account]
-			mu.Unlock()
 			json.NewEncoder(w).Encode(map[string]any{"plan_type": "plus",
 				"rate_limit": map[string]any{"allowed": true,
 					"primary_window": map[string]any{"used_percent": value, "limit_window_seconds": 18000,
@@ -78,7 +76,7 @@ func incomingNearCapBehavior(t *testing.T, walkers int, requireProgress, denyPol
 	previousBase := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
 	defer func() { provider.CodexBase = previousBase }()
-	nearCapAccounts(t, 90, 50, "spare@example.com")
+	nearCapAccounts(t, provider.MaxCap, 88, "spare@example.com")
 	two, one := 2, 1
 	if err := provider.SetAccountConcurrency("codex", "me@example.com", &two); err != nil {
 		t.Fatal(err)
@@ -169,16 +167,9 @@ func incomingNearCapBehavior(t *testing.T, walkers int, requireProgress, denyPol
 	if initial[0].account != "acct-1" || initial[1].account != "acct-1" || initial[2].account != "acct-2" {
 		t.Fatalf("initial ordinary selection: %s %s %s", initial[0].account, initial[1].account, initial[2].account)
 	}
-	mu.Lock()
-	used["acct-1"] = 88
-	mu.Unlock()
-	if !provider.ReadUsageNow(ctx, "codex", "me@example.com") {
-		t.Fatal("near-cap usage read did not start")
+	if err := provider.SetAccountCap("codex", "me@example.com", 89); err != nil {
+		t.Fatal(err)
 	}
-	waitFor(t, "real 88 percent usage", func() bool {
-		value, _ := provider.Allowances("codex")["me@example.com"].For("gpt-5.5", time.Now())
-		return value == 88
-	})
 	if denyPolicy {
 		zero := 0
 		walkerContext = requestpolicy.WithConfig(ctx, &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &zero}})
@@ -236,6 +227,10 @@ func incomingNearCapBehavior(t *testing.T, walkers int, requireProgress, denyPol
 		}
 	}
 	t.Logf("actual handed-slot read barrier: walkers=%d lanes=%v", walkers, server.Lanes())
+	waitFor(t, "both original turns completed behind the handoff reader", func() bool {
+		_, _, completed := server.lanes.out(whoB)
+		return completed == 2
+	})
 	if denyPolicy {
 		for range 2 {
 			select {

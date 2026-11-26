@@ -137,6 +137,35 @@ func wslScan(h WSLHome, agents []string, allowed func(string) bool) []file {
 	return out
 }
 
+// wslT3Agy are the transcripts of agy run by T3 Code in a distro, in each
+// profile under the distro's ~/.t3 (t3AgyDirs): T3 Code run in WSL keeps
+// them there, and agy's requests go to Google, not through magpie
+// (tovelo on Discord: Antigravity in T3 Code in WSL Ubuntu wasn't on
+// Usage, a plain agy there was). They are call sources alone, as this
+// computer's are: a conversation of T3 Code's isn't resumed with agy.
+// T3CODE_HOME set in the distro can't be read from Windows.
+func wslT3Agy(h WSLHome, ownDirs func() []string, allowed func(string) bool) []file {
+	if !allowed("agy") {
+		return nil
+	}
+	base := filepath.Join(h.Home, ".t3")
+	if h.Open != nil {
+		base = h.Open(base)
+		if !allowed("agy") {
+			return nil
+		}
+	}
+	own := ownDirs()
+	var out []file
+	for _, d := range t3AgyDirsIn(base) {
+		if slices.ContainsFunc(own, func(o string) bool { return sameDir(d, o) }) {
+			continue // a link to this computer's own, read as this computer's
+		}
+		out = append(out, agyTranscripts(d)...)
+	}
+	return out
+}
+
 // wslEntry is a file of a distro's listing, as kept on disk.
 type wslEntry struct {
 	Agent string    `json:"agent"`
@@ -156,6 +185,8 @@ type wslEntry struct {
 	// conversation's database taken in (agyCallStat); nil for a file that
 	// isn't one (a conversation listed from its row alone)
 	Calls *wslStat `json:"calls,omitempty"`
+	// CallsOnly: a call source that isn't listed as a session (wslT3Agy)
+	CallsOnly bool `json:"callsOnly,omitempty"`
 }
 
 // wslStat is a file's size and time.
@@ -189,15 +220,16 @@ type wslRead struct {
 
 var wslSess struct {
 	sync.Mutex
-	gen    uint64 // Reset's: a listing started before one is dropped
-	loaded bool
-	lists  map[string]*wslListing // by distro
-	at     time.Time              // when the last listing started
-	first  time.Time              // when the first listing started: reads wait wslFirstWait from it, in all
-	done   chan struct{}          // the listing under way, nil when none
-	kept   []byte                 // what sessions-wsl.json holds
-	listed map[string]time.Time
-	queued []wslRead
+	gen         uint64 // Reset's: a listing started before one is dropped
+	loaded      bool
+	lists       map[string]*wslListing // by distro
+	at          time.Time              // when the last listing started
+	first       time.Time              // when the first listing started: reads wait wslFirstWait from it, in all
+	done        chan struct{}          // the listing under way, nil when none
+	kept        []byte                 // what sessions-wsl.json holds
+	listed      map[string]time.Time
+	t3AgyListed time.Time
+	queued      []wslRead
 }
 
 var (
@@ -243,14 +275,19 @@ func wslFilesAs(calls bool, agents ...string) []file {
 	}
 	if wslSess.at.IsZero() {
 		wslSess.listed = map[string]time.Time{}
+		wslSess.t3AgyListed = time.Time{}
 	}
 	var needed []string
 	ready := true
 	for _, agent := range agents {
-		if time.Since(wslSess.listed[agent]) > wslRelist {
+		listed := wslSess.listed[agent]
+		if calls && agent == "agy" {
+			listed = wslSess.t3AgyListed
+		}
+		if time.Since(listed) > wslRelist {
 			needed = append(needed, agent)
 		}
-		cached := !wslSess.listed[agent].IsZero()
+		cached := !listed.IsZero()
 		for _, listing := range wslSess.lists {
 			cached = cached || slices.ContainsFunc(listing.Files, func(entry wslEntry) bool { return entry.Agent == agent })
 		}
@@ -297,7 +334,7 @@ func wslFilesAs(calls bool, agents ...string) []file {
 		cold := !l.Running || !up[n]
 		in := &fileMore{wsl: n} // the distro's files share it
 		for _, e := range l.Files {
-			if !want[e.Agent] {
+			if !want[e.Agent] || e.CallsOnly && !calls {
 				continue
 			}
 			f := file{agent: e.Agent, key: e.Key, path: e.Path, main: e.Main, size: e.Size, mod: modOf(e.Mod), more: in, cold: cold, readOnly: e.ReadOnly}
@@ -372,6 +409,8 @@ func wslListSelected(gen uint64, reads []wslRead) {
 	if len(agents) == 0 {
 		return
 	}
+	t3AgyCalls := slices.Contains(agents, "agy") && slices.Contains(reads, wslRead{"agy", true})
+	ownT3AgyDirs := sync.OnceValue(t3AgyDirs)
 	blocked := map[string]bool{}
 	allowed := func(agent string) bool {
 		if blocked[agent] {
@@ -415,6 +454,13 @@ func wslListSelected(gen uint64, reads []wslRead) {
 				l.Files = append(l.Files, wslEntryOf(f))
 			}
 		}
+		if t3AgyCalls {
+			for _, f := range wslT3Agy(h, ownT3AgyDirs, allowed) {
+				e := wslEntryOf(f)
+				e.CallsOnly = true
+				l.Files = append(l.Files, e)
+			}
+		}
 		lists[h.Distro] = l
 	}
 	// with no distros said and no answer from wsl.exe every listing is
@@ -440,7 +486,7 @@ func wslListSelected(gen uint64, reads []wslRead) {
 		if previous := wslSess.lists[name]; previous != nil && previous.Home == listing.Home {
 			if listing.Running {
 				for _, entry := range previous.Files {
-					if !slices.Contains(agents, entry.Agent) {
+					if !slices.Contains(agents, entry.Agent) || entry.Agent == "agy" && entry.CallsOnly && !t3AgyCalls {
 						listing.Files = append(listing.Files, entry)
 					}
 				}
@@ -459,6 +505,9 @@ func wslListSelected(gen uint64, reads []wslRead) {
 	wslSess.lists = lists
 	for _, agent := range agents {
 		wslSess.listed[agent] = started
+		if agent == "agy" && t3AgyCalls {
+			wslSess.t3AgyListed = started
+		}
 	}
 	if b != nil && !bytes.Equal(b, wslSess.kept) {
 		p := wslListPath()
@@ -518,6 +567,9 @@ func wslDirs() []string {
 	seen := map[string]bool{}
 	for _, l := range wslSess.lists {
 		for _, e := range l.Files {
+			if e.CallsOnly {
+				continue // T3 Code's agy, not a sessions folder here either
+			}
 			for _, a := range wslAgents {
 				if d := filepath.Join(l.Home, a.dir); a.agent == e.Agent && !seen[d] {
 					seen[d] = true
@@ -609,6 +661,7 @@ func wslReset() {
 	wslSess.gen++
 	wslSess.loaded, wslSess.lists, wslSess.at, wslSess.first, wslSess.done, wslSess.kept = false, nil, time.Time{}, time.Time{}, nil, nil
 	wslSess.listed, wslSess.queued = nil, nil
+	wslSess.t3AgyListed = time.Time{}
 }
 
 // wslResume is the PowerShell line that resumes a session in a WSL distro

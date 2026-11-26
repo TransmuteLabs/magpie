@@ -274,7 +274,10 @@ func classifyContext(ctx context.Context, ask classifier, held access.Identity, 
 		if terminal {
 			f.cause = sharedClassifierError(err)
 		}
-		if (terminal || !holdingTerminal && ctx.Err() == nil) && !errors.As(err, new(answerError)) && !errors.As(err, new(waitSpent)) {
+		// A terminal operation fences later calls even when the
+		// answer that exposed its outcome would not otherwise rest.
+		if terminal || (!holdingTerminal && ctx.Err() == nil &&
+			!errors.As(err, new(answerError)) && !errors.As(err, new(waitSpent)) && !errors.Is(err, errDecisionDeclined)) {
 			classified.failed[rest] = f
 		}
 		if was, ok := classified.last[model]; !ok || was.err != f.err {
@@ -694,8 +697,13 @@ func (s *Server) askClassifierIn(wait time.Duration, who access.Identity, model 
 
 func (s *Server) askClassifierWithContext(ctx context.Context, wait time.Duration, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
 	ctx = withRequestPolicy(ctx)
-	if p, m, ok := provider.Resolve(model); ok && p.DecidesModel(m) {
-		return s.askDeciderWithContext(ctx, wait, p, m, intents, prev, effort, text)
+	if p, m, ok := provider.Resolve(model); ok {
+		if p.DecidesModel(m) {
+			return s.askDeciderWithContext(ctx, wait, p, m, intents, prev, effort, text)
+		}
+		if _, openAI := p.OpenAIDecider(m); openAI && !provider.IsGroupRef(provider.ThroughSelf(strings.TrimSpace(model))) {
+			return s.askDeciderWithContext(ctx, wait, p, m, intents, prev, effort, text)
+		}
 	}
 	// a group of decision models: each in turn (decide_group.go)
 	if v, ok, err := s.askDecisionGroupWithContext(ctx, wait, model, intents, prev, effort, text); ok {

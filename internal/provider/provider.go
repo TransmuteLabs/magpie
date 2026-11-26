@@ -139,7 +139,9 @@ type Provider struct {
 	// The window can be shorter than a week. "weight" by each key's
 	// weight, a key with 3 taking three requests to one with 1's.
 	// "drain" one until it is used up, then the next, which keeps them
-	// when an earlier one renews (routes.Drain). Whichever it is, one out
+	// when an earlier one renews (routes.Drain). "pace-drain" picks as
+	// "pace" does and then stays on it as "drain" does until it is used
+	// up (routes.PaceDrain). Whichever it is, one out
 	// of credit, out of quota, rate limited or failing is passed over for
 	// as long as that lasts.
 	Routing string `json:"routing,omitempty"`
@@ -811,9 +813,15 @@ type file struct {
 	NoAutoGroups bool `json:"noAutoGroups,omitempty"`
 	// AutoGroupSkip are the providers, by id, the user keeps out of the
 	// groups magpie finds (SetAutoGroupSkip; chenxiang0010 on Discord):
-	// their models are in none, so a model only one other provider serves
-	// is no group. The groups the user made or changed keep them.
+	// their models are in none. A model one other provider serves may
+	// still form a singleton. The groups the user made or changed keep them.
 	AutoGroupSkip []string `json:"autoGroupSkip,omitempty"`
+	// AutoGroupsOfOne: the user asked for a group of a model only one
+	// provider serves too (SetAutoGroupsOfOne; realLemonawa on X), so
+	// auto/<model> is there before a second provider lists it and stays
+	// when one goes. Off, as it is unless set, a found group is a model
+	// two or more providers serve.
+	AutoGroupsOfOne bool `json:"autoGroupsOfOne,omitempty"`
 	// Order is the order the user put the providers in on the Providers
 	// tab (#499), by id; one not in it follows those that are, in the
 	// order it was added (see SetOrder).
@@ -2190,7 +2198,7 @@ func normalize(p Provider) Provider {
 	if p.Decide == "" {
 		p.Decide = p.googleDecisions()
 	}
-	if p.Routing != Ordered && p.Routing != Rotate && p.Routing != LeastUsed && p.Routing != Pace && p.Routing != Weighted && p.Routing != FreeFirst && p.Routing != Fastest && p.Routing != Drain && !PluginRouting(p.Routing) {
+	if p.Routing != Ordered && p.Routing != Rotate && p.Routing != LeastUsed && p.Routing != Pace && p.Routing != Weighted && p.Routing != FreeFirst && p.Routing != Fastest && p.Routing != Drain && p.Routing != PaceDrain && !PluginRouting(p.Routing) {
 		p.Routing = ""
 	}
 	if !slices.Contains(Affinities, p.Affinity) {

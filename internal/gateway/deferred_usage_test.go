@@ -29,7 +29,7 @@ func TestSniffChatDeferredUsage(t *testing.T) {
 		t.Fatalf("deferred %+v", got.Deferred)
 	}
 	got.Deferred = nil
-	if own := (Usage{Input: 4, Output: 2240, CacheRead: 181266, CacheWrite: 4400, ResponseID: "c", Stop: "tool_calls"}); got != own {
+	if own := (Usage{Input: 4, Output: 2240, CacheRead: 181266, CacheWrite: 4400, inputCounted: true, ResponseID: "c", Stop: "tool_calls"}); got != own {
 		t.Fatalf("own %+v want %+v", got, own)
 	}
 }

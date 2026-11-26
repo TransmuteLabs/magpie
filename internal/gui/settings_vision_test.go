@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +24,22 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 	"github.com/yetone/magpie/pkg/protocolext"
 )
+
+type settingsContextAtDisabledHits struct {
+	context.Context
+	once   sync.Once
+	change func()
+}
+
+func (ctx *settingsContextAtDisabledHits) Err() error {
+	if pc, _, _, ok := runtime.Caller(1); ok {
+		if caller := runtime.FuncForPC(pc); caller != nil &&
+			caller.Name() == "github.com/yetone/magpie/internal/provider.DisabledHitsFor" {
+			ctx.once.Do(ctx.change)
+		}
+	}
+	return ctx.Context.Err()
+}
 
 func TestSettingsVisionEffectiveModel(t *testing.T) {
 	sandboxHome(t)
@@ -313,8 +331,12 @@ func TestSettingsVisionFollowsForeignSDKModuleConfig(t *testing.T) {
 	if _, err := extension.AccountStamp(); err == nil {
 		t.Fatal("fixture left SDK metadata readable")
 	}
-	check("unavailable account metadata", read())
-	check("metadata still unavailable", read())
+	for range 2 {
+		reply := do(handler, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/settings", nil))
+		if reply.Code != http.StatusServiceUnavailable {
+			t.Errorf("GET with unavailable SDK account metadata = %d, want 503", reply.Code)
+		}
+	}
 }
 
 func TestSettingsVisionFollowsForeignSDKEnablement(t *testing.T) {
@@ -344,8 +366,16 @@ func TestSettingsVisionFollowsForeignSDKEnablement(t *testing.T) {
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
+	if err := provider.Save(provider.Provider{
+		ID: "fixture-settings", Name: "Settings fixture",
+		Chat: "http://127.0.0.1:1/v1", Key: "fixture",
+		Models: []string{"fixture-text"}, ListOff: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cfg := settings.Load()
 	cfg.VisionEffort = "high"
+	cfg.DisabledModels = []string{"fixture-settings/fixture-text"}
 	if err := settings.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -355,9 +385,9 @@ func TestSettingsVisionFollowsForeignSDKEnablement(t *testing.T) {
 	previousServer := served.Swap(nil)
 	t.Cleanup(func() { served.Store(previousServer) })
 	handler := Handler(nil, nil)
-	read := func() settingsJSON {
+	read := func(ctx context.Context) settingsJSON {
 		t.Helper()
-		reply := do(handler, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/settings", nil))
+		reply := do(handler, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/settings", nil))
 		var got settingsJSON
 		if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &got) != nil {
 			t.Fatalf("GET /api/settings: %d %s", reply.Code, reply.Body)
@@ -403,8 +433,8 @@ func TestSettingsVisionFollowsForeignSDKEnablement(t *testing.T) {
 				phase, enabled, pluginCheckin, accountCheckin)
 		}
 	}
-	check("warm", read(), true)
-	check("still warm", read(), true)
+	check("warm", read(t.Context()), true)
+	check("still warm", read(t.Context()), true)
 
 	filename := extension.CatalogPath()
 	fileInfo := func() os.FileInfo {
@@ -452,7 +482,7 @@ func TestSettingsVisionFollowsForeignSDKEnablement(t *testing.T) {
 			published = true
 			return autostart.Off
 		}
-		during := read()
+		during := read(t.Context())
 		if !published || manager.Running(module) {
 			t.Fatalf("expected the catalog writer without SDK worker activation, published=%t", published)
 		}
@@ -460,8 +490,27 @@ func TestSettingsVisionFollowsForeignSDKEnablement(t *testing.T) {
 		if err := os.Chtimes(filename, changed, changed); err != nil {
 			t.Fatal(err)
 		}
-		check("next request", read(), enabled)
+		check("next request", read(t.Context()), enabled)
 		check("overlapping publication", during, enabled)
+	}
+
+	for _, enabled := range []bool{false, true} {
+		published := false
+		ctx := &settingsContextAtDisabledHits{
+			Context: t.Context(),
+			change: func() {
+				if err := peer.SetEnabled(t.Context(), module, enabled); err != nil {
+					t.Fatal(err)
+				}
+				published = true
+			},
+		}
+		state := read(ctx)
+		if !published || manager.Running(module) {
+			t.Fatalf("expected publication of enabled=%t during disabled model projection without starting the SDK: published=%t", enabled, published)
+		}
+		check("overlapping disabled model projection", state, enabled)
+		check("after disabled model projection", read(t.Context()), enabled)
 	}
 }
 
@@ -511,6 +560,14 @@ func TestSettingsImageVideoAndSearchFollowSDKDisableAndCancel(t *testing.T) {
 	if _, err := peer.Install(t.Context(), source, func(context.Context, extension.Installed) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+	const searchProvider = "fixture-search"
+	if err := provider.Save(provider.Provider{
+		ID: searchProvider, Name: "Settings search fixture",
+		Responses: "https://api.openai.com/v1", Key: "fixture",
+		Models: []string{"gpt-5-mini"}, ListOff: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := settings.Save(settings.Settings{Currency: "usd", ImageGen: imgRef, VideoGen: vidRef}); err != nil {
 		t.Fatal(err)
 	}
@@ -546,11 +603,12 @@ func TestSettingsImageVideoAndSearchFollowSDKDisableAndCancel(t *testing.T) {
 	var picks struct {
 		Drawer string `json:"drawer"`
 		Video  string `json:"video"`
+		Search string `json:"searcher"`
 	}
 	if err := json.Unmarshal(picksRaw, &picks); err != nil {
 		t.Fatal(err)
 	}
-	if picks.Drawer != "" || picks.Video != "" {
+	if picks.Drawer != "" || picks.Video != "" || picks.Search != "" {
 		t.Fatalf("canceled Settings persisted holds: %+v", picks)
 	}
 
@@ -610,7 +668,11 @@ func TestSettingsImageVideoAndSearchFollowSDKDisableAndCancel(t *testing.T) {
 	if err := json.Unmarshal(picksRaw, &picks); err != nil {
 		t.Fatal(err)
 	}
-	if picks.Drawer != providerID || picks.Video != providerID {
+	if picks.Drawer != providerID || picks.Video != providerID || picks.Search != searchProvider {
 		t.Fatalf("enabled Settings did not settle holds: %+v", picks)
+	}
+	search := slices.IndexFunc(enabled.Builtins, func(row builtinJSON) bool { return row.ID == "search" })
+	if search < 0 || enabled.SearchProvider == "" || !slices.Equal(enabled.Builtins[search].Searches, []string{enabled.SearchProvider}) {
+		t.Fatalf("built-in search differs from the accepted Settings searcher: %q, %+v", enabled.SearchProvider, enabled.Builtins)
 	}
 }

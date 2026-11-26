@@ -23,6 +23,7 @@ import (
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -1070,15 +1071,22 @@ func contextRoutesAPI(mux *http.ServeMux) {
 				return
 			}
 		}
+		// Show request content off (llxth1 on X): none, from memory or
+		// the archive; the archive's own page still opens what it saved
+		policy := settings.ReadRequestTextPolicy()
+		if policy.Hidden {
+			writeGone(rw, "hidden")
+			return
+		}
 		var pt gateway.PromptText
 		ok := false
 		if gw := served.Load(); gw != nil {
-			pt, ok = gw.PromptText(id, q.Get("kind"), item >= 0)
+			pt, ok = gw.PromptTextWithPolicy(policy, id, q.Get("kind"), item >= 0)
 		}
 		if !ok {
 			// gone from memory: the request archive's copy, when it
 			// kept one (context_archive.go)
-			if pt, ok = archivedPromptText(rw, r, id, q.Get("kind"), item >= 0); !ok {
+			if pt, ok = archivedPromptText(rw, r, policy, id, q.Get("kind"), item >= 0); !ok {
 				return
 			}
 		}
@@ -1096,6 +1104,10 @@ func contextRoutesAPI(mux *http.ServeMux) {
 			if pt.Items[item].Pieces == nil {
 				pt.Items[item].Pieces = []gateway.PromptPiece{}
 			}
+		}
+		if !policy.Use(nil) {
+			writeGone(rw, "hidden")
+			return
 		}
 		rw.Header().Set("Cache-Control", "no-store")
 		writeJSON(rw, pt)

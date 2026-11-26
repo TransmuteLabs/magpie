@@ -33,7 +33,7 @@ function artifactsPage() {
     more.type = "button";
     more.title = t("More");
     more.setAttribute("aria-label", t("More"));
-    menuOpener(more);
+    menuOf(more);
     more.append(svg(DOTS, 14, 2));
     more.onclick = (e) => {
       e.stopPropagation();

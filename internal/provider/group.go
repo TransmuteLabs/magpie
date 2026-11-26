@@ -9,7 +9,8 @@ package provider
 // The user makes groups, in the Routing view. magpie also finds some on
 // its own: a model more than one provider serves under the same name is a
 // group of those, derived each time and never stored until the user
-// changes one. Models of different names are only ever grouped by the
+// changes one; a model one provider serves is one too while the user asks
+// for that (AutoGroupsOfOne). Models of different names are only ever grouped by the
 // user — in a group of their own, or by saying in a provider's Names &
 // levels that one is the same as another (settings' ModelSameAs): nothing
 // here guesses which models are alike beyond how vendors spell one id.
@@ -382,6 +383,11 @@ type Group struct {
 	// Auto is set on a group magpie found: one model served by several
 	// providers. It is derived, never stored.
 	Auto bool `json:"auto,omitempty"`
+	// singletonKey is the model identity before slugging, for inferred
+	// bare names. Distinct model keys can share the same group slug.
+	singletonKey string
+	// A sole member kept only for group continuity cannot claim a bare model.
+	noBare bool
 	// Spelled is how a vendor spells the model of a group magpie found
 	// (auto-…), which agents are given it by: auto/<Spelled> (Ref). It is
 	// derived from the members each time the groups are read, never stored.
@@ -675,11 +681,16 @@ func buildGroupsInContext(ctx context.Context, entries []Entry) []Group {
 	if !served(f.Groups) { // plugins/groups is off: the user's own aren't served
 		out = slices.DeleteFunc(out, func(g Group) bool { return !g.Auto })
 	}
-	if !f.NoAutoGroups {
+	if len(found) != 0 {
+		ids := make(map[string]bool, len(out)+len(found))
+		for _, g := range out {
+			ids[g.ID] = true
+		}
 		for _, g := range found {
-			if slices.ContainsFunc(out, func(o Group) bool { return o.ID == g.ID }) {
-				continue // the user changed it: theirs now
+			if ids[g.ID] {
+				continue // the user's group, or the first found group with this id
 			}
+			ids[g.ID] = true
 			g.Hidden = hidden[g.ID]
 			out = append(out, g)
 		}
@@ -835,8 +846,9 @@ func (g Group) own() Group {
 }
 
 // AutoGroupsOn reports whether magpie finds groups on its own: a model
-// more than one provider serves is a group of them (autoGroups). It is on
-// until the user turns it off.
+// more than one provider serves is a group of them (autoGroups), and one
+// provider alone too while AutoGroupsOfOneOn. It is on until the user
+// turns it off.
 func AutoGroupsOn() bool { return !load().NoAutoGroups }
 
 // SetAutoGroups turns the groups magpie finds on its own on or off, all of
@@ -856,32 +868,79 @@ func SetAutoGroups(on bool) error {
 		return nil
 	}
 	if !on {
-		all := groupsIn(providerEntries())
-		found := func(ref string) bool {
-			gid, ok := strings.CutPrefix(ref, GroupPrefix)
-			return ok && slices.ContainsFunc(all, func(o Group) bool { return o.ID == gid && o.Auto && !o.Hidden })
-		}
-		var held []string
-		for _, g := range all {
-			if g.Auto || g.Hidden {
-				continue
-			}
-			for _, m := range g.Members {
-				if found(m) {
-					held = append(held, fmt.Sprintf("%s is in %s", strings.TrimPrefix(m, GroupPrefix), g.Name))
-				}
-			}
-			for _, c := range g.Classifiers() {
-				if found(c) {
-					held = append(held, fmt.Sprintf("%s is %s's classifier", strings.TrimPrefix(c, GroupPrefix), g.Name))
-				}
-			}
-		}
-		if len(held) > 0 {
-			return fmt.Errorf("%s: take it out, or change it to make it yours, first", strings.Join(held, ", "))
+		if err := foundHeld(groupsIn(providerEntries()), func(Group) bool { return true }); err != nil {
+			return err
 		}
 	}
 	f.NoAutoGroups = !on
+	return store(f)
+}
+
+// foundHeld is the error for the found groups going (those of all gone
+// says) that a group of the user's has in it, or classifies with: it
+// would lose them unsaid, so they are taken out first, as DeleteGroup
+// keeps one. nil when none of the user's holds one.
+func foundHeld(all []Group, gone func(Group) bool) error {
+	found := func(ref string) bool {
+		gid, ok := strings.CutPrefix(ref, GroupPrefix)
+		return ok && slices.ContainsFunc(all, func(o Group) bool { return o.ID == gid && o.Auto && !o.Hidden && gone(o) })
+	}
+	var held []string
+	for _, g := range all {
+		if g.Auto || g.Hidden {
+			continue
+		}
+		for _, m := range g.Members {
+			if found(m) {
+				held = append(held, fmt.Sprintf("%s is in %s", strings.TrimPrefix(m, GroupPrefix), g.Name))
+			}
+		}
+		for _, c := range g.Classifiers() {
+			if found(c) {
+				held = append(held, fmt.Sprintf("%s is %s's classifier", strings.TrimPrefix(c, GroupPrefix), g.Name))
+			}
+		}
+	}
+	if len(held) > 0 {
+		return fmt.Errorf("%s: take it out, or change it to make it yours, first", strings.Join(held, ", "))
+	}
+	return nil
+}
+
+// AutoGroupsOfOneOn reports whether magpie finds a group for a model only
+// one provider serves too (SetAutoGroupsOfOne). It is off until the user
+// turns it on.
+func AutoGroupsOfOneOn() bool { return load().AutoGroupsOfOne }
+
+// SetAutoGroupsOfOne makes a model only one provider serves a group magpie
+// finds too, or no longer (realLemonawa on X). On, auto/<model> is there
+// before a second provider lists the model, and stays when a provider
+// goes (#5799): an agent set to it keeps its name, and takes in each
+// provider that comes to serve it. Only the groups magpie finds change:
+// the groups the user made or changed, a found one included, and the
+// records of those removed stay as they are. Off, a group of one that
+// one of the user's has in it, or classifies with, holds it on until it
+// is taken out, as turning found groups off does.
+func SetAutoGroupsOfOne(on bool) error {
+	f, err := read()
+	if err != nil {
+		return err
+	}
+	if f.AutoGroupsOfOne == on {
+		return nil
+	}
+	if !on && !f.NoAutoGroups {
+		ctx := context.Background()
+		entries := providerEntriesContext(ctx)
+		kept := make(map[string]bool)
+		for _, g := range foundGroupsOfContext(ctx, entries, f.AutoGroupSkip, 2) {
+			kept[g.ID] = true
+		}
+		if err := foundHeld(sharedGroupsInContext(ctx, entries), func(g Group) bool { return !kept[g.ID] }); err != nil {
+			return err
+		}
+	}
+	f.AutoGroupsOfOne = on
 	return store(f)
 }
 
@@ -1003,10 +1062,11 @@ var editionTwins = map[string]string{
 // AutoStandIn is the model a request for a group magpie found goes to
 // when there is no such group now: while such groups are off
 // (SetAutoGroups), once the providers the user keeps out of them
-// (SetAutoGroupSkip) took it away, or once fewer than two providers serve
+// (SetAutoGroupSkip) took it away, once fewer than two providers serve
 // its model (a provider removed, or its list without the model: canlee886
 // on X, a Codex thread saved on group/auto-gpt-6-1-sol failed every turn
-// with 404). It is its model, from the first provider that serves it, one
+// with 404) while groups of one are off, or once those are turned off
+// (SetAutoGroupsOfOne). It is its model, from the first provider that serves it, one
 // not kept out first, as "provider/model": the same model, never another.
 // An agent set to the group, or a session begun on it, keeps working, on
 // one provider. ok is false for any other id, a group there is, a group
@@ -1085,11 +1145,31 @@ func foundGroups(entries []Entry) []Group {
 }
 
 func foundGroupsContext(ctx context.Context, entries []Entry) []Group {
+	f := heldOf("file", load)
+	least := 2
+	if f.AutoGroupsOfOne {
+		least = 1
+	}
+	return foundGroupsOfContext(ctx, entries, f.AutoGroupSkip, least)
+}
+
+func foundGroupsOfContext(ctx context.Context, entries []Entry, skip []string, least int) []Group {
 	idle := heldOffEntriesContext(ctx)
 	if ctx.Err() != nil {
 		return nil
 	}
-	return autoGroups(unskipped(foundFromContext(ctx, entries, idle), heldOf("file", load).AutoGroupSkip), heldSettings().ModelSameAs)
+	groups := autoGroupsOf(unskipped(foundFromContext(ctx, entries, idle), skip), heldSettings().ModelSameAs, least)
+	if least == 1 && len(idle) > 0 {
+		active := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			active[e.ID] = true
+		}
+		for i := range groups {
+			g := &groups[i]
+			g.noBare = len(g.Members) == 1 && !active[g.Members[0]]
+		}
+	}
+	return groups
 }
 
 // unskipped is entries without the models of the providers skip names:
@@ -1106,9 +1186,9 @@ func unskipped(entries []Entry, skip []string) []Entry {
 func AutoGroupSkip() []string { return slices.Clone(load().AutoGroupSkip) }
 
 // SetAutoGroupSkip keeps the providers ids names out of the groups magpie
-// finds, and every other back in: none of their models is in a found
-// group, so a model one other provider serves is no group of them. The
-// groups the user made or changed, a found one included, keep them: they
+// finds, and every other back in. None of their models is in a found
+// group. If one other provider serves the model, it is a group only while
+// AutoGroupsOfOneOn. The groups the user made or changed keep them: they
 // are the user's. A request still naming a found group skipping took away
 // goes to its model from one provider (AutoStandIn).
 func SetAutoGroupSkip(ids []string) error {
@@ -1165,6 +1245,13 @@ func foundFromContext(ctx context.Context, entries, idle []Entry) []Entry {
 // user said one is the same as another (same: settings' ModelSameAs) — in
 // the order the providers were added.
 func autoGroups(entries []Entry, same map[string]string) []Group {
+	return autoGroupsOf(entries, same, 2)
+}
+
+// autoGroupsOf is autoGroups of the models at least that many providers
+// serve: 1 makes a group of a model one provider alone serves too
+// (AutoGroupsOfOne).
+func autoGroupsOf(entries []Entry, same map[string]string, least int) []Group {
 	var order []string
 	by := map[string][]Entry{}
 	for _, e := range entries {
@@ -1181,10 +1268,24 @@ func autoGroups(entries []Entry, same map[string]string) []Group {
 			by[k][i] = e
 		}
 	}
+	// The slug drops punctuation that the model key preserves. A new
+	// singleton must not give two different model keys the same group id,
+	// or take an id that already belonged to a group of several.
+	var idCounts map[string]int
+	if least == 1 {
+		idCounts = make(map[string]int, len(order))
+		for _, k := range order {
+			idCounts[Slug(k)]++
+		}
+	}
 	var out []Group
 	for _, k := range order {
 		es := by[k]
-		if len(es) < 2 {
+		if len(es) < max(least, 1) {
+			continue
+		}
+		slug := Slug(k)
+		if len(es) == 1 && (slug == "" || idCounts[slug] > 1) {
 			continue
 		}
 		// the model's own name: one a user gave it is that provider's alone
@@ -1194,7 +1295,10 @@ func autoGroups(entries []Entry, same map[string]string) []Group {
 			}
 			return e.Name
 		}
-		g := Group{ID: "auto-" + Slug(k), Name: own(es[0]), Auto: true}
+		g := Group{ID: "auto-" + slug, Name: own(es[0]), Auto: true}
+		if len(es) == 1 {
+			g.singletonKey = k
+		}
 		for _, e := range es {
 			g.Members = append(g.Members, e.ID)
 			// one merged by the maker's name its vendor left off had a group
@@ -1334,9 +1438,10 @@ func GroupFor(id string) (string, bool) {
 
 // groupForIn is GroupFor over the groups all, read once for many ids.
 func groupForIn(all []Group, id string) (string, bool) {
-	k := Slug(sameModel(id))
-	for _, gid := range []string{strings.ToLower(id), k, "auto-" + k} {
-		if g, ok := groupOf(all, gid); ok {
+	key := sameModel(id)
+	k := Slug(key)
+	for i, gid := range []string{strings.ToLower(id), k, "auto-" + k} {
+		if g, ok := groupOf(all, gid); ok && (i == 0 || !g.noBare && (g.singletonKey == "" || g.singletonKey == key)) {
 			return GroupPrefix + g.ID, true
 		}
 	}
@@ -1356,7 +1461,7 @@ func groupNamed(all []Group, id string) (string, bool) {
 	}
 	var hit *Group
 	for i, g := range all {
-		if g.Hidden || strings.TrimSpace(g.Name) == "" {
+		if g.Hidden || g.noBare || strings.TrimSpace(g.Name) == "" {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(g.Name), id) || Slug(sameModel(g.Name)) == k {

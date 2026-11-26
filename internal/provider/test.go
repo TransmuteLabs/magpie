@@ -24,6 +24,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/probelog"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // Result is what a probe of one endpoint came back with.
@@ -833,6 +834,10 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 		return k.Key == "" || p.Serves(k, id) && p.AccountServes(keyID(k.Key), id)
 	}
 	public := q.zenPublic()
+	var wires map[string]string
+	if public {
+		wires = settings.Shared().Wires()
+	}
 	off := disabledNow() // a model the user disabled is never asked (#1867)
 	var pools [][]catalog.Model
 	if ms := p.Exposed(); len(ms) > 0 {
@@ -857,7 +862,7 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 	} {
 		for _, pool := range pools {
 			for _, m := range pool {
-				if public && !p.OpenCodeFree(m.ID) {
+				if public && !q.OpenCodeFree(UpstreamNameAsIn(wires, p.ID, m.ID, p.SentIDAt(m.ID, ""))) {
 					continue
 				}
 				if !p.DecidesModel(m.ID) && !off(p.ID, m.ID) && !slices.Contains(skip, m.ID) && want(m.ID) && sees(m.ID) {

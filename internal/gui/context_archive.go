@@ -23,6 +23,7 @@ import (
 	"github.com/yetone/magpie/internal/davsync"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // ctxGone says why a request's text can't be shown, for the card to say:
@@ -75,12 +76,26 @@ const lastCallFor = 5 * time.Minute
 
 var lastCall struct {
 	sync.Mutex
-	c archivedCopy
+	c        archivedCopy
+	revision uint64
+}
+
+func init() {
+	settings.OnRequestTextInvalidated(func() {
+		lastCall.Lock()
+		lastCall.c = archivedCopy{}
+		lastCall.revision++
+		lastCall.Unlock()
+	})
 }
 
 var errNotArchived = errors.New("not archived")
+var errRequestTextHidden = errors.New("request text hidden")
 
-func readArchived(ctx context.Context, archive string) (archivedCopy, error) {
+func readArchived(ctx context.Context, policy settings.RequestTextPolicy, archive string) (archivedCopy, error) {
+	if !policy.Use(nil) {
+		return archivedCopy{}, errRequestTextHidden
+	}
 	date, id, ok := strings.Cut(archive, "/")
 	if !ok {
 		return archivedCopy{}, errNotArchived
@@ -116,14 +131,21 @@ func readArchived(ctx context.Context, archive string) (archivedCopy, error) {
 		return archivedCopy{}, errArchiveCut
 	}
 	c := archivedCopy{name: name, from: a.Call.From, request: a.Request, response: a.Response}
-	lastCall.Lock()
-	lastCall.c = c
-	lastCall.Unlock()
+	var revision uint64
+	if !policy.Use(func() {
+		lastCall.Lock()
+		defer lastCall.Unlock()
+		lastCall.c = c
+		lastCall.revision++
+		revision = lastCall.revision
+	}) {
+		return archivedCopy{}, errRequestTextHidden
+	}
 	// let go of it once the card is likely closed: it can be two bodies
 	// of the archive's 32 MiB
 	time.AfterFunc(lastCallFor, func() {
 		lastCall.Lock()
-		if lastCall.c.name == name {
+		if lastCall.revision == revision {
 			lastCall.c = archivedCopy{}
 		}
 		lastCall.Unlock()
@@ -155,6 +177,8 @@ func openArchiveName(ctx context.Context, name string) (io.ReadCloser, int64, er
 // known to be gone).
 func archiveGone(err error) string {
 	switch {
+	case errors.Is(err, errRequestTextHidden):
+		return "hidden"
 	case errors.Is(err, errNotArchived):
 		return "missing"
 	case errors.Is(err, errArchiveCut):
@@ -165,7 +189,7 @@ func archiveGone(err error) string {
 
 // archivedPromptText answers /api/context/text from the archive, for a
 // request whose body has left memory.
-func archivedPromptText(rw http.ResponseWriter, r *http.Request, id int64, kind string, withText bool) (gateway.PromptText, bool) {
+func archivedPromptText(rw http.ResponseWriter, r *http.Request, policy settings.RequestTextPolicy, id int64, kind string, withText bool) (gateway.PromptText, bool) {
 	route, ok := ctxRouteOf(r, id)
 	if !ok || route.Archive == "" {
 		writeGone(rw, "off")
@@ -173,7 +197,7 @@ func archivedPromptText(rw http.ResponseWriter, r *http.Request, id int64, kind 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	c, err := readArchived(ctx, route.Archive)
+	c, err := readArchived(ctx, policy, route.Archive)
 	if err != nil {
 		if why := archiveGone(err); why != "" {
 			writeGone(rw, why)
@@ -207,6 +231,12 @@ func contextReplyAPI(mux *http.ServeMux) {
 			http.Error(rw, "invalid route id", http.StatusBadRequest)
 			return
 		}
+		// Show request content off: none, as for the prompt's text
+		policy := settings.ReadRequestTextPolicy()
+		if policy.Hidden {
+			writeGone(rw, "hidden")
+			return
+		}
 		out := gateway.PromptReply{ID: id, From: "memory"}
 		var (
 			from provider.Protocol
@@ -215,7 +245,7 @@ func contextReplyAPI(mux *http.ServeMux) {
 			have bool
 		)
 		if gw := served.Load(); gw != nil {
-			from, body, cut, have = gw.ReplyBody(id)
+			from, body, cut, have = gw.ReplyBodyWithPolicy(policy, id)
 		}
 		if !have {
 			route, ok := ctxRouteOf(r, id)
@@ -225,7 +255,7 @@ func contextReplyAPI(mux *http.ServeMux) {
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 			defer cancel()
-			c, err := readArchived(ctx, route.Archive)
+			c, err := readArchived(ctx, policy, route.Archive)
 			if err != nil {
 				if why := archiveGone(err); why != "" {
 					writeGone(rw, why)
@@ -237,6 +267,10 @@ func contextReplyAPI(mux *http.ServeMux) {
 			from, body, cut, out.From = c.from, []byte(c.response.Body), c.response.Truncated, "archive"
 		}
 		pieces, cut, ok := gateway.ReplyPieces(from, body, cut)
+		if !policy.Use(nil) {
+			writeGone(rw, "hidden")
+			return
+		}
 		if !ok {
 			writeGone(rw, "unread")
 			return

@@ -431,6 +431,17 @@ A plugin's `auth.refresh` renews a sign-in only when something uses the account 
 
 Inside the host, a sign-in whose renewal failed isn't renewed again by whatever uses it next: `renewal` in [`host.js`](../../internal/plugin/host.js) holds it 30 seconds (`RENEW_RETRY`), doubled with each failure in a row of that sign-in up to 30 minutes (`RENEW_RETRY_MOST`, `retryAfter`, `failedRenewal`); one the plugin said `signIn: "expired"` of isn't tried again at all, and a new sign-in starts afresh. A refresh that gives nothing back while the sign-in is due counts as a failure: magpie-ima-auth 0.3.0 (third-party) catches ima's "sign in again", warns and returns undefined, and the host asked it again on every request, models listing and usage read, ~80 times a minute for two dead accounts (JZGiVvkSOA75376 on X). A models hook that throws with `signIn: "expired"` is held the same way for that sign-in (`refusedLists`, keyed by its access, refresh and key): the listing falls back with the same error and the hook isn't asked until the backoff has passed, which stopped two dead Zed sign-ins being refused by Zed ~30 times a minute. `TestPluginRenewsSignIns` (its `r-none` account), `TestRenewRetryBacksOff` and `TestRefusedListIsNotAskedAgain` in [`internal/plugin`](../../internal/plugin) cover them.
 
+A failed write to `plugin-auth.json` can strand a renewal after the vendor
+has spent its refresh token. `renewLocked` keeps the reply in memory and
+retries the write immediately on the next renewal request. Both the retry
+and the write require the same sign-in type, local epoch and tokens.
+Observing a replacement or sign-out clears the pending reply. The host
+reports the write failure as `saving the renewed sign-in: …`. The reply
+lives until the host exits. The tests in
+[`renew_unsaved_test.go`](../../internal/plugin/renew_unsaved_test.go)
+cover both saving without a second exchange and renewing a replacement
+sign-in that has identical credentials.
+
 `inScope` in [`host.js`](../../internal/plugin/host.js) records the sign-in
 a hook reads. Each `client.auth.set` or `client.auth.remove` for that
 account checks the whole record in the latest snapshot before its edit.

@@ -21,7 +21,7 @@ const deferred = () => {
 function fixture() {
   let settings = plain(initial);
   let draws = 0;
-  const posts = [], reads = [], dispatches = [], holds = new Map(), errors = new Map();
+  const posts = [], reads = [], dispatches = [], notices = [], holds = new Map(), errors = new Map(), acknowledgments = new Set();
   const reply = (value, status = 200) => ({
     ok: status === 200, status, statusText: "fixture",
     headers: { get: () => null },
@@ -34,7 +34,7 @@ function fixture() {
     prefs: plain(initial), state: { settings: plain(initial) }, prefsKeep: (value) => value,
     applyPrefs: () => false, renderAgents: () => {}, renderSettings: () => { draws++; },
     fontList: [], window: {}, applyFeatures: () => {}, syncView: null,
-    status: () => {}, statusErr: () => {}, settingsErr: () => {},
+    status: (message, kind) => notices.push({ message, kind }),
     fetch: async (url, options) => {
       const endpoint = url.slice("/api/".length);
       const body = options.body === undefined ? undefined : JSON.parse(options.body);
@@ -74,12 +74,13 @@ function fixture() {
         if (endpoint === "settings/https") value = { on: false, saved: "fixture cert" };
         if (endpoint === "web-page") value = { on: false, port: 45678 };
         if (endpoint === "sessions/reads") value = { conversations: false };
+        if (acknowledgments.has(endpoint)) value = { saved: true };
       } else {
         assert.equal(endpoint, "settings");
         reads.push(plain(settings));
         value = plain(settings);
       }
-      const failure = errors.get(endpoint);
+      const failure = errors.get(`${options.method} ${endpoint}`) || errors.get(endpoint);
       if (failure) return reply({ error: failure }, 500);
       if (holds.has(endpoint)) {
         const hold = holds.get(endpoint);
@@ -100,6 +101,9 @@ function fixture() {
   const ownerStart = source.indexOf("let prefsWrites =");
   const ownerEnd = source.indexOf("// PROV_PREFS:", ownerStart);
   vm.runInContext(source.slice(start, end) + "\n" + source.slice(ownerStart, ownerEnd), context);
+  const statusStart = source.indexOf("function statusErr(e)");
+  const statusEnd = source.indexOf("function status(msg", statusStart);
+  vm.runInContext(source.slice(statusStart, statusEnd), context);
   const saveStart = source.indexOf("let prefsBase =");
   const saveEnd = source.indexOf("// ---------- header / footer", saveStart);
   vm.runInContext(source.slice(saveStart, saveEnd), context);
@@ -121,7 +125,7 @@ function fixture() {
     await Promise.allSettled([...pending]);
   });
   return {
-    posts, reads, errors, dispatches, sandbox, evaluate,
+    posts, reads, errors, acknowledgments, notices, dispatches, sandbox, evaluate,
     current: () => plain(settings),
     draws: () => draws,
     set: (next) => { settings = plain(next); },
@@ -256,6 +260,37 @@ test("authority-read failure after success never publishes stale data or repeats
   assert.equal(f.current().contextCap, undefined);
   assert.equal(f.posts.length, 2);
   assert.equal(f.evaluate("prefsBusy"), 0);
+});
+
+test("a save acknowledgment reloads the enriched Settings through its owner", async () => {
+  const f = fixture();
+  f.acknowledgments.add("settings");
+  await f.evaluate('savePrefs({ theme: "dark" })');
+  assert.equal(f.sandbox.prefs.theme, "dark");
+  assert.equal(f.sandbox.prefs.contextCap, initial.contextCap);
+  assert.deepEqual(f.notices, [{ message: "Saved", kind: "ok" }]);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.reads.length, 1);
+});
+
+test("a saved change survives a failed Settings reload and the next whole-form save", async () => {
+  const f = fixture();
+  f.acknowledgments.add("settings");
+  f.errors.set("GET settings", "fixture authority unavailable");
+  await f.evaluate('savePrefs({ theme: "dark" })');
+  assert.equal(f.current().theme, "dark");
+  assert.equal(f.sandbox.prefs.theme, "light");
+  assert.deepEqual(f.notices, [{ message: "Saved · fixture authority unavailable", kind: "warn" }]);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.reads.length, 1);
+  f.errors.delete("GET settings");
+  f.acknowledgments.delete("settings");
+  await f.evaluate('savePrefs({ lang: "de" })');
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.posts[1].body.theme, "dark");
+  assert.equal(f.sandbox.prefs.theme, "dark");
+  assert.equal(f.sandbox.prefs.lang, "de");
 });
 
 test("an invalidated authority read cannot overwrite a newer acknowledged write", async () => {

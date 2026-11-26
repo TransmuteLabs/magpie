@@ -8,19 +8,21 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
-func (binding *extensionAccount) decisionModel(model string) bool {
-	return binding.decisionModelContext(context.Background(), model)
-}
-
-func (binding *extensionAccount) decisionModelContext(ctx context.Context, model string) bool {
+func (binding *extensionAccount) decisionModelContext(ctx context.Context, model string, audio bool) bool {
 	if binding.manifest.Contract.Version.Minor < 7 || !binding.manifest.Contract.Has(sdk.ModelDiscovery) ||
 		!binding.descriptor.SupportsOperation(sdk.OperationSystemOne) {
 		return false
 	}
 	models, err := binding.modelsContext(ctx)
 	return err == nil && slices.ContainsFunc(models, func(entry catalog.Model) bool {
-		return entry.ID == model && entry.Decides && len(entry.APIs) == 0
+		return entry.ID == model && entry.Decides && len(entry.APIs) == 0 &&
+			(!audio || slices.Contains(entry.InputModalities, "audio"))
 	})
+}
+
+// ExtensionDecisionTakesAudio checks the selected account's decision catalog.
+func (p Provider) ExtensionDecisionTakesAudio(ctx context.Context, model string) bool {
+	return p.IsExtension() && p.Account.extension.decisionModelContext(ctx, p.OwnModelID(model), true)
 }
 
 func (p Provider) extensionDecisionModels() []catalog.Model {

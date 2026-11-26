@@ -308,7 +308,7 @@ func (record *storageSourceRecord) check(ctx context.Context) error {
 	return nil
 }
 
-func prepareStorageSources(ctx context.Context, manager *extension.Manager, entries []extension.Installed, view *sessionSourceView, owners map[string]sourceOwner, consents []StorageSourceConsent) []error {
+func prepareStorageSources(ctx context.Context, manager *extension.Manager, entries []extension.Installed, view *sessionSourceView, owners map[string]sourceOwner, consents []StorageSourceConsent, zone *time.Location) []error {
 	previous := sourceView.Load()
 	previousRecords := map[sdk.StorageSessionLocator]*sessionSourceRecord{}
 	if previous != nil && previous.epoch == view.epoch {
@@ -346,7 +346,7 @@ func prepareStorageSources(ctx context.Context, manager *extension.Manager, entr
 				for _, family := range source.Families {
 					selected := record
 					selected.family = family.ID
-					records, err := selected.enumerate(ctx, manager)
+					records, err := selected.enumerate(ctx, manager, zone)
 					if err != nil {
 						problems = append(problems, err)
 						continue
@@ -380,7 +380,7 @@ func sameStorageSourceRecord(previous, current *sessionSourceRecord) bool {
 		reflect.DeepEqual(previous.summary, current.summary)
 }
 
-func (record storageSourceRecord) enumerate(ctx context.Context, manager *extension.Manager) ([]*sessionSourceRecord, error) {
+func (record storageSourceRecord) enumerate(ctx context.Context, manager *extension.Manager, zone *time.Location) ([]*sessionSourceRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	lease, err := manager.AcquireOutsideCalls(ctx, record.entry, record.configVersion)
@@ -426,7 +426,7 @@ func (record storageSourceRecord) enumerate(ctx context.Context, manager *extens
 			seen[entry.Locator.SessionID] = true
 			selected := record
 			selected.locator = entry.Locator
-			summary := projectSourceSummary(record.descriptor.Agent, entry.Locator.SessionID, &entry.Summary, 0, 0)
+			summary := projectSourceSummary(record.descriptor.Agent, entry.Locator.SessionID, &entry.Summary, 0, 0, zone)
 			if summary == nil {
 				return nil, errors.New("storage summary counter overflow")
 			}
@@ -564,7 +564,7 @@ func StorageSourceMedia(ctx context.Context, agent, session, mediaID string) (sd
 	return sdk.StorageMedia{}, fs.ErrNotExist
 }
 
-func projectSourceSummary(agent, id string, summary *sdk.SessionSourceSummary, size, mod int64) *state {
+func projectSourceSummary(agent, id string, summary *sdk.SessionSourceSummary, size, mod int64, zone *time.Location) *state {
 	value := &state{Agent: agent, ID: id, Title: summary.Title, Cwd: summary.Cwd, Size: size, Mod: mod, sourceOwned: true}
 	value.Start, _ = time.Parse(time.RFC3339Nano, summary.Start)
 	value.Last, _ = time.Parse(time.RFC3339Nano, summary.Last)
@@ -577,7 +577,7 @@ func projectSourceSummary(agent, id string, summary *sdk.SessionSourceSummary, s
 			total += count
 		}
 		at, _ := time.Parse(time.RFC3339Nano, point.At)
-		value.use(at.In(time.Local).Format("2006-01-02"), point.Model, Tokens{Input: int(point.Input),
+		value.use(at.In(zone).Format(time.DateOnly), point.Model, Tokens{Input: int(point.Input),
 			Output: int(point.Output), CacheRead: int(point.CacheRead), CacheWrite: int(point.CacheWrite), CacheWrite1h: int(point.CacheWrite1h)})
 	}
 	return value

@@ -9,6 +9,7 @@ package settings
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,6 +136,11 @@ type Settings struct {
 	// who codes past 1am). The Usage page, its daily cards and the gateway
 	// keys' daily and calendar caps cut their days there.
 	DayStart int `json:"dayStart,omitempty"`
+	// TimeZone is the IANA zone ("Asia/Shanghai") this magpie's days and
+	// times are in, in place of the system's (JackyFill on X: a magpie on a
+	// server and one on the desk, read on one scale). Empty follows the
+	// system. See Location.
+	TimeZone string `json:"timeZone,omitempty"`
 	// Dock keeps magpie in the Mac's Dock as well as the menu bar, for a
 	// menu bar too full to show its icon.
 	Dock bool `json:"dock,omitempty"`
@@ -351,6 +357,14 @@ type Settings struct {
 	Port int `json:"port,omitempty"`
 	// LANKeyID remembers the default named key created when sharing is enabled.
 	LANKeyID string `json:"lanKeyId,omitempty"`
+	// HideRequestText is Settings › Privacy's Show request content turned
+	// off (llxth1 on X): the gateway keeps no request's text or bodies in
+	// memory, and the Routing and Gateway pages show none
+	// (gateway/request_text.go). The request archive is apart from it.
+	HideRequestText bool `json:"hideRequestText,omitempty"`
+	// RequestTextGeneration changes when previews are disabled, including
+	// changes made from another magpie process while the gateway is idle.
+	RequestTextGeneration string `json:"requestTextGeneration,omitempty"`
 	// RequestArchive keeps each call the gateway serves — its headers and
 	// bodies both ways, secrets taken out — in the S3 bucket sync keeps
 	// its backup in (gateway/archive.go), for looking into a request later.
@@ -781,6 +795,13 @@ type Settings struct {
 	// opening was too slow to have by default (the owner, 10-21: "太卡");
 	// one who turned it on keeps it on (LightweightOn).
 	Lightweight *bool `json:"lightweight,omitempty"`
+	// GPURendering is Linux's Settings › General › Advanced › GPU
+	// rendering: whether WebKitGTK composites the pages on the GPU, read
+	// at the app's start (gui's webkit_linux.go). Nil is magpie's pick for
+	// this computer: off without a GPU and under Wayland unless the
+	// NVIDIA driver is loaded (ZDegress on X, #5176, #6184). This
+	// computer's own (KeepOwn).
+	GPURendering *bool `json:"gpuRendering,omitempty"`
 	// QuitNoAsk lets a Quit the user chooses quit at once while agents go
 	// through magpie, without the question that names them (gui's
 	// quitask.go). Off by default, it asks; the question's "Don't ask
@@ -1861,7 +1882,8 @@ func (s Settings) Compact() int {
 // KeepOwn puts back cur's settings that are this computer's own, which a
 // sync or a restored backup never brings from another: the window's size,
 // place and whether it was maximised, the proxy (and plugin downloads'), the gateway's port, whether it
-// is shared on the local network and the addresses let in to it, the
+// is shared on the local network and the addresses let in to it, whether
+// the pages are drawn on the GPU (GPURendering), the
 // address Claude Desktop is pointed at (DesktopGateway), what
 // its MCP router says of itself, what this magpie is called (Name), the Dock, gateway mode, whether WSL is
 // looked in, whether agents' sign-ins are read, when allowances are read, the terminal app a session resumes
@@ -1876,6 +1898,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.SessionReads = cur.SessionReads
 	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
+	s.GPURendering = cur.GPURendering
 	s.DockNever, s.DockSettled = cur.DockNever, cur.DockSettled
 	s.ProxyCustom, s.Proxies, s.ProxyNames = cur.ProxyCustom, cur.Proxies, cur.ProxyNames
 	s.PluginProxy, s.PluginProxyCustom = cur.PluginProxy, cur.PluginProxyCustom
@@ -2351,6 +2374,15 @@ func Save(s Settings) error {
 	return save(s, false)
 }
 
+// SaveForm preserves the current preview policy if the form omitted it.
+func SaveForm(s Settings, requestTextSent bool) error {
+	defer lockFile()()
+	if err := s.RequestPolicy.Validate(); err != nil {
+		return err
+	}
+	return saveOwnPolicy(s, false, false, !requestTextSent, nil)
+}
+
 // SessionReads is the user's answer to which agents' session files magpie
 // reads. Before it is asked (Asked false) no agent's are read. Then an
 // agent named in Agents is read as it says, and any other as All says:
@@ -2726,6 +2758,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 }
 
 func saveOwnChecked(s Settings, recording, reads bool, check func() error) error {
+	return saveOwnPolicy(s, recording, reads, false, check)
+}
+
+func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check func() error) error {
 	defer filememo.Forget() // read again, where a request holds it
 	// what is written is settled: a Settings read from an older file was
 	// settled as it was read, and one made without reading has its Dock
@@ -2821,6 +2857,9 @@ func saveOwnChecked(s Settings, recording, reads bool, check func() error) error
 	}
 	if s.DayStart < 0 || s.DayStart > 6 {
 		return fmt.Errorf("a day starts at an hour from 0 to 6, not %d", s.DayStart)
+	}
+	if s.TimeZone != "" && !ValidTimeZone(s.TimeZone) {
+		return fmt.Errorf("a time zone is an IANA name such as Asia/Shanghai, or empty to follow the system, not %q", s.TimeZone)
 	}
 	if s.UsageAlert < 0 || s.UsageAlert > 100 {
 		return fmt.Errorf("a usage alert is at a percentage from 1 to 100, or 0 for off, not %d", s.UsageAlert)
@@ -3027,6 +3066,8 @@ func saveOwnChecked(s Settings, recording, reads bool, check func() error) error
 	// Do not replace it, including its permissions, with those values.
 	consent := false
 	var storedReads *SessionReads
+	var oldGeneration string
+	var wasHidden bool
 	if b, err := steady.ReadFile(Path()); err == nil {
 		b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 		if len(bytes.TrimSpace(b)) != 0 {
@@ -3043,12 +3084,20 @@ func saveOwnChecked(s Settings, recording, reads bool, check func() error) error
 			}
 			consent = stored.GatewayConversations
 			storedReads = stored.SessionReads
+			oldGeneration, wasHidden = stored.RequestTextGeneration, stored.HideRequestText
 		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("could not read settings at %s: %w", Path(), err)
 	}
 	if !recording {
 		s.GatewayConversations = consent
+	}
+	if keepRequestText {
+		s.HideRequestText = wasHidden
+	}
+	s.RequestTextGeneration = oldGeneration
+	if s.HideRequestText && (!wasHidden || oldGeneration == "") {
+		s.RequestTextGeneration = rand.Text()
 	}
 	if reads {
 		s.SessionReads = nextSessionReads(storedReads, s.SessionReads)
@@ -3067,7 +3116,7 @@ func saveOwnChecked(s Settings, recording, reads bool, check func() error) error
 	if err != nil {
 		return err
 	}
-	if err := publishSettings(append(b, '\n'), check); err != nil {
+	if err := publishSettings(append(b, '\n'), s.HideRequestText, s.RequestTextGeneration, check); err != nil {
 		return err
 	}
 	// a request holding the catalog holds the settings too: it sees these
@@ -3077,7 +3126,7 @@ func saveOwnChecked(s Settings, recording, reads bool, check func() error) error
 	return nil
 }
 
-func publishSettings(body []byte, check func() error) error {
+func publishSettings(body []byte, hideRequestText bool, textGeneration string, check func() error) error {
 	settingsPublicationMu.Lock()
 	defer settingsPublicationMu.Unlock()
 	// Restrict existing settings without changing the owner's permissions.
@@ -3095,7 +3144,13 @@ func publishSettings(body []byte, check func() error) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return edit.WriteAtomicChecked(Path(), body, check, nil)
+	requestText.Lock()
+	defer requestText.Unlock()
+	if err := edit.WriteAtomicChecked(Path(), body, check, nil); err != nil {
+		return err
+	}
+	publishRequestTextPolicy(hideRequestText, textGeneration)
+	return nil
 }
 
 func (s Settings) normal() Settings {

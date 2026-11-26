@@ -23,6 +23,51 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+func TestModelListObservationRequiresFinalSDKAccountAuthority(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := t.Context()
+	check := func() {
+		t.Helper()
+		release := Hold()
+		defer release()
+		if !RefreshModelListSources(ctx).CurrentWithAccountSources(ctx) {
+			t.Fatal("available account authority was rejected")
+		}
+	}
+	check() // an absent SDK catalog needs no account observation
+
+	catalog := extensionhost.CatalogPath()
+	if err := os.MkdirAll(filepath.Dir(catalog), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalog, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		release := Hold()
+		defer release()
+		observation := RefreshModelListSources(ctx)
+		if !observation.CurrentWithAccountSources(ctx) {
+			t.Fatal("installed catalog with no private state was rejected")
+		}
+		// A non-directory private root makes AccountStamp fail regardless of uid.
+		private := filepath.Join(filepath.Dir(catalog), "private")
+		if err := os.WriteFile(private, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !observation.Current(ctx) {
+			t.Fatal("fixture changed the ordinary held model-list stamp")
+		}
+		if observation.CurrentWithAccountSources(ctx) {
+			t.Error("accepted the held model list after SDK account authority became unavailable")
+		}
+		if err := os.Remove(private); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	check()
+}
+
 func TestExtensionAccountObservationSharesOnlyTheNextScan(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	empty, err := extensionhost.AccountStamp()

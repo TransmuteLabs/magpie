@@ -14,13 +14,32 @@ import (
 	"github.com/yetone/magpie/internal/usage"
 )
 
-// plugged has plugins.json list a plugin that gives one search API, as the
-// host notes it after a load, with no host.
+// plugged installs an offline search fixture and seeds its discovery note.
+// The tests stub execution, but provider discovery can independently start
+// the host and rebuild that note from the installed plugin.
 func plugged(t *testing.T, spec string, off bool) {
 	t.Helper()
 	offs := ""
 	if off {
 		offs = `,"off":true`
+	} else {
+		target := plugin.Target(spec)
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const entry = `export default async () => ({
+  search: {
+    mojeek: {
+      name: "Mojeek",
+      keysURL: "https://www.mojeek.com/services/api/",
+      async execute() { throw new Error("the test must stub search execution") },
+    },
+  },
+})`
+		if err := os.WriteFile(filepath.Join(target, "index.mjs"), []byte(entry), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(plugin.Restart)
 	}
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(settings.Dir(), name), []byte(body), 0o600); err != nil {

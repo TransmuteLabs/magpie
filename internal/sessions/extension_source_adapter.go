@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/extension"
+	"github.com/yetone/magpie/internal/settings"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -20,6 +21,7 @@ type sessionSourceRecord struct {
 	request    sdk.SessionSourceReadRequest
 	snapshot   *sessionInputSnapshot
 	summary    *state
+	zone       *time.Location
 	stale      bool
 	usageKnown bool
 	parentID   string
@@ -84,6 +86,7 @@ func PrepareSessionSources(ctx context.Context) error {
 		return err
 	}
 	previous := sourceView.Load()
+	zone := settings.Location()
 	var reuse sourceRecordReuse
 	if previous != nil {
 		reuse.records = previous.records
@@ -97,7 +100,7 @@ func PrepareSessionSources(ctx context.Context) error {
 			}
 		}
 	}
-	problems = append(problems, prepareStorageSources(ctx, manager, entries, view, owners, claims.consents)...)
+	problems = append(problems, prepareStorageSources(ctx, manager, entries, view, owners, claims.consents, zone)...)
 	for _, entry := range entries {
 		if entry.Disabled {
 			continue
@@ -145,7 +148,7 @@ func PrepareSessionSources(ctx context.Context) error {
 							problems = append(problems, errors.New("session source snapshot record budget exceeded"))
 							break
 						}
-						record, err := prepareSourceRecord(ctx, manager, selected, grant, name, &reuse)
+						record, err := prepareSourceRecord(ctx, manager, selected, grant, name, &reuse, zone)
 						if record != nil {
 							view.records = append(view.records, record)
 						}
@@ -258,7 +261,7 @@ func (reuse *sourceRecordReuse) find(grant sourceGrant, name string) *sessionSou
 	return nil
 }
 
-func prepareSourceRecord(ctx context.Context, manager *extension.Manager, selected sessionModuleSelection, grant sourceGrant, name string, reuse *sourceRecordReuse) (*sessionSourceRecord, error) {
+func prepareSourceRecord(ctx context.Context, manager *extension.Manager, selected sessionModuleSelection, grant sourceGrant, name string, reuse *sourceRecordReuse, zone *time.Location) (*sessionSourceRecord, error) {
 	grant.revision = selected.entry.Revision
 	grant.enableGeneration = selected.entry.EnableGeneration
 	epoch := sourceEpoch.Load()
@@ -276,7 +279,7 @@ func prepareSourceRecord(ctx context.Context, manager *extension.Manager, select
 	})
 	old := reuse.find(grant, name)
 	request, snapshot, err := captureSourceRequest(ctx, grant, name, "summary")
-	if err == nil && old != nil && sameSourceSelection(request, old.request) && !old.stale && old.snapshot.check(ctx) == nil {
+	if err == nil && old != nil && old.zone == zone && sameSourceSelection(request, old.request) && !old.stale && old.snapshot.check(ctx) == nil {
 		return old, nil
 	}
 	if err == nil {
@@ -285,7 +288,7 @@ func prepareSourceRecord(ctx context.Context, manager *extension.Manager, select
 		if err == nil {
 			var raw json.RawMessage
 			snapshot, err = collectSourceDocuments(ctx, manager, lease, grant, &request, snapshot)
-			if err == nil && old != nil && !old.stale && sameSourceSelection(request, old.request) && old.snapshot.check(ctx) == nil {
+			if err == nil && old != nil && old.zone == zone && !old.stale && sameSourceSelection(request, old.request) && old.snapshot.check(ctx) == nil {
 				lease.Close()
 				return old, nil
 			}
@@ -312,13 +315,13 @@ func prepareSourceRecord(ctx context.Context, manager *extension.Manager, select
 						}
 					}
 					if err == nil {
-						summary := sourceSummaryState(grant, request, snapshot, result.Summary)
+						summary := sourceSummaryState(grant, request, snapshot, result.Summary, zone)
 						if summary == nil {
 							err = errors.New("session source counters exceed host integer range")
 						} else {
 							request.Documents = nil
 							return &sessionSourceRecord{grant: grant, request: request, snapshot: snapshot,
-								summary: summary, usageKnown: result.Summary.Usage != nil,
+								summary: summary, zone: zone, usageKnown: result.Summary.Usage != nil,
 								parentID: result.Summary.ParentID, rootID: result.Summary.RootID,
 								subs: sourceDescendantIDs(result.Summary.Subs)}, nil
 						}
@@ -339,9 +342,9 @@ func prepareSourceRecord(ctx context.Context, manager *extension.Manager, select
 	return nil, err
 }
 
-func sourceSummaryState(grant sourceGrant, request sdk.SessionSourceReadRequest, snapshot *sessionInputSnapshot, summary *sdk.SessionSourceSummary) *state {
+func sourceSummaryState(grant sourceGrant, request sdk.SessionSourceReadRequest, snapshot *sessionInputSnapshot, summary *sdk.SessionSourceSummary, zone *time.Location) *state {
 	file := snapshot.files[0]
-	return projectSourceSummary(grant.descriptor.Agent, request.Locator.SessionID, summary, file.info.Size(), file.info.ModTime().UnixNano())
+	return projectSourceSummary(grant.descriptor.Agent, request.Locator.SessionID, summary, file.info.Size(), file.info.ModTime().UnixNano(), zone)
 }
 
 func prepareSourcesBeforeRead() {

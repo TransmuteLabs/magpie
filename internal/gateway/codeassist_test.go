@@ -145,7 +145,7 @@ func TestCodeAssistDecoder(t *testing.T) {
 	if got[5].Stop != "tool" {
 		t.Errorf("stop = %q", got[5].Stop)
 	}
-	if u := got[6].Usage; u != (Usage{Input: 60, CacheRead: 40, Output: 30, Reasoning: 20}) {
+	if u := got[6].Usage; u != (Usage{Input: 60, CacheRead: 40, Output: 30, Reasoning: 20, inputCounted: true}) {
 		t.Errorf("usage = %+v", u)
 	}
 

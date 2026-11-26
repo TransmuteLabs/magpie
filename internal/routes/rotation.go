@@ -19,6 +19,7 @@ var rotation = [...]struct {
 	{provider.Fastest, "Speed first", Strategy{BySpeed: true}, (*Catalog).fastest},
 	{provider.Cheapest, "Cheapest first", Cheapest, nil},
 	{provider.Drain, "Until used up", Strategy{Exact: true}, (*Catalog).drain},
+	{provider.PaceDrain, "Before expiry, one by one", Strategy{ByUse: true, Exact: true}, (*Catalog).paceDrain},
 	{provider.FreeExpiring, "Free quota by expiry", FreeExpiring, nil},
 	{provider.SmallFirst, "Small context first", SmallFirst, nil},
 }

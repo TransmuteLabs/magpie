@@ -230,8 +230,12 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 	}
 	allowed := slicesContainProtocol(binding.descriptor, protocol)
 	if operation == sdk.OperationSystemOne {
-		allowed = protocol == "" && binding.decisionModel(model)
-	} else if binding.decisionModel(model) {
+		audio, invalid := SystemOneAudio(body)
+		if invalid != "" {
+			return nil, errors.New(invalid)
+		}
+		allowed = protocol == "" && binding.decisionModelContext(ctx, model, audio)
+	} else if binding.decisionModelContext(ctx, model, false) {
 		allowed = false
 	} else {
 		for _, declared := range binding.descriptor.Models {

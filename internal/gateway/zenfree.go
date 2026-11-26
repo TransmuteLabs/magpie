@@ -38,6 +38,10 @@ import (
 //     folder the agent says it works in (the home folder when it says
 //     none), unless the prompt has one already (OpenCode's own).
 
+func isZenFree(ctx context.Context, p provider.Provider, model string) bool {
+	return p.IsOpenCode() && p.OpenCodeFree(provider.UpstreamNameIn(wiresOf(ctx), p.ID, model))
+}
+
 // zenTools is how one request's tools were offered to Zen's free tier.
 type zenTools struct {
 	back  map[string]string // name offered under → the client's name

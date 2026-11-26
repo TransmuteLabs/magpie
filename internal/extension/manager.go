@@ -239,12 +239,15 @@ func (m *Manager) manifestContext(ctx context.Context, id string) (sdk.Manifest,
 	return manifest, err
 }
 
+// Install returns the published generation even if catalog sync or local
+// reload fails after publication.
 func (m *Manager) Install(ctx context.Context, source string) (Installed, error) {
 	return m.install(ctx, source, installOptions{})
 }
 
 // Update follows a saved release source. Pinned and local distributions stay
 // at the version the user explicitly installed; Install selects another pin.
+// As with Install, a published generation is returned with a post-publish error.
 func (m *Manager) Update(ctx context.Context, id string) (Installed, error) {
 	if err := ctx.Err(); err != nil {
 		return Installed{}, err
@@ -347,11 +350,21 @@ func (m *Manager) install(ctx context.Context, source string, options installOpt
 		}
 		return group.Close(context.Background())
 	}, options)
-	if err == nil {
-		err = m.Reload(ctx)
-		notifyChanged()
+	if err != nil {
+		if entry.Revision != "" {
+			notifyChanged()
+		}
+		return entry, err
 	}
-	return entry, err
+	err = m.Reload(ctx)
+	notifyChanged()
+	if err != nil {
+		if options.expected != nil && entry.Revision == options.expected.Revision {
+			return entry, fmt.Errorf("extension %q kept catalog revision %s, but reload failed: %w", entry.Manifest.ID, entry.Revision, err)
+		}
+		return entry, fmt.Errorf("extension %q published catalog revision %s, but reload failed: %w", entry.Manifest.ID, entry.Revision, err)
+	}
+	return entry, nil
 }
 
 func checkOwnership(entries []Installed, candidate Installed) error {

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 type decideFleet struct {
 	mu     sync.Mutex
 	status map[string]int
+	body   map[string]string
 	asked  []string
 }
 
@@ -48,11 +50,15 @@ func (f *decideFleet) serve() *httptest.Server {
 		f.mu.Lock()
 		f.asked = append(f.asked, key)
 		code := f.status[key]
+		body := f.body[key]
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if code != 0 && code != 200 {
 			w.WriteHeader(code)
-			io.WriteString(w, `{"detail":{"message":"no capacity for `+key+`"}}`)
+			if body == "" {
+				body = `{"detail":{"message":"no capacity for ` + key + `"}}`
+			}
+			io.WriteString(w, body)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"model": q.Model, "answers": map[string]any{
@@ -245,6 +251,80 @@ func TestDecisionProviderKeysFailOver(t *testing.T) {
 			}
 			if asked := f.took(); len(asked) == 0 || asked[0] != "c2" {
 				t.Fatalf("classifier after the rest asked %v, want c2 first", asked)
+			}
+		})
+	}
+}
+
+func TestSystemOneRestrictedSkipsSiblingKeys(t *testing.T) {
+	const direct = "ja/jev-latest"
+	const group = "group/jevs"
+	for _, test := range []struct {
+		name, model string
+		classifier  bool
+		status      int
+		asked       string
+	}{
+		{"direct", direct, false, http.StatusMethodNotAllowed, "ka1"},
+		{"group", group, false, http.StatusOK, "ka1,kb"},
+		{"classifier_direct", direct, true, http.StatusMethodNotAllowed, "ka1"},
+		{"classifier_group", group, true, http.StatusOK, "ka1,kb"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fresh(t)
+			fleet := &decideFleet{
+				status: map[string]int{"ka1": http.StatusMethodNotAllowed},
+				body:   map[string]string{"ka1": `{"detail":{"message":"account suspended ` + provider.ZCodeRestrictedHint + `"}}`},
+			}
+			first, second := fleet.serve(), fleet.serve()
+			defer first.Close()
+			defer second.Close()
+			for _, saved := range []provider.Provider{
+				{ID: "ja", Name: "JA", Key: "ka1", Keys: []provider.KeyAccount{{Key: "ka2"}}, Decide: first.URL + "/v1", Routing: provider.Ordered},
+				{ID: "jb", Name: "JB", Key: "kb", Decide: second.URL + "/v1"},
+			} {
+				if err := provider.Save(saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := provider.SaveGroup(provider.Group{ID: "jevs", Name: "Jevs", Members: []string{direct, "jb/jev-latest"}, Routing: provider.Ordered}); err != nil {
+				t.Fatal(err)
+			}
+			server := New()
+			if test.classifier {
+				result, err := server.askClassifier(test.model, []string{"bug"}, before{}, false, "fix this")
+				if test.status == http.StatusOK {
+					if err != nil || result.Intent != "bug" {
+						t.Errorf("classification = %+v, %v", result, err)
+					}
+				} else {
+					var refusal decideRefused
+					if !errors.As(err, &refusal) || refusal.status != test.status || !strings.Contains(string(refusal.body), provider.ZCodeRestrictedHint) {
+						t.Errorf("classification error = %v, want original restricted refusal", err)
+					}
+				}
+			} else {
+				recorder := httptest.NewRecorder()
+				request := httptest.NewRequest("POST", "/v1/systemone", strings.NewReader(`{"model":"`+test.model+`","state":{"message":"hi"},"questions":{"intent":{"type":"choice"}}}`))
+				request.Header.Set("Authorization", "Bearer magpie")
+				server.Handler().ServeHTTP(recorder, request)
+				wantBody := provider.ZCodeRestrictedHint
+				if test.status == http.StatusOK {
+					wantBody = `"choice":"bug"`
+				}
+				if recorder.Code != test.status || !strings.Contains(recorder.Body.String(), wantBody) {
+					t.Errorf("response = %d %s, want %d containing %q", recorder.Code, recorder.Body, test.status, wantBody)
+				}
+				wantTries := strings.Count(test.asked, ",") + 1
+				routes := server.trace.routes
+				if len(routes) != 1 || !routes[0].Done || routes[0].Status != test.status || len(routes[0].Tries) != wantTries {
+					t.Errorf("routes = %+v, want one terminal route with %d tries", routes, wantTries)
+				} else if tried := routes[0].Tries[0]; tried.Status != http.StatusMethodNotAllowed || tried.Rest == nil || tried.Rest.Why != failRestricted {
+					t.Errorf("first try = %+v, want restricted rest", tried)
+				}
+			}
+			if asked := strings.Join(fleet.took(), ","); asked != test.asked {
+				t.Errorf("asked %q, want %q", asked, test.asked)
 			}
 		})
 	}

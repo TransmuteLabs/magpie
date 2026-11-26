@@ -10,7 +10,7 @@ func TestSniffGeminiUsage(t *testing.T) {
 	s := newSniffer(provider.Gemini, "text/event-stream")
 	s.write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2,\"cachedContentTokenCount\":40},\"modelVersion\":\"gemini-3.1-pro-preview\"}\n\n"))
 	got := s.usage()
-	want := Usage{Input: 60, Output: 5, CacheRead: 40, Reasoning: 2, Served: "gemini-3.1-pro-preview"}
+	want := Usage{Input: 60, Output: 5, CacheRead: 40, inputCounted: true, Reasoning: 2, Served: "gemini-3.1-pro-preview"}
 	if got != want {
 		t.Fatalf("got %+v want %+v", got, want)
 	}
@@ -33,7 +33,7 @@ func TestSniffChatStreamSplitAcrossWrites(t *testing.T) {
 	s.write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":null}\n\n" + line[:30]))
 	s.write([]byte(line[30:]))
 	got := s.usage()
-	want := Usage{Input: 40, Output: 20, CacheRead: 60, Reasoning: 5}
+	want := Usage{Input: 40, Output: 20, CacheRead: 60, inputCounted: true, Reasoning: 5}
 	if got != want {
 		t.Fatalf("got %+v want %+v", got, want)
 	}

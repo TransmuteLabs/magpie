@@ -97,11 +97,13 @@ func releaseIfPagesRest() {
 // later, and was back to the tray's 52 MB only after ten. A tab looked away
 // from for less than this keeps them, and so does a second one still open.
 var pageAwayFor = 30 * time.Second
+var pageAwayAfterFunc = time.AfterFunc
 
 var pageAway struct {
 	sync.Mutex
-	t  *time.Timer
-	at time.Time
+	t          *time.Timer
+	at         time.Time
+	generation uint64
 }
 
 // awayPage arms forgetAwayPage for pageAwayFor from now.
@@ -110,16 +112,22 @@ func awayPage() {
 	defer pageAway.Unlock()
 	pageAway.at = time.Now()
 	if pageAway.t != nil {
-		pageAway.t.Reset(pageAwayFor)
-		return
+		pageAway.t.Stop()
 	}
-	pageAway.t = time.AfterFunc(pageAwayFor, forgetAwayPage)
+	// Stop cannot stop a callback that has already started.
+	pageAway.generation++
+	generation := pageAway.generation
+	pageAway.t = pageAwayAfterFunc(pageAwayFor, func() { forgetAwayPage(generation) })
 }
 
 // forgetAwayPage lets go of the Sessions and Usage pages' caches when no
 // read of theirs has been in flight, or ended, since the page went away.
-func forgetAwayPage() {
+func forgetAwayPage(generation uint64) {
 	pageAway.Lock()
+	if pageAway.t == nil || pageAway.generation != generation {
+		pageAway.Unlock()
+		return
+	}
 	at := pageAway.at
 	pageAway.t = nil
 	pageAway.Unlock()

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/agentenv"
+	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/settings"
@@ -79,6 +81,46 @@ func TestSettingsSaveKeepsModelChoices(t *testing.T) {
 	s := settings.Load()
 	if s.Theme != "dark" || s.ModelNames["p/m"] != "Mine" || len(s.ModelEfforts["p/m"]) != 1 || !s.ModelImages["p/m"] {
 		t.Fatalf("theme %q names %v efforts %v images %v", s.Theme, s.ModelNames, s.ModelEfforts, s.ModelImages)
+	}
+}
+
+func TestSettingsSaveAcknowledgesUnavailableProjection(t *testing.T) {
+	sandboxHome(t)
+	catalog := extension.CatalogPath()
+	if err := os.MkdirAll(filepath.Dir(catalog), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalog, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(filepath.Dir(catalog), "private")
+	if err := os.WriteFile(private, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := Handler(nil, nil)
+	request := func(method, body string) *httptest.ResponseRecorder {
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequestWithContext(t.Context(), method, "/api/settings", strings.NewReader(body)))
+		return reply
+	}
+	saved := request(http.MethodPost, `{"theme":"dark"}`)
+	if got := settings.Load().Theme; got != "dark" {
+		t.Fatalf("persisted theme = %q, want dark", got)
+	}
+	var ack map[string]bool
+	if saved.Code != http.StatusOK || json.Unmarshal(saved.Body.Bytes(), &ack) != nil || len(ack) != 1 || !ack["saved"] {
+		t.Errorf("POST after successful persistence = %d %s, want saved acknowledgment", saved.Code, saved.Body)
+	}
+	if unavailable := request(http.MethodGet, ""); unavailable.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET without account authority = %d, want 503", unavailable.Code)
+	}
+	if err := os.Remove(private); err != nil {
+		t.Fatal(err)
+	}
+	recovered := request(http.MethodGet, "")
+	var state settingsJSON
+	if recovered.Code != http.StatusOK || json.Unmarshal(recovered.Body.Bytes(), &state) != nil || state.Theme != "dark" || state.Version != Version {
+		t.Fatalf("recovered Settings = %d %s, want enriched saved theme", recovered.Code, recovered.Body)
 	}
 }
 
@@ -156,6 +198,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		AllowIPs:             []string{"203.0.113.7"},
 		FetchPrivate:         []string{"nas.lan"},
 		GitHubToken:          "ghp_kept",
+		HideRequestText:      true,
 		RequestArchive:       true,
 		RequestArchiveMaxMB:  64,
 		RequestArchiveMB:     2048,
@@ -245,6 +288,9 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.ImageResolution = "4K"                        // Settings > Images' Resolution row, sent by that row alone
 	was.RedactModelDir = "/Volumes/models"            // Privacy's Advanced › models folder, moved by its own route
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
+	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
+	gpuOn := true
+	was.GPURendering = &gpuOn // Settings > General's Advanced › GPU rendering, sent by that row alone
 	// Settings > Usage's Bark row has its own route (settings/bark)
 	was.BarkServer, was.BarkKey, was.BarkDaily = "https://bark.example.com", "kept", "21:30"
 	// the Routing groups page's defaults for every group (groups/defaults)
@@ -318,5 +364,51 @@ func TestUpdateSkip(t *testing.T) {
 	post("/api/settings/update-skip", `{"version":""}`)
 	if s := settings.Load(); s.UpdateSkip != "" || !s.NoUpdatePill {
 		t.Fatalf("cleared: skip %q pill off %v", s.UpdateSkip, s.NoUpdatePill)
+	}
+}
+
+// A browser served by the desktop app shares its process and settings file,
+// but only the desktop window gets the WebKit environment or sets its preference.
+func TestGPURenderingSettingsAreDesktopOnly(t *testing.T) {
+	onePortHome(t)
+	oldRun := webkitRun
+	webkitRun = &webkitRunInfo{Auto: false, GPU: true, User: []string{"WEBKIT_DISABLE_COMPOSITING_MODE=0"}}
+	t.Cleanup(func() { webkitRun = oldRun })
+	desktop := Handler(nil, nil)
+	browser := Handler(appWebHost{webHost{}, nil}, nil)
+	call := func(h http.Handler, method, path, body string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	const env = "WEBKIT_DISABLE_COMPOSITING_MODE=0"
+	call(desktop, "POST", "/api/settings", `{"theme":"dark","gpuRendering":true}`)
+	if saved := settings.Load().GPURendering; saved == nil || !*saved {
+		t.Fatalf("desktop choice: %v", saved)
+	}
+	for _, path := range []string{"/api/settings", "/boot.js"} {
+		if body := call(desktop, "GET", path, ""); !strings.Contains(body, env) {
+			t.Errorf("desktop GET %s omitted its WebKit environment", path)
+		}
+		if body := call(browser, "GET", path, ""); strings.Contains(body, env) || strings.Contains(body, `"gpuRendering"`) {
+			t.Errorf("browser GET %s exposed desktop GPU settings", path)
+		}
+	}
+	for _, tc := range []struct{ theme, value string }{{"light", "false"}, {"dark", "null"}} {
+		body := call(browser, "POST", "/api/settings", `{"theme":"`+tc.theme+`","gpuRendering":`+tc.value+`}`)
+		if strings.Contains(body, env) || strings.Contains(body, `"gpuRendering"`) {
+			t.Errorf("browser POST exposed desktop GPU settings")
+		}
+		if saved := settings.Load(); saved.Theme != tc.theme || saved.GPURendering == nil || !*saved.GPURendering {
+			t.Fatalf("browser POST with gpuRendering=%s did not save the theme alone", tc.value)
+		}
+	}
+	call(desktop, "POST", "/api/settings", `{"theme":"light","gpuRendering":null}`)
+	if settings.Load().GPURendering != nil {
+		t.Fatal("desktop reset did not clear the choice")
 	}
 }

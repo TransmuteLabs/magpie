@@ -322,10 +322,15 @@ overwrite a module removed or replaced while the download was running.
 An unchanged release retains its generation, and an older latest alias
 cannot downgrade an installed version. Changed bytes at the same semantic
 version require an explicit reinstall. Download, validation and handshake
-failures leave the previous published generation active. Once published,
-old workers drain under the ordinary lifecycle; vendor state is not rolled
-back automatically. To select another version, explicitly add its tagged
-source again. A local reinstall clears the remote source.
+failures leave the previous published generation active. The catalog rename
+publishes the new revision. Install and Update return that generation if
+directory sync or local reload fails afterward. The error identifies the stage
+and wraps the underlying cause. Restart also reports the published revision
+on either error. If an update kept its existing revision, a reload error
+reports that outcome. Old workers drain under the ordinary lifecycle, and the
+published revision remains available to other processes and later reconciliation.
+To select another version, explicitly add its tagged source again. A local
+reinstall clears the remote source.
 
 ## Gateway activation (API 1.8)
 

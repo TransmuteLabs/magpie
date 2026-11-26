@@ -241,6 +241,75 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatalf("decision model became chat: %d %s", reply.Code, reply.Body)
 				}
 			})
+			test.Run("audio follows the selected catalog", func(test *testing.T) {
+				manager, id := installDecisionFixture(test, directory, "text input")
+				if err := provider.SaveGroup(provider.Group{ID: "audio", Name: "Audio",
+					Members: []string{id + "/decision"}}); err != nil {
+					test.Fatal(err)
+				}
+				server := New()
+				test.Cleanup(server.idle.stop)
+				const audio = "data:audio/wav;base64,UklGRg=="
+				ask := func(model string) *httptest.ResponseRecorder {
+					return mediaFixtureCall(server.Front(), http.MethodPost, "/v1/systemone",
+						`{"model":"`+model+`","audio":["`+audio+`"],"state":"listen","questions":{"safe":{"type":"noul"}}}`)
+				}
+				for _, model := range []string{id + "/decision", "group/audio"} {
+					reply := ask(model)
+					if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), `"answers"`) {
+						test.Errorf("%s did not route SDK audio: %d %s", model, reply.Code, reply.Body)
+					}
+				}
+				alice := decisionExecutions(test, manager, "alice")
+				bob := decisionExecutions(test, manager, "bob")
+				if len(alice) != 0 || len(bob) != 2 {
+					test.Fatalf("audio dispatch did not follow the selected catalog: alice=%d bob=%d", len(alice), len(bob))
+				}
+				if len(server.trace.routes) != 2 {
+					test.Fatalf("audio dispatch lost a route: %+v", server.trace.routes)
+				}
+				for _, route := range server.trace.routes {
+					if len(route.Order) != 1 || len(route.Tries) != 1 || route.Order[0].ID != route.Tries[0].ID ||
+						route.Order[0].Who != "bob" {
+						test.Fatalf("audio route planned an account outside its selected catalog: %+v", route)
+					}
+				}
+				for _, entry := range bob {
+					var body struct{ Audio []string }
+					if err := json.Unmarshal(entry.Request.Body, &body); err != nil || len(body.Audio) != 1 ||
+						body.Audio[0] != audio || entry.Account != "bob" || entry.Request.Model != "decision" ||
+						entry.Request.Operation != "systemone" {
+						test.Fatalf("SDK lost the System One audio envelope: %+v, %v", entry, err)
+					}
+				}
+				records := decisionUsageRecords(test)
+				if len(records) != 2 || records[0].Input != 41 || records[1].Input != 41 ||
+					records[0].Output != 3 || records[1].Output != 3 {
+					test.Fatalf("audio decisions lost normalized usage: %+v", records)
+				}
+
+				// Bob's new generation has no discovered catalog yet.
+				// Alice's text-only catalog keeps the decision routable.
+				selected, err := manager.Store().GetAccount("fixture.decision", "judge", "bob")
+				if err != nil {
+					test.Fatal(err)
+				}
+				selected.Auth = json.RawMessage(`{"access":"fixture-bob-new","mode":"text input"}`)
+				if _, err := manager.Store().SaveAccount(selected, selected.Generation); err != nil {
+					test.Fatal(err)
+				}
+				provider.Changed()
+				for _, model := range []string{id + "/decision", "group/audio"} {
+					reply := ask(model)
+					if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), "take audio") {
+						test.Errorf("%s admitted unadvertised or stale audio: %d %s", model, reply.Code, reply.Body)
+					}
+				}
+				if len(decisionExecutions(test, manager, "alice")) != 0 || len(decisionExecutions(test, manager, "bob")) != 0 ||
+					len(decisionUsageRecords(test)) != 2 {
+					test.Fatal("rejected audio reached a worker or appended usage")
+				}
+			})
 			test.Run("display union never authorizes an empty primary account", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "empty")
 				if err := provider.SaveGroup(provider.Group{ID: "secondary", Name: "Secondary",
@@ -291,7 +360,54 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					}
 				})
 			}
-			for _, mode := range []string{"accepted error", "accepted 503", "invalid answer", "nested accepted error", "deadline"} {
+			for _, mode := range []struct {
+				name, intent, effort string
+			}{
+				{name: "effort refused", intent: "bug"},
+				{name: "intent refused", effort: "high"},
+			} {
+				test.Run("partial classifier/"+mode.name, func(test *testing.T) {
+					manager, id := installDecisionFixture(test, directory, mode.name)
+					var dispatched atomic.Int32
+					backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == http.MethodPost {
+							dispatched.Add(1)
+						}
+						io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"answered"}}]}`)
+					}))
+					test.Cleanup(backend.Close)
+					if err := provider.Save(provider.Provider{ID: "target", Name: "Target", Chat: backend.URL + "/v1",
+						Key: "fixture", Models: []string{"conversation"}}); err != nil {
+						test.Fatal(err)
+					}
+					if err := provider.SaveGroup(provider.Group{ID: "route", Name: "Route", Members: []string{"target/conversation"},
+						Classifier: id + "/decision", Effort: provider.EffortAuto,
+						Rules: []provider.Rule{{Use: "target/conversation", Intent: "bug"}}}); err != nil {
+						test.Fatal(err)
+					}
+					server := New()
+					test.Cleanup(server.idle.stop)
+					reply := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/chat/completions",
+						`{"model":"group/route","messages":[{"role":"user","content":"fix this bug"}],"reasoning_effort":"medium"}`)
+					if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), "answered") || dispatched.Load() != 1 ||
+						len(decisionExecutions(test, manager, "alice")) != 1 || len(decisionExecutions(test, manager, "bob")) != 0 {
+						test.Fatalf("partial classifier did not serve the original turn once: %d %s (dispatches %d)", reply.Code, reply.Body, dispatched.Load())
+					}
+					if len(server.trace.routes) != 1 || server.trace.routes[0].Rule == nil || server.trace.routes[0].Rule.Classified == nil {
+						test.Fatalf("partial answer absent from routing trace: %+v", server.trace.routes)
+					}
+					classified := server.trace.routes[0].Rule.Classified
+					if classified.Intent != mode.intent || classified.Effort != mode.effort || classified.Error != "" {
+						test.Fatalf("partial classification changed the answered fields: %+v", classified)
+					}
+					records := decisionUsageRecords(test)
+					if len(records) != 1 || records[0].Status != http.StatusOK || records[0].ProviderAccount != "alice" ||
+						records[0].Input != 41 || records[0].Output != 3 {
+						test.Fatalf("partial classifier was not counted once: %+v", records)
+					}
+				})
+			}
+			for _, mode := range []string{"accepted error", "accepted 503", "invalid answer", "effort malformed", "all refused", "nested accepted error", "deadline"} {
 				test.Run("original classifier turn/"+mode, func(test *testing.T) {
 					manager, id := installDecisionFixture(test, directory, strings.TrimPrefix(mode, "nested "))
 					if mode == "deadline" {
@@ -320,8 +436,14 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 						Key: "fixture", Models: []string{"conversation"}}); err != nil {
 						test.Fatal(err)
 					}
-					if err := provider.SaveGroup(provider.Group{ID: "route", Name: "Route", Members: []string{"target/conversation"},
-						Classifier: id + "/decision", Rules: []provider.Rule{{Use: "target/conversation", Intent: "bug"}}}); err != nil {
+					group := provider.Group{ID: "route", Name: "Route", Members: []string{"target/conversation"},
+						Classifier: id + "/decision", Rules: []provider.Rule{{Use: "target/conversation", Intent: "bug"}}}
+					reasoning := ""
+					if mode == "effort malformed" || mode == "all refused" {
+						group.Effort = provider.EffortAuto
+						reasoning = `,"reasoning_effort":"medium"`
+					}
+					if err := provider.SaveGroup(group); err != nil {
 						test.Fatal(err)
 					}
 					asked := "group/route"
@@ -334,7 +456,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					server := New()
 					test.Cleanup(server.idle.stop)
 					reply := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/chat/completions",
-						`{"model":"`+asked+`","messages":[{"role":"user","content":"fix this bug"}]}`)
+						`{"model":"`+asked+`","messages":[{"role":"user","content":"fix this bug"}]`+reasoning+`}`)
 					if reply.Code != 409 || reply.Header().Get("X-Should-Retry") != "false" ||
 						reply.Header().Get("X-Magpie-Operation") == "" || downstream.Load() != 0 ||
 						len(decisionExecutions(test, manager, "bob")) != 0 {
@@ -345,15 +467,23 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					if len(records) != 1 || records[0].Status != 409 || records[0].Error == "" {
 						test.Fatalf("classifier terminal execution lost its ledger status: %+v", records)
 					}
-					if mode != "invalid answer" {
-						cached := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/chat/completions",
-							`{"model":"`+asked+`","messages":[{"role":"user","content":"fix another bug"}]}`)
-						if cached.Code != 409 || cached.Header().Get("X-Should-Retry") != "false" ||
-							cached.Header().Get("X-Magpie-Operation") != "" || downstream.Load() != 0 ||
-							len(decisionExecutions(test, manager, "alice")) != 1 || len(decisionUsageRecords(test)) != 1 {
-							test.Fatalf("cached classifier failure lost its fence or leaked a receipt: %d %v %s",
-								cached.Code, cached.Header(), cached.Body)
+					switch mode {
+					case "invalid answer", "effort malformed", "all refused":
+						operation := reply.Header().Get("X-Magpie-Operation")
+						entries := decisionExecutions(test, manager, "alice")
+						journal, err := manager.Store().Operation("fixture.decision", operation)
+						if len(entries) != 1 || entries[0].Operation != operation || err != nil || journal.State != "completed" {
+							test.Fatalf("original classifier call lost its completed receipt: %v %+v %+v", err, journal, entries)
 						}
+					}
+					cached := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/chat/completions",
+						`{"model":"`+asked+`","messages":[{"role":"user","content":"fix another bug"}]`+reasoning+`}`)
+					if cached.Code != 409 || cached.Header().Get("X-Should-Retry") != "false" ||
+						cached.Header().Get("X-Magpie-Operation") != "" || cached.Header().Get("X-Magpie-Extension") != "" ||
+						downstream.Load() != 0 || len(decisionExecutions(test, manager, "bob")) != 0 ||
+						len(decisionExecutions(test, manager, "alice")) != 1 || len(decisionUsageRecords(test)) != 1 {
+						test.Fatalf("cached classifier failure lost its fence or leaked a receipt: %d %v %s",
+							cached.Code, cached.Header(), cached.Body)
 					}
 				})
 			}
@@ -510,6 +640,22 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					reply.Header().Get("X-Magpie-Operation") == "" || len(decisionExecutions(test, manager, "alice")) != 1 ||
 					len(decisionExecutions(test, manager, "bob")) != 0 || len(decisionUsageRecords(test)) != 1 {
 					test.Fatalf("completed untranslatable decision became replayable: %d %v %s", reply.Code, reply.Header(), reply.Body)
+				}
+			})
+			test.Run("native invalid JSON after completion is terminal", func(test *testing.T) {
+				manager, id := installDecisionFixture(test, directory, "malformed answer")
+				server := New()
+				test.Cleanup(server.idle.stop)
+				reply := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/systemone",
+					`{"model":"`+id+`/decision","state":"hello","questions":{"safe":{"type":"noul"}}}`)
+				alice := decisionExecutions(test, manager, "alice")
+				bob := decisionExecutions(test, manager, "bob")
+				records := decisionUsageRecords(test)
+				if reply.Code != 409 || reply.Header().Get("X-Should-Retry") != "false" ||
+					reply.Header().Get("X-Magpie-Operation") == "" || len(alice) != 1 || len(bob) != 0 ||
+					len(records) != 1 || records[0].Status != 409 {
+					test.Fatalf("completed malformed System One answer: %d %v %s, executions alice=%d bob=%d, Usage=%+v",
+						reply.Code, reply.Header(), reply.Body, len(alice), len(bob), records)
 				}
 			})
 		})

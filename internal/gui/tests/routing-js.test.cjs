@@ -15,7 +15,7 @@ const { chromium, webkit } = require("playwright");
 const assets = process.env.MAGPIE_ROUTING_ASSETS || path.resolve(__dirname, "../assets");
 const legacy = { id: "spread/fewest-tokens", name: "fewest-tokens", plugin: "spread" };
 const installed = { id: "sdk-spread/reverse", name: "Reverse", plugin: "sdk-spread" };
-const builtins = ["", "order", "drain", "rotate", "usage", "pace", "weight", "free", "fast"].map((id) => ({ id }));
+const builtins = ["", "order", "drain", "pace-drain", "rotate", "usage", "pace", "weight", "free", "fast"].map((id) => ({ id }));
 const base = { icon: "generic", catalog: "", models: [{ id: "glm-5", name: "GLM-5", on: true }], agents: [], fallback: [], headers: {}, routing: "", affinity: "", ready: true };
 const sub = {
   ...base, id: "workbuddy-ai", name: "WorkBuddy AI", chat: "", responses: "", anthropic: "", keyList: [],

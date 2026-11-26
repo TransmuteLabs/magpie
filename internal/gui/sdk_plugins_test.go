@@ -219,7 +219,7 @@ func TestOrdinaryPluginRoutesManageSDKRelease(t *testing.T) {
 	want := routingOption{sdkGUIFixture + "/reverse", "Reverse", sdkGUIFixture}
 	checkRoutingOptions := func(active bool) {
 		t.Helper()
-		for _, endpoint := range []string{"/api/state", "/api/state?last=1", "/api/settings", "/api/providers", "/api/groups", "/api/caller-keys"} {
+		for _, endpoint := range []string{"/api/state", "/api/state?last=1", "/api/settings", "/api/providers", "/api/groups", "/api/caller-keys", "/api/plugins"} {
 			response := httptest.NewRecorder()
 			gui.ServeHTTP(response, httptest.NewRequest("GET", endpoint, nil).WithContext(t.Context()))
 			var data struct{ RoutingOptions, JSRoutings []routingOption }
@@ -229,8 +229,11 @@ func TestOrdinaryPluginRoutesManageSDKRelease(t *testing.T) {
 			if len(data.RoutingOptions) == 0 || data.RoutingOptions[0].ID != "" || slices.Contains(data.RoutingOptions, want) != active {
 				t.Fatalf("%s: active = %v, options = %+v", endpoint, active, data.RoutingOptions)
 			}
-			if endpoint == "/api/settings" && (data.JSRoutings == nil || slices.Contains(data.JSRoutings, want) != active) {
-				t.Fatalf("%s: active = %v, legacy projection = %+v", endpoint, active, data.JSRoutings)
+			switch endpoint {
+			case "/api/state", "/api/state?last=1", "/api/settings", "/api/groups", "/api/plugins":
+				if data.JSRoutings == nil || slices.Contains(data.JSRoutings, want) != active {
+					t.Fatalf("%s: active = %v, legacy projection = %+v", endpoint, active, data.JSRoutings)
+				}
 			}
 		}
 		if host.Running(sdkGUIFixture) {
