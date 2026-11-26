@@ -115,6 +115,12 @@ func (m *Manager) PrepareSavedSignIn(ctx context.Context, module, provider, key 
 	}
 	var input json.RawMessage
 	var digest string
+	if sourceProvider := CommunitySourceProvider(module, provider); sourceProvider != provider {
+		read := source
+		source = func(ctx context.Context, _, key string, use func(SavedSignInRecord) error) error {
+			return read(ctx, sourceProvider, key, use)
+		}
+	}
 	if err := source(ctx, provider, key, func(record SavedSignInRecord) error {
 		if !utf8.Valid(record.Raw) || !utf8.Valid(record.Credentials) {
 			return errors.New("the selected saved plugin sign-in contains invalid UTF-8")
@@ -258,6 +264,9 @@ func verifySavedSignIn(ctx context.Context, lease *Lease, scope sdk.Scope, input
 }
 
 func (m *Manager) ActivateSavedSignIn(ctx context.Context, module, provider, ticket string, source SavedSignInSource, register func(sdk.AccountSummary) error) (sdk.AccountSummary, error) {
+	if savedSignInRequiresTransfer(module, provider) {
+		return sdk.AccountSummary{}, errors.New("this sign-in requires a subscription owner transfer to preserve routing and access rules")
+	}
 	target, config, entry, err := m.savedSignInGrant(ctx, module, provider)
 	if err != nil {
 		return sdk.AccountSummary{}, err

@@ -12,6 +12,22 @@ type PublicSubscriptionLogin struct {
 	Visible                  bool
 }
 
+func CommunitySourceProvider(module, provider string) string {
+	if module == "protocol-commandcode" && provider == "commandcode-native" {
+		return "commandcode-plan"
+	}
+	return provider
+}
+
+func savedSignInRequiresTransfer(module, provider string) bool {
+	return CommunitySourceProvider(module, provider) != provider ||
+		module == "minimax" && (provider == "minimax-code" || provider == "minimax-code-global")
+}
+
+func (owner SubscriptionOwner) CommunityProvider() string {
+	return CommunitySourceProvider(owner.Module, owner.Provider)
+}
+
 func ResolveSubscriptionLogin(owners []SubscriptionOwner, scope sdk.Scope) PublicSubscriptionLogin {
 	sum := sha256.Sum256([]byte(scope.Plugin + "\x00" + scope.Provider))
 	login := PublicSubscriptionLogin{

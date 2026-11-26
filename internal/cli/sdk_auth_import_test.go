@@ -203,6 +203,11 @@ func checkSubscriptionRollbackAdmission(t *testing.T, owner extensionhost.Subscr
 
 func savedSignInFixture(t *testing.T) (*extensionhost.Manager, sdk.Manifest, []byte) {
 	t.Helper()
+	return savedSignInFixtureFor(t, "", "vendor", "vendor")
+}
+
+func savedSignInFixtureFor(t *testing.T, module, target, community string) (*extensionhost.Manager, sdk.Manifest, []byte) {
+	t.Helper()
 	helpHome(t)
 	t.Setenv("MAGPIE_NO_ACCOUNTS", "")
 	manager := extensionhost.Default()
@@ -214,12 +219,16 @@ func savedSignInFixture(t *testing.T) (*extensionhost.Manager, sdk.Manifest, []b
 		}
 	})
 	manifest := authfixture.Manifest()
+	if module != "" {
+		manifest.ID = module
+	}
 	manifest.Window = nil
 	manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.ProviderSignIn, sdk.ProviderSavedSignIn,
 		sdk.OutboundExecutor, sdk.UsageReporter)
+	manifest.Providers[0].ID = target
 	manifest.Providers[0].Models = []sdk.Model{{ID: "fixture-model", Protocols: manifest.Providers[0].Protocols}}
 	manifest.AuthBindings = []sdk.WindowAuthBindingDescriptor{{
-		ID: "saved.signin", From: sdk.ProviderSignInPart, Provider: "vendor",
+		ID: "saved.signin", From: sdk.ProviderSignInPart, Provider: target,
 		Methods: []sdk.WindowAuthMethod{{
 			ID: "saved-signin", Mode: "poll", Label: "Import saved sign-in",
 			Fields: []sdk.AuthInputField{{Key: "record", Type: "secret", Label: "Saved account"}},
@@ -246,6 +255,7 @@ func savedSignInFixture(t *testing.T) (*extensionhost.Manager, sdk.Manifest, []b
 		t.Fatal(err)
 	}
 	source := []byte(`{"vendor":{"type":"api","key":"PRIVATE-OTHER"},"vendor#selected":{"type":"api","key":"PRIVATE-SAVED"},"foreign":{"type":"api","key":"PRIVATE-FOREIGN"}}`)
+	source = bytes.ReplaceAll(source, []byte(`"vendor`), []byte(`"`+community))
 	if err := os.MkdirAll(filepath.Dir(plugin.AuthPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +263,134 @@ func savedSignInFixture(t *testing.T) (*extensionhost.Manager, sdk.Manifest, []b
 		t.Fatal(err)
 	}
 	return manager, manifest, source
+}
+
+func TestSDKCLITransfersCommandCodeWithoutChangingPublicAccounts(t *testing.T) {
+	const sourceID, module, target = "commandcode-plan", "protocol-commandcode", "commandcode-native"
+	manager, _, source := savedSignInFixtureFor(t, module, target, sourceID)
+	spec := filepath.Join(t.TempDir(), "index.js")
+	if err := os.WriteFile(spec, []byte("export default async () => ({})"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(plugin.Settle)
+	install := func() {
+		t.Helper()
+		if _, err := provider.AddPlugin(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		plugin.UseCached([]plugin.Provider{{ID: sourceID, Spec: spec, Name: "Command Code", NPM: "@ai-sdk/openai-compatible",
+			Models: []plugin.Model{{ID: "fixture-model", Name: "Fixture model"}}}})
+		provider.Changed()
+	}
+	install()
+	logins := provider.Logins(sourceID)
+	if len(logins) != 2 {
+		t.Fatalf("expected both saved accounts, got %d", len(logins))
+	}
+	enabled, paused := logins[0].User, logins[1].User
+	if err := provider.SetAccountOrder(sourceID, []string{enabled, paused}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetLoginOn(sourceID, paused, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetAccountModels(sourceID, enabled, []string{"fixture-model"}); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := provider.ResolveAccount(sourceID, enabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, accountID, _ := strings.Cut(ref, "/")
+	const groupID = "commandcode-transfer-test"
+	memberID := provider.WithMemberAccount(sourceID+"/fixture-model", accountID)
+	if err := provider.SaveGroup(provider.Group{ID: groupID, Members: []string{memberID}}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		output, err := said(t, func() error {
+			return sdkPluginCmd(t.Context(), append([]string{"auth"}, args...))
+		})
+		if strings.Contains(output, "PRIVATE-") || err != nil && strings.Contains(err.Error(), "PRIVATE-") {
+			t.Fatal("CLI exposed a saved credential")
+		}
+		return output, err
+	}
+	transfer := []string{"transfer", module, target}
+	for _, key := range []string{sourceID, sourceID + "#selected"} {
+		output, err := run("import", module, target, key)
+		var ticket extensionhost.PreparedSignIn
+		if err != nil || json.Unmarshal([]byte(output), &ticket) != nil || ticket.Ticket == "" {
+			t.Fatalf("prepare Command Code: %v", err)
+		}
+		if _, err := run("activate", module, target, ticket.Ticket); err == nil || !strings.Contains(err.Error(), "requires a subscription owner transfer") {
+			t.Fatal("standalone activation was not refused")
+		}
+		transfer = append(transfer, ticket.Ticket)
+	}
+	if _, err := run(transfer[:len(transfer)-1]...); err == nil {
+		t.Fatal("one ticket transferred a two-account subscription")
+	}
+	var owner extensionhost.SubscriptionOwner
+	output, err := run(transfer...)
+	if err != nil || json.Unmarshal([]byte(output), &owner) != nil || !owner.Active ||
+		owner.Provider != target || owner.PublicID != sourceID || len(owner.Accounts) != 2 {
+		t.Fatalf("Command Code ownership was not transferred: %v", err)
+	}
+	check := func(active bool) {
+		t.Helper()
+		entry, err := provider.Find(sourceID)
+		logins := provider.Logins(sourceID)
+		resolved, resolveErr := provider.ResolveAccount(sourceID, enabled)
+		if err != nil || resolveErr != nil || entry.IsExtension() != active || entry.IsPlugin() == active ||
+			resolved != ref || len(logins) != 2 || logins[0].User != enabled || !logins[0].On || logins[1].User != paused || logins[1].On {
+			t.Fatalf("public Command Code account or policy changed: %v %v", err, resolveErr)
+		}
+		_, models, err := provider.AccountModelsOf(sourceID, enabled)
+		if err != nil || !slices.Equal(models, []string{"fixture-model"}) {
+			t.Fatal("selected model policy did not follow the saved account")
+		}
+		group, members, ok := provider.FindGroup(provider.GroupPrefix + groupID)
+		if !ok || !slices.Equal(group.Members, []string{memberID}) || len(members) != 1 ||
+			members[0].Provider.IsExtension() != active || members[0].Account != ref {
+			t.Fatalf("the saved routing group did not keep its account-pinned member: owner=%t found=%t saved=%v resolved=%d",
+				active, ok, group.Members, len(members))
+		}
+	}
+	check(true)
+	if err := plugin.CheckCommunitySubscription(t.Context(), sourceID); err == nil {
+		t.Fatal("the old Command Code owner retained credential access")
+	}
+	for _, account := range owner.Accounts {
+		if _, err := manager.Store().GetAccount(module, target, account.ID); err != nil {
+			t.Fatalf("transferred account is absent under the SDK provider: %v", err)
+		}
+	}
+	if err := provider.RemovePlugin(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	provider.Changed()
+	check(true)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"group/`+groupID+`","messages":[{"role":"user","content":"test transferred Command Code"}]}`))
+	request.RemoteAddr = "127.0.0.1:54321"
+	reply := httptest.NewRecorder()
+	gateway.New().Front().ServeHTTP(reply, request)
+	if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), "SDK executed") {
+		t.Fatalf("the saved group did not dispatch through the SDK: HTTP %d: %s", reply.Code, reply.Body.String())
+	}
+	install()
+	if _, err := run("rollback", sourceID, owner.Revision); err != nil {
+		t.Fatalf("rollback could not find the original Community provider: %v", err)
+	}
+	check(false)
+	if err := plugin.CheckCommunitySubscription(t.Context(), sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(plugin.AuthPath()); err != nil || !bytes.Equal(raw, source) {
+		t.Fatal("transfer or rollback rewrote Community credentials")
+	}
 }
 
 func TestSDKCLIImportsOneCurrentSavedSignIn(t *testing.T) {

@@ -210,6 +210,10 @@ func (r subscriptionRecord) canReplaceSavedSignIn(candidate savedSignIn, current
 }
 
 func (m *Manager) ActivateSavedSubscription(ctx context.Context, module, provider, publicID string, tickets []string, source SavedSubscriptionSource) (SubscriptionOwner, error) {
+	sourceProvider := CommunitySourceProvider(module, provider)
+	if sourceProvider != provider && publicID != sourceProvider {
+		return SubscriptionOwner{}, errors.New("this transfer must retain the source subscription's public ID")
+	}
 	if !sdk.ValidID(publicID) || source == nil || len(tickets) == 0 || len(tickets) > savedSignInLimit {
 		return SubscriptionOwner{}, errSubscriptionChanged
 	}
@@ -234,7 +238,7 @@ func (m *Manager) ActivateSavedSubscription(ctx context.Context, module, provide
 	defer release()
 	var result SubscriptionOwner
 	err = m.withWindowAuthAuthority(ctx, savedSignInAuthority(target, entry, config), func() error {
-		return source(ctx, provider, func(raw map[string]json.RawMessage, accounts []SubscriptionAccount, checkSource func() error) error {
+		return source(ctx, sourceProvider, func(raw map[string]json.RawMessage, accounts []SubscriptionAccount, checkSource func() error) error {
 			return m.store.withPrivateStore(ctx, func(private *os.Root) error {
 				dir, err := storeDirectory(private, savedSignInsDir)
 				if err != nil {
@@ -565,7 +569,7 @@ func (m *Manager) RollbackSavedSubscription(ctx context.Context, publicID, expec
 			return err
 		}
 		defer release()
-		return source(ctx, selected.Provider, publish)
+		return source(ctx, selected.CommunityProvider(), publish)
 	}()
 	if result.Revision != "" {
 		notifyChanged()

@@ -210,7 +210,7 @@ func frozenCommunitySubscriptions(ctx context.Context, path string) (map[string]
 			if frozen == nil {
 				frozen = map[string]bool{}
 			}
-			frozen[owner.Provider] = true
+			frozen[owner.CommunityProvider()] = true
 		}
 	}
 	return frozen, nil

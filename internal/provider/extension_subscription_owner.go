@@ -45,7 +45,7 @@ func (owners extensionSubscriptionOwners) byPublicID(id string) (extensionhost.S
 
 func (owners extensionSubscriptionOwners) replaces(providerID string) bool {
 	return owners.err != nil || slices.ContainsFunc(owners.rows, func(owner extensionhost.SubscriptionOwner) bool {
-		return owner.Active && owner.Provider == providerID
+		return owner.Active && owner.CommunityProvider() == providerID
 	})
 }
 
@@ -58,7 +58,7 @@ func (owners extensionSubscriptionOwners) identity(scope sdk.Scope) extensionPub
 	login := extensionhost.ResolveSubscriptionLogin(owners.rows, scope)
 	policyAgent := login.Provider
 	if login.Visible && login.Revision != "" {
-		policyAgent = "plugin:" + scope.Provider
+		policyAgent = "plugin:" + extensionhost.CommunitySourceProvider(scope.Plugin, scope.Provider)
 	}
 	return extensionPublicIdentity{provider: login.Provider, user: login.User, policyAgent: policyAgent,
 		revision: login.Revision, visible: owners.err == nil && login.Visible}
@@ -112,7 +112,7 @@ func isExtensionLoginAgent(agent string) bool {
 
 func extensionLoginPolicyAgent(agent string) string {
 	if owner, owned := heldSubscriptionOwners().byPublicID(agent); owned {
-		return "plugin:" + owner.Provider
+		return "plugin:" + owner.CommunityProvider()
 	}
 	return agent
 }

@@ -113,6 +113,11 @@ choose which saved formats they can verify. Verification uses the selected
 source account's current proxy. Unreadable provider settings and a proxy
 change before dispatch refuse the import.
 
+For `protocol-commandcode` / `commandcode-native`, the host reads the
+Community `commandcode-plan` accounts and keeps that public ID. MiniMax
+uses its existing regional provider IDs. Both packages require whole-subscription
+transfer; standalone activation cannot duplicate the saved credentials.
+
 The command returns a ticket and account summary. Prepared credentials stay
 in a separate private namespace omitted by Providers, the gateway, usage
 polling and the account observation stamp. The ticket expires after ten

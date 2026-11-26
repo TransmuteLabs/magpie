@@ -25,10 +25,11 @@ func ImportSavedPluginAuth(ctx context.Context, host *extensionhost.Manager, mod
 	if err := netproxy.Held(ctx); err != nil {
 		return extensionhost.PreparedSignIn{}, err
 	}
-	if providerID == "" || account == "" || plugin.ProviderOf(account) != providerID {
+	sourceID := extensionhost.CommunitySourceProvider(module, providerID)
+	if providerID == "" || account == "" || plugin.ProviderOf(account) != sourceID {
 		return extensionhost.PreparedSignIn{}, errors.New("select a saved sign-in of the same provider")
 	}
-	choice, err := savedSignInProxy(providerID, account)
+	choice, err := savedSignInProxy(sourceID, account)
 	if err != nil {
 		return extensionhost.PreparedSignIn{}, err
 	}
@@ -39,7 +40,7 @@ func ImportSavedPluginAuth(ctx context.Context, host *extensionhost.Manager, mod
 		if err := netproxy.Held(ctx); err != nil {
 			return ctx, err
 		}
-		current, err := savedSignInProxy(providerID, account)
+		current, err := savedSignInProxy(sourceID, account)
 		if err != nil {
 			return ctx, err
 		}
@@ -154,7 +155,8 @@ func TransferSavedPluginSubscription(ctx context.Context, host *extensionhost.Ma
 	if err := extensionhost.CheckSavedSignInDiscovery(ctx); err != nil {
 		return extensionhost.SubscriptionOwner{}, err
 	}
-	source, err := communitySubscription(providerID)
+	sourceID := extensionhost.CommunitySourceProvider(module, providerID)
+	source, err := communitySubscription(sourceID)
 	if err != nil {
 		return extensionhost.SubscriptionOwner{}, err
 	}
@@ -162,7 +164,7 @@ func TransferSavedPluginSubscription(ctx context.Context, host *extensionhost.Ma
 	if err != nil {
 		return extensionhost.SubscriptionOwner{}, err
 	}
-	if !CommunitySubscriptionOwnedContext(ctx, providerID) {
+	if !CommunitySubscriptionOwnedContext(ctx, sourceID) {
 		pluginLoginsCheckedContext(ctx, source, func() error { return extensionhost.CheckSavedSignInDiscovery(ctx) })
 	}
 	return withSavedSubscriptionLogins(ctx, func() (extensionhost.SubscriptionOwner, error) {
