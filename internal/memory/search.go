@@ -184,15 +184,23 @@ func wordHits(pool []*Memory, text string) []Hit {
 
 	offsets := make([]int, len(pool)+1)
 	var matches []int
+	var scanner wordScanner
+	doc := 0
+	onWord := func(word []byte) {
+		if slot, exists := byWord[string(word)]; exists && terms[slot].lastDoc != doc {
+			terms[slot].lastDoc = doc
+			terms[slot].frequency++
+			matches = append(matches, slot)
+		}
+	}
 	for i, m := range pool {
-		doc := i + 1
-		visitWordBytes(m.Text+" "+m.Why+" "+strings.Join(m.Tags, " ")+" "+m.Kind, func(word []byte) {
-			if slot, exists := byWord[string(word)]; exists && terms[slot].lastDoc != doc {
-				terms[slot].lastDoc = doc
-				terms[slot].frequency++
-				matches = append(matches, slot)
-			}
-		})
+		doc = i + 1
+		scanner.visit(m.Text, onWord)
+		scanner.visit(m.Why, onWord)
+		for _, tag := range m.Tags {
+			scanner.visit(tag, onWord)
+		}
+		scanner.visit(m.Kind, onWord)
 		offsets[doc] = len(matches)
 	}
 	for i := range terms {
@@ -324,39 +332,55 @@ func kindRank(k string) int {
 // and each pair of them, since those are written without spaces.
 func Words(s string) []string {
 	out := []string{}
-	visitWordBytes(s, func(word []byte) {
+	var scanner wordScanner
+	scanner.visit(s, func(word []byte) {
 		out = append(out, string(word))
 	})
 	return out
 }
 
-func visitWordBytes(s string, visit func([]byte)) {
-	var word []byte
-	var cjk [2 * utf8.UTFMax]byte
-	var previousCJK rune
-	flushWord := func() {
-		if len(word) > 0 {
-			visit(word)
-			word = word[:0]
-		}
+type wordScanner struct {
+	word []byte
+	buf  [64]byte
+	cjk  [2 * utf8.UTFMax]byte
+}
+
+func (sc *wordScanner) visit(s string, visit func([]byte)) {
+	if s == "" {
+		return
 	}
+	if cap(sc.word) == 0 {
+		sc.word = sc.buf[:0]
+	} else {
+		sc.word = sc.word[:0]
+	}
+	var previousCJK rune
 	for _, r := range s {
 		switch {
 		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul):
-			flushWord()
+			if len(sc.word) > 0 {
+				visit(sc.word)
+				sc.word = sc.word[:0]
+			}
 			if previousCJK != 0 {
-				prefix := utf8.AppendRune(cjk[:0], previousCJK)
+				prefix := utf8.AppendRune(sc.cjk[:0], previousCJK)
 				visit(utf8.AppendRune(prefix, r))
 			}
-			visit(utf8.AppendRune(cjk[:0], r))
+			visit(utf8.AppendRune(sc.cjk[:0], r))
 			previousCJK = r
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			previousCJK = 0
-			word = utf8.AppendRune(word, unicode.ToLower(r))
+			sc.word = utf8.AppendRune(sc.word, unicode.ToLower(r))
 		default:
-			flushWord()
+			if len(sc.word) > 0 {
+				visit(sc.word)
+				sc.word = sc.word[:0]
+			}
 			previousCJK = 0
 		}
 	}
-	flushWord()
+	if len(sc.word) > 0 {
+		visit(sc.word)
+		sc.word = sc.word[:0]
+	}
 }
