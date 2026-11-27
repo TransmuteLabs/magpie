@@ -612,21 +612,20 @@ func leadFirst(scope, parent string, cands []candidate, pl planned) ([]candidate
 // Only native sealed agent tasks need this guidance. Other encrypted_content
 // fields (including ordinary model history) keep their existing handling.
 func hasSealedAgentMessage(body []byte) bool {
-	var request map[string]json.RawMessage
-	if decodeJSONView(body, &request) != nil {
+	if !mayHoldSealedAgentMessage(body) {
 		return false
 	}
-	items, isList := inputList(request["input"])
-	if !isList {
-		return false
-	}
-	for _, raw := range items {
+	found := false
+	inputItems(body, func(raw []byte) bool {
+		if !maybeSealedAgentItem(raw) {
+			return true
+		}
 		var item struct {
 			Type    string          `json:"type"`
 			Content json.RawMessage `json:"content"`
 		}
 		if decodeJSONView(raw, &item) != nil || item.Type != "agent_message" {
-			continue
+			return true
 		}
 		for _, content := range elementsOf(trimJSON(item.Content)) {
 			var part struct {
@@ -634,11 +633,72 @@ func hasSealedAgentMessage(body []byte) bool {
 				EncryptedContent string `json:"encrypted_content"`
 			}
 			if decodeJSON(content, &part) == nil && part.Type == "encrypted_content" && nativeSealedAgentPayload.MatchString(part.EncryptedContent) {
-				return true
+				found = true
+				return false
 			}
 		}
+		return true
+	})
+	return found
+}
+
+func mayHoldSealedAgentMessage(body []byte) bool {
+	if !bodyHas(body, `"agent_message"`) && !bodyHasJSONEscape(body, "agent_message") {
+		return false
 	}
-	return false
+	if !bodyHas(body, `"encrypted_content"`) && !bodyHasJSONEscape(body, "encrypted_content") {
+		return false
+	}
+	return bodyHas(body, `"gAAAAA`) || bodyHasJSONEscape(body, "gA")
+}
+
+func maybeSealedAgentItem(it []byte) bool {
+	if len(it) == 0 || it[0] != '{' {
+		return false
+	}
+	typeSeen, contentSeen := 0, 0
+	agentMsg, possible := false, false
+	var content []byte
+	eachMember(it, func(key, val []byte) bool {
+		if bytes.IndexByte(key, '\\') >= 0 {
+			possible = true
+			return false
+		}
+		name := bytesStr(key[1 : len(key)-1])
+		switch {
+		case strings.EqualFold(name, "type"):
+			typeSeen++
+			if typeSeen > 1 {
+				possible = true
+				return false
+			}
+			if len(val) > 0 && val[0] == '"' {
+				if bytes.IndexByte(val, '\\') >= 0 {
+					possible = true
+					return false
+				}
+				agentMsg = string(val) == `"agent_message"`
+			}
+		case strings.EqualFold(name, "content"):
+			contentSeen++
+			if contentSeen > 1 {
+				possible = true
+				return false
+			}
+			content = val
+		}
+		return true
+	})
+	if possible {
+		return true
+	}
+	if !agentMsg || len(content) == 0 || content[0] != '[' {
+		return false
+	}
+	if !bodyHas(content, `"encrypted_content"`) && !bodyHasJSONEscape(content, "encrypted_content") {
+		return false
+	}
+	return bodyHas(content, `"gAAAAA`) || bodyHasJSONEscape(content, "gA")
 }
 
 // withoutSealedMessages is a request's input with each sealed agent message

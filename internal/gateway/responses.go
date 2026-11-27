@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -874,51 +875,87 @@ func joinToolRuns(body []byte) []byte {
 // Codex uses standalone outputs for cross-thread notifications. Backends
 // requiring paired outputs still need the delivered text, without a fake call ID.
 func orphanedToolOutputs(body []byte) []byte {
-	var q map[string]json.RawMessage
-	if decodeJSONView(body, &q) != nil {
+	if !mayHoldOrphanedToolOutput(body) {
 		return body
 	}
-	input, isList := inputList(q["input"])
-	if !isList {
+	in, found, ok := topMember(body, "input")
+	if !ok || !found || len(in) == 0 || in[0] != '[' {
 		return body
 	}
-	changed := false
-	out := make([]json.RawMessage, 0, len(input))
+	var out []json.RawMessage
 	var pending []json.RawMessage
+	changed := false
 	inCalls, hadResults := false, false
-	flush := func() {
-		out = append(out, pending...)
-		pending = nil
-	}
-	for _, raw := range input {
+	seen := 0
+	eachElement(in, func(raw []byte) bool {
+		kind := classifyOrphanToolItem(raw)
+		if kind != orphanItemDecode {
+			switch kind {
+			case orphanItemCall:
+				if hadResults && len(pending) > 0 {
+					out = append(out, pending...)
+					pending = nil
+				}
+				inCalls, hadResults = true, false
+			case orphanItemResult:
+				hadResults = true
+			default:
+				if len(pending) > 0 {
+					out = append(out, pending...)
+					pending = nil
+				}
+				inCalls = false
+			}
+			if out != nil {
+				out = append(out, raw)
+			}
+			seen++
+			return true
+		}
 		var item struct {
 			Type   string          `json:"type"`
 			CallID string          `json:"call_id"`
 			Output json.RawMessage `json:"output"`
 		}
 		if decodeJSONView(raw, &item) != nil {
-			flush()
+			if len(pending) > 0 {
+				out = append(out, pending...)
+				pending = nil
+			}
 			inCalls = false
-			out = append(out, raw)
-			continue
+			if out != nil {
+				out = append(out, raw)
+			}
+			seen++
+			return true
 		}
 		isOutput := item.Type == "function_call_output" || item.Type == "custom_tool_call_output"
 		if !isOutput || item.CallID != "" {
 			switch item.Type {
 			case "function_call", "custom_tool_call", "tool_search_call":
-				if hadResults {
-					flush()
+				if hadResults && len(pending) > 0 {
+					out = append(out, pending...)
+					pending = nil
 				}
 				inCalls, hadResults = true, false
 			case "function_call_output", "custom_tool_call_output", "tool_search_output":
 				// Keep a run of tool results directly after its calls.
 				hadResults = true
 			default:
-				flush()
+				if len(pending) > 0 {
+					out = append(out, pending...)
+					pending = nil
+				}
 				inCalls = false
 			}
-			out = append(out, raw)
-			continue
+			if out != nil {
+				out = append(out, raw)
+			}
+			seen++
+			return true
+		}
+		if out == nil {
+			out = collectInputPrefix(in, seen)
 		}
 		// a recording is told of in the text: a Chat upstream's user
 		// message takes no audio from magpie (chat.go's File)
@@ -942,9 +979,18 @@ func orphanedToolOutputs(body []byte) []byte {
 			out = append(out, message)
 		}
 		changed = true
+		seen++
+		return true
+	})
+	if len(pending) > 0 {
+		out = append(out, pending...)
+		pending = nil
 	}
-	flush()
 	if !changed {
+		return body
+	}
+	var q map[string]json.RawMessage
+	if decodeJSONView(body, &q) != nil {
 		return body
 	}
 	q["input"], _ = marshalPlain(out)
@@ -953,6 +999,103 @@ func orphanedToolOutputs(body []byte) []byte {
 		return body
 	}
 	return encoded
+}
+
+func mayHoldOrphanedToolOutput(body []byte) bool {
+	return bodyHas(body, `_call_output"`) || bodyHasJSONEscape(body, "_call_output")
+}
+
+type orphanItemKind uint8
+
+const (
+	orphanItemOther orphanItemKind = iota
+	orphanItemCall
+	orphanItemResult
+	orphanItemDecode
+)
+
+func classifyOrphanToolItem(it []byte) orphanItemKind {
+	if len(it) == 0 || it[0] != '{' {
+		return orphanItemOther
+	}
+	typeSeen, callIDSeen := 0, 0
+	kind := orphanItemOther
+	isOutput, hasCallID, needDecode := false, false, false
+	eachMember(it, func(key, val []byte) bool {
+		if bytes.IndexByte(key, '\\') >= 0 {
+			needDecode = true
+			return false
+		}
+		name := bytesStr(key[1 : len(key)-1])
+		switch {
+		case strings.EqualFold(name, "type"):
+			typeSeen++
+			if typeSeen > 1 {
+				needDecode = true
+				return false
+			}
+			if len(val) == 0 || val[0] != '"' {
+				if !bytes.Equal(val, jsonNull) {
+					needDecode = true
+					return false
+				}
+				return true
+			}
+			if bytes.IndexByte(val, '\\') >= 0 {
+				needDecode = true
+				return false
+			}
+			switch bytesStr(val[1 : len(val)-1]) {
+			case "function_call", "custom_tool_call", "tool_search_call":
+				kind = orphanItemCall
+			case "tool_search_output":
+				kind = orphanItemResult
+			case "function_call_output", "custom_tool_call_output":
+				isOutput = true
+				kind = orphanItemResult
+			}
+		case strings.EqualFold(name, "call_id"):
+			callIDSeen++
+			if callIDSeen > 1 {
+				needDecode = true
+				return false
+			}
+			if len(val) == 0 || val[0] != '"' {
+				if !bytes.Equal(val, jsonNull) {
+					needDecode = true
+					return false
+				}
+				return true
+			}
+			if bytes.IndexByte(val, '\\') >= 0 {
+				needDecode = true
+				return false
+			}
+			hasCallID = len(val) >= 3
+		}
+		return true
+	})
+	if needDecode || (isOutput && !hasCallID) {
+		return orphanItemDecode
+	}
+	return kind
+}
+
+func collectInputPrefix(in []byte, n int) []json.RawMessage {
+	out := make([]json.RawMessage, 0, n+16)
+	if n == 0 {
+		return out
+	}
+	i := 0
+	eachElement(in, func(el []byte) bool {
+		if i >= n {
+			return false
+		}
+		out = append(out, el)
+		i++
+		return true
+	})
+	return out
 }
 
 // pairToolItems gives a Responses request's tool call that no result in
