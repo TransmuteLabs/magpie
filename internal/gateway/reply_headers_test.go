@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -169,6 +173,124 @@ func TestReplyHeadersOfTheReplyGiven(t *testing.T) {
 	// spare lists nothing: the first provider's listed header went with its try
 	if got := h.Get("X-Trace-Token"); got != "" {
 		t.Errorf("X-Trace-Token = %q, from a reply not given", got)
+	}
+}
+
+func TestHeldKeepaliveOmitsUnselectedReplyHeaders(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	held := newHoldWriter(recorder, true)
+	held.alive = &keptAlive{proto: provider.Chat, streams: true}
+	held.note(providerHeader, "fixture")
+	held.heardUpstream(http.Header{"X-Request-Id": {"first"}, "X-Should-Retry": {"true"}})
+	held.Header().Set("Content-Type", "text/event-stream")
+	held.WriteHeader(http.StatusOK)
+	held.keepAlive()
+	response := recorder.Result()
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || !strings.Contains(recorder.Body.String(), ": keepalive") ||
+		response.Header.Get(providerHeader) != "fixture" {
+		t.Fatalf("keepalive lost the gateway response: %d %v %q", response.StatusCode, response.Header, recorder.Body.String())
+	}
+	if response.Header.Get("X-Request-Id") != "" || response.Header.Get("X-Should-Retry") != "" {
+		t.Fatalf("keepalive exposed unselected upstream headers: %v", response.Header)
+	}
+}
+
+func TestGroupKeepaliveOmitsAbandonedRateLimitHeaders(t *testing.T) {
+	fresh(t)
+	quietFast(t)
+	keepHeldAfter = 250 * time.Millisecond
+	heard := make(chan struct{})
+	var firstCalls atomic.Int32
+	var fallbackCalls atomic.Int32
+	var fallbackAfterFirst atomic.Bool
+	first := provider.Provider{ID: "first", Name: "First", Key: "one", Models: []string{"sol"},
+		ReplyHeaders: []string{"X-Should-Retry", "X-Ratelimit-Remaining"}}
+	rhVendor(t, first, provider.Chat, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v1/chat/completions" {
+			http.NotFound(writer, request)
+			return
+		}
+		firstCalls.Add(1)
+		_, _ = io.Copy(io.Discard, request.Body)
+		writer.Header().Set("Content-Type", "text/event-stream")
+		writer.Header().Set("X-Request-Id", "unselected")
+		writer.Header().Set("X-Should-Retry", "true")
+		writer.Header().Set("X-Ratelimit-Remaining", "0")
+		_, _ = io.WriteString(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")
+		writer.(http.Flusher).Flush()
+		select {
+		case <-heard:
+			_, _ = io.WriteString(writer, "data: {\"error\":{\"type\":\"rate_limit_error\",\"code\":429,\"message\":\"first key rate limited\"}}\n\n")
+		case <-request.Context().Done():
+		}
+	}))
+	rhVendor(t, provider.Provider{ID: "second", Name: "Second", Key: "two", Models: []string{"sol"}},
+		provider.Chat, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodPost || request.URL.Path != "/v1/chat/completions" {
+				http.NotFound(writer, request)
+				return
+			}
+			fallbackCalls.Add(1)
+			select {
+			case <-heard:
+				fallbackAfterFirst.Store(firstCalls.Load() == 1)
+			default:
+			}
+			vendorReply(provider.Chat, http.StatusOK, "selected")(writer, request)
+		}))
+	refusalGroup(t, "first/sol", "second/sol")
+	server := New()
+	t.Cleanup(server.idle.stop)
+	front := httptest.NewServer(server.Front())
+	t.Cleanup(front.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"G","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := front.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body := readQuiet(response.Body, heard, "")
+	if response.StatusCode != http.StatusOK || !strings.Contains(body, ": keepalive") ||
+		!strings.Contains(body, "hello") || strings.Contains(body, "first key rate limited") ||
+		strings.Count(body, "data: [DONE]") != 1 || firstCalls.Load() != 1 || fallbackCalls.Load() != 1 ||
+		!fallbackAfterFirst.Load() {
+		t.Fatalf("expected one clean fallback stream: %d %q (calls %d → %d)",
+			response.StatusCode, body, firstCalls.Load(), fallbackCalls.Load())
+	}
+	for _, header := range []string{"X-Request-Id", "X-Should-Retry", "X-Ratelimit-Remaining", "Retry-After", providerHeader, modelHeader} {
+		if value := response.Header.Get(header); value != "" {
+			t.Errorf("successful fallback exposed provisional %s: %q", header, value)
+		}
+	}
+}
+
+func TestHeldGroupKeepaliveOmitsUnselectedClaudeAllowance(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		recorder := httptest.NewRecorder()
+		held := newHoldWriter(recorder, true)
+		held.alive = &keptAlive{proto: provider.Anthropic, streams: true}
+		held.group = group
+		const allowance = "Anthropic-Ratelimit-Unified-5h-Utilization"
+		held.note(allowance, "0.98")
+		held.note("X-Magpie-Cache-Marks-Dropped", "tools:1")
+		held.keepAlive()
+		response := recorder.Result()
+		got := response.Header.Get(allowance)
+		if group && got != "" || !group && got != "0.98" {
+			t.Errorf("group=%t reported allowance %q", group, got)
+		}
+		if got := response.Header.Get("X-Magpie-Cache-Marks-Dropped"); got != "tools:1" {
+			t.Errorf("group=%t lost cache mark report: %q", group, got)
+		}
+		response.Body.Close()
 	}
 }
 

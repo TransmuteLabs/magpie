@@ -4523,6 +4523,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		pass := c.p.PassesErrors()
 		hw := newHoldWriter(w, kept.sent || !pass && (!last || len(briefLeft) > 0 || again < max(lastRetries, rateRetries) || other != nil || autoPicks(c) && repicked < 2 ||
 			patience > 0 && rounds < replanRounds && (waitFrom.IsZero() || time.Since(waitFrom) < patience) || wantWhole))
+		hw.group = isGroup
 		bindProjectRefusal(hw, extensionAttempt, c.p)
 		// a compaction's summary is held to its end, for a cut or an
 		// error halfway to go to the next candidate (#2274)

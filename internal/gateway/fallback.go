@@ -2882,9 +2882,9 @@ type holdWriter struct {
 	// meanwhile (#751)
 	alive *keptAlive
 	// notes are the headers magpie says of the try (noteMember), set
-	// under mu: all keepAlive sends of the try's before it has its status,
-	// as until then the try is still writing header, with no lock
+	// under mu, unlike headers the try is still preparing for its reply.
 	notes http.Header
+	group bool
 
 	first firstToken // when its first content and text came (#196)
 
@@ -3631,16 +3631,10 @@ func (h *holdWriter) keepAlive() {
 			h.notes.Del("X-Magpie-Cache-Marks-Dropped")
 			log.Printf("claude: cache-mark report timed out before run selection; streaming without the dropped-mark header")
 		}
-		// the try's header is whole once it has its status (WriteHeader,
-		// under mu); before, the vendor's are still being copied into it
-		// from the try's goroutine, and only magpie's notes are read
-		src := h.header
-		if h.status == 0 {
-			src = h.notes
-		}
 		dst := h.w.Header()
-		for k, v := range src {
-			if k != resetsHeader && k != refusedHeader && k != zdrHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader && k != "Content-Length" {
+		for k, v := range h.notes {
+			if (!h.group || k == "X-Magpie-Cache-Marks-Dropped") &&
+				k != resetsHeader && k != refusedHeader && k != zdrHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader {
 				dst[k] = slices.Clone(v)
 			}
 		}
