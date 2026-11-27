@@ -27,6 +27,7 @@ magpie.plugin("library", (ctx) => {
   const projTexts = {};  // project dir → its own instructions as typed, while not saved
   const open = new Set(); // agents whose instructions row is open
   let probe = null;      // skills found at a source: { source, candidates, pick:Set, agents:Set }
+  let probeDraft = null; // what's typed in the source box before it's searched or cleared
   let probing = false;
   let checking = false;  // asking GitHub which skills it has changed
   let autoChecked = false; // the page checked by itself, as the server said it was due (#1449)
@@ -5404,6 +5405,7 @@ magpie.plugin("library", (ctx) => {
   // a folder or a file in one, or a folder here; each Markdown file with
   // a name and a description is one (library/subagent_import.go)
   let saProbe = null;    // { source, found, pick:Set, agents, filter } or { source, error }
+  let saProbeDraft = null;
   let saProbing = false;
   const saPickable = (x) => !x.state || x.state === "update";
 
@@ -5416,11 +5418,12 @@ magpie.plugin("library", (ctx) => {
     inp.placeholder = t("owner/repo, a GitHub or GitLab link, any git repository's address, or a folder on this computer");
     inp.spellcheck = false;
     inp.autocomplete = "off";
-    inp.value = saProbe?.source || "";
+    inp.value = saProbeDraft ?? saProbe?.source ?? "";
+    inp.oninput = () => { saProbeDraft = inp.value; };
     const go = button(saProbing ? t("Looking…") : t("Find subagents"), "action", () => find());
     go.disabled = saProbing;
     if (saProbing) go.classList.add("busy");
-    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") find(); else if (e.key === "Escape" && saProbe) { saProbe = null; render(); } };
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") find(); else if (e.key === "Escape" && saProbe) { saProbe = null; saProbeDraft = null; render(); } };
     line.append(glyph(GLYPH.search, "lib-mini"), inp, go);
     card.append(line);
     async function find() {
@@ -5428,6 +5431,7 @@ magpie.plugin("library", (ctx) => {
       if (!src || saProbing) return;
       saProbing = true;
       saProbe = { source: src };
+      saProbeDraft = null;
       render();
       try {
         const f = await api("library/subagents/probe", { source: src });
@@ -5499,11 +5503,11 @@ magpie.plugin("library", (ctx) => {
     const drawAgents = () => agentsBox.replaceChildren(agentChips(subagentAgents(), p.agents, (n) => { p.agents = n; drawAgents(); }, { names: false, all: true, blocked: subagentBlocked }));
     drawAgents();
     foot.append(el("span", "note", t("for")), agentsBox, el("span", "grow"));
-    foot.append(button(t("Cancel"), "", () => { saProbe = null; render(); }));
+    foot.append(button(t("Cancel"), "", () => { saProbe = null; saProbeDraft = null; render(); }));
     const go = button("", "primary", async () => {
       go.disabled = true;
       go.textContent = t("Importing…");
-      if (await change("subagents/import", { source: p.source, paths: [...p.pick], agents: p.agents.filter((id) => !subagentBlocked(agentOf(id) || { id })) })) { saProbe = null; render(); }
+      if (await change("subagents/import", { source: p.source, paths: [...p.pick], agents: p.agents.filter((id) => !subagentBlocked(agentOf(id) || { id })) })) { saProbe = null; saProbeDraft = null; render(); }
       else { go.disabled = false; syncGo(); }
     });
     const syncGo = () => { const n = p.pick.size; go.textContent = n === 1 ? t("Import 1 subagent") : t("Import {count} subagents", { count: n }); go.disabled = !n; };
@@ -6092,6 +6096,7 @@ magpie.plugin("library", (ctx) => {
   // kind, and the other tabs go on listing them. The plugin's switch, its
   // agents and Remove act on every part at once (library/plugin.go).
   let plProbe = null;    // plugins found at an address: { source, found, pick:Set, agents }
+  let plProbeDraft = null;
   let plProbing = false;
   const pluginParts = (p) => [
     p.skills?.length ? t("Skills: {names}", { names: p.skills.join(", ") }) : "",
@@ -6143,11 +6148,12 @@ magpie.plugin("library", (ctx) => {
     inp.placeholder = t("owner/repo, a git address, or a folder with a plugin or a marketplace.json");
     inp.spellcheck = false;
     inp.autocomplete = "off";
-    inp.value = plProbe?.source || "";
+    inp.value = plProbeDraft ?? plProbe?.source ?? "";
+    inp.oninput = () => { plProbeDraft = inp.value; };
     const go = button(plProbing ? t("Looking…") : t("Find plugins"), "action", () => find());
     go.disabled = plProbing;
     if (plProbing) go.classList.add("busy");
-    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") find(); else if (e.key === "Escape" && plProbe) { plProbe = null; render(); } };
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") find(); else if (e.key === "Escape" && plProbe) { plProbe = null; plProbeDraft = null; render(); } };
     line.append(glyph(GLYPH.search, "lib-mini"), inp, go);
     card.append(line);
     async function find() {
@@ -6155,6 +6161,7 @@ magpie.plugin("library", (ctx) => {
       if (!src || plProbing) return;
       plProbing = true;
       plProbe = { source: src };
+      plProbeDraft = null;
       render();
       try {
         const f = await api("library/plugins/probe", { source: src });
@@ -6197,12 +6204,12 @@ magpie.plugin("library", (ctx) => {
     const drawAgents = () => agentsBox.replaceChildren(agentChips(shownAgents(), p.agents, (n) => { p.agents = n; drawAgents(); }, { names: false, all: true }));
     drawAgents();
     foot.append(el("span", "note", t("for")), agentsBox, el("span", "grow"));
-    foot.append(button(t("Cancel"), "", () => { plProbe = null; render(); }));
+    foot.append(button(t("Cancel"), "", () => { plProbe = null; plProbeDraft = null; render(); }));
     const go = button("", "primary", async () => {
       go.disabled = true;
       go.textContent = t("Installing…");
       const n = p.pick.size;
-      if (await change("plugins/install", { source: p.source, names: [...p.pick], agents: p.agents }, n === 1 ? t("1 plugin installed") : t("{n} plugins installed", { n }))) { plProbe = null; render(); }
+      if (await change("plugins/install", { source: p.source, names: [...p.pick], agents: p.agents }, n === 1 ? t("1 plugin installed") : t("{n} plugins installed", { n }))) { plProbe = null; plProbeDraft = null; render(); }
       else { go.disabled = false; syncGo(); }
     });
     const syncGo = () => { const n = p.pick.size; go.textContent = n === 1 ? t("Install 1 plugin") : t("Install {n} plugins", { n }); go.disabled = !n; };
@@ -8842,11 +8849,12 @@ magpie.plugin("library", (ctx) => {
     inp.placeholder = t("owner/repo, a GitHub or GitLab link, any git repository's address, or a folder on this computer");
     inp.spellcheck = false;
     inp.autocomplete = "off";
-    inp.value = probe?.source || "";
+    inp.value = probeDraft ?? probe?.source ?? "";
+    inp.oninput = () => { probeDraft = inp.value; };
     const go = button(probing ? t("Looking…") : t("Find skills"), "action", () => find());
     go.disabled = probing;
     if (probing) go.classList.add("busy");
-    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") find(); else if (e.key === "Escape" && probe) { probe = null; render(); } };
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") find(); else if (e.key === "Escape" && probe) { probe = null; probeDraft = null; render(); } };
     const g = glyph(GLYPH.search, "lib-mini");
     const mk = button(t("New skill"), "", () => newSkill());
     mk.dataset.lib = "new-skill";
@@ -8857,6 +8865,7 @@ magpie.plugin("library", (ctx) => {
       if (!src || probing) return;
       probing = true;
       probe = { source: src };
+      probeDraft = null;
       render();
       try {
         const p = await api("library/skills/probe", { source: src });
@@ -8934,12 +8943,12 @@ magpie.plugin("library", (ctx) => {
     const drawAgents = () => agentsBox.replaceChildren(agentChips(skillAgents(), p.agents, (n) => { p.agents = n; drawAgents(); }, { names: false, all: true }));
     drawAgents();
     foot.append(el("span", "note", t("for")), agentsBox, el("span", "grow"));
-    foot.append(button(t("Cancel"), "", () => { probe = null; render(); }));
+    foot.append(button(t("Cancel"), "", () => { probe = null; probeDraft = null; render(); }));
     const go = button("", "primary", async () => {
       go.disabled = true;
       go.textContent = t("Installing…");
       const n = p.pick.size;
-      if (await change("skills/install", { source: p.source, paths: [...p.pick], agents: p.agents }, n === 1 ? t("1 skill installed") : t("{n} skills installed", { n }))) { probe = null; render(); }
+      if (await change("skills/install", { source: p.source, paths: [...p.pick], agents: p.agents }, n === 1 ? t("1 skill installed") : t("{n} skills installed", { n }))) { probe = null; probeDraft = null; render(); }
       else { go.disabled = false; syncGo(); }
     });
     const syncGo = () => { const n = p.pick.size; go.textContent = n === 1 ? t("Install 1 skill") : t("Install {n} skills", { n }); go.disabled = !n; };
