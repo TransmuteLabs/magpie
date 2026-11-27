@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,57 @@ func TestSubscriptionOwnersMissingIsReadOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("read created the extension store")
+	}
+}
+
+func TestSubscriptionAdmissionDoesNotCopySelectedAuth(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	closeRoutingManager(t, manager)
+	const paddingSize = 96 << 10
+	const checks = 64
+	scope := storeTestScope()
+	var allocations [2]uint64
+	accounts := []Account{
+		{Plugin: scope.Plugin, Provider: scope.Provider, ID: "short", Auth: json.RawMessage(`{"token":"small"}`)},
+		{Plugin: scope.Plugin, Provider: scope.Provider, ID: "large", Auth: json.RawMessage(`{"token":"` + strings.Repeat("x", paddingSize) + `"}`)},
+	}
+	for index, account := range accounts {
+		saved, err := manager.Store().SaveAccount(account, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		accounts[index] = saved
+	}
+	for index, account := range accounts {
+		selected := scope
+		selected.Account, selected.Generation = account.ID, account.Generation
+		admit := func() {
+			release, err := manager.admitSubscriptionCall(t.Context(), sdk.MethodProviderExecute, selected, false)
+			if err != nil || release == nil {
+				t.Fatalf("subscription admission: %v", err)
+			}
+			release(true)
+		}
+		admit()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range checks {
+			admit()
+		}
+		runtime.ReadMemStats(&after)
+		allocations[index] = after.TotalAlloc - before.TotalAlloc
+
+		selected.Generation++
+		release, err := manager.admitSubscriptionCall(t.Context(), sdk.MethodProviderExecute, selected, false)
+		if release != nil {
+			release(true)
+			t.Fatal("subscription admission granted a stale generation")
+		}
+		storeTestError(t, err, "stale_generation")
+	}
+	t.Logf("subscription admission B/check: small auth=%d, large auth=%d", allocations[0]/checks, allocations[1]/checks)
+	if allocations[1] > allocations[0]+checks*paddingSize/2 {
+		t.Fatalf("subscription admission copies unused credentials: %d extra B/check", (allocations[1]-allocations[0])/checks)
 	}
 }
 

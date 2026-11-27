@@ -381,6 +381,8 @@ original lease and report the generation of the worker that answered. They
 still apply current account generation, discovery, login policy and any
 subscription ownership checks at dispatch. Before returning from admission,
 the host checks that the request and its worker lease are both still live.
+The subscription admission still reads and checks the current account
+generation without copying the credentials already prepared for the worker.
 
 `StartExtensionAuth`, `FinishExtensionAuth`, `RefreshExtensionAuth` and
 `LogoutExtensionAuth` use the installed authentication contract. Completed

@@ -656,7 +656,7 @@ func (m *Manager) admitSubscriptionCall(ctx context.Context, method string, scop
 		return nil, err
 	}
 	if providerExecuteSelection(ctx, method) == nil {
-		if _, err := m.authForContext(ctx, scope); err != nil {
+		if err := m.checkAccountScope(ctx, scope); err != nil {
 			release()
 			return nil, err
 		}
