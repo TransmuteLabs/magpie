@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -301,6 +302,59 @@ func TestHostWriterFailureWakesWaiters(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("enqueue parked after the host's write failed")
 	}
+}
+
+func TestHostUnreadStdinReleasesRetiringCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		h := failureTestHost(t)
+		h.cmd = &exec.Cmd{}
+		h.in = writer
+		defer h.fail(errHostGone)
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			h.writerLoop()
+		}()
+		go h.ctrlLoop()
+
+		_, retired, err := h.begin(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retired.transition(callAccepted, nil, nil)
+		retired.settle(context.Canceled)
+		synctest.Wait()
+		if len(h.slots) != 1 || len(h.streams) != 1 {
+			t.Fatal("the unwritten abort did not hold its slot")
+		}
+
+		waited := make(chan error, 1)
+		go func() { waited <- h.call(t.Context(), "models", nil, nil) }()
+		synctest.Wait()
+		if len(h.slots) != 2 {
+			t.Fatal("the next RPC did not queue behind the unread pipe")
+		}
+		select {
+		case <-writerDone:
+		case <-time.After(time.Minute):
+			t.Fatal("an unread stdin kept the writer and call slots indefinitely")
+		}
+		const reason = "the plugin host stopped reading stdin"
+		if err := <-waited; err == nil || !errors.Is(err, errHostGone) && err.Error() != reason {
+			t.Fatalf("waiting RPC = %v, want the host write failure", err)
+		}
+		if h.alive() || len(h.slots) != 0 || len(h.streams) != 0 {
+			t.Fatal("the failed host kept admission capacity")
+		}
+		if h.err == nil || h.err.Error() != reason {
+			t.Fatalf("host failure = %v, want the stdin stall", h.err)
+		}
+		if _, _, err := h.begin(false); !errors.Is(err, errHostGone) {
+			t.Fatalf("new RPC = %v, want the failed host refused", err)
+		}
+	})
 }
 
 // TestHostWriteFailureWakesRPCAndHeadWaiters: with the child's stdin broken but

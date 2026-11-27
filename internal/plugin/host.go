@@ -204,6 +204,9 @@ var (
 	// through one plugin gave 298 local refusals that never reached the
 	// vendor (#3890).
 	streamWait = time.Minute
+	// stdinStall limits a write to the child, including a canceled call's
+	// abort. Waiting for a reply uses the caller's own deadline.
+	stdinStall = 30 * time.Second
 	// maxHeadBytes and maxHeadEntries are magpie's own head-envelope policy,
 	// not HTTP's: a fetch's head carries at most maxHeadBytes of header bytes
 	// (the UTF-8 bytes of every name and value, plus headEntryCost an entry)
@@ -214,6 +217,7 @@ var (
 	maxHeadEntries     = 256
 	headEntryCost      = 4 // a name/value pair's JSON punctuation
 	errTooManyCalls    = errors.New("too many plugin calls are in flight; try again shortly")
+	errHostStdinStall  = errors.New("the plugin host stopped reading stdin")
 	errProtocolOverrun = errors.New("the plugin sent more of a reply than the host credited; that request was given up on")
 	errHostGone        = errors.New("the plugin host is gone")
 	errLineTooLong     = errors.New("the plugin host sent a line longer than the host reads")
@@ -1701,6 +1705,7 @@ func (h *host) tookWrite() {
 // host is gone or a write fails. A failed write fails the host, so nobody
 // waiting on a write result is left waiting for a host that is already gone.
 func (h *host) writerLoop() {
+	var watchdog *time.Timer
 	for {
 		select {
 		case <-h.dead:
@@ -1713,7 +1718,20 @@ func (h *host) writerLoop() {
 				}
 				return
 			}
+			if watchdog == nil {
+				watchdog = time.AfterFunc(stdinStall, func() {
+					log.Println("plugin:", errHostStdinStall)
+					h.fail(errHostStdinStall)
+					h.kill()
+					_ = h.in.Close()
+				})
+			} else {
+				watchdog.Reset(stdinStall)
+			}
 			_, err := h.in.Write(req.b)
+			if !watchdog.Stop() {
+				err = errHostStdinStall
+			}
 			if err != nil {
 				// End the host before the writer's caller hears of it, so a
 				// caller freed by the failure finds the host already dead.
