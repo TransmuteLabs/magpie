@@ -215,12 +215,24 @@ func TestGroupKeepaliveEndsWithOneRateLimit(t *testing.T) {
 	t.Run("no vendor time", func(t *testing.T) {
 		groupKeepaliveLimit(t, keepaliveLimitReply{})
 	})
+	t.Run("earlier wait", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{
+			spent: true, firstReset: "180s", retryHeader: "900", retryNotice: "retry after 180 seconds",
+		})
+	})
+	t.Run("no earlier wait", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{spent: true, retryHeader: "900"})
+	})
+	t.Run("earlier overload", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{spent: true, overloaded: true, firstReset: "180s", retryHeader: "900"})
+	})
 }
 
 type keepaliveLimitReply struct {
-	answered, streamed       bool
-	retryHeader, retryNotice string
-	retryCap                 int
+	answered, streamed, spent, overloaded bool
+	firstReset                            string
+	retryHeader, retryNotice              string
+	retryCap                              int
 }
 
 func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
@@ -242,7 +254,7 @@ func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
 	var fallbackCalls atomic.Int32
 	var fallbackAfterFirst atomic.Bool
 	first := provider.Provider{ID: "first", Name: "First", Key: "one", Models: []string{"sol"},
-		ReplyHeaders: []string{"X-Should-Retry", "X-Ratelimit-Remaining"}}
+		ReplyHeaders: []string{"X-Should-Retry", "X-Ratelimit-Remaining", "X-Ratelimit-Reset"}}
 	rhVendor(t, first, provider.Chat, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost || request.URL.Path != "/v1/chat/completions" {
 			http.NotFound(writer, request)
@@ -254,11 +266,18 @@ func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
 		writer.Header().Set("X-Request-Id", "unselected")
 		writer.Header().Set("X-Should-Retry", "true")
 		writer.Header().Set("X-Ratelimit-Remaining", "0")
+		if last.firstReset != "" {
+			writer.Header().Set("X-Ratelimit-Reset", last.firstReset)
+		}
 		_, _ = io.WriteString(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")
 		writer.(http.Flusher).Flush()
 		select {
 		case <-heard:
-			_, _ = io.WriteString(writer, "data: {\"error\":{\"type\":\"rate_limit_error\",\"code\":429,\"message\":\"first key rate limited\"}}\n\n")
+			refusal := `{"error":{"type":"rate_limit_error","code":429,"message":"first key rate limited"}}`
+			if last.overloaded {
+				refusal = `{"error":{"type":"overloaded_error","code":503,"message":"first key overloaded"}}`
+			}
+			_, _ = io.WriteString(writer, "data: "+refusal+"\n\n")
 		case <-request.Context().Done():
 		}
 	}))
@@ -280,7 +299,10 @@ func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
 				return
 			}
 			_, _ = io.Copy(io.Discard, request.Body)
-			const refusal = `{"error":{"type":"rate_limit_error","code":429,"message":"last key rate limited","vendor_detail":"keep"}}`
+			refusal := `{"error":{"type":"rate_limit_error","code":429,"message":"last key rate limited","vendor_detail":"keep"}}`
+			if last.spent {
+				refusal = `{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"last key credits exhausted"}}`
+			}
 			if last.streamed {
 				writer.Header().Set("Content-Type", "text/event-stream")
 				writer.Header().Set("X-Ratelimit-Reset", last.retryHeader)
@@ -317,7 +339,7 @@ func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
 	defer response.Body.Close()
 	body := readQuiet(response.Body, heard, "")
 	if response.StatusCode != http.StatusOK || !strings.Contains(body, ": keepalive") ||
-		strings.Contains(body, "first key rate limited") || firstCalls.Load() != 1 || fallbackCalls.Load() != 1 ||
+		firstCalls.Load() != 1 || fallbackCalls.Load() != 1 ||
 		!fallbackAfterFirst.Load() {
 		t.Fatalf("expected a clean fallback stream: %d %q (calls %d → %d)",
 			response.StatusCode, body, firstCalls.Load(), fallbackCalls.Load())
@@ -327,12 +349,20 @@ func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
 			t.Errorf("expected exactly one successful answer: %q", body)
 		}
 	} else {
-		if strings.Count(body, `"error":`) != 1 || !strings.Contains(body, "last key rate limited") ||
-			strings.Contains(body, "hello") || strings.Contains(body, "data: [DONE]") {
+		want, absent := "last key rate limited", "first key rate limited"
+		if last.spent {
+			want, absent = "first key rate limited", "last key credits exhausted"
+			if last.overloaded {
+				want = "first key overloaded"
+			}
+		}
+		if strings.Count(body, `"error":`) != 1 || !strings.Contains(body, want) ||
+			strings.Contains(body, absent) || strings.Contains(body, "hello") || strings.Contains(body, "data: [DONE]") {
 			t.Errorf("expected one terminal error and no answer: %q", body)
 		}
 		if last.retryNotice == "" && strings.Contains(body, "retry after") ||
-			last.retryNotice != "" && !strings.Contains(body, last.retryNotice) {
+			last.retryNotice != "" && !strings.Contains(body, last.retryNotice) ||
+			last.spent && strings.Contains(body, "retry after 900 seconds") {
 			t.Errorf("expected retry notice %q in terminal SSE: %q", last.retryNotice, body)
 		}
 		if last.streamed && (!strings.Contains(body, `"code":429`) || !strings.Contains(body, `"vendor_detail":"keep"`)) {

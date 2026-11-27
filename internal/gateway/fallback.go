@@ -3952,6 +3952,10 @@ func (h *holdWriter) terminalRetryNotice() string {
 	if wait <= 0 {
 		wait = retryAfterSaid(h.w.Header(), now)
 	}
+	return retryWaitNotice(wait)
+}
+
+func retryWaitNotice(wait time.Duration) string {
 	if wait <= 0 {
 		return ""
 	}

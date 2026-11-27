@@ -4084,7 +4084,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	voidFor := ""
 	// the key or subscription account the last try went to (#557)
 	providerKeyID, providerKeyName, providerAccount := "", "", ""
-	var other *Try                          // the first failure that wasn't an allowance run out
+	var other *Try // the first failure that wasn't an allowance run out
+	var otherRetryAt time.Time
 	var forbade []forbidden                 // the plain 403s and 5xx rested so far (forbiddenAlike)
 	sameRefusal := false                    // the last try's 5xx was a mate's word for word: the request's
 	autoReset := resetFirst != nil          // a Codex or Claude reset looked at, once a request
@@ -4105,6 +4106,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	if k := handedOnOf(r); k != nil && !kept.whole {
 		// Codex's own sign-in waited for first, with Codex kept alive
 		kept = k
+	}
+	tellOther := func() {
+		call.Status, call.Error, call.Usage.ErrType = other.Status, other.Error, other.errType
+		s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
+		message := call.Error
+		if kept.sent && !otherRetryAt.IsZero() {
+			message += retryWaitNotice(time.Until(otherRetryAt))
+		}
+		failTo(w, kept, from, call.Status, message)
 	}
 	var sentMs int64 // ms from the request to its answering try going to the vendor
 	// of it, magpie's own, the tries that failed first and the wait for a
@@ -4326,12 +4336,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// every one left was passed over: never sent to one all the
 			// same (no fail-open). The agent is told the failure of one
 			// asked before, else what it is told with none ready
+			if other != nil {
+				tellOther()
+				break
+			}
 			msg := ""
-			switch {
-			case other != nil:
-				call.Status, call.Error, call.Usage.ErrType = other.Status, other.Error, other.errType
-				s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
-			case call.Status < 400:
+			if call.Status < 400 {
 				call.Status, call.Error = 404, "every account passed over by a middleware"
 				msg = fmt.Sprintf("none of %s's models is ready", call.Model)
 			}
@@ -4469,9 +4479,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// held at its cap by the turn before it: the agent is told
 				// the failure of one asked before, else the cap
 				if other != nil {
-					call.Status, call.Error, call.Usage.ErrType = other.Status, other.Error, other.errType
-					s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
-					failTo(w, kept, from, call.Status, call.Error)
+					tellOther()
 					break
 				}
 				if d := time.Until(back); d > 0 && !kept.sent {
@@ -6196,6 +6204,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if !last && hw.failed() {
 			if f := failure(hw.code(), hw.errBody()); other == nil && f != failQuota && f != failCredit {
 				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+				if hw.group && other.Status == http.StatusTooManyRequests {
+					now := time.Now()
+					if wait := retryAfterSaid(hw.header, now); wait > 0 {
+						otherRetryAt = now.Add(wait)
+					}
+				}
 			}
 			rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.openRouterLimit)
 			try.Fail, try.Rest = rest.Why, &rest
@@ -6420,9 +6434,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// and its row says that one's kind too: a 529 overload told
 			// beside the last account's usage_limit_reached read as the
 			// overload being the quota (蛋仔 on Discord)
-			call.Status, call.Error, call.Usage.ErrType = other.Status, other.Error, other.errType
-			s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
-			failTo(w, kept, from, call.Status, call.Error)
+			tellOther()
 			break
 		} else if outgrew {
 			// in the agent's own words for it, for it to compact
