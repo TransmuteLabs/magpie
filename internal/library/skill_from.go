@@ -129,10 +129,13 @@ func (tr *tracer) lockRepo(name, dir string) string {
 // user's own elsewhere, or a skill with a source of its own, is not the
 // CLI's to be taken over by an update.
 func lockOrigin(s *Skill) (Source, bool) {
+	return (&tracer{}).lockOrigin(s)
+}
+
+func (tr *tracer) lockOrigin(s *Skill) (Source, bool) {
 	if s.Source != nil && !within(realDir(s.Source.Dir), realDir(sharedSkillsDir())) {
 		return Source{}, false
 	}
-	tr := &tracer{}
 	e, ok := tr.lock()[s.Name]
 	if !ok || !e.github || e.at.IsZero() || !madeBy(realDir(skillDir(s.Name)), e.at.Add(lockSlack)) {
 		return Source{}, false

@@ -978,7 +978,7 @@ func readView(problems []Problem, glance bool) (*View, error) {
 		if o, ok := ccSwitchOrigin(s); ok {
 			o.Path = ""
 			sv.Origin = o.String()
-		} else if o, ok := lockOrigin(s); ok {
+		} else if o, ok := tr.lockOrigin(s); ok {
 			// one the skills CLI installed: the row says where its lock
 			// says it came from (#4645)
 			sv.Origin = o.String()
