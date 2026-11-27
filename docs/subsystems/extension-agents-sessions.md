@@ -288,6 +288,8 @@ commands), `profile.target`, and typed Library locations. All require API
 1.5; earlier agent declarations keep their existing adapter and behavior.
 A model flag requires a declared model field. A launch with no config files
 uses a host binding rather than a manufactured editable file.
+The Agents page offers Connect for a native SDK launch with no picker
+fields. Open uses the same server-built command as other launch rows.
 SDK launch Env and Args resolve `{config}` to the first declared configuration
 file, or the existing base agent's current path for a profile. The structural
 Go/JS validators require a declared file or profile when the placeholder is

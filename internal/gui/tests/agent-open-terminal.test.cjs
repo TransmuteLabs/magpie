@@ -28,13 +28,28 @@ const state = {
   profiles: [],
 };
 
-function server(lang, web, posts) {
+function server(lang, web, posts, launchAgent) {
+  let connected = false;
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:${web}};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ ...state, settings: { lang, theme: "light" } });
+    const current = () => ({
+      ...state,
+      settings: { lang, theme: "light" },
+      agents: launchAgent ? [...state.agents, {
+        ...launchAgent,
+        wired: connected,
+        native: { provider: connected ? "connected" : "disconnected", runtime: "available", fields: {} },
+      }] : state.agents,
+    });
+    if (url.pathname === "/api/state") return json(current());
+    if (launchAgent && url.pathname === "/api/agents/connect/" + launchAgent.id) {
+      posts.push([url.pathname, req.postData()]);
+      connected = true;
+      return json({ ...current(), connected: { how: "joined" } });
+    }
     if (url.pathname === "/api/agents/reveal") { posts.push([url.pathname, req.postData()]); return route.fulfill({ status: 204, body: "" }); }
     if (url.pathname === "/api/agents/open") { posts.push([url.pathname, req.postData()]); return route.fulfill({ status: 204, body: "" }); }
     if (url.pathname === "/api/copy") { posts.push([url.pathname, req.postData()]); return route.fulfill({ status: 204, body: "" }); }
@@ -59,7 +74,7 @@ const words = {
 };
 const row = (id) => `.row.agent[data-id="${id}"]`;
 
-async function open(engine, t, lang, web, query, width = 980) {
+async function open(engine, t, lang, web, query, width = 980, launchAgent) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   t.after(() => browser.close());
   const page = await (await browser.newContext({ viewport: { width, height: 560 }, reducedMotion: "reduce" })).newPage();
@@ -67,12 +82,37 @@ async function open(engine, t, lang, web, query, width = 980) {
   page.setDefaultNavigationTimeout(60000); // the page loads every core script
   const errors = [], posts = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.route("**/*", server(lang, web, posts));
+  await page.route("**/*", server(lang, web, posts, launchAgent));
   await page.goto("http://magpie.test/" + query);
   return { page, errors, posts };
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: connect an SDK launch agent without model fields and open it`, async (t) => {
+    const id = "devin-desktop";
+    const command = "magpie devin-desktop run";
+    const agent = { id, name: "Devin Desktop", icon: "generic", terminal: true, command, launch: command, fields: [] };
+    const { page, posts, errors } = await open(engine, t, "en", false, "?view=agents", 980, agent);
+    const target = page.locator(row(id));
+    await target.waitFor();
+    const connect = target.getByRole("switch", { name: "Connect Devin Desktop to magpie" });
+    assert.equal(await connect.count(), 1, "a launch agent connects even without model fields");
+    assert.equal(await connect.getAttribute("aria-checked"), "false");
+    await connect.click();
+    await target.locator('.ag-conn[aria-checked="true"]').waitFor();
+    assert.equal(await target.locator(".ag-start").count(), 0, "the agent owns its model menu");
+
+    await target.locator(".ag-handle").click();
+    const opened = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agents/open");
+    await page.locator(".pop.row-menu .rm-item", { hasText: words.en.item }).click();
+    await opened;
+    assert.deepEqual(posts.map(([p, b]) => [p, JSON.parse(b)]), [
+      ["/api/agents/connect/devin-desktop", {}],
+      ["/api/agents/open", { agent: id, terminal: true }],
+    ]);
+    assert.deepEqual(errors, []);
+  });
+
   for (const [lang, width] of Object.keys(words).flatMap((l) => [[l, 980], [l, 420]])) {
     const w = words[lang];
     test(`${engine} ${lang} ${width}px: Open in terminal on an agent's row`, async (t) => {

@@ -1261,10 +1261,10 @@ const DISCONNECT_TIP = "Take magpie's endpoint, key and models out of {agent}'s 
 // the field magpie is picked in: the first, or Gemini CLI's model, its
 // first being how it signs in
 const connectField = (a) => a.fields.find((f) => f.options.some((o) => o.ref)) || a.fields.find((f) => f.options.some((o) => o.value === "magpie"));
-// connectable: magpie has models for it — in its pickers, or every one
-// hidden from its lists, which leave its pickers but not the way back (#356)
+// A native launch can connect without picker fields. Other agents need
+// models in their pickers or a list with models hidden from it (#356).
 function connectable(a) {
-  return !a.import && (!!connectField(a) || !!a.models?.listed);
+  return !a.import && !!(a.native && a.launch && !a.fields.length || connectField(a) || a.models?.listed);
 }
 
 // kindOf: the agent an id names, a WSL twin's too (cybercaius)
