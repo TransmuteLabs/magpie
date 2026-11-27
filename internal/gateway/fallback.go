@@ -3914,16 +3914,21 @@ func (h *holdWriter) release() {
 	if h.passing || h.status == 0 {
 		return
 	}
+	retryNotice := ""
+	if h.group && h.alive != nil && h.alive.sent && h.code() == http.StatusTooManyRequests {
+		retryNotice = h.terminalRetryNotice()
+	}
 	if h.alive != nil && h.alive.sent && !h.stream {
 		h.passing = true
 		switch {
 		case h.failure != 0:
 			// a 200 that is no reply of the protocol's (settle)
 			who := cmp.Or(h.header.Get(providerHeader), "the provider")
-			streamError(h.w, h.alive.proto, h.alive.model, h.failure, who+" "+h.failMsg)
+			streamError(h.w, h.alive.proto, h.alive.model, h.failure, who+" "+h.failMsg+retryNotice)
 		case h.status >= 400:
 			// an error status, once the agent has a stream: told as its error
-			streamError(h.w, h.alive.proto, h.alive.model, h.status, retellText(h.retold, provider.APIError(h.held.Bytes(), http.StatusText(h.status))))
+			msg := retellText(h.retold, provider.APIError(h.held.Bytes(), http.StatusText(h.status)))
+			streamError(h.w, h.alive.proto, h.alive.model, h.status, msg+retryNotice)
 		default:
 			// a reply given whole by a vendor that ignored stream:true,
 			// after the agent was kept alive: sent as the stream it asked
@@ -3933,8 +3938,26 @@ func (h *holdWriter) release() {
 		return
 	}
 	h.pass()
-	h.w.Write(retell(h.retold, h.held.Bytes()))
+	reply := h.held.Bytes()
+	if retryNotice != "" && h.stream && h.scanned > 0 {
+		reply = withStreamErrorNotice(reply, h.scanned, retryNotice)
+	}
+	h.w.Write(retell(h.retold, reply))
 	h.flush()
+}
+
+func (h *holdWriter) terminalRetryNotice() string {
+	now := time.Now()
+	wait := retryAfterSaid(h.header, now)
+	if wait <= 0 {
+		wait = retryAfterSaid(h.w.Header(), now)
+	}
+	if wait <= 0 {
+		return ""
+	}
+	wait = clientRetryWait(wait)
+	seconds := 1 + (wait-1)/time.Second
+	return fmt.Sprintf("%sretry after %d seconds", magpieSays, seconds)
 }
 
 // watchEvery is how often watch looks at a try.

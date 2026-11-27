@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -26,6 +27,45 @@ func errorShape(proto provider.Protocol) int {
 		return 3
 	}
 	return 0
+}
+
+func withStreamErrorNotice(reply []byte, errorEnd int, notice string) []byte {
+	if errorEnd <= 0 || errorEnd > len(reply) {
+		return reply
+	}
+	start := 0
+	for {
+		end := eventEnd(reply[start:errorEnd])
+		if end < 0 {
+			return reply
+		}
+		if start+end == errorEnd {
+			break
+		}
+		start += end
+	}
+	frame := reply[start:errorEnd]
+	data := eventData(frame)
+	for _, path := range []string{"response.error.message", "error.message", "message", "error"} {
+		field := gjson.GetBytes(data, path)
+		if field.Type != gjson.String || field.Index == 0 {
+			continue
+		}
+		message, _ := json.Marshal(field.String() + notice)
+		updated := make([]byte, 0, len(data)+len(notice))
+		updated = append(updated, data[:field.Index]...)
+		updated = append(updated, message...)
+		updated = append(updated, data[field.Index+len(field.Raw):]...)
+		if bytes.ContainsRune(updated, '\n') {
+			var compact bytes.Buffer
+			if json.Compact(&compact, updated) != nil {
+				return reply
+			}
+			updated = compact.Bytes()
+		}
+		return slices.Concat(reply[:start], withData(frame, updated), reply[errorEnd:])
+	}
+	return reply
 }
 
 // writeVendorErrorFrom answers a vendor's error as writeVendorError does,

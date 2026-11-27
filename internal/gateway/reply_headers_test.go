@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // the vendor's reply headers, each kind of them: request ids passed on by
@@ -197,7 +199,42 @@ func TestHeldKeepaliveOmitsUnselectedReplyHeaders(t *testing.T) {
 }
 
 func TestGroupKeepaliveOmitsAbandonedRateLimitHeaders(t *testing.T) {
+	groupKeepaliveLimit(t, keepaliveLimitReply{answered: true})
+}
+
+func TestGroupKeepaliveEndsWithOneRateLimit(t *testing.T) {
+	t.Run("known wait", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{retryHeader: "180", retryNotice: "retry after 180 seconds"})
+	})
+	t.Run("client wait cap", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{retryHeader: "180", retryNotice: "retry after 25 seconds", retryCap: 25})
+	})
+	t.Run("streamed refusal", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{streamed: true, retryHeader: "180s", retryNotice: "retry after 180 seconds"})
+	})
+	t.Run("no vendor time", func(t *testing.T) {
+		groupKeepaliveLimit(t, keepaliveLimitReply{})
+	})
+}
+
+type keepaliveLimitReply struct {
+	answered, streamed       bool
+	retryHeader, retryNotice string
+	retryCap                 int
+}
+
+func groupKeepaliveLimit(t *testing.T, last keepaliveLimitReply) {
+	t.Helper()
 	fresh(t)
+	noRetry, budget := 0, 8
+	cfg := settings.Load()
+	cfg.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{
+		MaxRetries: &noRetry, MaxTotalRetries: &budget,
+	}}
+	cfg.RetryAfterCap = &last.retryCap
+	if err := settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
 	quietFast(t)
 	keepHeldAfter = 250 * time.Millisecond
 	heard := make(chan struct{})
@@ -225,7 +262,8 @@ func TestGroupKeepaliveOmitsAbandonedRateLimitHeaders(t *testing.T) {
 		case <-request.Context().Done():
 		}
 	}))
-	rhVendor(t, provider.Provider{ID: "second", Name: "Second", Key: "two", Models: []string{"sol"}},
+	rhVendor(t, provider.Provider{ID: "second", Name: "Second", Key: "two", Models: []string{"sol"},
+		ReplyHeaders: []string{"X-Ratelimit-Reset"}},
 		provider.Chat, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method != http.MethodPost || request.URL.Path != "/v1/chat/completions" {
 				http.NotFound(writer, request)
@@ -237,9 +275,29 @@ func TestGroupKeepaliveOmitsAbandonedRateLimitHeaders(t *testing.T) {
 				fallbackAfterFirst.Store(firstCalls.Load() == 1)
 			default:
 			}
-			vendorReply(provider.Chat, http.StatusOK, "selected")(writer, request)
+			if last.answered {
+				vendorReply(provider.Chat, http.StatusOK, "selected")(writer, request)
+				return
+			}
+			_, _ = io.Copy(io.Discard, request.Body)
+			const refusal = `{"error":{"type":"rate_limit_error","code":429,"message":"last key rate limited","vendor_detail":"keep"}}`
+			if last.streamed {
+				writer.Header().Set("Content-Type", "text/event-stream")
+				writer.Header().Set("X-Ratelimit-Reset", last.retryHeader)
+				_, _ = io.WriteString(writer, "data: "+refusal+"\n\n")
+				return
+			}
+			if last.retryHeader != "" {
+				writer.Header().Set("Retry-After", last.retryHeader)
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			writer.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(writer, refusal)
 		}))
-	refusalGroup(t, "first/sol", "second/sol")
+	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"first/sol", "second/sol"},
+		Routing: provider.Ordered, Patience: provider.PatienceOff}); err != nil {
+		t.Fatal(err)
+	}
 	server := New()
 	t.Cleanup(server.idle.stop)
 	front := httptest.NewServer(server.Front())
@@ -259,15 +317,32 @@ func TestGroupKeepaliveOmitsAbandonedRateLimitHeaders(t *testing.T) {
 	defer response.Body.Close()
 	body := readQuiet(response.Body, heard, "")
 	if response.StatusCode != http.StatusOK || !strings.Contains(body, ": keepalive") ||
-		!strings.Contains(body, "hello") || strings.Contains(body, "first key rate limited") ||
-		strings.Count(body, "data: [DONE]") != 1 || firstCalls.Load() != 1 || fallbackCalls.Load() != 1 ||
+		strings.Contains(body, "first key rate limited") || firstCalls.Load() != 1 || fallbackCalls.Load() != 1 ||
 		!fallbackAfterFirst.Load() {
-		t.Fatalf("expected one clean fallback stream: %d %q (calls %d → %d)",
+		t.Fatalf("expected a clean fallback stream: %d %q (calls %d → %d)",
 			response.StatusCode, body, firstCalls.Load(), fallbackCalls.Load())
 	}
-	for _, header := range []string{"X-Request-Id", "X-Should-Retry", "X-Ratelimit-Remaining", "Retry-After", providerHeader, modelHeader} {
+	if last.answered {
+		if !strings.Contains(body, "hello") || strings.Count(body, "data: [DONE]") != 1 || strings.Contains(body, `"error":`) {
+			t.Errorf("expected exactly one successful answer: %q", body)
+		}
+	} else {
+		if strings.Count(body, `"error":`) != 1 || !strings.Contains(body, "last key rate limited") ||
+			strings.Contains(body, "hello") || strings.Contains(body, "data: [DONE]") {
+			t.Errorf("expected one terminal error and no answer: %q", body)
+		}
+		if last.retryNotice == "" && strings.Contains(body, "retry after") ||
+			last.retryNotice != "" && !strings.Contains(body, last.retryNotice) {
+			t.Errorf("expected retry notice %q in terminal SSE: %q", last.retryNotice, body)
+		}
+		if last.streamed && (!strings.Contains(body, `"code":429`) || !strings.Contains(body, `"vendor_detail":"keep"`)) {
+			t.Errorf("terminal SSE lost the selected vendor's fields: %q", body)
+		}
+	}
+	for _, header := range []string{"X-Request-Id", "X-Should-Retry", "X-Ratelimit-Remaining",
+		"X-Ratelimit-Reset", "Retry-After", providerHeader, modelHeader} {
 		if value := response.Header.Get(header); value != "" {
-			t.Errorf("successful fallback exposed provisional %s: %q", header, value)
+			t.Errorf("fallback exposed provisional %s: %q", header, value)
 		}
 	}
 }

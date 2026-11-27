@@ -60,10 +60,6 @@ func capRetryAfter(h http.Header, now time.Time) {
 	if v == "" {
 		return
 	}
-	most := settings.Shared().RetryAfterCap
-	if most == nil || *most <= 0 {
-		return
-	}
 	var wait time.Duration
 	if n, err := strconv.ParseFloat(v, 64); err == nil {
 		wait = time.Duration(n * float64(time.Second))
@@ -72,7 +68,17 @@ func capRetryAfter(h http.Header, now time.Time) {
 	} else {
 		return
 	}
-	if wait > time.Duration(*most)*time.Second {
-		h.Set("Retry-After", strconv.Itoa(*most))
+	if limited := clientRetryWait(wait); limited < wait {
+		h.Set("Retry-After", strconv.FormatInt(int64(limited/time.Second), 10))
 	}
+}
+
+func clientRetryWait(wait time.Duration) time.Duration {
+	if wait <= 0 {
+		return wait
+	}
+	if most := settings.Shared().RetryAfterCap; most != nil && *most > 0 && int64(*most) <= int64(wait/time.Second) {
+		return time.Duration(*most) * time.Second
+	}
+	return wait
 }
