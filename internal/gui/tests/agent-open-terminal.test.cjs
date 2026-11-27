@@ -29,7 +29,7 @@ const state = {
 };
 
 function server(lang, web, posts, launchAgent) {
-  let connected = false;
+  let connected = !!launchAgent?.wired;
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
@@ -73,6 +73,9 @@ const words = {
   de: { item: "Im Terminal öffnen", copy: "Startbefehl kopieren", show: "Einstellungsdatei im Ordner zeigen" },
 };
 const row = (id) => `.row.agent[data-id="${id}"]`;
+const desktop = { id: "devin-desktop", name: "Devin Desktop", icon: "generic", terminal: true,
+  command: "magpie devin-desktop run", launch: "magpie devin-desktop run", fields: [] };
+const desktopRow = row(desktop.id);
 
 async function open(engine, t, lang, web, query, width = 980, launchAgent) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
@@ -89,12 +92,11 @@ async function open(engine, t, lang, web, query, width = 980, launchAgent) {
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(`${engine}: connect an SDK launch agent without model fields and open it`, async (t) => {
-    const id = "devin-desktop";
-    const command = "magpie devin-desktop run";
-    const agent = { id, name: "Devin Desktop", icon: "generic", terminal: true, command, launch: command, fields: [] };
-    const { page, posts, errors } = await open(engine, t, "en", false, "?view=agents", 980, agent);
-    const target = page.locator(row(id));
-    await target.waitFor();
+    const { page, posts, errors } = await open(engine, t, "en", false, "?view=agents", 980, desktop);
+    const target = page.locator(desktopRow);
+    await target.waitFor({ state: "attached" });
+    assert.equal(await page.locator(".agent-fold " + desktopRow).count(), 1, "a disconnected SDK agent is under Not set up");
+    await page.locator(".agent-more").click();
     const connect = target.getByRole("switch", { name: "Connect Devin Desktop to magpie" });
     assert.equal(await connect.count(), 1, "a launch agent connects even without model fields");
     assert.equal(await connect.getAttribute("aria-checked"), "false");
@@ -108,8 +110,36 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await opened;
     assert.deepEqual(posts.map(([p, b]) => [p, JSON.parse(b)]), [
       ["/api/agents/connect/devin-desktop", {}],
-      ["/api/agents/open", { agent: id, terminal: true }],
+      ["/api/agents/open", { agent: desktop.id, terminal: true }],
     ]);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: the connected SDK launch agent has one launch command in Details`, async (t) => {
+    const { page, errors } = await open(engine, t, "en", false, "?view=agents", 980, { ...desktop, wired: true });
+    const target = page.locator(desktopRow);
+    await target.getByRole("button", { name: "Details" }).click();
+    const detail = target.locator(".ag-exp");
+    await detail.getByText("Start it with", { exact: true }).waitFor();
+    assert.equal(await detail.getByText(desktop.launch, { exact: true }).count(), 1);
+    assert.equal(await detail.getByText("New sessions", { exact: true }).count(), 0);
+    assert.equal(await target.locator(".launch-solo").count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: the tray panel connects an SDK launch agent`, async (t) => {
+    const { page, posts, errors } = await open(engine, t, "en", false, "?mode=panel", 980, desktop);
+    const target = page.locator(desktopRow);
+    await target.waitFor({ state: "attached" });
+    const fold = page.locator(".agent-fold " + desktopRow);
+    if (await fold.count()) await page.locator(".agent-more").click();
+    await target.locator(".who").click();
+    const connect = target.getByRole("switch", { name: "Connect Devin Desktop to magpie" });
+    assert.equal(await connect.count(), 1, "the panel has a Connect switch");
+    assert.equal(await connect.getAttribute("aria-checked"), "false");
+    await connect.click();
+    await target.locator('.ag-conn[aria-checked="true"]').waitFor({ state: "attached" });
+    assert.deepEqual(posts.map(([p, b]) => [p, JSON.parse(b)]), [["/api/agents/connect/devin-desktop", {}]]);
     assert.deepEqual(errors, []);
   });
 

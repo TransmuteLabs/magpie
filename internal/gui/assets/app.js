@@ -659,7 +659,7 @@ function renderAgents() {
     // square that copies the command starting it on magpie
     // one with nothing else to set (Cursor Private Inference) has the
     // command as its one control, in words
-    const launchOnly = !!a.launch && !a.fields.length && !a.import;
+    const launchOnly = !!a.launch && !a.fields.length && !a.import && !connectable(a);
     if (a.launch && !launchOnly) extras.append(launchButton(a));
     // the panel's settings open in a sheet (connectPanel)
     // the speed its model goes at, a line of the opened row after Effort
@@ -2939,7 +2939,8 @@ const onMagpie = (a) => !!(a.added || a.wired || a.drift || a.native?.needsRecov
 // has nothing set to tell by, and stays up while it is there
 // one whose CLI is gone has nothing to set, and stays up only while
 // it is connected, to be disconnected
-const agentUsed = (a) => a.cliMissing ? onMagpie(a) : onMagpie(a) || (!connectable(a) && a.fields.some((f) => f.value && !tweak(f))) || (!!a.launch && !a.fields.length && !a.import);
+const agentUsed = (a) => onMagpie(a) || (!a.cliMissing && !connectable(a) &&
+  (a.fields.some((f) => f.value && !tweak(f)) || !!a.launch && !a.fields.length && !a.import));
 
 // importButton: the one control of an app magpie is added to by its import
 // link: magpie, once the app has it, or an offer to add it
