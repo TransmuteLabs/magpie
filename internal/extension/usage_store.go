@@ -250,17 +250,6 @@ func (s *Store) UsageReadyContext(ctx context.Context, scope sdk.Scope) error {
 	return err
 }
 
-func (s *Store) authForReadyUsage(ctx context.Context, scope sdk.Scope) (json.RawMessage, error) {
-	account, err := s.readUsageReadyAccount(ctx, scope)
-	if err != nil || account == nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(account.Auth), nil
-}
-
 func (s *Store) readUsageReadyAccount(ctx context.Context, scope sdk.Scope) (*storeAccount, error) {
 	if scope.Account == "" {
 		return nil, ctx.Err()

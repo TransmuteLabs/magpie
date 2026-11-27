@@ -611,6 +611,10 @@ then returns its terminal result, since the old generation is revoked.
 The dispatch claim uses the caller's deadline when taking the Store lock
 and checks cancellation before starting receipt publication. If it stops
 at either point, the operation ID remains available for reuse.
+For provider execution, the same write-locked account read checks Usage
+readiness, supplies credentials and records dispatch. Window admission and
+owned-parent checks precede the Store lock. The execution guard rechecks
+authority after waiting for a worker slot.
 Callbacks use their request deadline when reading an operation receipt.
 Final receipt collection and journal writes remain with the operation owner.
 The host persists acceptance before acknowledging it. Unexplained dispatched

@@ -478,22 +478,57 @@ func (s *Store) Journal(scope sdk.Scope, state string) (JournalEntry, error) {
 }
 
 func (s *Store) journal(ctx context.Context, scope sdk.Scope, state string, inference bool) (JournalEntry, error) {
+	entry, _, err := s.journalWithAuth(ctx, scope, state, inference, false)
+	return entry, err
+}
+
+func (s *Store) journalReadyDispatch(ctx context.Context, scope sdk.Scope) (JournalEntry, json.RawMessage, error) {
+	return s.journalWithAuth(ctx, scope, "dispatched", true, true)
+}
+
+func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state string, inference, wantAuth bool) (JournalEntry, json.RawMessage, error) {
 	var result JournalEntry
+	var auth json.RawMessage
 	if !storeValidScope(scope) || !storeToken(scope.Operation) || !storeJournalState(state) && state != "canceled" {
-		return result, storeInvalid()
+		return result, nil, storeInvalid()
 	}
 	err := s.withStoreContext(ctx, scope.Plugin, func(root *os.Root) error {
-		records, err := storeReadAccounts(root, scope.Plugin)
-		if err != nil {
-			return err
-		}
-		if inference && state == "dispatched" && scope.Account != "" {
-			account, err := usageAccount(&records, scope)
+		var records storeAccounts
+		var selected *storeAccount
+		if wantAuth {
+			snapshot, err := storeLoadAccountSnapshot(root, scope.Plugin, s)
 			if err != nil {
 				return err
 			}
-			if usageStamp(*account).Dirty {
-				return &sdk.Error{Code: "usage_refresh_required", Message: "A fresh account usage acknowledgment is required.", Outcome: "not-started"}
+			if snapshot != nil {
+				records = snapshot.value
+			} else {
+				records = storeAccounts{Schema: 1, Accounts: []storeAccount{}}
+			}
+			if inference && state == "dispatched" && scope.Account != "" {
+				account, stamp, err := s.usageAccountFromSnapshot(ctx, root, snapshot, scope, storeSync)
+				if err != nil {
+					return err
+				}
+				if stamp.Dirty {
+					return &sdk.Error{Code: "usage_refresh_required", Message: "A fresh account usage acknowledgment is required.", Outcome: "not-started"}
+				}
+				selected = account
+			}
+		} else {
+			var err error
+			records, err = storeReadAccounts(root, scope.Plugin)
+			if err != nil {
+				return err
+			}
+			if inference && state == "dispatched" && scope.Account != "" {
+				account, err := usageAccount(&records, scope)
+				if err != nil {
+					return err
+				}
+				if usageStamp(*account).Dirty {
+					return &sdk.Error{Code: "usage_refresh_required", Message: "A fresh account usage acknowledgment is required.", Outcome: "not-started"}
+				}
 			}
 		}
 		if _, found := refreshOperation(records, scope.Operation); found {
@@ -531,10 +566,16 @@ func (s *Store) journal(ctx context.Context, scope sdk.Scope, state string, infe
 		if err := storeWrite(dir, storeHash(scope.Operation)+".json", entry, storeFileLimit); err != nil {
 			return &sdk.Error{Code: "store_write", Message: "Extension operation could not be persisted.", Outcome: "uncertain"}
 		}
+		if selected != nil {
+			auth = bytes.Clone(selected.Auth)
+		}
 		result = entry
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return JournalEntry{}, nil, err
+	}
+	return result, auth, nil
 }
 
 func (s *Store) Operation(plugin, operation string) (JournalEntry, error) {

@@ -1242,7 +1242,9 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 	var auth json.RawMessage
 	switch method {
 	case sdk.MethodProviderExecute:
-		auth, err = m.store.authForReadyUsage(ctx, scope)
+		// Provider execution verifies usage readiness, confirms durability,
+		// reads credentials, and writes its dispatched receipt from one
+		// write-locked Store read below after non-Store admission checks.
 	case sdk.MethodProviderUsage:
 		params, usageRead, auth, err = l.prepareUsageRead(ctx, scope, params)
 	default:
@@ -1342,7 +1344,11 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 			m.mu.Unlock()
 			defer m.providerReceiptWG.Done()
 		}
-		if _, err := m.store.journal(ctx, scope, "dispatched", method == sdk.MethodProviderExecute || accountTask); err != nil {
+		if method == sdk.MethodProviderExecute {
+			if _, auth, err = m.store.journalReadyDispatch(ctx, scope); err != nil {
+				return nil, beforeProviderDispatch(method, err)
+			}
+		} else if _, err := m.store.journal(ctx, scope, "dispatched", accountTask); err != nil {
 			return nil, beforeProviderDispatch(method, err)
 		}
 	}
