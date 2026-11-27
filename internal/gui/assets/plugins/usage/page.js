@@ -3,10 +3,6 @@
 // first page.
 let usageHidOpen = false; // the hidden agents shown under their line
 
-// What was read back from the archive, by "<date>/<id>": the archive's
-// copy, or {busy} while it is read, or {error}.
-const archivedCalls = new Map();
-
 function headersPanel(label, first, headers) {
   const panel = el("section", "call-body");
   const head = el("div", "call-body-head");
@@ -107,7 +103,7 @@ function archiveBodyPanel(label, part, id, key = id) {
 // row on the Usage page, and under a Routing trace's (plugins/routing draws
 // it once this file has loaded; the Gateway page's recent calls show their
 // own bodies, and no longer the archive's copy as well).
-function archivePanel(name, id, redraw, cache = archivedCalls) {
+function archivePanel(name, id, redraw, cache, signal) {
   const box = el("section", "call-archive");
   const [date, aid] = name.split("/");
   const got = cache.get(name);
@@ -125,12 +121,12 @@ function archivePanel(name, id, redraw, cache = archivedCalls) {
       cache.set(name, pending);
       redraw();
       const finish = (value) => {
-        if (cache.get(name) === pending) cache.set(name, value);
+        if (signal?.aborted || cache.get(name) !== pending) return;
+        cache.set(name, value);
+        redraw();
       };
-      api(`archive?date=${encodeURIComponent(date)}&id=${encodeURIComponent(aid)}`)
-        .then(finish)
-        .catch((e) => finish({ error: t(e.message) }))
-        .finally(redraw);
+      api(`archive?date=${encodeURIComponent(date)}&id=${encodeURIComponent(aid)}`, undefined, undefined, signal)
+        .then(finish, (e) => finish({ error: t(e.message) }));
     };
     head.append(b);
     if (got?.error) box.append(el("div", "call-archive-err", got.error));
@@ -1939,7 +1935,7 @@ window.openUsageRoute = (route) => {
   if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, lent: [...ledLent] };
   ledRoute = route.id;
   ledRouteInfo = route;
-  ledReq = null;
+  ledReqDrop();
   ledOffset = 0; ledPurpose = ""; ledAgent = ""; ledProvider = ""; ledAccount = ""; ledCallerKey = ""; ledFailed = false; ledRetried = false; ledQuery = ""; ledModel = ""; ledComputer = ""; ledVia = "";
   ledDay = "";
   ledLent.clear();
@@ -1975,8 +1971,7 @@ function ledLeave(away) {
   // the page, the list keeps its place for the way back (Routing's View
   // usage)
   if (ledReq) {
-    ledReq = null;
-    $("#ledReqPane").replaceChildren();
+    ledReqDrop();
     ledReqShown();
     if (away) { const v = $("#view-usage"); v.scrollTop = ledReqAt; window.arrived?.(v); }
   }
@@ -2162,8 +2157,14 @@ const ledSource = (ip) => ledFromHere(ip) ? t("This computer") + " · " + ip : i
 // item's, with Requests ‹ (or Escape) back to the list where it was left.
 // Routing is a link inside it. It lasts across a refresh, and goes with
 // the Requests (ledLeave).
-let ledReq = null; // { key, r }
+let ledReq = null; // { key, r, archive }
 let ledReqAt = 0; // where the page was scrolled in the list
+function ledReqDrop() {
+  if (!ledReq) return;
+  ledReq.archive?.abort();
+  ledReq = null;
+  $("#ledReqPane").replaceChildren();
+}
 function ledReqShown() {
   const on = usageTab === "requests" && !!ledReq;
   $("#ledgerPane").hidden = usageTab !== "requests" || on;
@@ -2177,7 +2178,8 @@ function ledReqShown() {
 function ledReqOpen(r, e) {
   const v = $("#view-usage");
   ledReqAt = v.scrollTop;
-  ledReq = { key: ledKey(r), r };
+  ledReqDrop();
+  ledReq = { key: ledKey(r), r, archive: r.archive ? new AbortController() : null };
   renderLedReq();
   ledReqShown();
   // the page starts at its top, the list's place kept for the way back
@@ -2187,8 +2189,7 @@ function ledReqOpen(r, e) {
 function ledReqClose(e) {
   if (!ledReq) return;
   const key = ledReq.key;
-  ledReq = null;
-  $("#ledReqPane").replaceChildren();
+  ledReqDrop();
   ledReqShown();
   const v = $("#view-usage");
   if (e && window.scrollOnPurpose?.(e)) {
@@ -2224,7 +2225,7 @@ function renderLedReq() {
   const st = el("span", "st");
   st.append(el("i", "dot"), document.createTextNode(r.status ? String(r.status) : bad ? t("Failed") : t("Succeeded")));
   head.append(title, st);
-  pane.replaceChildren(bar, head, ledDetail(r));
+  pane.replaceChildren(bar, head, ledDetail(r, ledReq.archive?.signal));
 }
 
 // the service tier of a request (OpenAI's words: priority, flex, default…):
@@ -2244,7 +2245,7 @@ function ledTierText(r) {
 // it asked for and what answered, what it cost and took, the id its
 // vendor gave it, the path it went to, and, if it failed, what the vendor
 // said
-function ledDetail(r) {
+function ledDetail(r, signal) {
   const dl = el("dl", "led-dl");
   const add = (name, value, cls, title) => {
     if (value === "" || value == null) return;
@@ -2379,8 +2380,10 @@ function ledDetail(r) {
   // the call as the request archive kept it, when it was on (#447)
   if (r.archive) {
     const ab = el("div", "led-archive");
-    const draw = () => ab.replaceChildren(archivePanel(r.archive, "led|" + ledKey(r), draw));
-    draw();
+    const cache = new Map();
+    const panel = () => archivePanel(r.archive, "led|" + ledKey(r), draw, cache, signal);
+    const draw = () => { if (ab.isConnected) ab.replaceChildren(panel()); };
+    ab.append(panel());
     box.append(ab);
   }
   // what was said: read from the agent's session file, when the row is

@@ -177,6 +177,33 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await plain.locator("dd", { hasText: w.not }).waitFor();
           assert.equal(await plain.locator(".call-archive").count(), 0);
 
+          const reopened = (await open(0)).locator(".call-archive");
+          assert(await reopened.getByRole("button", { name: w.fetch }).isVisible(), "closing a request releases its archive preview");
+          assert.equal(await reopened.locator(".call-details").count(), 0);
+          assert.equal(seen.filter(([kind, name]) => kind === "fetch" && name === KEPT).length, 1);
+          await press(reopened.getByRole("button", { name: w.fetch }));
+          await reopened.locator(".call-details").waitFor();
+          assert.equal(seen.filter(([kind, name]) => kind === "fetch" && name === KEPT).length, 2);
+
+          if (lang === "en" && !web) {
+            const pending = (await open(0)).locator(".call-archive").getByRole("button", { name: w.fetch });
+            await p.evaluate(() => {
+              const send = window.fetch;
+              window.fetch = (url, options) => {
+                if (!String(url).startsWith("/api/archive?")) return send(url, options);
+                window.pendingArchive = options.signal;
+                return new Promise((resolve, reject) => {
+                  options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+                });
+              };
+            });
+            await reader.inView(p, pending);
+            await pending.click();
+            assert.equal(await p.evaluate(() => window.pendingArchive?.aborted), false);
+            await reader.closeRequest(p);
+            assert.equal(await p.evaluate(() => window.pendingArchive?.aborted), true);
+          }
+
           const border = await p.evaluate(() => [...document.querySelectorAll(".led-archive, .led-archive *")].map((e) => getComputedStyle(e).borderLeftWidth).filter((b) => parseFloat(b) > 1));
           assert.deepEqual(border, [], "no left-border accent");
           const missing = await p.evaluate(() => [

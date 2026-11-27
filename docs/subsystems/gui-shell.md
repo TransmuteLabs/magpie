@@ -852,8 +852,11 @@ Recent calls, the Routing page's Request and response and the context
 card's text view say so with a way to the switch
 (`hiddenContentNote`, `ctxtext.js`'s `gone`). A new preview generation
 invalidates fetched bodies, pending reads and the context archive cache.
-The Routing page's archive preview cache follows the same rule, and
-Usage › Requests still opens the archive directly. See
+The Routing page's archive preview cache follows the same rule.
+Usage › Requests still opens the archive directly; its preview belongs
+to the open request detail. Closing, replacing or leaving it drops the
+preview and cancels its outstanding read. Reopening does not read again
+until asked. See
 `TestRoutingRequestOpensItsBodies` and `request-text-hidden.test.cjs`.
 
 A request on the Routing page opens to the same bodies (Fate on Discord):
