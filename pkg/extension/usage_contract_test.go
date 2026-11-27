@@ -2,6 +2,7 @@ package extension
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +73,71 @@ func TestUsageTimestampRange(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUsage21StateCASValidation(t *testing.T) {
+	manifest := Manifest{Contract: Contract{Version: APIVersion{Major: 1, Minor: UsageStateCASAPIMinor}}}
+	valid := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"quota.paid-downshift","version":"0","value":{"day":"2026-11-27","regular_models":["m1"]}}}`)
+	result, fresh, err := ValidateUsageResult(manifest, valid)
+	if err != nil || !fresh || result.StateCAS == nil || result.StateCAS.Key != "quota.paid-downshift" {
+		t.Fatalf("valid fresh stateCas = %+v fresh=%v err=%v", result.StateCAS, fresh, err)
+	}
+	for _, minor := range []int{3, 4, 12, 20} {
+		oldManifest := Manifest{Contract: Contract{Version: APIVersion{Major: 1, Minor: minor}}}
+		if _, _, err := ValidateUsageResult(oldManifest, valid); err == nil {
+			t.Fatalf("contract 1.%d accepted usage stateCas", minor)
+		}
+	}
+	oversize := `{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"k","version":"0","value":"` + strings.Repeat("x", 1<<20) + `"}}`
+	for _, raw := range []string{
+		`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":null}`,
+		`{"revision":"1","readDeferred":true,"windows":[{"name":"quota","used":100}],"stateCas":{"key":"k","value":{}}}`,
+		`{"revision":"1","error":"failed","windows":[{"name":"quota","used":100}],"stateCas":{"key":"k","value":{}}}`,
+		`{"revision":"1","asOf":1,"windows":[{"name":"quota","used":100}],"stateCas":{"key":"k","value":{}}}`,
+		`{"revision":"1","windows":[{"name":"quota","unknown":true}],"stateCas":{"key":"k","value":{}}}`,
+		`{"revision":"1","windows":[],"stateCas":{"key":"k","value":{}}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"","value":{}}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"k","version":"01","value":{}}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"k","version":"abc","value":{}}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"k"}}`,
+		oversize,
+	} {
+		if _, _, err := ValidateUsageResult(manifest, json.RawMessage(raw)); err == nil {
+			t.Errorf("invalid usage stateCas was accepted: %s", raw[:min(len(raw), 120)])
+		}
+	}
+}
+
+func TestUsage21CompatibilityBoundary(t *testing.T) {
+	// Control 1: Old host (1.20) + New SDK (1.21, ^1.21) is rejected at admission before dispatch.
+	oldHost := FullContract()
+	oldHost.Version = APIVersion{Major: 1, Minor: 20}
+	newSDK := testManifest(AccountAuth, OutboundExecutor, UsageReporter)
+	newSDK.Providers = []ProviderDescriptor{providerDescriptor()}
+	newSDK.Contract.Version = APIVersion{Major: 1, Minor: UsageStateCASAPIMinor}
+	newSDK.Compatibility = &Compatibility{HostAPI: "^1.21"}
+	if err := CheckCompatibility(newSDK); err != nil {
+		t.Fatalf("new host refused valid 1.21 SDK manifest: %v", err)
+	}
+	if err := oldHost.Check(newSDK.Contract); err == nil {
+		t.Fatal("old 1.20 host admitted 1.21 SDK manifest instead of rejecting before dispatch")
+	}
+
+	// Control 2: New host (1.21) + Old SDK (1.12, ^1.12) is admitted and works identically without stateCas.
+	oldSDK := testManifest(AccountAuth, OutboundExecutor, UsageReporter)
+	oldSDK.Providers = []ProviderDescriptor{providerDescriptor()}
+	oldSDK.Contract.Version = APIVersion{Major: 1, Minor: 12}
+	oldSDK.Compatibility = &Compatibility{HostAPI: "^1.12"}
+	if err := CheckCompatibility(oldSDK); err != nil {
+		t.Fatalf("new 1.21 host refused existing 1.12 SDK manifest: %v", err)
+	}
+	ordinary := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":20}]}`)
+	if _, fresh, err := ValidateUsageResult(oldSDK, ordinary); err != nil || !fresh {
+		t.Fatalf("new host rejected ordinary usage from 1.12 SDK: fresh=%v err=%v", fresh, err)
+	}
+	withCAS := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"quota.paid-downshift","version":"0","value":{"day":"2026-11-27","regular_models":["m1"]}}}`)
+	if _, _, err := ValidateUsageResult(oldSDK, withCAS); err == nil {
+		t.Fatal("new host accepted stateCas from unnegotiated 1.12 SDK")
 	}
 }

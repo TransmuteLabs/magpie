@@ -26,7 +26,7 @@ const (
 
 func FullContract() Contract {
 	return Contract{
-		Version: APIVersion{Major: 1, Minor: 20},
+		Version: APIVersion{Major: 1, Minor: 21},
 		Capabilities: []Capability{
 			InboundCodec, OutboundExecutor, AgentWiring, AccountAuth, ProviderSignIn, ProviderSavedSignIn, ModelDiscovery,
 			UsageReporter, OperationControl, ToolProvider, SessionMigration, SessionRelatedInputs, AgentProcess, ModuleRPC, GatewayHooks, SessionSource, NativeAccountOperations, StorageSource, LedgerObserver, GatewayMiddleware, RequestPolicy, RequestHandoff, FinalRetrySettingsCapability, RequestObserver, BudgetPolicy, MaskingRules,

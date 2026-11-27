@@ -33,6 +33,7 @@ func ValidateUsageResult(manifest Manifest, raw json.RawMessage) (UsageResult, b
 		Revision json.RawMessage              `json:"revision"`
 		AsOf     json.RawMessage              `json:"asOf"`
 		Windows  []map[string]json.RawMessage `json:"windows"`
+		StateCAS json.RawMessage              `json:"stateCas"`
 	}
 	if json.Unmarshal(raw, &presence) != nil || len(presence.Windows) != len(result.Windows) {
 		return result, false, errors.New("invalid usage windows")
@@ -43,10 +44,16 @@ func ValidateUsageResult(manifest Manifest, raw json.RawMessage) (UsageResult, b
 	if manifest.Contract.Version.Minor < 4 && presence.Revision != nil {
 		return result, false, errors.New("usage revisions require SDK API 1.4")
 	}
+	if manifest.Contract.Version.Minor < UsageStateCASAPIMinor && presence.StateCAS != nil {
+		return result, false, errors.New("usage state CAS requires SDK API 1.21")
+	}
 	if presence.Revision != nil {
 		if _, err := ParseUsageRevision(result.Revision); err != nil {
 			return result, false, err
 		}
+	}
+	if presence.StateCAS != nil && bytes.Equal(bytes.TrimSpace(presence.StateCAS), []byte("null")) {
+		return result, false, errors.New("invalid usage state CAS")
 	}
 	fresh, ordinary := result.Error == "" && result.AsOf == 0 && !result.ReadDeferred, false
 	for index, window := range result.Windows {
@@ -88,7 +95,24 @@ func ValidateUsageResult(manifest Manifest, raw json.RawMessage) (UsageResult, b
 			fresh = fresh && !unknown && window.AsOf == 0
 		}
 	}
-	return result, fresh && ordinary, nil
+	authoritative := fresh && ordinary
+	if result.StateCAS != nil {
+		if !authoritative {
+			return result, false, errors.New("usage state CAS requires a fresh usage result")
+		}
+		if result.StateCAS.Key == "" {
+			return result, false, errors.New("invalid usage state CAS")
+		}
+		if result.StateCAS.Version != "" {
+			if _, err := ParseUsageRevision(result.StateCAS.Version); err != nil {
+				return result, false, errors.New("invalid usage state CAS")
+			}
+		}
+		if len(bytes.TrimSpace(result.StateCAS.Value)) == 0 || len(result.StateCAS.Value) > 1<<20 || !json.Valid(result.StateCAS.Value) {
+			return result, false, errors.New("invalid usage state CAS")
+		}
+	}
+	return result, authoritative, nil
 }
 
 func BusinessCancel(manifest Manifest, method string) bool {

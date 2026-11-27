@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -61,6 +62,9 @@ func (l *Lease) finishUsageRead(ctx context.Context, scope sdk.Scope, stamp *Usa
 		return err
 	}
 	if stamp == nil {
+		if result.StateCAS != nil {
+			return storeError("invalid_state", "Usage state CAS requires an account-scoped usage read.")
+		}
 		return nil
 	}
 	if result.Revision != stamp.Version() {
@@ -70,6 +74,59 @@ func (l *Lease) finishUsageRead(ctx context.Context, scope sdk.Scope, stamp *Usa
 		ctx = WithSubscriptionOwnerRevision(ctx, "")
 	}
 	m := l.manager
+	if result.StateCAS != nil {
+		if entry.Manifest.Contract.Version.Minor < sdk.UsageStateCASAPIMinor {
+			return storeError("invalid_state", "Usage state CAS requires SDK API 1.21.")
+		}
+		if !fresh || scope.Account == "" || scope.Generation == 0 {
+			return storeError("invalid_state", "Usage state CAS requires a fresh account-scoped generation.")
+		}
+		req := result.StateCAS
+		if !storeToken(req.Key) || req.Key == moduleConfigKey {
+			return storeError("invalid_state", "Usage state CAS key is not permitted.")
+		}
+		if len(req.Value) == 0 || len(req.Value) > storeStateLimit || !json.Valid(req.Value) {
+			return storeError("invalid_state", "Extension state must be bounded JSON.")
+		}
+		var expectedVersion uint64
+		if req.Version != "" {
+			expectedVersion, err = strconv.ParseUint(req.Version, 10, 64)
+			if err != nil {
+				return storeError("invalid_state", "Usage state CAS version is invalid.")
+			}
+		}
+		// withProviderPublication serializes the state write and accounts.json
+		// acknowledgment under the plugin store write lock. Because the two files
+		// are separate POSIX atomic renames (not cross-file all-or-nothing), an
+		// acknowledgment failure after compareStoreState leaves the committed
+		// state on disk while usage stays dirty; callers must use monotonic,
+		// idempotent state payloads that converge cleanly on retry.
+		return m.withProviderPublication(ctx, entry, l.ConfigVersion(), scope, func(root *os.Root) error {
+			records, err := storeReadAccounts(root, scope.Plugin)
+			if err != nil {
+				return err
+			}
+			account, err := usageAccount(&records, scope)
+			if err != nil {
+				return err
+			}
+			if current := usageStamp(*account); current.Revision != stamp.Revision {
+				return storeError("usage_stale", "The usage read preceded an invalidation.")
+			}
+			if _, err := compareStoreState(ctx, root, scope, req.Key, expectedVersion, req.Value, false); err != nil {
+				var storeErr *sdk.Error
+				if errors.As(err, &storeErr) && storeErr.Code == "conflict" {
+					return storeError("usage_stale", "Usage state CAS conflicted with a newer state version.")
+				}
+				return err
+			}
+			if stamp.Dirty {
+				_, err := acknowledgeUsageLocked(ctx, root, scope, stamp.Revision)
+				return err
+			}
+			return nil
+		})
+	}
 	if fresh && stamp.Dirty {
 		return m.withProviderPublication(ctx, entry, l.ConfigVersion(), scope, func(root *os.Root) error {
 			_, err := acknowledgeUsageLocked(ctx, root, scope, stamp.Revision)

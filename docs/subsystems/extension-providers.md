@@ -899,6 +899,15 @@ routing and display across processes. Disk history alone restores no routing
 authority after restart. See [ADR 0013](../adr/0013-usage-revisions-and-business-cancel.md)
 for schema, durability and vendor mutation-ordering responsibilities.
 
+API 1.21 allows a fresh account-scoped `provider.usage` result to carry one
+`stateCas` for private module state. The host checks the selected generation
+and captured Usage revision, compares the supplied state version, commits
+the state, and then acknowledges a dirty revision under the same Store lock.
+A revision or version conflict rejects publication as `usage_stale`.
+The state and account files are renamed separately. If the acknowledgment
+fails after the state write, the state remains committed and Usage stays dirty.
+Module state must converge on retry. Older contract versions omit `stateCas`.
+
 The Usage page and quota exports both check the current subscription owner
 before showing cached local readings. A legacy card kept under a public ID
 that has transferred to SDK ownership is deferred until that owner produces
