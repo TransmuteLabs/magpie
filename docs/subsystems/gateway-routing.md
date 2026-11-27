@@ -3176,7 +3176,12 @@ runs as a job under `context.WithoutCancel` for at most 15 minutes; the tool
 answers within 20 seconds, else with an id that `generation_result` waits on.
 Each image comes back as MCP image content (up to 5 MB each) and at a URL
 under `/mcp/magpie/image/files/` (a vendor's URL is fetched first). The
-file store is in memory, kept an hour and 256 MB at most, oldest first out.
+file store writes drawings to disk and uses memory if the write fails.
+Files expire after an hour, and the 256 MB budget evicts the oldest first.
+An inline response releases its job immediately. A job with a polling ID
+expires an hour after completion. One timer sweeps both while idle.
+A separate sweep expires converted HEIC entries after 30 minutes without
+use, within the existing entry and byte budgets.
 A file and a job belong to the gateway key that made them: another key gets
 404 (`KeyID`). The URL handed out carries `?t=<exp>.<sig>`
 (`imageFileToken`: HMAC-SHA256 of the file's name, its expiry and the

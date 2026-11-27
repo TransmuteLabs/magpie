@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,6 +184,9 @@ type imageMCPStore struct {
 	// file, never written anywhere, so a restart, which loses the files,
 	// loses the URLs with them
 	secret []byte
+	ttl    time.Duration
+	now    func() time.Time
+	sweep  expirySweep
 }
 
 // imageJob is one generate_image call's drawing: it goes on after the call
@@ -192,6 +194,7 @@ type imageMCPStore struct {
 type imageJob struct {
 	id, key string
 	started time.Time
+	doneAt  time.Time
 	done    chan struct{}
 	result  map[string]any // the tool result, once done
 	// use is what the call that started it used, which a
@@ -361,7 +364,7 @@ func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]a
 		s.images(edit)(rec, in.WithContext(ctx))
 		return s.imageMCPDrawn(rec, who.KeyID, base, AskedTier(resolution, a.Size))
 	})
-	return s.imageMCPAwait(r, j)
+	return s.imageMCPAwait(r, j, true)
 }
 
 // imageMCPDrawn is the tool result of the images API's answer: each image
@@ -610,30 +613,32 @@ func (s *Server) imageMCPResult(r *http.Request, id string) map[string]any {
 	}
 	st := &s.imageStore
 	st.mu.Lock()
+	now := st.clock()
 	j := st.jobs[id]
+	if j != nil && !j.doneAt.IsZero() && now.Sub(j.doneAt) > st.keep() {
+		if delay, more := st.pruneExpiredLocked(now); more {
+			st.sweep.arm(delay, st.sweepExpired)
+		}
+		j = nil
+	}
 	st.mu.Unlock()
 	if j == nil || j.key != access.Caller(r.Context()).KeyID {
 		return toolResult(fmt.Sprintf("no image is being made as %q (magpie may have been restarted, or it was made over an hour ago): generate it again", id), true)
 	}
-	return s.imageMCPAwait(r, j)
+	return s.imageMCPAwait(r, j, false)
 }
 
 // imageMCPStart runs draw as a job started by key, in a call that is use.
 func (s *Server) imageMCPStart(key string, use *mcpUse, draw func() map[string]any) *imageJob {
 	st := &s.imageStore
-	j := &imageJob{id: "img_" + randomHex(12), key: key, started: time.Now(), done: make(chan struct{}), use: use}
 	st.mu.Lock()
+	now := st.clock()
+	j := &imageJob{id: "img_" + randomHex(12), key: key, started: now, done: make(chan struct{}), use: use}
 	if st.jobs == nil {
 		st.jobs = map[string]*imageJob{}
 	}
-	for id, old := range st.jobs {
-		select {
-		case <-old.done:
-			if time.Since(old.started) > imageMCPKeep {
-				delete(st.jobs, id)
-			}
-		default:
-		}
+	if delay, more := st.pruneExpiredLocked(now); more {
+		st.sweep.arm(delay, st.sweepExpired)
 	}
 	st.jobs[j.id] = j
 	st.running.Add(1)
@@ -641,6 +646,15 @@ func (s *Server) imageMCPStart(key string, use *mcpUse, draw func() map[string]a
 	go func() {
 		defer st.running.Done()
 		defer close(j.done)
+		defer func() {
+			st.mu.Lock()
+			finished := st.clock()
+			j.doneAt = finished
+			if delay, more := st.pruneExpiredLocked(finished); more {
+				st.sweep.arm(delay, st.sweepExpired)
+			}
+			st.mu.Unlock()
+		}()
 		j.result = draw()
 		// a drawing holds the reply, its copies and the images for a moment:
 		// give the heap back to the system at once, as it is not asked again
@@ -649,13 +663,25 @@ func (s *Server) imageMCPStart(key string, use *mcpUse, draw func() map[string]a
 	return j
 }
 
-// imageMCPAwait waits up to imageMCPWithin for j.
-func (s *Server) imageMCPAwait(r *http.Request, j *imageJob) map[string]any {
+// imageMCPAwait waits up to imageMCPWithin for j. When dropOnDone is true
+// (the initial generate_image call, before j.id is ever exposed), a completed
+// job is dropped from the store immediately so its inline payload is not
+// retained while idle.
+func (s *Server) imageMCPAwait(r *http.Request, j *imageJob, dropOnDone bool) map[string]any {
 	limit := time.NewTimer(imageMCPWithin)
 	defer limit.Stop()
 	select {
 	case <-j.done:
 		mcpUseOf(r.Context()).from(j.use)
+		if dropOnDone {
+			st := &s.imageStore
+			st.mu.Lock()
+			delete(st.jobs, j.id)
+			if delay, more := st.pruneExpiredLocked(st.clock()); more {
+				st.sweep.arm(delay, st.sweepExpired)
+			}
+			st.mu.Unlock()
+		}
 		return j.result
 	case <-limit.C:
 	case <-r.Context().Done():
@@ -669,7 +695,6 @@ func (s *Server) imageMCPAwait(r *http.Request, j *imageJob) map[string]any {
 func (s *Server) imageMCPKeepFile(img []byte, mt, key string) string {
 	st := &s.imageStore
 	name := randomHex(16) + extOf(mt)
-	made := time.Now()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.files == nil {
@@ -686,29 +711,106 @@ func (s *Server) imageMCPKeepFile(img []byte, mt, key string) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil || os.WriteFile(path, img, 0o600) != nil {
 		path = ""
 	}
+	made := st.clock()
+	keep := st.keep()
+	st.pruneExpiredLocked(made)
 	f := &imageFile{path: path, size: len(img), mime: mt, key: key, made: made}
 	if path == "" {
 		f.mem = img
 	}
 	st.files[name] = f
-	at := name + "?" + imageTokenParam + "=" + imageFileToken(st.secret, name, key, made.Add(imageMCPKeep).Unix())
+	at := name + "?" + imageTokenParam + "=" + imageFileToken(st.secret, name, key, made.Add(keep).Unix())
 	st.order = append(st.order, name)
 	st.bytes += len(img)
-	for len(st.order) > 1 && (st.bytes > imageMCPFilesMost || time.Since(st.files[st.order[0]].made) > imageMCPKeep) {
+	for len(st.order) > 1 && st.bytes > imageMCPFilesMost {
 		old := st.order[0]
+		st.order[0] = ""
 		st.order = st.order[1:]
 		st.drop(old)
 	}
+	st.compactOrderLocked()
 	// and gone at its hour even when no image follows it
-	time.AfterFunc(imageMCPKeep+time.Minute, func() {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		if f := st.files[name]; f != nil {
-			st.order = slices.DeleteFunc(st.order, func(n string) bool { return n == name })
-			st.drop(name)
-		}
-	})
+	if delay, more := st.pruneExpiredLocked(made); more {
+		st.sweep.arm(delay, st.sweepExpired)
+	}
 	return at
+}
+
+func (st *imageMCPStore) keep() time.Duration {
+	if st.ttl > 0 {
+		return st.ttl
+	}
+	return imageMCPKeep
+}
+
+func (st *imageMCPStore) clock() time.Time {
+	if st.now != nil {
+		return st.now()
+	}
+	return time.Now()
+}
+
+func (st *imageMCPStore) compactOrderLocked() {
+	if len(st.order) == 0 {
+		st.order = nil
+		return
+	}
+	if cap(st.order) > 64 && len(st.order)*4 < cap(st.order) {
+		st.order = append([]string(nil), st.order...)
+	}
+}
+
+func (st *imageMCPStore) pruneExpiredLocked(now time.Time) (time.Duration, bool) {
+	keep := st.keep()
+	var next time.Duration
+	have := false
+	removedFiles := false
+	for name, f := range st.files {
+		age := now.Sub(f.made)
+		if age > keep {
+			st.drop(name)
+			removedFiles = true
+		} else if left := keep - age; !have || left < next {
+			next, have = left, true
+		}
+	}
+	if removedFiles && len(st.order) > 0 {
+		kept := st.order[:0]
+		for _, name := range st.order {
+			if _, ok := st.files[name]; ok {
+				kept = append(kept, name)
+			}
+		}
+		clear(st.order[len(kept):])
+		st.order = kept
+		st.compactOrderLocked()
+	}
+	for id, j := range st.jobs {
+		if j.doneAt.IsZero() {
+			continue
+		}
+		age := now.Sub(j.doneAt)
+		if age > keep {
+			delete(st.jobs, id)
+		} else if left := keep - age; !have || left < next {
+			next, have = left, true
+		}
+	}
+	if !have {
+		st.sweep.stop()
+	}
+	return next, have
+}
+
+func (st *imageMCPStore) sweepExpired(gen uint64) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.sweep.fire(gen) {
+		return
+	}
+	if delay, more := st.pruneExpiredLocked(st.clock()); more {
+		st.sweep.arm(delay, st.sweepExpired)
+	}
 }
 
 // drop forgets the file name and removes its bytes; under st.mu.
@@ -718,6 +820,9 @@ func (st *imageMCPStore) drop(name string) {
 		return
 	}
 	st.bytes -= f.size
+	if st.bytes < 0 {
+		st.bytes = 0
+	}
 	delete(st.files, name)
 	if f.path != "" {
 		os.Remove(f.path)
@@ -760,7 +865,7 @@ func (st *imageMCPStore) tokenOpens(r *http.Request, name string, f *imageFile) 
 		return false
 	}
 	n, err := strconv.ParseInt(exp, 10, 64)
-	if err != nil || time.Now().Unix() > n {
+	if err != nil || st.clock().Unix() > n {
 		return false
 	}
 	return hmac.Equal([]byte(t), []byte(imageFileToken(st.secret, name, f.key, n)))
@@ -780,8 +885,12 @@ func (s *Server) imageMCPFile(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	st := &s.imageStore
 	st.mu.Lock()
+	now := st.clock()
 	f := st.files[name]
-	if f != nil && time.Since(f.made) > imageMCPKeep {
+	if f != nil && now.Sub(f.made) > st.keep() {
+		if delay, more := st.pruneExpiredLocked(now); more {
+			st.sweep.arm(delay, st.sweepExpired)
+		}
 		f = nil
 	}
 	tokened := f != nil && st.tokenOpens(r, name, f)

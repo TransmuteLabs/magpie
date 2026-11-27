@@ -63,6 +63,8 @@ const (
 	// what the cache of converted images holds at most
 	heicCacheBytes   = 64 << 20
 	heicCacheEntries = 32
+	// how long an unused converted image stays cached
+	heicCacheTTL = 30 * time.Minute
 )
 
 // heicWait is how long a request waits for its image; one not converted
@@ -151,13 +153,190 @@ func isHEIC(b []byte) bool {
 type heicResult struct {
 	mime string
 	data []byte // nil: it goes as it came
+	when time.Time
 }
 
-var heicCache struct {
+type heicCacheStore struct {
 	sync.Mutex
 	m     map[[32]byte]heicResult
 	order [][32]byte
 	size  int
+	ttl   time.Duration
+	now   func() time.Time
+	sweep expirySweep
+}
+
+var heicCache = heicCacheStore{ttl: heicCacheTTL, now: time.Now}
+
+func (c *heicCacheStore) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *heicCacheStore) get(k [32]byte) (heicResult, bool) {
+	c.Lock()
+	defer c.Unlock()
+	r, ok := c.m[k]
+	if !ok {
+		return heicResult{}, false
+	}
+	now := c.clock()
+	if c.ttl > 0 && now.Sub(r.when) > c.ttl {
+		c.dropKeyLocked(k)
+		if delay, more := c.pruneExpiredLocked(now); more {
+			c.sweep.arm(delay, c.sweepExpired)
+		}
+		return heicResult{}, false
+	}
+	r.when = now
+	c.m[k] = r
+	c.touchOrderLocked(k)
+	return r, true
+}
+
+func (c *heicCacheStore) put(k [32]byte, r heicResult) {
+	c.Lock()
+	defer c.Unlock()
+	now := c.clock()
+	if c.m == nil {
+		c.m = map[[32]byte]heicResult{}
+	}
+	delay, more := c.pruneExpiredLocked(now)
+	if _, ok := c.m[k]; ok || len(r.data) > heicCacheBytes {
+		if more {
+			c.sweep.arm(delay, c.sweepExpired)
+		}
+		return
+	}
+	if len(r.data) > 0 && cap(r.data)-len(r.data) > len(r.data)/4 {
+		r.data = bytes.Clone(r.data)
+	}
+	r.when = now
+	c.m[k] = r
+	c.order = append(c.order, k)
+	c.size += len(r.data)
+	for len(c.order) > 0 && (len(c.order) > heicCacheEntries || c.size > heicCacheBytes) {
+		old := c.order[0]
+		c.order[0] = [32]byte{}
+		c.order = c.order[1:]
+		if prev, ok := c.m[old]; ok {
+			c.size -= len(prev.data)
+			delete(c.m, old)
+		}
+	}
+	c.compactOrderLocked()
+	if delay, more := c.pruneExpiredLocked(now); more {
+		c.sweep.arm(delay, c.sweepExpired)
+	}
+}
+
+func (c *heicCacheStore) touchOrderLocked(k [32]byte) {
+	for i, cur := range c.order {
+		if cur == k {
+			copy(c.order[i:], c.order[i+1:])
+			c.order[len(c.order)-1] = k
+			return
+		}
+	}
+	c.order = append(c.order, k)
+}
+
+func (c *heicCacheStore) dropKeyLocked(k [32]byte) {
+	if prev, ok := c.m[k]; ok {
+		c.size -= len(prev.data)
+		if c.size < 0 {
+			c.size = 0
+		}
+		delete(c.m, k)
+	}
+	for i, cur := range c.order {
+		if cur == k {
+			copy(c.order[i:], c.order[i+1:])
+			c.order[len(c.order)-1] = [32]byte{}
+			c.order = c.order[:len(c.order)-1]
+			break
+		}
+	}
+	c.compactOrderLocked()
+	if len(c.m) == 0 {
+		c.order = nil
+		c.size = 0
+		c.sweep.stop()
+	}
+}
+
+func (c *heicCacheStore) compactOrderLocked() {
+	if len(c.order) == 0 {
+		c.order = nil
+		return
+	}
+	if cap(c.order) > heicCacheEntries*2 && len(c.order)*4 < cap(c.order) {
+		c.order = append([][32]byte(nil), c.order...)
+	}
+}
+
+func (c *heicCacheStore) pruneExpiredLocked(now time.Time) (time.Duration, bool) {
+	if c.ttl <= 0 {
+		return 0, false
+	}
+	var next time.Duration
+	have := false
+	for len(c.order) > 0 {
+		k := c.order[0]
+		r, ok := c.m[k]
+		if !ok {
+			c.order[0] = [32]byte{}
+			c.order = c.order[1:]
+			continue
+		}
+		age := now.Sub(r.when)
+		if age > c.ttl {
+			c.order[0] = [32]byte{}
+			c.order = c.order[1:]
+			c.size -= len(r.data)
+			delete(c.m, k)
+			continue
+		}
+		next, have = c.ttl-age, true
+		break
+	}
+	c.compactOrderLocked()
+	if len(c.m) == 0 {
+		c.order = nil
+		c.size = 0
+		c.sweep.stop()
+		return 0, false
+	}
+	if !have {
+		for k, r := range c.m {
+			age := now.Sub(r.when)
+			if age > c.ttl {
+				c.size -= len(r.data)
+				delete(c.m, k)
+			} else if left := c.ttl - age; !have || left < next {
+				next, have = left, true
+			}
+		}
+		if len(c.m) == 0 {
+			c.size = 0
+			c.sweep.stop()
+			return 0, false
+		}
+	}
+	return next, have
+}
+
+func (c *heicCacheStore) sweepExpired(gen uint64) {
+	c.Lock()
+	defer c.Unlock()
+	if !c.sweep.fire(gen) {
+		return
+	}
+	if delay, more := c.pruneExpiredLocked(c.clock()); more {
+		c.sweep.arm(delay, c.sweepExpired)
+	}
 }
 
 // heicSlots is how many images are decoded at once: a 48 MP photo holds
@@ -174,10 +353,7 @@ func heicConverted(raw []byte) (string, []byte) {
 // from the cache when it was before.
 func converted(raw []byte, enc func([]byte) (string, []byte)) (string, []byte) {
 	k := sha256.Sum256(raw)
-	heicCache.Lock()
-	r, ok := heicCache.m[k]
-	heicCache.Unlock()
-	if ok {
+	if r, ok := heicCache.get(k); ok {
 		return r.mime, r.data
 	}
 	done := make(chan heicResult, 1)
@@ -208,23 +384,7 @@ func converted(raw []byte, enc func([]byte) (string, []byte)) (string, []byte) {
 
 // heicKeep caches r, dropping the oldest past the cache's bounds.
 func heicKeep(k [32]byte, r heicResult) {
-	heicCache.Lock()
-	defer heicCache.Unlock()
-	if heicCache.m == nil {
-		heicCache.m = map[[32]byte]heicResult{}
-	}
-	if _, ok := heicCache.m[k]; ok || len(r.data) > heicCacheBytes {
-		return
-	}
-	heicCache.m[k] = r
-	heicCache.order = append(heicCache.order, k)
-	heicCache.size += len(r.data)
-	for len(heicCache.order) > heicCacheEntries || heicCache.size > heicCacheBytes {
-		old := heicCache.order[0]
-		heicCache.order = heicCache.order[1:]
-		heicCache.size -= len(heicCache.m[old].data)
-		delete(heicCache.m, old)
-	}
+	heicCache.put(k, r)
 }
 
 // encodeHEIC decodes a HEIC, turned as it says it is shown, and writes it
