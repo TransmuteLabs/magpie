@@ -147,6 +147,36 @@ func All() ([]*Memory, map[string]*Project, error) {
 	return f.Memories, f.Projects, nil
 }
 
+// TabView is one snapshot of the Memory tab's store state, computed under a
+// single read so memories, digest settings and suggestions agree.
+type TabView struct {
+	Memories      []*Memory
+	Projects      map[string]*Project
+	DigestOmitWhy bool
+	Suggestions   []Suggestion
+}
+
+// ReadTabView reads the Memory store once for the GUI tab response:
+// suggestions are derived before memories are sorted newest-change first,
+// matching Suggest and All on the same snapshot.
+func ReadTabView() (*TabView, error) {
+	f, err := view()
+	if err != nil {
+		return nil, err
+	}
+	suggestions := suggestFrom(f)
+	slices.SortStableFunc(f.Memories, func(a, b *Memory) int { return b.Updated.Compare(a.Updated) })
+	if f.Projects == nil {
+		f.Projects = map[string]*Project{}
+	}
+	return &TabView{
+		Memories:      f.Memories,
+		Projects:      f.Projects,
+		DigestOmitWhy: f.DigestNoWhy,
+		Suggestions:   suggestions,
+	}, nil
+}
+
 // Get is the memory with id.
 func Get(id string) (*Memory, error) {
 	f, err := view()

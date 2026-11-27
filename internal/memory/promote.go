@@ -45,8 +45,12 @@ func Suggest() ([]Suggestion, error) {
 	if err != nil {
 		return nil, err
 	}
+	return suggestFrom(f), nil
+}
+
+func suggestFrom(f *file) []Suggestion {
 	out := append(globalSuggestions(f), skillSuggestions(f)...)
-	return slices.DeleteFunc(out, func(s Suggestion) bool { return slices.Contains(f.Declined, s.Key) }), nil
+	return slices.DeleteFunc(out, func(s Suggestion) bool { return slices.Contains(f.Declined, s.Key) })
 }
 
 func projectOfScope(s string) string {

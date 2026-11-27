@@ -24,12 +24,7 @@ type memoryView struct {
 }
 
 func readMemory() (*memoryView, error) {
-	owner := memory.Owner()
-	ms, ps, err := owner.All()
-	if err != nil {
-		return nil, err
-	}
-	omitWhy, err := memory.DigestOmitWhy()
+	snap, err := memory.ReadTabView()
 	if err != nil {
 		return nil, err
 	}
@@ -37,20 +32,17 @@ func readMemory() (*memoryView, error) {
 	if err != nil {
 		return nil, err
 	}
+	ms, ps, sg := snap.Memories, snap.Projects, snap.Suggestions
 	if ms == nil {
 		ms = []*memory.Memory{}
 	}
 	if ps == nil {
 		ps = map[string]*memory.Project{}
 	}
-	sg, err := owner.Suggest()
-	if err != nil {
-		return nil, err
-	}
 	if sg == nil {
 		sg = []memory.Suggestion{}
 	}
-	return &memoryView{Memories: ms, Projects: ps, Digest: on, DigestOmitWhy: omitWhy, Agents: agents, Suggestions: sg}, nil
+	return &memoryView{Memories: ms, Projects: ps, Digest: on, DigestOmitWhy: snap.DigestOmitWhy, Agents: agents, Suggestions: sg}, nil
 }
 
 // memoryChanged publishes the user's change to the agents' instructions
