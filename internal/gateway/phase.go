@@ -116,26 +116,53 @@ func (t *phaseTidy) write(b []byte) []byte {
 }
 
 // tidyEvents runs each whole event through event. The unchanged output can
-// borrow chunk until the caller writes it. The unfinished event is owned
-// across writes; callbacks that hold whole events likewise take a copy.
+// borrow chunk until the caller writes it. pending is the unfinished tail
+// from a prior call (containing no event boundary); callbacks that hold whole
+// events likewise take a copy.
 func tidyEvents(pending, chunk []byte, event func(ev []byte) []byte) (out, rest []byte) {
 	buf := chunk
+	scan := 0
 	if len(pending) > 0 {
+		if len(pending) > 2 {
+			scan = len(pending) - 2
+		}
 		buf = append(pending, chunk...)
 	}
 	at := 0
+	rewritten := false
 	for {
-		n := eventEnd(buf[at:])
+		n := eventEnd(buf[at+scan:])
 		if n < 0 {
 			break
 		}
+		n += scan
+		scan = 0
 		ev := buf[at : at+n : at+n]
 		replacement := event(ev)
-		if out != nil {
-			out = append(out, replacement...)
+		if rewritten {
+			if len(replacement) > 0 {
+				if out == nil {
+					if at+n == len(buf) {
+						out = replacement[:len(replacement):len(replacement)]
+					} else {
+						out = make([]byte, 0, len(buf)-at-n+len(replacement))
+						out = append(out, replacement...)
+					}
+				} else {
+					out = append(out, replacement...)
+				}
+			}
 		} else if len(replacement) != n || &replacement[0] != &ev[0] {
-			out = append(make([]byte, 0, len(buf)), buf[:at]...)
-			out = append(out, replacement...)
+			rewritten = true
+			if at == 0 && at+n == len(buf) {
+				if len(replacement) > 0 {
+					out = replacement[:len(replacement):len(replacement)]
+				}
+			} else if at > 0 || len(replacement) > 0 {
+				out = make([]byte, 0, len(buf)-n+len(replacement))
+				out = append(out, buf[:at]...)
+				out = append(out, replacement...)
+			}
 		}
 		at += n
 	}
@@ -145,8 +172,11 @@ func tidyEvents(pending, chunk []byte, event func(ev []byte) []byte) (out, rest 
 		}
 		return nil, append(pending[:0], buf...)
 	}
-	if out == nil {
+	if !rewritten {
 		out = buf[:at:at]
+	}
+	if at == len(buf) {
+		return out, nil
 	}
 	return out, bytes.Clone(buf[at:])
 }
@@ -170,37 +200,82 @@ func (t *phaseTidy) flush() []byte {
 // data line, as nearly every upstream's is, gets ev's own bytes, so what
 // it gives is only read.
 func eventData(ev []byte) []byte {
-	var data, first []byte
+	data, _, _ := eventDataSpan(ev)
+	return data
+}
+
+// eventDataSpan is eventData together with the byte offset of data inside ev
+// when ev has a single "data: " line whose payload is returned in place.
+func eventDataSpan(ev []byte) (data []byte, start int, direct bool) {
+	var first []byte
 	n := 0
+	offset := 0
 	for rest := ev; len(rest) > 0; {
-		var line []byte
-		line, rest, _ = bytes.Cut(rest, []byte("\n"))
+		line, tail, found := bytes.Cut(rest, []byte("\n"))
+		lineLen := len(line)
+		if found {
+			lineLen++
+		}
 		d, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r"), []byte("data:"))
-		if !ok {
-			continue
+		if ok {
+			hasSpace := len(d) > 0 && d[0] == ' '
+			if hasSpace {
+				d = d[1:]
+			}
+			switch n {
+			case 0:
+				first = d
+				if hasSpace {
+					start = offset + len("data: ")
+					direct = true
+				}
+			case 1:
+				direct = false
+				data = append(append(append([]byte(nil), first...), '\n'), d...)
+			default:
+				data = append(append(data, '\n'), d...)
+			}
+			n++
 		}
-		d = bytes.TrimPrefix(d, []byte(" "))
-		switch n {
-		case 0:
-			first = d
-		case 1:
-			data = append(append(append([]byte(nil), first...), '\n'), d...)
-		default:
-			data = append(append(data, '\n'), d...)
-		}
-		n++
+		offset += lineLen
+		rest = tail
 	}
 	if n == 1 {
-		return first
+		return first, start, direct
 	}
-	return data
+	return data, 0, false
 }
 
 // withData is ev with its data lines put back as data.
 func withData(ev, data []byte) []byte {
-	var out []byte
+	size := 0
 	put := false
-	for _, line := range bytes.SplitAfter(ev, []byte("\n")) {
+	for rest := ev; len(rest) > 0; {
+		line := rest
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			line, rest = rest[:i+1], rest[i+1:]
+		} else {
+			rest = nil
+		}
+		body := bytes.TrimRight(line, "\r\n")
+		if bytes.HasPrefix(body, []byte("data:")) {
+			if !put {
+				size += len("data: ") + len(data) + len(line) - len(body)
+				put = true
+			}
+			continue
+		}
+		size += len(line)
+	}
+	out := make([]byte, 0, size)
+	put = false
+	for rest := ev; len(rest) > 0; {
+		line := rest
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			line, rest = rest[:i+1], rest[i+1:]
+		} else {
+			rest = nil
+		}
 		body := bytes.TrimRight(line, "\r\n")
 		if bytes.HasPrefix(body, []byte("data:")) {
 			if !put {
@@ -215,15 +290,15 @@ func withData(ev, data []byte) []byte {
 }
 
 func (t *phaseTidy) event(ev []byte) []byte {
-	data := eventData(ev)
-	typ := gjson.GetBytes(data, "type").String()
-	if nb, ok := annotatedEvent(typ, data); ok {
-		ev, data = withData(ev, nb), nb
+	data, dataStart, direct := eventDataSpan(ev)
+	typ := getIn(data, "type").Str
+	if ne, nb, ok := annotateSSEEvent(ev, typ, data, dataStart, direct); ok {
+		ev, data = ne, nb
 	}
 	if t.held != nil {
 		switch typ {
 		case "response.output_item.added":
-			if gjson.GetBytes(data, "item.type").String() == "reasoning" {
+			if getIn(data, "item.type").Str == "reasoning" {
 				return t.hold(ev)
 			}
 			return append(t.release(phaseCommentary), t.event(ev)...)
@@ -236,8 +311,7 @@ func (t *phaseTidy) event(ev []byte) []byte {
 	}
 	switch typ {
 	case "response.output_item.done":
-		it := getIn(data, "item")
-		if it.Get("type").String() == "message" && it.Get("role").String() != "user" && it.Get("phase").String() == "" {
+		if getIn(data, "item.type").Str == "message" && getIn(data, "item.role").String() != "user" && getIn(data, "item.phase").String() == "" {
 			t.held = [][]byte{append([]byte(nil), ev...)}
 			return nil
 		}
@@ -276,7 +350,7 @@ func (t *phaseTidy) release(phase string) []byte {
 // ended is the reply's last event, its output's messages given their phase
 // as the stream gave them.
 func (t *phaseTidy) ended(ev, data []byte, done bool) []byte {
-	if output := gjson.GetBytes(data, "response.output"); !anyUnphased(output) && !anyBareText(output) {
+	if output := getIn(data, "response.output"); !anyUnphased(output) && !anyBareText(output) {
 		return ev
 	}
 	var e map[string]any

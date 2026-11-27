@@ -90,30 +90,71 @@ func annotateOutput(output []any) bool {
 	return changed
 }
 
+type annotationEdit struct {
+	start, end  int
+	replacement string
+}
+
 // annotatedEvent is a Responses stream event's data with the part or item
 // it carries given its annotations, and whether it needed them: the
 // events that carry a whole part or item, which a client may keep as the
 // reply's. response.completed's output is gone through where its phases
 // are (phaseTidy.ended).
 func annotatedEvent(typ string, data []byte) ([]byte, bool) {
-	var target gjson.Result
-	var item bool
-	var bare bool
-	switch typ {
-	case "response.output_item.added", "response.output_item.done":
-		target = getIn(data, "item")
-		item = true
-		bare = bareTextItem(target)
-	case "response.content_part.added", "response.content_part.done":
-		target = getIn(data, "part")
-		bare = bareTextPart(target)
-	}
+	target, item, bare := bareAnnotationTarget(typ, data)
 	if !bare {
 		return nil, false
 	}
-	if out := spliceAnnotations(data, target, item); out != nil {
-		return out, true
+	var inline [4]annotationEdit
+	if edits, delta, ok := spliceAnnotationEdits(data, target, item, inline[:0]); ok {
+		return applyAnnotationEdits(data, edits, delta), true
 	}
+	return annotatedEventLegacy(data)
+}
+
+// annotateSSEEvent applies annotatedEvent directly to an SSE event frame.
+// When direct is true, data is ev[dataStart : dataStart+len(data)] on a
+// single "data: " line, so byte-local edits build the new event frame in
+// one allocation instead of allocating data and rewriting ev via withData.
+func annotateSSEEvent(ev []byte, typ string, data []byte, dataStart int, direct bool) ([]byte, []byte, bool) {
+	target, item, bare := bareAnnotationTarget(typ, data)
+	if !bare {
+		return nil, nil, false
+	}
+	var inline [4]annotationEdit
+	if edits, delta, ok := spliceAnnotationEdits(data, target, item, inline[:0]); ok {
+		if direct {
+			out := make([]byte, 0, len(ev)+delta)
+			out = append(out, ev[:dataStart]...)
+			out = appendAnnotationEdits(out, data, edits)
+			out = append(out, ev[dataStart+len(data):]...)
+			newEnd := dataStart + len(data) + delta
+			return out, out[dataStart:newEnd:newEnd], true
+		}
+		nb := applyAnnotationEdits(data, edits, delta)
+		return withData(ev, nb), nb, true
+	}
+	nb, ok := annotatedEventLegacy(data)
+	if !ok {
+		return nil, nil, false
+	}
+	return withData(ev, nb), nb, true
+}
+
+func bareAnnotationTarget(typ string, data []byte) (gjson.Result, bool, bool) {
+	switch typ {
+	case "response.output_item.added", "response.output_item.done":
+		target := getIn(data, "item")
+		return target, true, bareTextItem(target)
+	case "response.content_part.added", "response.content_part.done":
+		target := getIn(data, "part")
+		return target, false, bareTextPart(target)
+	default:
+		return gjson.Result{}, false, false
+	}
+}
+
+func annotatedEventLegacy(data []byte) ([]byte, bool) {
 	var e map[string]any
 	if decodeNumbers(data, &e) != nil {
 		return nil, false
@@ -127,74 +168,12 @@ func annotatedEvent(typ string, data []byte) ([]byte, bool) {
 	return nb, err == nil
 }
 
-func spliceAnnotations(data []byte, target gjson.Result, item bool) []byte {
-	if bytes.IndexAny(data, "\r\n") >= 0 || bodyHas(data, `\u`) || !utf8.Valid(data) || !jsonCheck(data) {
-		return nil
-	}
-	other := "item"
-	if item {
-		other = "part"
-	}
-	if getIn(data, other).Exists() || !uniqueAnnotationObject(trimJSON(data)) {
-		return nil
-	}
-	type edit struct {
-		start, end  int
-		replacement string
-	}
-	var inline [4]edit
-	edits := inline[:0]
-	size := len(data)
-	visit := func(part gjson.Result) bool {
-		if !part.IsObject() {
-			return true
-		}
-		end := part.Index + len(part.Raw)
-		if part.Index <= 0 || end > len(data) || !uniqueAnnotationObject(data[part.Index:end]) {
-			return false
-		}
-		if part.Get("type").Str != "output_text" {
-			return true
-		}
-		ann := part.Get("annotations")
-		if ann.IsArray() {
-			return true
-		}
-		change := edit{part.Index + 1, part.Index + 1, `"annotations":[],`}
-		if ann.Exists() {
-			change = edit{ann.Index, ann.Index + len(ann.Raw), "[]"}
-			if change.start <= part.Index || change.end >= end {
-				return false
-			}
-		}
-		size += len(change.replacement) - (change.end - change.start)
-		edits = append(edits, change)
-		return true
-	}
-	if item {
-		end := target.Index + len(target.Raw)
-		if !target.IsObject() || target.Index <= 0 || end > len(data) || !uniqueAnnotationObject(data[target.Index:end]) {
-			return nil
-		}
-		content := target.Get("content")
-		if !content.IsArray() {
-			return nil
-		}
-		ok := true
-		content.ForEach(func(_, part gjson.Result) bool {
-			ok = visit(part)
-			return ok
-		})
-		if !ok {
-			return nil
-		}
-	} else if !visit(target) {
-		return nil
-	}
-	if len(edits) == 0 {
-		return nil
-	}
-	out := make([]byte, 0, size)
+func applyAnnotationEdits(data []byte, edits []annotationEdit, delta int) []byte {
+	out := make([]byte, 0, len(data)+delta)
+	return appendAnnotationEdits(out, data, edits)
+}
+
+func appendAnnotationEdits(out, data []byte, edits []annotationEdit) []byte {
 	last := 0
 	for _, change := range edits {
 		out = append(out, data[last:change.start]...)
@@ -204,19 +183,107 @@ func spliceAnnotations(data []byte, target gjson.Result, item bool) []byte {
 	return append(out, data[last:]...)
 }
 
-func uniqueAnnotationObject(data []byte) bool {
+func spliceAnnotationEdits(data []byte, target gjson.Result, item bool, edits []annotationEdit) ([]annotationEdit, int, bool) {
+	if bytes.IndexAny(data, "\r\n") >= 0 || bodyHas(data, `\u`) || !utf8.Valid(data) || !jsonCheck(data) {
+		return nil, 0, false
+	}
+	other := `"item"`
+	if item {
+		other = `"part"`
+	}
+	if !uniqueAnnotationObject(trimJSON(data), other) {
+		return nil, 0, false
+	}
+	delta := 0
+	visit := func(part gjson.Result) bool {
+		if !part.IsObject() {
+			return true
+		}
+		end := part.Index + len(part.Raw)
+		if part.Index <= 0 || end > len(data) || !uniqueAnnotationObject(data[part.Index:end], "") {
+			return false
+		}
+		if part.Get("type").Str != "output_text" {
+			return true
+		}
+		ann := part.Get("annotations")
+		if ann.IsArray() {
+			return true
+		}
+		change := annotationEdit{part.Index + 1, part.Index + 1, `"annotations":[],`}
+		if ann.Exists() {
+			change = annotationEdit{ann.Index, ann.Index + len(ann.Raw), "[]"}
+			if change.start <= part.Index || change.end >= end {
+				return false
+			}
+		}
+		delta += len(change.replacement) - (change.end - change.start)
+		edits = append(edits, change)
+		return true
+	}
+	if item {
+		end := target.Index + len(target.Raw)
+		if !target.IsObject() || target.Index <= 0 || end > len(data) || !uniqueAnnotationObject(data[target.Index:end], "") {
+			return nil, 0, false
+		}
+		content := target.Get("content")
+		if !content.IsArray() {
+			return nil, 0, false
+		}
+		ok := true
+		content.ForEach(func(_, part gjson.Result) bool {
+			ok = visit(part)
+			return ok
+		})
+		if !ok {
+			return nil, 0, false
+		}
+	} else if !visit(target) {
+		return nil, 0, false
+	}
+	if len(edits) == 0 {
+		return nil, 0, false
+	}
+	return edits, delta, true
+}
+
+func uniqueAnnotationObject(data []byte, forbid string) bool {
 	if len(data) == 0 || data[0] != '{' {
 		return false
 	}
-	seen := make(map[string]struct{})
+	var inline [8]string
+	seen := inline[:0]
+	var overflow map[string]struct{}
 	unique := true
 	eachMember(data, func(key, _ []byte) bool {
 		name := bytesStr(key)
-		if _, repeated := seen[name]; repeated {
+		if forbid != "" && name == forbid {
 			unique = false
 			return false
 		}
-		seen[name] = struct{}{}
+		if overflow != nil {
+			if _, repeated := overflow[name]; repeated {
+				unique = false
+				return false
+			}
+			overflow[name] = struct{}{}
+			return true
+		}
+		for _, prev := range seen {
+			if prev == name {
+				unique = false
+				return false
+			}
+		}
+		if len(seen) < len(inline) {
+			seen = append(seen, name)
+			return true
+		}
+		overflow = make(map[string]struct{}, len(seen)+1)
+		for _, prev := range seen {
+			overflow[prev] = struct{}{}
+		}
+		overflow[name] = struct{}{}
 		return true
 	})
 	return unique
