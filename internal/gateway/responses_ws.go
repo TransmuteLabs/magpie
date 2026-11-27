@@ -165,10 +165,25 @@ func (cs *clientSockets) drain(ctx context.Context) {
 
 // heldTurn is one reply a socket holds: the conversation up to and
 // with it. itemBytes counts the compact, escaped items without separators.
+// items[:canonCount] are canonical, comma-joined runs of one or more items
+// already encoded at input depth; items[canonCount:] are individual raw items.
 type heldTurn struct {
-	id        string
-	items     []json.RawMessage
-	itemBytes int
+	id         string
+	items      []json.RawMessage
+	canonCount int
+	itemCount  int
+	itemBytes  int
+}
+
+func (t heldTurn) count() int {
+	if t.itemCount > 0 {
+		return t.itemCount
+	}
+	return len(t.items)
+}
+
+func (t heldTurn) canonical() bool {
+	return len(t.items) > 0 && t.canonCount == len(t.items)
 }
 
 type responsesSocket struct {
@@ -529,13 +544,79 @@ func (rs *responsesSocket) keep(id string, prior heldTurn, fresh, reply []json.R
 
 func (rs *responsesSocket) keepOwned(id string, prior heldTurn, fresh, reply []json.RawMessage, freshBytes int) {
 	t := heldTurn{
-		id:        id,
-		items:     make([]json.RawMessage, 0, len(prior.items)+len(fresh)+len(reply)),
-		itemBytes: prior.itemBytes + freshBytes + compactTurnItemBytes(reply),
+		id:         id,
+		items:      make([]json.RawMessage, 0, len(prior.items)+len(fresh)+len(reply)),
+		canonCount: prior.canonCount,
+		itemCount:  prior.count() + len(fresh) + len(reply),
+		itemBytes:  prior.itemBytes + freshBytes + compactTurnItemBytes(reply),
 	}
 	t.items = append(t.items, prior.items...)
 	t.items = append(t.items, fresh...)
 	t.items = append(t.items, reply...)
+	rs.turns = append(rs.turns, t)
+	if len(rs.turns) > socketKeep {
+		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
+	}
+}
+
+func (rs *responsesSocket) keepBuilt(id string, prior heldTurn, built builtTurn, reply []json.RawMessage) {
+	if !built.canonical || built.fallback != nil {
+		rs.keep(id, prior, built.fallback, reply, built.freshBytes)
+		return
+	}
+	rs.keepCanonical(id, prior, built, reply)
+}
+
+func (rs *responsesSocket) keepCanonical(id string, prior heldTurn, built builtTurn, reply []json.RawMessage) {
+	freshSpan := built.freshRange.end - built.freshRange.start
+	freshEntries := 0
+	if freshSpan > 0 {
+		freshEntries = 1
+	}
+	replyBytes := compactTurnItemBytes(reply)
+	t := heldTurn{
+		id:         id,
+		items:      make([]json.RawMessage, 0, len(prior.items)+freshEntries+len(reply)),
+		canonCount: prior.canonCount,
+		itemCount:  prior.count() + built.freshCount + len(reply),
+		itemBytes:  prior.itemBytes + built.freshBytes,
+	}
+	t.items = append(t.items, prior.items...)
+	var buf []byte
+	if freshSpan+replyBytes > 0 {
+		buf = make([]byte, 0, freshSpan+replyBytes)
+	}
+	if freshSpan > 0 {
+		buf = append(buf, built.body[built.freshRange.start:built.freshRange.end]...)
+		t.items = append(t.items, buf[:freshSpan:freshSpan])
+	}
+	allPriorCanonical := prior.canonCount == len(prior.items)
+	if allPriorCanonical {
+		t.canonCount = len(t.items)
+	}
+	if len(reply) > 0 {
+		replyStart := len(buf)
+		replyCanon := true
+		for _, item := range reply {
+			start := len(buf)
+			var ok bool
+			if buf, ok = appendRawJSON(buf, item, true, 2); !ok {
+				replyCanon = false
+				break
+			}
+			t.items = append(t.items, buf[start:len(buf):len(buf)])
+		}
+		if replyCanon {
+			t.itemBytes += len(buf) - replyStart
+			if allPriorCanonical {
+				t.canonCount = len(t.items)
+			}
+		} else {
+			t.items = t.items[:len(prior.items)+freshEntries]
+			t.items = append(t.items, reply...)
+			t.itemBytes += replyBytes
+		}
+	}
 	rs.turns = append(rs.turns, t)
 	if len(rs.turns) > socketKeep {
 		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
@@ -568,15 +649,22 @@ func compactSocketItems(items []json.RawMessage, n int) []json.RawMessage {
 	return out
 }
 
-func warmupInputSize(prior, fresh []json.RawMessage, limit int64) (freshBytes int, compact, fits bool) {
-	left := limit - 2 - int64(max(0, len(prior)+len(fresh)-1))
+func warmupInputSize(prior heldTurn, fresh []json.RawMessage, limit int64) (freshBytes int, compact, fits bool) {
+	left := limit - 2 - int64(max(0, prior.count()+len(fresh)-1))
 	if left < 0 {
 		return 0, false, false
 	}
-	for _, item := range prior {
-		left -= compactJSONSize(item)
+	if prior.canonCount > 0 {
+		left -= int64(prior.itemBytes)
 		if left < 0 {
 			return 0, false, false
+		}
+	} else {
+		for _, item := range prior.items {
+			left -= compactJSONSize(item)
+			if left < 0 {
+				return 0, false, false
+			}
 		}
 	}
 	beforeFresh := left
@@ -628,7 +716,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		if strings.HasPrefix(rs.path, CodexPath+"/") {
 			limit = rs.s.codexLimitOf()
 		}
-		freshBytes, compact, fits := warmupInputSize(held.items, fresh, limit)
+		freshBytes, compact, fits := warmupInputSize(held, fresh, limit)
 		if !fits {
 			const status = http.StatusRequestEntityTooLarge
 			rs.writeError(ctx, status, errorTypeFor(status), "", overLimit(limit).Error()+" — "+requestBytesHint, "")
@@ -664,17 +752,22 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 	delete(q, "generate")
 	// WebSocket mode is always streamed; clients omit the HTTP stream field.
 	q["stream"] = json.RawMessage("true")
-	body, freshBytes, err := turnBodyAfter(q, held, fresh)
+	built, err := buildTurnBody(q, held, fresh, true)
 	if err != nil {
 		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error(), "")
 		return
 	}
-	rs.sent += int64(len(body))
+	rs.sent += int64(len(built.body))
 	if socketTurnBody != nil {
-		socketTurnBody(body)
+		socketTurnBody(built.body)
 	}
 	_, hasClientMetadata := q["client_metadata"]
-	req, turnID := rs.request(ctx, body, hasClientMetadata)
+	req, turnID := rs.request(ctx, built.body, hasClientMetadata)
+	if hasClientMetadata {
+		if buffered, ok := req.Body.(*socketRequestBody); ok {
+			built.rebindBody(buffered.data)
+		}
+	}
 	if req.Header.Get("X-Codex-Turn-State") == "" && turnID != "" && turnID == rs.stateTurn {
 		req.Header.Set("X-Codex-Turn-State", rs.turnState)
 	}
@@ -693,7 +786,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		rs.stateTurn, rs.turnState = turnID, v
 	}
 	if out.id != "" && out.completed {
-		rs.keep(out.id, held, fresh, out.items, freshBytes)
+		rs.keepBuilt(out.id, held, built, out.items)
 	}
 }
 
@@ -712,12 +805,70 @@ func turnBody(q map[string]json.RawMessage, input []json.RawMessage) ([]byte, er
 	return body, err
 }
 
+type byteRange struct {
+	start int
+	end   int
+}
+
+// builtTurn is the POST body built for a socket turn together with the single
+// contiguous byte range of canonical fresh items inside body. Slicing from the
+// final body prevents retaining an earlier backing array across serveAgent if
+// dst grows, and keeping one range avoids a per-item range table on first turns.
+type builtTurn struct {
+	body       []byte
+	freshRange byteRange
+	freshCount int
+	fallback   []json.RawMessage
+	freshBytes int
+	canonical  bool
+}
+
+func (b builtTurn) capturedFreshRun() []byte {
+	if !b.canonical || b.freshRange.end <= b.freshRange.start {
+		return nil
+	}
+	return b.body[b.freshRange.start:b.freshRange.end:b.freshRange.end]
+}
+
+// rebindBody shifts freshRange onto the post-strip body created by
+// withoutClientMetadata so the pre-strip body can be released before ServeHTTP.
+// Canonical buildTurnBody sorts keys, so "client_metadata" always precedes
+// "input" and every byte in freshRange shifts identically by len(post)-len(body).
+func (b *builtTurn) rebindBody(post []byte) {
+	if len(post) == 0 || len(b.body) == 0 || &post[0] == &b.body[0] {
+		return
+	}
+	if b.canonical && b.freshRange.end > b.freshRange.start {
+		delta := len(post) - len(b.body)
+		start := b.freshRange.start + delta
+		end := b.freshRange.end + delta
+		if start < 0 || end > len(post) {
+			return
+		}
+		b.freshRange = byteRange{start: start, end: end}
+	}
+	b.body = post
+}
+
 // turnBodyAfter sizes the held part from its previous encoding. It counts
 // the new items' bytes as it writes them, excluding the list's punctuation.
 func turnBodyAfter(q map[string]json.RawMessage, prior heldTurn, fresh []json.RawMessage) ([]byte, int, error) {
+	built, err := buildTurnBody(q, prior, fresh, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	return built.body, built.freshBytes, nil
+}
+
+func buildTurnBody(q map[string]json.RawMessage, prior heldTurn, fresh []json.RawMessage, captureFresh bool) (builtTurn, error) {
 	q["input"] = nil
-	n := 2 + prior.itemBytes + len(prior.items)
-	keys := make([]string, 0, len(q))
+	priorCount := prior.count()
+	n := 2 + prior.itemBytes + priorCount
+	var keyBuf [16]string
+	keys := keyBuf[:0]
+	if len(q) > len(keyBuf) {
+		keys = make([]string, 0, len(q))
+	}
 	for k, raw := range q {
 		n += len(k) + escapedSize(raw) + 4
 		keys = append(keys, k)
@@ -730,6 +881,7 @@ func turnBodyAfter(q map[string]json.RawMessage, prior heldTurn, fresh []json.Ra
 	dst = append(dst, '{')
 	ok := true
 	var freshBytes int
+	var freshRange byteRange
 	for i, k := range keys {
 		if i > 0 {
 			dst = append(dst, ',')
@@ -744,43 +896,103 @@ func turnBodyAfter(q map[string]json.RawMessage, prior heldTurn, fresh []json.Ra
 			}
 			continue
 		}
-		if len(prior.items) == 0 && fresh == nil {
+		if priorCount == 0 && fresh == nil {
 			dst = append(dst, "null"...)
 			continue
 		}
 		dst = append(dst, '[')
-		if dst, ok = appendTurnItems(dst, prior.items, false); !ok {
-			break
+		if prior.canonCount > 0 {
+			dst = appendCanonicalItems(dst, prior.items[:prior.canonCount])
 		}
-		start := len(dst)
-		if dst, ok = appendTurnItems(dst, fresh, len(prior.items) > 0); !ok {
-			break
+		if prior.canonCount < len(prior.items) {
+			if dst, ok = appendTurnItems(dst, prior.items[prior.canonCount:], prior.canonCount > 0); !ok {
+				break
+			}
 		}
-		commas := len(fresh)
-		if len(prior.items) == 0 {
-			commas = max(0, commas-1)
+		if len(fresh) > 0 {
+			if priorCount > 0 {
+				dst = append(dst, ',')
+			}
+			start := len(dst)
+			if dst, ok = appendTurnItems(dst, fresh, false); !ok {
+				break
+			}
+			end := len(dst)
+			freshBytes = end - start - (len(fresh) - 1)
+			if captureFresh {
+				freshRange = byteRange{start: start, end: end}
+			}
 		}
-		freshBytes = len(dst) - start - commas
 		dst = append(dst, ']')
 	}
 	if ok {
-		return append(dst, '}'), freshBytes, nil
+		var fallback []json.RawMessage
+		if captureFresh && prior.canonCount < len(prior.items) && len(fresh) > 1 {
+			fallback = fresh
+		}
+		return builtTurn{
+			body:       append(dst, '}'),
+			freshRange: freshRange,
+			freshCount: len(fresh),
+			fallback:   fallback,
+			freshBytes: freshBytes,
+			canonical:  true,
+		}, nil
 	}
 	// a value encoding/json refuses: it says why
-	input := fresh
-	if len(prior.items) != 0 {
-		input = append(prior.items[:len(prior.items):len(prior.items)], fresh...)
+	if prior.canonCount > 0 {
+		tailItems := fresh
+		if prior.canonCount < len(prior.items) {
+			tailItems = append(prior.items[prior.canonCount:len(prior.items):len(prior.items)], fresh...)
+		}
+		var tail []byte
+		if len(tailItems) > 0 {
+			var err error
+			if tail, err = json.Marshal(tailItems); err != nil {
+				return builtTurn{}, err
+			}
+			tail = tail[1 : len(tail)-1]
+		}
+		in := make([]byte, 0, 2+prior.itemBytes+priorCount+len(tail))
+		in = append(in, '[')
+		in = appendCanonicalItems(in, prior.items[:prior.canonCount])
+		if len(tail) > 0 {
+			in = append(in, ',')
+			in = append(in, tail...)
+		}
+		in = append(in, ']')
+		q["input"] = in
+	} else {
+		input := fresh
+		if len(prior.items) != 0 {
+			input = append(prior.items[:len(prior.items):len(prior.items)], fresh...)
+		}
+		in, err := json.Marshal(input)
+		if err != nil {
+			return builtTurn{}, err
+		}
+		q["input"] = in
 	}
-	in, err := json.Marshal(input)
-	if err != nil {
-		return nil, 0, err
-	}
-	q["input"] = in
 	body, err := json.Marshal(q)
 	if err != nil {
-		return nil, 0, err
+		return builtTurn{}, err
 	}
-	return body, compactTurnItemBytes(fresh), nil
+	return builtTurn{
+		body:       body,
+		freshCount: len(fresh),
+		fallback:   fresh,
+		freshBytes: compactTurnItemBytes(fresh),
+	}, nil
+}
+
+func appendCanonicalItems(dst []byte, items []json.RawMessage) []byte {
+	for i, item := range items {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, item...)
+	}
+	return dst
 }
 
 func appendTurnItems(dst []byte, items []json.RawMessage, after bool) ([]byte, bool) {
