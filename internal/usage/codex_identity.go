@@ -337,10 +337,13 @@ func (c *rowChunk) codexGatewayCall(p *packedRow) bool {
 // the chunk's serial (chunkIDs). A page polled while one session was live
 // decoded every session file of the period again to hash the same ids:
 // ~40 MB a poll of today's page, and as much again for Codex's effort.
+// gen advances whenever dropDerived clears by so an in-flight read does
+// not republish entries computed before the clear.
 var foldIDs struct {
 	sync.Mutex
 	by   map[uint64]*foldedIDs
 	turn uint64
+	gen  uint64
 }
 
 type foldedIDs struct {
@@ -384,12 +387,18 @@ func chunkIDs(locals []*rowChunk, rows *chunkRows, next bool) map[*rowChunk]*fol
 		foldIDs.turn++
 	}
 	turn := foldIDs.turn
+	gen := foldIDs.gen
 	known := make(map[*rowChunk]*foldedIDs, len(locals))
+	hit := false
 	for _, chunk := range locals {
 		if f := foldIDs.by[chunk.serial]; chunk.serial != 0 && f != nil {
 			f.turn = turn
 			known[chunk] = f
+			hit = true
 		}
+	}
+	if hit {
+		derivedUsed()
 	}
 	foldIDs.Unlock()
 	var made map[uint64]*foldedIDs
@@ -422,17 +431,25 @@ func chunkIDs(locals []*rowChunk, rows *chunkRows, next bool) map[*rowChunk]*fol
 			made[chunk.serial] = f
 		}
 	}
+	if len(made) == 0 && !next {
+		return known
+	}
 	foldIDs.Lock()
-	if foldIDs.by == nil {
-		foldIDs.by = map[uint64]*foldedIDs{}
-	}
-	for serial, f := range made {
-		foldIDs.by[serial] = f
-	}
-	if next {
-		for serial, f := range foldIDs.by {
-			if f.turn+foldKept < foldIDs.turn {
-				delete(foldIDs.by, serial)
+	if foldIDs.gen == gen {
+		if len(made) > 0 {
+			if foldIDs.by == nil {
+				foldIDs.by = map[uint64]*foldedIDs{}
+			}
+			for serial, f := range made {
+				foldIDs.by[serial] = f
+			}
+			derivedUsed()
+		}
+		if next {
+			for serial, f := range foldIDs.by {
+				if f.turn+foldKept < foldIDs.turn {
+					delete(foldIDs.by, serial)
+				}
 			}
 		}
 	}

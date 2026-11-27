@@ -8,11 +8,12 @@ import (
 )
 
 // derivedIdle is how long what is kept of each chunk by its serial (its
-// message keys, match hints, first time and heat before a cut) stays
-// after the last pairing or heatmap that read it. Each is read again from
-// its chunk on the next ask. They were kept by turns, and with no turn
-// while nobody looked they stayed for the life of the process: ~4 MB of
-// message keys alone in a real history's idle heap.
+// message keys, match hints, first time, heat before a cut and Codex
+// fold ids) stays after the last pairing, fold or heatmap that read it.
+// Each is read again from its chunk on the next ask. They were kept by
+// turns, and with no turn while nobody looked they stayed for the life
+// of the process: ~4 MB of message keys alone in a real history's idle
+// heap.
 const derivedIdle = 3 * time.Minute
 
 var derivedKept struct {
@@ -77,6 +78,11 @@ func dropDerived() int {
 	n += len(heatBefores.by)
 	heatBefores.by = nil
 	heatBefores.Unlock()
+	foldIDs.Lock()
+	n += len(foldIDs.by)
+	foldIDs.by = nil
+	foldIDs.gen++
+	foldIDs.Unlock()
 	n += dropEffortPeriods()
 	n += dropDigestTurns()
 	return n
