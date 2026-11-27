@@ -203,6 +203,67 @@ func TestRelayedTextPartsHaveAnnotations(t *testing.T) {
 	})
 }
 
+func TestAnnotatedEventPreservesWire(t *testing.T) {
+	const item = `{ "type" : "message", "role":"assistant", "phase":"final_answer", "content":[{"text":"line\n<one>","type":"output_text"}, {"type":"refusal","refusal":"other"}, {"type":"output_text","annotations":[{"type":"url_citation","start_index":0,"end_index":1,"url":"https://example.invalid","title":"x"}],"text":"two"}, {"type":"output_text","text":"three"}] }`
+	const part = `{"text":"line\n<one>", "type":"output_text"}`
+	annotatedItem := strings.NewReplacer(`{"text":"line\n<one>"`, `{"annotations":[],"text":"line\n<one>"`, `{"type":"output_text","text":"three"}`, `{"annotations":[],"type":"output_text","text":"three"}`).Replace(item)
+	for _, tt := range []struct {
+		name, data, want string
+	}{
+		{"response.output_item.added", `{ "sequence_number":9007199254740993,"item":` + item + ` }`, `{ "sequence_number":9007199254740993,"item":` + annotatedItem + ` }`},
+		{"response.output_item.done", `{"item":` + item + `}`, `{"item":` + annotatedItem + `}`},
+		{"response.content_part.added", `{"part":` + part + `}`, `{"part":{"annotations":[],` + part[1:] + `}`},
+		{"response.content_part.done", `{"part":{"type":"output_text","annotations":null,"text":"x"}}`, `{"part":{"type":"output_text","annotations":[],"text":"x"}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := []byte(tt.data)
+			got, changed := annotatedEvent(tt.name, input)
+			if !changed || string(got) != tt.want || string(input) != tt.data {
+				t.Fatalf("changed=%v\ngot  %s\nwant %s", changed, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAnnotatedEventLegacyShape(t *testing.T) {
+	const typ = "response.content_part.done"
+	for _, tt := range []struct {
+		name, data, want string
+	}{
+		{"duplicate-part", `{"part":{"type":"output_text","text":"wrong"},"part":{"type":"output_text","text":"last"}}`, `{"part":{"annotations":[],"text":"last","type":"output_text"}}`},
+		{"duplicate-annotations", `{"part":{"type":"output_text","annotations":null,"annotations":[1]}}`, ""},
+		{"both-carriers", `{"part":{"type":"output_text"},"item":{"type":"message","content":[{"type":"output_text"}]}}`, `{"item":{"content":[{"annotations":[],"type":"output_text"}],"type":"message"},"part":{"type":"output_text"}}`},
+		{"broken-json", `{"part":{"type":"output_text",}}`, ""},
+		{"valid-prefix-only", `{"part":{"type":"output_text"}} trailing`, `{"part":{"annotations":[],"type":"output_text"}}`},
+		{"invalid-utf8", "{\"part\":{\"type\":\"output_text\",\"text\":\"\xff\"}}", `{"part":{"annotations":[],"text":"�","type":"output_text"}}`},
+		{"multiline", "{\n\"part\":{\"type\":\"output_text\"}}", `{"part":{"annotations":[],"type":"output_text"}}`},
+		{"unpaired-surrogate", `{"part":{"type":"output_text","text":"\ud800"}}`, `{"part":{"annotations":[],"text":"�","type":"output_text"}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, changed := annotatedEvent(typ, []byte(tt.data))
+			if changed != (tt.want != "") || string(got) != tt.want {
+				t.Fatalf("changed=%v\ngot  %s\nwant %s", changed, got, tt.want)
+			}
+		})
+	}
+}
+
+func BenchmarkLongResponsesAnnotation(b *testing.B) {
+	for _, size := range []int{1024, 512 << 10} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			event := []byte("event: response.output_item.done\r\ndata: " + `{"type":"response.output_item.done","item":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"` + strings.Repeat("x", size) + `"}]}}` + "\r\n\r\n")
+			state := phaseTidy{sse: true}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(event)))
+			for b.Loop() {
+				if ready := state.event(event); len(ready) != len(event)+len(`,"annotations":[]`) {
+					b.Fatal("annotation changed the wrong byte count")
+				}
+			}
+		})
+	}
+}
+
 // The reporter's case through the gateway: a plugin's Responses model,
 // whose upstream streams parts without annotations, asked for one body
 // (gathered) and asked for a stream.

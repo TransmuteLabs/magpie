@@ -236,7 +236,7 @@ func (t *phaseTidy) event(ev []byte) []byte {
 	}
 	switch typ {
 	case "response.output_item.done":
-		it := gjson.GetBytes(data, "item")
+		it := getIn(data, "item")
 		if it.Get("type").String() == "message" && it.Get("role").String() != "user" && it.Get("phase").String() == "" {
 			t.held = [][]byte{append([]byte(nil), ev...)}
 			return nil

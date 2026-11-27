@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"bytes"
+	"unicode/utf8"
+
 	"github.com/tidwall/gjson"
 )
 
@@ -93,15 +96,23 @@ func annotateOutput(output []any) bool {
 // reply's. response.completed's output is gone through where its phases
 // are (phaseTidy.ended).
 func annotatedEvent(typ string, data []byte) ([]byte, bool) {
+	var target gjson.Result
+	var item bool
 	var bare bool
 	switch typ {
 	case "response.output_item.added", "response.output_item.done":
-		bare = bareTextItem(gjson.GetBytes(data, "item"))
+		target = getIn(data, "item")
+		item = true
+		bare = bareTextItem(target)
 	case "response.content_part.added", "response.content_part.done":
-		bare = bareTextPart(gjson.GetBytes(data, "part"))
+		target = getIn(data, "part")
+		bare = bareTextPart(target)
 	}
 	if !bare {
 		return nil, false
+	}
+	if out := spliceAnnotations(data, target, item); out != nil {
+		return out, true
 	}
 	var e map[string]any
 	if decodeNumbers(data, &e) != nil {
@@ -114,4 +125,99 @@ func annotatedEvent(typ string, data []byte) ([]byte, bool) {
 	}
 	nb, err := marshalPlain(e)
 	return nb, err == nil
+}
+
+func spliceAnnotations(data []byte, target gjson.Result, item bool) []byte {
+	if bytes.IndexAny(data, "\r\n") >= 0 || bodyHas(data, `\u`) || !utf8.Valid(data) || !jsonCheck(data) {
+		return nil
+	}
+	other := "item"
+	if item {
+		other = "part"
+	}
+	if getIn(data, other).Exists() || !uniqueAnnotationObject(trimJSON(data)) {
+		return nil
+	}
+	type edit struct {
+		start, end  int
+		replacement string
+	}
+	var inline [4]edit
+	edits := inline[:0]
+	size := len(data)
+	visit := func(part gjson.Result) bool {
+		if !part.IsObject() {
+			return true
+		}
+		end := part.Index + len(part.Raw)
+		if part.Index <= 0 || end > len(data) || !uniqueAnnotationObject(data[part.Index:end]) {
+			return false
+		}
+		if part.Get("type").Str != "output_text" {
+			return true
+		}
+		ann := part.Get("annotations")
+		if ann.IsArray() {
+			return true
+		}
+		change := edit{part.Index + 1, part.Index + 1, `"annotations":[],`}
+		if ann.Exists() {
+			change = edit{ann.Index, ann.Index + len(ann.Raw), "[]"}
+			if change.start <= part.Index || change.end >= end {
+				return false
+			}
+		}
+		size += len(change.replacement) - (change.end - change.start)
+		edits = append(edits, change)
+		return true
+	}
+	if item {
+		end := target.Index + len(target.Raw)
+		if !target.IsObject() || target.Index <= 0 || end > len(data) || !uniqueAnnotationObject(data[target.Index:end]) {
+			return nil
+		}
+		content := target.Get("content")
+		if !content.IsArray() {
+			return nil
+		}
+		ok := true
+		content.ForEach(func(_, part gjson.Result) bool {
+			ok = visit(part)
+			return ok
+		})
+		if !ok {
+			return nil
+		}
+	} else if !visit(target) {
+		return nil
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	out := make([]byte, 0, size)
+	last := 0
+	for _, change := range edits {
+		out = append(out, data[last:change.start]...)
+		out = append(out, change.replacement...)
+		last = change.end
+	}
+	return append(out, data[last:]...)
+}
+
+func uniqueAnnotationObject(data []byte) bool {
+	if len(data) == 0 || data[0] != '{' {
+		return false
+	}
+	seen := make(map[string]struct{})
+	unique := true
+	eachMember(data, func(key, _ []byte) bool {
+		name := bytesStr(key)
+		if _, repeated := seen[name]; repeated {
+			unique = false
+			return false
+		}
+		seen[name] = struct{}{}
+		return true
+	})
+	return unique
 }
