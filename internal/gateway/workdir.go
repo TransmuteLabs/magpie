@@ -26,10 +26,12 @@ package gateway
 // match it.
 
 import (
+	"context"
 	"html"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -114,6 +116,45 @@ func workPlace(req *Request) (dir, git string) {
 	return dir, git
 }
 
+const workGitWait = 50 * time.Millisecond
+
+var workGit = workGitLookup{slots: make(chan struct{}, 4), read: provider.GitOnDisk}
+
+type workGitLookup struct {
+	slots chan struct{}
+	read  func(string) string
+}
+
+// The disk check is only a hint. The caller can stop waiting even when a
+// filesystem syscall cannot be canceled. A stuck read keeps its slot until
+// it returns, so further requests cannot accumulate blocked goroutines.
+func (lookup workGitLookup) get(ctx context.Context, dir string) string {
+	if ctx.Err() != nil {
+		return ""
+	}
+	select {
+	case lookup.slots <- struct{}{}:
+	default:
+		return ""
+	}
+	result := make(chan string, 1)
+	go func() {
+		defer func() { <-lookup.slots }()
+		result <- lookup.read(dir)
+	}()
+
+	timer := time.NewTimer(workGitWait)
+	defer timer.Stop()
+	select {
+	case git := <-result:
+		return git
+	case <-ctx.Done():
+		return ""
+	case <-timer.C:
+		return ""
+	}
+}
+
 // tellWorkPlace puts on a request to a plugin's provider the folder its
 // agent works in (provider.WorkDirHeader, percent-encoded) and whether
 // it is in a git repository (provider.WorkGitHeader), as far as body, in
@@ -122,7 +163,7 @@ func workPlace(req *Request) (dir, git string) {
 // magpie's (magpie-community/plugins#86). A folder not said leaves both
 // off: unknown. Whether it is a git repository is the agent's word, else
 // looked at on disk.
-func tellWorkPlace(h http.Header, to provider.Protocol, body []byte) {
+func tellWorkPlace(ctx context.Context, h http.Header, to provider.Protocol, body []byte) {
 	h.Del(provider.WorkDirHeader)
 	h.Del(provider.WorkGitHeader)
 	f := factsOf(to, body)
@@ -131,7 +172,7 @@ func tellWorkPlace(h http.Header, to provider.Protocol, body []byte) {
 		return
 	}
 	if git == "" {
-		git = provider.GitOnDisk(dir)
+		git = workGit.get(ctx, dir)
 	}
 	h.Set(provider.WorkDirHeader, url.PathEscape(dir))
 	if git != "" {
