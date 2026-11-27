@@ -7,6 +7,14 @@ doesn't speak the agent's API, the gateway translates. When an upstream
 fails before any of the reply is sent, the gateway moves to the next
 candidate.
 
+For a request with an explicit session ID, Antigravity and `agy-cli`
+keep the session on its first selected Antigravity account. The binding
+uses the existing affinity store and does not depend on the group's
+affinity setting. Other providers remain eligible for normal fallback;
+an Antigravity attempt on another account is not. A fresh session can
+select any eligible account. The record has the normal affinity retention
+window and does not reconstruct the owners of earlier sessions.
+
 This page covers how a request is routed. Plugins that change requests and
 replies are in [Gateway middleware](gateway-middleware.md). Subscriptions
 served by a plugin are in [Provider and plugin ownership](provider-plugins.md).

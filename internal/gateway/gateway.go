@@ -3741,6 +3741,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			return
 		}
 	}
+	cands, pl, agyBlocked := keepAgySession(r.Header, cands, pl)
+	if agyBlocked {
+		call.Status, call.Error = http.StatusConflict, agySessionRefusal
+		writeError(w, from, call.Status, call.Error)
+		turnedAway()
+		return
+	}
 	// a conversation that stays strictly where it is goes on on its
 	// account past the usage cap set on it, and is refused there, not
 	// moved, while the account is held as it won't spend its credits
@@ -4482,6 +4489,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if out, ok := s.resetBeforeCredits(r.Context(), c); ok {
 				autoReset = true
 				resetFirst = &AutoReset{Who: c.p.Account.User, Text: out.Text(), Agent: c.p.Account.Agent}
+			}
+		}
+		if account := agyAccount(c); account != "" {
+			owner := agySessionOwner(agySessionKey(r.Header), account)
+			if owner != "" {
+				blocked := func(entry candidate) bool { return !permitsAgyAccount(owner, entry) }
+				if remaining := cands[i:]; slices.ContainsFunc(remaining, blocked) {
+					cands = append(slices.Clip(cands[:i]), slices.DeleteFunc(slices.Clone(remaining), blocked)...)
+				}
+				if account != owner {
+					returnHanded()
+					if i < len(cands) {
+						i--
+						continue
+					}
+					call.Status, call.Error = http.StatusConflict, agySessionRefusal
+					failTo(w, kept, from, call.Status, call.Error)
+					break
+				}
 			}
 		}
 		last := i == len(cands)-1
