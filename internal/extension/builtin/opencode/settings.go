@@ -26,6 +26,7 @@ type V2ConfigOptions struct {
 	RefreshProvider func(config gjson.Result, put bool) any
 	PutProvider     bool
 	Primary         *PrimaryModelOptions
+	CleanAgents     []string
 }
 
 type PrimaryModelOptions struct {
@@ -33,6 +34,12 @@ type PrimaryModelOptions struct {
 	Routed       bool
 	OwnModel     func(gjson.Result) string
 	KeepProvider func(gjson.Result) bool
+	CarryVariant func(gjson.Result, string) string
+}
+
+type EffortOptions struct {
+	Variant     string
+	CleanAgents []string
 }
 
 type SmallModelOptions struct {
@@ -51,12 +58,21 @@ func PlanV2Config(options V2ConfigOptions, settings sdk.ActionSettings) (sdk.Age
 				if !primary.KeepProvider(config) {
 					remove = append(remove, legacyProvider, NativeProvider)
 				}
+				hasRemove := false
 				for _, key := range remove {
 					if config.Get(key).Exists() {
-						return edit.PatchJSON(body, nil, remove)
+						hasRemove = true
+						break
 					}
 				}
-				return body, nil
+				if hasRemove {
+					var err error
+					body, err = edit.PatchJSON(body, nil, remove)
+					if err != nil {
+						return nil, err
+					}
+				}
+				return cleanLegacyAgents(body, options.CleanAgents)
 			}
 			model := primary.Model
 			if primary.Routed {
@@ -66,9 +82,19 @@ func PlanV2Config(options V2ConfigOptions, settings sdk.ActionSettings) (sdk.Age
 					put = true
 				}
 			}
+			if primary.CarryVariant != nil && !strings.Contains(model, "#") {
+				if variant := primary.CarryVariant(config, model); variant != "" {
+					model = joinVariant(model, variant)
+				}
+			}
 			set = append(set, edit.KV{Path: "model", Value: model})
 			if !put {
-				return edit.PatchJSON(body, set, nil)
+				var err error
+				body, err = edit.PatchJSON(body, set, nil)
+				if err != nil {
+					return nil, err
+				}
+				return cleanLegacyAgents(body, options.CleanAgents)
 			}
 		}
 		body, err := normalizeV2(body, config, options.ConvertProvider)
@@ -93,10 +119,13 @@ func PlanV2Config(options V2ConfigOptions, settings sdk.ActionSettings) (sdk.Age
 		if provider := options.RefreshProvider(config, put); provider != nil {
 			set = append(set, edit.KV{Path: NativeProvider, Value: provider})
 		}
-		if len(set) == 0 {
-			return body, nil
+		if len(set) > 0 {
+			body, err = edit.PatchJSON(body, set, nil)
+			if err != nil {
+				return nil, err
+			}
 		}
-		return edit.PatchJSON(body, set, nil)
+		return cleanLegacyAgents(body, options.CleanAgents)
 	})
 }
 
@@ -152,6 +181,28 @@ func PlanSmallModel(options SmallModelOptions, settings sdk.ActionSettings) (sdk
 	})
 }
 
+func PlanV2Effort(options EffortOptions, settings sdk.ActionSettings) (sdk.AgentPlan, bool, error) {
+	if len(settings.Files) != 1 || settings.Files[0].Path != ConfigFile {
+		return sdk.AgentPlan{}, false, errors.New("OpenCode settings action requires a config.json snapshot")
+	}
+	config := readConfig(settings.Files[0].Body)
+	model := selectionModel(config.Get("model").Raw)
+	if model == "" {
+		if options.Variant == "" {
+			return sdk.AgentPlan{}, false, nil
+		}
+		return sdk.AgentPlan{}, false, errors.New("pick OpenCode's model first; the effort is kept with it")
+	}
+	plan, err := planConfig(settings, func(body []byte) ([]byte, error) {
+		body, err := cleanLegacyAgents(body, options.CleanAgents)
+		if err != nil {
+			return nil, err
+		}
+		return edit.PatchJSON(body, []edit.KV{{Path: "model", Value: joinVariant(model, options.Variant)}}, nil)
+	})
+	return plan, err == nil, err
+}
+
 func planConfig(settings sdk.ActionSettings, rewrite func([]byte) ([]byte, error)) (sdk.AgentPlan, error) {
 	if len(settings.Files) != 1 || settings.Files[0].Path != ConfigFile {
 		return sdk.AgentPlan{}, errors.New("OpenCode settings action requires a config.json snapshot")
@@ -183,4 +234,63 @@ func dropEmpty(body []byte, keys ...string) ([]byte, error) {
 		}
 	}
 	return body, nil
+}
+
+func cleanLegacyAgents(body []byte, agents []string) ([]byte, error) {
+	if len(agents) == 0 || len(bytes.TrimSpace(edit.TrimBOM(body))) == 0 {
+		return body, nil
+	}
+	config := readConfig(body)
+	var remove []string
+	var drop []string
+	for _, name := range agents {
+		if name == "" {
+			continue
+		}
+		prefix := "agent." + name
+		if config.Get(prefix + ".model").Exists() {
+			remove = append(remove, prefix+".model")
+		}
+		if config.Get(prefix + ".variant").Exists() {
+			remove = append(remove, prefix+".variant")
+		}
+		if config.Get(prefix).Exists() {
+			drop = append(drop, prefix)
+		}
+	}
+	if len(remove) > 0 {
+		var err error
+		body, err = edit.PatchJSON(body, nil, remove)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(drop) == 0 && !config.Get("agent").Exists() {
+		return body, nil
+	}
+	return dropEmpty(body, append(drop, "agent")...)
+}
+
+func selectionModel(raw string) string {
+	var s string
+	if json.Unmarshal([]byte(raw), &s) == nil {
+		model, _, _ := strings.Cut(s, "#")
+		return model
+	}
+	var o struct {
+		ProviderID string `json:"providerID"`
+		Model      string `json:"model"`
+	}
+	if json.Unmarshal([]byte(raw), &o) != nil || o.ProviderID == "" || o.Model == "" {
+		return ""
+	}
+	model, _, _ := strings.Cut(o.ProviderID+"/"+o.Model, "#")
+	return model
+}
+
+func joinVariant(model, variant string) string {
+	if variant == "" || model == "" {
+		return model
+	}
+	return model + "#" + variant
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtinopencode "github.com/yetone/magpie/internal/extension/builtin/opencode"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // OpenCode 2 reads OpenCode 1's config and turns it into its own words as
@@ -88,7 +89,7 @@ type ocFile struct {
 // magpie's provider without them, and magpie's plugin beside it.
 func (f ocFile) sync(put bool) error {
 	if f.two {
-		return f.applyV2(put, nil)
+		return f.applyV2(put, nil, nil)
 	}
 	var err error
 	if f.discover {
@@ -164,7 +165,7 @@ func syncOpenCodeV1(path string, block func() any, put, mirror bool) error {
 	return err
 }
 
-func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions) error {
+func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, cleanAgents []string) error {
 	saved := stashShared()
 	discoveryKey := openCodeDiscoverKey(f.path)
 	moved := saved[discoveryKey] != ""
@@ -182,6 +183,7 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions) 
 		ConvertProvider: func(raw []byte) (json.Marshaler, bool) { return openCodeFromV1(raw) },
 		PutProvider:     put,
 		Primary:         primary,
+		CleanAgents:     cleanAgents,
 	}
 	block := f.block
 	if f.discover {
@@ -277,13 +279,35 @@ func (f ocFile) setSmall(v string) error {
 	return extension.ApplyLinkedAgentPlan(options, builtinopencode.PlanSmallModel, f.configSnapshot())
 }
 
-func (f ocFile) setPrimary(model, gateway string, checkChamber bool) error {
+func (f ocFile) setEffort(variant string, cleanAgents []string, peeked map[string]string) error {
+	options := builtinopencode.EffortOptions{
+		Variant:     variant,
+		CleanAgents: cleanAgents,
+	}
+	var applied bool
+	plan := func(options builtinopencode.EffortOptions, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+		var planned sdk.AgentPlan
+		var err error
+		planned, applied, err = builtinopencode.PlanV2Effort(options, settings)
+		return planned, err
+	}
+	if err := extension.ApplyLinkedAgentPlan(options, plan, f.configSnapshot()); err != nil {
+		return err
+	}
+	if applied && len(peeked) > 0 {
+		forgetValues(peeked)
+	}
+	return nil
+}
+
+func (f ocFile) setPrimary(model, gateway string, checkChamber bool, cleanAgents []string, peeked map[string]string, carry func(gjson.Result, string) string) error {
 	base, variant := openCodeCut(model)
 	ref, prefixed := strings.CutPrefix(base, magpieID+"/")
 	var dropProvider bool
 	pick := builtinopencode.PrimaryModelOptions{
-		Model:  model,
-		Routed: prefixed && isMagpie(ref),
+		Model:        model,
+		Routed:       prefixed && isMagpie(ref),
+		CarryVariant: carry,
 		OwnModel: func(config gjson.Result) string {
 			if own := openCodeOwnGatewayProvider(ref, gateway, openCodeSnapshotValues(config)); own != "" {
 				return openCodeJoin(own+"/"+ref, variant)
@@ -299,8 +323,11 @@ func (f ocFile) setPrimary(model, gateway string, checkChamber bool) error {
 			return !dropProvider
 		},
 	}
-	if err := f.applyV2(false, &pick); err != nil {
+	if err := f.applyV2(false, &pick, cleanAgents); err != nil {
 		return err
+	}
+	if len(peeked) > 0 {
+		forgetValues(peeked)
 	}
 	if dropProvider {
 		return openCodePluginGone(f.path)

@@ -389,3 +389,253 @@ func TestOpenCodeLinkedDiscoveryPublishesProviderAndCatalogChangeTogether(t *tes
 		t.Fatal("missing discovery sidecar")
 	}
 }
+
+func TestOpenCode2EffortLinkedSingleWriteConflictAndOwnership(t *testing.T) {
+	t.Run("conflict preserves legacy agent and retry commits in one write", func(t *testing.T) {
+		const input = "{\n  // keep comment\n  \"theme\": \"old\",\n  \"model\": \"magpie/think/deep\",\n  \"agent\": {\n    \"build\": {\"model\": \"magpie/think/deep\", \"variant\": \"low\", \"prompt\": \"keep build\"},\n    \"plan\": {\"model\": \"magpie/think/deep\", \"variant\": \"low\"}\n  }\n}\n"
+		oc := openCodeConfigFixture(t, "2.3.2", input)
+		reasonCatalog(t)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		planKey := openCodeEffortKey(oc.Path, "plan")
+		stash(map[string]string{buildKey: "1", planKey: "1"})
+		target, err := edit.Target(oc.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := strings.Replace(input, `"old"`, `"mine"`, 1)
+		var edited bool
+		err = edit.Filtered(func(path string, data []byte) []byte {
+			if path == target && !edited {
+				writeFile(t, path, user)
+				edited = true
+			}
+			return data
+		}, func() error { return oc.Apply("effort", "high") })
+		if !edited || !errors.Is(err, extension.ErrActionChanged) || readFile(oc.Path) != user ||
+			unstashPeek(buildKey) != "1" || unstashPeek(planKey) != "1" {
+			t.Fatalf("conflicted effort lost edit or stash: edited=%t err=%v build=%q plan=%q",
+				edited, err, unstashPeek(buildKey), unstashPeek(planKey))
+		}
+		var proposals []string
+		if err := edit.Filtered(func(path string, data []byte) []byte {
+			if path == target {
+				proposals = append(proposals, string(data))
+			}
+			return data
+		}, func() error { return oc.Apply("effort", "high") }); err != nil {
+			t.Fatal(err)
+		}
+		if len(proposals) != 1 || !strings.Contains(proposals[0], `"magpie/think/deep#high"`) ||
+			!strings.Contains(proposals[0], "// keep comment") || !strings.Contains(proposals[0], `"keep build"`) ||
+			strings.Contains(proposals[0], `"variant"`) || strings.Contains(proposals[0], `"plan"`) {
+			t.Fatalf("effort retry did not publish atomically: %q", proposals)
+		}
+		if got, _ := edit.GetJSON(oc.Path, "theme"); got != "mine" {
+			t.Fatalf("theme = %q, want mine", got)
+		}
+		if unstashPeek(buildKey) != "" || unstashPeek(planKey) != "" {
+			t.Fatalf("committed effort left legacy stash: build=%q plan=%q", unstashPeek(buildKey), unstashPeek(planKey))
+		}
+	})
+
+	t.Run("checked stash delete keeps newer ownership value", func(t *testing.T) {
+		const input = `{"model":"magpie/think/deep","agent":{"build":{"model":"magpie/think/deep","variant":"low"}}}`
+		oc := openCodeConfigFixture(t, "2.3.2", input)
+		reasonCatalog(t)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		stash(map[string]string{buildKey: "1"})
+		target, err := edit.Target(oc.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := edit.Filtered(func(path string, data []byte) []byte {
+			if path == target {
+				stash(map[string]string{buildKey: "newer"})
+			}
+			return data
+		}, func() error { return oc.Apply("effort", "high") }); err != nil {
+			t.Fatal(err)
+		}
+		if got := unstashPeek(buildKey); got != "newer" {
+			t.Fatalf("stash value = %q, want newer", got)
+		}
+	})
+
+	t.Run("empty model keeps config and stash", func(t *testing.T) {
+		const input = `{"theme":"quiet","agent":{"build":{"model":"magpie/think/deep","variant":"low"}}}`
+		oc := openCodeConfigFixture(t, "2.3.2", input)
+		reasonCatalog(t)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		stash(map[string]string{buildKey: "1"})
+		err := oc.Apply("effort", "high")
+		if err == nil || err.Error() != "pick OpenCode's model first; the effort is kept with it" {
+			t.Fatalf("err = %v", err)
+		}
+		if err := oc.Apply("effort", ""); err != nil {
+			t.Fatal(err)
+		}
+		if readFile(oc.Path) != input || unstashPeek(buildKey) != "1" {
+			t.Fatalf("empty-model effort mutated config or stash: config=%q stash=%q", readFile(oc.Path), unstashPeek(buildKey))
+		}
+	})
+}
+
+func TestOpenCode2ModelAndDisconnectCleanLegacyAgentsInSingleWrite(t *testing.T) {
+	t.Run("pick preserves own-gateway alias and cleans legacy agent on retry", func(t *testing.T) {
+		oc := openCodeConfigFixture(t, "2.3.2", `{}`)
+		reasonCatalog(t)
+		input := `{"theme":"old","model":"mine/think/deep","providers":{"mine":{"settings":{"baseURL":"` + gatewayV1() + `"},"models":{"think/deep":{}}}},"agent":{"build":{"model":"mine/think/deep","variant":"high"}}}`
+		writeFile(t, oc.Path, input)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		stash(map[string]string{buildKey: "1"})
+		target, err := edit.Target(oc.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := strings.Replace(input, `"old"`, `"mine"`, 1)
+		var edited bool
+		err = edit.Filtered(func(path string, data []byte) []byte {
+			if path == target && !edited {
+				writeFile(t, path, user)
+				edited = true
+			}
+			return data
+		}, func() error { return oc.Apply("model", "magpie/think/deep") })
+		if !edited || !errors.Is(err, extension.ErrActionChanged) || readFile(oc.Path) != user || unstashPeek(buildKey) != "1" {
+			t.Fatalf("conflicted pick lost edit or stash: edited=%t err=%v stash=%q", edited, err, unstashPeek(buildKey))
+		}
+		var proposals []string
+		if err := edit.Filtered(func(path string, data []byte) []byte {
+			if path == target {
+				proposals = append(proposals, string(data))
+			}
+			return data
+		}, func() error { return oc.Apply("model", "magpie/think/deep") }); err != nil {
+			t.Fatal(err)
+		}
+		if len(proposals) != 1 || !strings.Contains(proposals[0], `"mine/think/deep#high"`) ||
+			strings.Contains(proposals[0], `"agent"`) || strings.Contains(proposals[0], `"magpie"`) {
+			t.Fatalf("pick did not preserve alias or clean legacy agent in one write: %q", proposals)
+		}
+		if got, _ := edit.GetJSON(oc.Path, "theme"); got != "mine" || unstashPeek(buildKey) != "" {
+			t.Fatalf("theme=%q stash=%q", got, unstashPeek(buildKey))
+		}
+	})
+
+	t.Run("sidecar BeforeWrite failure preserves legacy agent and stash", func(t *testing.T) {
+		const input = `{"model":"mine/old","agent":{"build":{"model":"mine/old","variant":"high"}}}`
+		oc := openCodeConfigFixture(t, "2.2.6", input)
+		reasonCatalog(t)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		stash(map[string]string{buildKey: "1"})
+		if err := os.MkdirAll(openCodePluginPath(oc.Path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := oc.Apply("model", "magpie/think/deep"); err == nil {
+			t.Fatal("expected discovery sidecar error")
+		}
+		if readFile(oc.Path) != input || unstashPeek(buildKey) != "1" {
+			t.Fatalf("sidecar failure mutated config or stash: config=%q stash=%q", readFile(oc.Path), unstashPeek(buildKey))
+		}
+	})
+
+	t.Run("clear model keeps title-model provider and cleans legacy agent in one write", func(t *testing.T) {
+		const input = `{"theme":"old","model":"magpie/think/deep","agents":{"title":{"model":"magpie/think/new"}},"providers":{"magpie":{"settings":{"baseURL":"http://localhost:1/v1"}}},"agent":{"build":{"model":"magpie/think/deep","variant":"high"}}}`
+		oc := openCodeConfigFixture(t, "2.3.2", input)
+		reasonCatalog(t)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		stash(map[string]string{buildKey: "1"})
+		target, err := edit.Target(oc.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := strings.Replace(input, `"old"`, `"mine"`, 1)
+		var edited bool
+		err = edit.Filtered(func(path string, data []byte) []byte {
+			if path == target && !edited {
+				writeFile(t, path, user)
+				edited = true
+			}
+			return data
+		}, func() error { return oc.Apply("model", "") })
+		if !edited || !errors.Is(err, extension.ErrActionChanged) || readFile(oc.Path) != user || unstashPeek(buildKey) != "1" {
+			t.Fatalf("conflicted model clear lost edit or stash: edited=%t err=%v stash=%q", edited, err, unstashPeek(buildKey))
+		}
+		var proposals []string
+		if err := edit.Filtered(func(path string, data []byte) []byte {
+			if path == target {
+				proposals = append(proposals, string(data))
+			}
+			return data
+		}, func() error { return oc.Apply("model", "") }); err != nil {
+			t.Fatal(err)
+		}
+		if len(proposals) != 1 || strings.Contains(proposals[0], `"agent"`) {
+			t.Fatalf("model clear did not clean legacy agent in one write: %q", proposals)
+		}
+		if _, ok := edit.GetJSONRaw(oc.Path, "model"); ok {
+			t.Fatalf("model still set:\n%s", readFile(oc.Path))
+		}
+		if _, ok := edit.GetJSONRaw(oc.Path, openCodeNativeKey); !ok {
+			t.Fatalf("preexisting title keeper lost magpie provider:\n%s", readFile(oc.Path))
+		}
+		if got, _ := edit.GetJSON(oc.Path, openCodeTitleKey); got != "magpie/think/new" {
+			t.Fatalf("title model = %q, want magpie/think/new", got)
+		}
+		if got, _ := edit.GetJSON(oc.Path, "theme"); got != "mine" || unstashPeek(buildKey) != "" {
+			t.Fatalf("theme=%q stash=%q", got, unstashPeek(buildKey))
+		}
+	})
+
+	t.Run("disconnect removes model provider and legacy agent in one write", func(t *testing.T) {
+		oc := openCodeConfigFixture(t, "2.3.2", `{"theme":"old"}`)
+		reasonCatalog(t)
+		if err := oc.Apply("model", "magpie/think/deep"); err != nil {
+			t.Fatal(err)
+		}
+		if err := edit.SetJSON(oc.Path,
+			edit.KV{Path: "agent.build.model", Value: "magpie/think/deep"},
+			edit.KV{Path: "agent.build.variant", Value: "high"},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if !oc.Wired() {
+			t.Fatal("fixture did not connect OpenCode")
+		}
+		input := readFile(oc.Path)
+		buildKey := openCodeEffortKey(oc.Path, "build")
+		stash(map[string]string{buildKey: "1"})
+		target, err := edit.Target(oc.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := strings.Replace(input, `"old"`, `"mine"`, 1)
+		var edited bool
+		err = edit.Filtered(func(path string, data []byte) []byte {
+			if path == target && !edited {
+				writeFile(t, path, user)
+				edited = true
+			}
+			return data
+		}, oc.Disconnect)
+		if !edited || !errors.Is(err, extension.ErrActionChanged) || readFile(oc.Path) != user || unstashPeek(buildKey) != "1" {
+			t.Fatalf("conflicted disconnect lost edit or stash: edited=%t err=%v stash=%q", edited, err, unstashPeek(buildKey))
+		}
+		var proposals []string
+		if err := edit.Filtered(func(path string, data []byte) []byte {
+			if path == target {
+				proposals = append(proposals, string(data))
+			}
+			return data
+		}, oc.Disconnect); err != nil {
+			t.Fatal(err)
+		}
+		if len(proposals) != 1 || strings.Contains(proposals[0], `"model"`) ||
+			strings.Contains(proposals[0], `"magpie"`) || strings.Contains(proposals[0], `"agent"`) {
+			t.Fatalf("disconnect did not publish atomically: %q", proposals)
+		}
+		if got, _ := edit.GetJSON(oc.Path, "theme"); got != "mine" || unstashPeek(buildKey) != "" {
+			t.Fatalf("theme=%q stash=%q", got, unstashPeek(buildKey))
+		}
+	})
+}

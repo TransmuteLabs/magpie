@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/edit"
 )
 
@@ -59,8 +60,12 @@ func openCodeEffortKey(path, agent string) string {
 // reaches it), from the catalog id's list; levels leaves the fast ones out.
 // nil when v is not one of magpie's.
 func openCodeOffered(id, path, v1, v string, levels bool) []string {
+	return openCodeOfferedFrom(id, v1, v, levels, func(key string) (string, bool) { return edit.GetJSON(path, key) })
+}
+
+func openCodeOfferedFrom(id, v1, v string, levels bool, get func(string) (string, bool)) []string {
 	p, ref, ok := strings.Cut(v, "/")
-	if !ok || p == "" || p != magpieID && ownGatewayProvider(path, ref, v1) != p {
+	if !ok || p == "" || p != magpieID && openCodeOwnGatewayProvider(ref, v1, get) != p {
 		return nil
 	}
 	for _, m := range sharedModels(id) {
@@ -82,7 +87,9 @@ type ocEffort struct {
 	path string
 	file func() ocFile
 	// offered are the variants of a model, nil when they aren't known
-	offered func(model string) []string
+	offered     func(model string) []string
+	offeredFrom func(model string, config gjson.Result) []string
+	setPrimary  func(f ocFile, model string, cleanAgents []string, peeked map[string]string, carry func(gjson.Result, string) string) error
 }
 
 // model is the file's model, without a variant.
@@ -120,18 +127,16 @@ func (e ocEffort) get() string {
 
 // set makes v the model's variant, "" none.
 func (e ocEffort) set(v string) error {
+	if f := e.file(); f.two {
+		clean, peeked := e.stashedAgents()
+		return f.setEffort(v, clean, peeked)
+	}
 	m := e.model()
 	if m == "" {
 		if v == "" {
 			return nil
 		}
 		return fmt.Errorf("pick OpenCode's model first; the effort is kept with it")
-	}
-	if e.file().two {
-		if err := e.agentsOff(); err != nil {
-			return err
-		}
-		return edit.SetJSON(e.path, edit.KV{Path: "model", Value: openCodeJoin(m, v)})
 	}
 	for _, a := range openCodeAgents {
 		am, _ := edit.GetJSON(e.path, "agent."+a+".model")
@@ -172,6 +177,22 @@ func (e ocEffort) set(v string) error {
 // else the one the model had stays where to has it too. It writes the
 // model, "" taking it out.
 func (e ocEffort) moved(to string, write func(string) error) error {
+	if f := e.file(); f.two && e.setPrimary != nil {
+		clean, peeked := e.stashedAgents()
+		var carry func(gjson.Result, string) string
+		if to != "" {
+			if base, variant := openCodeCut(to); variant == "" {
+				carry = func(config gjson.Result, target string) string {
+					from, was := openCodeEffortFrom(config)
+					if was != "" && (target == from || base == from || slices.Contains(e.offeredIn(target, config), was)) {
+						return was
+					}
+					return ""
+				}
+			}
+		}
+		return e.setPrimary(f, to, clean, peeked, carry)
+	}
 	from, was := e.model(), e.get()
 	if to == "" {
 		if err := write(""); err != nil {
@@ -234,6 +255,56 @@ func (e ocEffort) agentOff(a string) error {
 		return err
 	}
 	return e.file().dropEmpty("agent."+a, "agent")
+}
+
+func (e ocEffort) offeredIn(model string, config gjson.Result) []string {
+	if e.offeredFrom != nil {
+		return e.offeredFrom(model, config)
+	}
+	if e.offered != nil {
+		return e.offered(model)
+	}
+	return nil
+}
+
+func (e ocEffort) stashedAgents() ([]string, map[string]string) {
+	keys := make([]string, len(openCodeAgents))
+	for i, a := range openCodeAgents {
+		keys[i] = openCodeEffortKey(e.path, a)
+	}
+	peeked := peek(keys...)
+	if len(peeked) == 0 {
+		return nil, nil
+	}
+	var clean []string
+	for i, a := range openCodeAgents {
+		if peeked[keys[i]] != "" {
+			clean = append(clean, a)
+		}
+	}
+	return clean, peeked
+}
+
+func openCodeEffortFrom(config gjson.Result) (model, variant string) {
+	raw := config.Get("model")
+	if !raw.Exists() {
+		return "", ""
+	}
+	model, _ = openCodeCut(openCodeSelection(raw.Raw))
+	if model == "" {
+		return "", ""
+	}
+	if v := openCodeSelectionVariant(raw.Raw); v != "" {
+		return model, v
+	}
+	for _, a := range openCodeAgents {
+		if config.Get("agent."+a+".model").String() == model {
+			if v := config.Get("agent." + a + ".variant").String(); v != "" {
+				return model, v
+			}
+		}
+	}
+	return model, ""
 }
 
 // openCodeSelectionVariant is the variant of a model as OpenCode 2 has

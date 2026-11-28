@@ -1329,7 +1329,7 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 		return func(v string) error {
 			if key == "model" {
 				if f := file(); f.two {
-					return f.setPrimary(v, at.v1(), at.spell == nil)
+					return f.setPrimary(v, at.v1(), at.spell == nil, nil, nil, nil)
 				}
 			}
 			if v == "" {
@@ -1353,9 +1353,19 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 	}
 	// the model's default variant (opencode_effort.go), OpenCode's own
 	// alone: MiMo Code's and DevEco Code's reading of one isn't known
-	effort := ocEffort{path: path, file: file, offered: func(m string) []string {
-		return openCodeOffered(id, path, at.v1(), m, false)
-	}}
+	effort := ocEffort{
+		path: path,
+		file: file,
+		offered: func(m string) []string {
+			return openCodeOffered(id, path, at.v1(), m, false)
+		},
+		offeredFrom: func(m string, config gjson.Result) []string {
+			return openCodeOfferedFrom(id, at.v1(), m, false, openCodeSnapshotValues(config))
+		},
+		setPrimary: func(f ocFile, v string, cleanAgents []string, peeked map[string]string, carry func(gjson.Result, string) string) error {
+			return f.setPrimary(v, at.v1(), at.spell == nil, cleanAgents, peeked, carry)
+		},
+	}
 	fields := []Field{
 		{Key: "model", Label: "model", Get: effort.model, Set: set("model"), Options: opts("model")},
 		{Key: "small", Label: "small", Get: func() string { return file().small() }, Set: set("small_model"), Options: opts("small")},
