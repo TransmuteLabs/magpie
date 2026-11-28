@@ -595,6 +595,10 @@ func buildTurnPlan(q map[string]json.RawMessage, prior heldTurn, fresh []json.Ra
 			return nil, false
 		}
 		freshBytes = len(buf) - (len(fresh) - 1)
+		// The trace and socket history retain this run after compaction.
+		if cap(buf) > 2*len(buf) {
+			buf = bytes.Clone(buf)
+		}
 		freshRun = buf[:len(buf):len(buf)]
 	}
 

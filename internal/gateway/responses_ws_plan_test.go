@@ -93,7 +93,11 @@ func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool, paddi
 	}
 
 	for i := 1; i <= 2; i++ {
-		body := keptTurn("p04-plan-conv", "gpt-5.5", userAgain)
+		item := userAgain
+		if padding > 0 && i == 1 {
+			item = strings.Replace(item, `"type":"message"`, `"type":`+strings.Repeat(" ", padding)+`"message"`, 1)
+		}
+		body := keptTurn("p04-plan-conv", "gpt-5.5", item)
 		if padding > 0 {
 			spaces := ""
 			if i == 1 {
