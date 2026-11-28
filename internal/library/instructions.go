@@ -147,29 +147,27 @@ func writeText(path, text string) error {
 
 // wanted is what magpie writes into the agent's file: the shared text,
 // the agent's own additions after it, and memory's published digest for
-// it last; "" for nothing.
-func (l *Library) wanted(agent string) string {
+// it last; "" for nothing. A caller writing instructions must check the
+// digest error before using the text.
+func (l *Library) wanted(agent string) (string, error) {
 	if !slices.Contains(l.Instructions.Agents, agent) {
-		return ""
+		return "", nil
+	}
+	var digest string
+	var err error
+	if !l.Instructions.NoMemory {
+		digest, err = memory.Owner().Digest(memoryAgent(agent))
+		if err != nil {
+			err = fmt.Errorf("memory: %w", err)
+		}
 	}
 	parts := []string{}
-	for _, s := range []string{setText(l.sharedPath()), readText(extraPath(agent)), l.memoryDigest(agent)} {
+	for _, s := range []string{setText(l.sharedPath()), readText(extraPath(agent)), digest} {
 		if s != "" {
 			parts = append(parts, s)
 		}
 	}
-	return markersOut(strings.Join(parts, "\n\n"))
-}
-
-// memoryDigest is memory's published digest for the agent, "" when
-// NoMemory, or memory can't be read (syncInstructions writes nothing
-// then: unknown, not empty).
-func (l *Library) memoryDigest(id string) string {
-	if l.Instructions.NoMemory {
-		return ""
-	}
-	d, _ := memory.Owner().Digest(memoryAgent(id))
-	return d
+	return markersOut(strings.Join(parts, "\n\n")), err
 }
 
 // memoryAgent is the agent an agent's memories are kept under: its id
@@ -389,14 +387,12 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 				return
 			}
 		}
-		if !l.Instructions.NoMemory {
-			if _, err := memory.Owner().Digest(memoryAgent(id)); err != nil {
-				res.fail(id, "instructions", fmt.Errorf("memory: %w", err))
-				return
-			}
-		}
 	}
-	want := l.wanted(id)
+	want, err := l.wanted(id)
+	if err != nil {
+		res.fail(id, "instructions", err)
+		return
+	}
 	raw, err := instrRead(t)
 	if err != nil {
 		res.fail(id, "instructions", err)
@@ -499,10 +495,12 @@ func (l *Library) instrOwner(t *Target, all []*Target) string {
 // wantedIn is what the file t's instructions are in is to hold: the part
 // of the agent switched on for it (instrOwner), else t's agent's own.
 func (l *Library) wantedIn(t *Target, all []*Target) string {
-	if o := l.instrOwner(t, all); o != "" {
-		return l.wanted(o)
+	id := l.instrOwner(t, all)
+	if id == "" {
+		id = t.Agent.ID
 	}
-	return l.wanted(t.Agent.ID)
+	want, _ := l.wanted(id) // the view can still compare the readable text
+	return want
 }
 
 // AgentInstructions is one agent's instructions file as the page shows it.
