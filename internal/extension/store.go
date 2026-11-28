@@ -486,6 +486,10 @@ func (s *Store) journalReadyDispatch(ctx context.Context, scope sdk.Scope) (Jour
 	return s.journalWithAuth(ctx, scope, "dispatched", true, true)
 }
 
+func (s *Store) journalDispatchAuth(ctx context.Context, scope sdk.Scope) (JournalEntry, json.RawMessage, error) {
+	return s.journalWithAuth(ctx, scope, "dispatched", false, true)
+}
+
 func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state string, inference, wantAuth bool) (JournalEntry, json.RawMessage, error) {
 	var result JournalEntry
 	var auth json.RawMessage
@@ -495,7 +499,7 @@ func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state stri
 	err := s.withStoreContext(ctx, scope.Plugin, func(root *os.Root) error {
 		var records storeAccounts
 		var selected *storeAccount
-		if wantAuth {
+		if inference && wantAuth {
 			snapshot, err := storeLoadAccountSnapshot(root, scope.Plugin, s)
 			if err != nil {
 				return err
@@ -505,7 +509,7 @@ func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state stri
 			} else {
 				records = storeAccounts{Schema: 1, Accounts: []storeAccount{}}
 			}
-			if inference && state == "dispatched" && scope.Account != "" {
+			if state == "dispatched" && scope.Account != "" {
 				account, stamp, err := s.usageAccountFromSnapshot(ctx, root, snapshot, scope, storeSync)
 				if err != nil {
 					return err
@@ -521,6 +525,9 @@ func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state stri
 			if err != nil {
 				return err
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if inference && state == "dispatched" && scope.Account != "" {
 				account, err := usageAccount(&records, scope)
 				if err != nil {
@@ -529,6 +536,12 @@ func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state stri
 				if usageStamp(*account).Dirty {
 					return &sdk.Error{Code: "usage_refresh_required", Message: "A fresh account usage acknowledgment is required.", Outcome: "not-started"}
 				}
+			} else if wantAuth && state == "dispatched" && scope.Account != "" {
+				account, err := matchAccountGeneration(&records, scope)
+				if err != nil {
+					return err
+				}
+				selected = account
 			}
 		}
 		if _, found := refreshOperation(records, scope.Operation); found {
@@ -545,7 +558,7 @@ func (s *Store) journalWithAuth(ctx context.Context, scope sdk.Scope, state stri
 		if !valid || !found && state != "dispatched" {
 			return storeJournalConflict(previous)
 		}
-		if state == "dispatched" && scope.Account != "" {
+		if state == "dispatched" && scope.Account != "" && selected == nil {
 			if err := checkAccountGeneration(records, scope); err != nil {
 				return err
 			}
@@ -772,6 +785,19 @@ func checkAccountGeneration(records storeAccounts, scope sdk.Scope) error {
 		}
 	}
 	return storeError("stale_generation", "Extension account generation is unavailable.")
+}
+
+func matchAccountGeneration(records *storeAccounts, scope sdk.Scope) (*storeAccount, error) {
+	for index := range records.Accounts {
+		record := &records.Accounts[index]
+		if record.Provider == scope.Provider && record.ID == scope.Account && !record.Deleted {
+			if record.Generation != scope.Generation {
+				return nil, storeError("stale_generation", "extension account scope was revoked")
+			}
+			return record, nil
+		}
+	}
+	return nil, storeError("not_found", "extension account scope was revoked")
 }
 
 func storeReadOperation(root *os.Root, plugin, operation string) (JournalEntry, bool, error) {

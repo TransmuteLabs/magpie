@@ -1245,6 +1245,11 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		// Provider execution verifies usage readiness, confirms durability,
 		// reads credentials, and writes its dispatched receipt from one
 		// write-locked Store read below after non-Store admission checks.
+	case sdk.MethodToolCall:
+		// Tool execution verifies account generation, reads credentials, and
+		// writes its dispatched receipt from one write-locked Store read below
+		// after window admission checks.
+		err = ctx.Err()
 	case sdk.MethodProviderUsage:
 		params, usageRead, auth, err = l.prepareUsageRead(ctx, scope, params)
 	default:
@@ -1347,6 +1352,10 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		if method == sdk.MethodProviderExecute {
 			if _, auth, err = m.store.journalReadyDispatch(ctx, scope); err != nil {
 				return nil, beforeProviderDispatch(method, err)
+			}
+		} else if method == sdk.MethodToolCall {
+			if _, auth, err = m.store.journalDispatchAuth(ctx, scope); err != nil {
+				return nil, err
 			}
 		} else if _, err := m.store.journal(ctx, scope, "dispatched", accountTask); err != nil {
 			return nil, beforeProviderDispatch(method, err)
