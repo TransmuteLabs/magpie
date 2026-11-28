@@ -685,6 +685,8 @@ The Sessions page uses `sessions.ListAgent`; Usage → Sessions uses
 Top sessions keeps the detail response only while its row is open. Closing
 the row, picking another, or leaving the tab or page releases the detail
 and cancels its outstanding read. Reopening asks for current data.
+The context graphs shared with the Sessions page keep the 16 most
+recent reads so recently inspected rows can redraw without a request.
 
 `ListAgent` also lists a session nothing was said in, so it can be cleared
 away; `List` leaves such a session out. The routes a row opens

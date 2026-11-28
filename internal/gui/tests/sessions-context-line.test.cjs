@@ -25,12 +25,13 @@ const POINTS = [
   { id: 13, time: at(10), tokens: 160000, window: 200000 },
 ];
 
-function serve(lang, asked) {
+function serve(lang, asked, extra = 0) {
   const base = { agent: "claude", cwd: "/work/c", models: [{ model: "claude-sonnet-5", input: 270000, output: 9000 }], size: 4096, messages: 6, files: 1, deletable: true };
   const sessions = [
     { ...base, id: "seen-1", title: "Seen by the gateway", start: at(40), last: at(10), via: VIA },
     { ...base, id: "kept-none", title: "Nothing kept", start: at(50), last: at(45), via: VIA },
     { ...base, id: "own-only", title: "Never through magpie", start: at(60), last: at(55) },
+    ...Array.from({ length: extra }, (_, i) => ({ ...base, id: "extra-" + i, title: "Extra session " + i, start: at(70 + i), last: at(65 + i), via: VIA })),
   ];
   return async (route) => {
     const url = new URL(route.request().url());
@@ -48,8 +49,8 @@ function serve(lang, asked) {
     if (url.pathname === "/api/context/session") {
       const q = Object.fromEntries(url.searchParams);
       asked.push(q);
-      if (q.id !== "seen-1") return json({ session: null });
-      return json({ session: { agent: "claude", key: "seen-1", model: "claude-sonnet-5", first: POINTS[0].time, last: POINTS[2].time,
+      if (q.id !== "seen-1" && !q.id.startsWith("extra-")) return json({ session: null });
+      return json({ session: { agent: "claude", key: q.id, model: "claude-sonnet-5", first: POINTS[0].time, last: POINTS[2].time,
         requests: 3, peak: 160000, window: 200000, latestId: 13, points: POINTS } });
     }
     if (url.pathname.startsWith("/api/")) return json({});
@@ -58,6 +59,14 @@ function serve(lang, asked) {
     const body = await fs.readFile(file).catch(() => null);
     await (body ? route.fulfill({ body, contentType }) : route.fulfill({ status: 404 }));
   };
+}
+
+async function openSession(page, id) {
+  const row = page.locator(`#view-sessions .row.sm-sess[data-id="${id}"]`);
+  await row.locator(".who").click();
+  const detail = row.locator("xpath=..").locator(".sess-detail");
+  await detail.waitFor();
+  return detail;
 }
 
 const NAV = { en: "Sessions", zh: "会话", "zh-TW": "工作階段", ja: "セッション", de: "Sitzungen" };
@@ -95,14 +104,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const nav = page.locator("#nav").getByRole("button", { name: NAV[lang], exact: true });
           if (await nav.count()) await nav.click();
         }
-        const open = async (id) => {
-          const row = view.locator(`.row.sm-sess[data-id="${id}"]`);
-          await row.waitFor();
-          await row.locator(".who").click();
-          const item = row.locator("xpath=..");
-          await item.locator(".sess-detail").waitFor();
-          return item.locator(".sess-detail");
-        };
+        const open = (id) => openSession(page, id);
 
         // the session the gateway saw
         let detail = await open("seen-1");
@@ -154,5 +156,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
     }
   }
+
+  test(`${engine}: only recent session context lines are kept`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(5000);
+    const asked = [];
+    await page.route("**/*", serve("en", asked, 16));
+    await page.goto("http://magpie.test/?view=sessions");
+    const show = async (id) => (await openSession(page, id)).locator(".ctx-spark svg").waitFor();
+    await show("seen-1");
+    for (let i = 0; i < 16; i++) await show("extra-" + i);
+
+    await show("extra-14");
+    assert.equal(asked.filter((q) => q.id === "extra-14").length, 1, "recent lines reopen without a read");
+    await show("seen-1");
+    assert.equal(asked.filter((q) => q.id === "seen-1").length, 2, "the oldest line is read again after sixteen distinct reads");
+  });
 }
 

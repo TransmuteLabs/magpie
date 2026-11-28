@@ -4168,6 +4168,7 @@ function sessModelsText(s) {
 // kept a while so a redraw draws it at once; shown(false) when the gateway
 // kept none of its prompts.
 const sessCtxLines = new Map(); // agent/id -> { at, c, wait }
+const SESS_CTX_KEEP = 16;
 const SESS_CTX_AGAIN = 30000;
 function sessCtxLine(s, shown) {
   const box = el("span", "ctx-line");
@@ -4190,7 +4191,9 @@ function sessCtxLine(s, shown) {
     got = { at: Date.now(), c: got?.c, wait: null };
     const q = new URLSearchParams({ agent: s.agent, id: s.id, from: s.start || s.last || "", to: s.last || "" });
     got.wait = api("context/session?" + q).then((d) => { got.c = d?.session || null; }, () => {}).finally(() => { got.wait = null; got.at = Date.now(); });
+    sessCtxLines.delete(k); // a new read goes at the end, including a refresh
     sessCtxLines.set(k, got);
+    if (sessCtxLines.size > SESS_CTX_KEEP) sessCtxLines.delete(sessCtxLines.keys().next().value);
   }
   got.wait?.then(() => { if (box.isConnected) draw(got.c); });
   return box;
