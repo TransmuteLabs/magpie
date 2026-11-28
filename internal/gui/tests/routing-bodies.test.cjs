@@ -182,7 +182,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert((await gone.textContent()).includes(w.gone), await gone.textContent());
       assert(!(await gone.textContent()).includes(w.goneOn), "the archive is off: says to turn it on");
       assert.deepEqual(await fits(page), { head: [], out: [], accent: [] });
-      assert.deepEqual(seenCalls, ["?route=101", "?route=100", "?route=99"]);
+      assert.deepEqual(seenCalls, ["?route=101", "?route=101", "?route=100", "?route=99"]);
       assert.deepEqual(errors, []);
     });
   }

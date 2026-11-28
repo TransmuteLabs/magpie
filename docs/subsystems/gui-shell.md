@@ -852,12 +852,18 @@ Recent calls, the Routing page's Request and response and the context
 card's text view say so with a way to the switch
 (`hiddenContentNote`, `ctxtext.js`'s `gone`). A new preview generation
 invalidates fetched bodies, pending reads and the context archive cache.
-The Routing page's archive preview cache follows the same rule.
+The Routing page's Request and response call bodies, archive preview cache
+and HTTP header disclosure state belong to the single open disclosure while
+the Routing page is in sight; closing it, switching requests, replaying,
+changing request-text privacy or leaving the Routing page drops them and
+cancels outstanding reads, and reopening an archived request does not read
+the archive again until asked.
 Usage › Requests still opens the archive directly; its preview belongs
 to the open request detail. Closing, replacing or leaving it drops the
 preview and cancels its outstanding read. Reopening does not read again
 until asked. See
-`TestRoutingRequestOpensItsBodies` and `request-text-hidden.test.cjs`.
+`TestRoutingRequestOpensItsBodies`, `request-text-hidden.test.cjs` and
+`routing-bodies-retention.test.cjs`.
 
 A request on the Routing page opens to the same bodies (Fate on Discord):
 its story's head has "Request and response", which fetches

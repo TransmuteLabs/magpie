@@ -3474,7 +3474,7 @@ function routingPage(part) {
   function renderLog() {
     const r = logR = pinned || cur;
     log.hidden = !r;
-    if (!r) return;
+    if (!r) { dropBodies(true); return; }
     const on = () => listed().filter((x) => x.id >= logR.id);
     const head = JSON.stringify([document.documentElement.lang, !!rp, pinned?.id, r.id, r.time, r.done, !!pinned && on().length > 1, bodiesFor === r.id, r.masked?.key, r.masked?.n]);
     if (headKey !== head) {
@@ -3492,7 +3492,11 @@ function routingPage(part) {
         const open = bodiesFor === r.id;
         const wire = el("button", "text rt-bodies-b", t(open ? "Hide request and response" : "Request and response"));
         wire.setAttribute("aria-expanded", String(open));
-        wire.onclick = () => { bodiesFor = bodiesFor === logR.id ? 0 : logR.id; renderLog(); };
+        wire.onclick = () => {
+          if (bodiesFor === logR.id) dropBodies(true);
+          else bodiesFor = logR.id;
+          renderLog();
+        };
         logHead.append(wire, usage);
         const again = el("button", "text", t("Replay"));
         again.onclick = () => replay([logR], pinned);
@@ -3523,55 +3527,70 @@ function routingPage(part) {
   // Gateway page's are (#1521); once they have let the request go, the
   // request archive's copy, when it was on. Nothing more is recorded for
   // it: without the archive an older request says how to keep them.
-  const bodiesGot = new Map(); // route id → { busy } | its bodies | { gone } | { error }
+  // Retention is bounded to the single open disclosure while the Routing
+  // page is in sight: closing it, switching requests, replaying, changing
+  // request-text privacy or leaving the page cancels outstanding reads and
+  // drops cached call bodies, archive previews and header-disclosure state.
+  let bodiesState = null; // { id, got, archives: Map, abort: AbortController, wireOpen: boolean }
   // Show request content as the bodies were read (llxth1 on X): switched
   // in Settings › Privacy, the bodies read before go
   const requestTextID = () => [!!prefs?.hideRequestText, prefs?.requestTextGeneration].join("|");
   let hidRead = requestTextID();
-  const routingArchives = new Map();
-  function resetBodies() {
-    hidRead = requestTextID();
-    bodiesGot.clear();
-    routingArchives.clear();
+  function dropBodies(close = false) {
+    if (close) bodiesFor = 0;
+    if (bodiesState) {
+      bodiesState.abort.abort();
+      bodiesState.archives.clear();
+      bodiesState = null;
+    }
     bodiesKey = "";
+    bodies.hidden = true;
     bodies.replaceChildren();
   }
-  const wireOpen = new Set(); // route ids whose HTTP headers are open
+  function resetBodies() {
+    hidRead = requestTextID();
+    dropBodies(false);
+  }
   async function loadBodies(id) {
+    dropBodies(false);
     const identity = requestTextID();
-    const pending = { busy: true };
-    bodiesGot.set(id, pending);
+    const abort = new AbortController();
+    const state = { id, got: { busy: true }, archives: new Map(), abort, wireOpen: false };
+    bodiesState = state;
     let got;
     try {
-      const res = await fetch("/api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" });
+      const res = await fetch("/api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store", signal: abort.signal });
       if (res.status === 404) got = { gone: true };
       else if (!res.ok) got = { error: (await res.json().catch(() => null))?.error || res.statusText || String(res.status) };
       else got = await res.json();
     } catch (e) {
+      if (abort.signal.aborted) return;
       got = { error: e.message };
     }
-    if (bodiesGot.get(id) !== pending || identity !== requestTextID()) return;
-    bodiesGot.set(id, prefs?.hideRequestText ? { hidden: true, headers: got.headers } : got);
+    if (bodiesState !== state || abort.signal.aborted || identity !== requestTextID()) return;
+    state.got = prefs?.hideRequestText ? { hidden: true, headers: got.headers } : got;
     bodiesKey = "";
-    if (logR) renderBodies(logR);
+    if (logR && shown()) renderBodies(logR);
   }
   function renderBodies(r) {
     if (requestTextID() !== hidRead) resetBodies();
+    if (!shown()) { dropBodies(false); return; }
     const open = !rp && r.done && bodiesFor === r.id;
-    bodies.hidden = !open;
     if (!open) {
-      if (bodiesKey) { bodiesKey = ""; bodies.replaceChildren(); }
+      dropBodies(bodiesFor !== r.id || !r.done || !!rp);
       return;
     }
-    if (!bodiesGot.has(r.id)) loadBodies(r.id);
-    const got = bodiesGot.get(r.id);
-    const key = JSON.stringify([document.documentElement.lang, r.id, r.archive || "", !!providers?.gateway?.archive?.on, got.busy ? "busy" : got.gone ? "gone" : got.error ? "error" : got.hidden ? "hidden" : "in", wireOpen.has(r.id)]);
+    if (!bodiesState || bodiesState.id !== r.id) loadBodies(r.id);
+    const state = bodiesState;
+    const got = state.got;
+    bodies.hidden = false;
+    const key = JSON.stringify([document.documentElement.lang, r.id, r.archive || "", !!providers?.gateway?.archive?.on, got.busy ? "busy" : got.gone ? "gone" : got.error ? "error" : got.hidden ? "hidden" : "in", state.wireOpen]);
     if (key === bodiesKey) return;
     bodiesKey = key;
     if (got.busy) { bodies.replaceChildren(el("div", "none", t("Fetching…"))); return; }
     if (got.error) {
       const again = el("button", "text", t("Try again"));
-      again.onclick = () => { bodiesGot.delete(r.id); bodiesKey = ""; renderBodies(logR); };
+      again.onclick = () => { dropBodies(false); if (logR) renderBodies(logR); };
       bodies.replaceChildren(el("div", "call-archive-err", t(got.error)), again);
       return;
     }
@@ -3579,8 +3598,8 @@ function routingPage(part) {
       if (r.archive) {
         const identity = requestTextID();
         const draw = () => {
-          if (bodiesFor === r.id && identity === requestTextID() && !prefs?.hideRequestText)
-            bodies.replaceChildren(archivePanel(r.archive, "rt|" + r.id, draw, routingArchives));
+          if (bodiesState === state && bodiesFor === r.id && shown() && !state.abort.signal.aborted && identity === requestTextID() && !prefs?.hideRequestText)
+            bodies.replaceChildren(archivePanel(r.archive, "rt|" + r.id, draw, state.archives, state.abort.signal));
         };
         draw();
         return;
@@ -3604,8 +3623,9 @@ function routingPage(part) {
       bodies.replaceChildren(grid);
     }
     // the headers both ways, folded (wireHeadersView, usage/page.js)
-    if (got.headers) bodies.append(wireHeadersView(got.headers, wireOpen.has(r.id), () => {
-      if (wireOpen.has(r.id)) wireOpen.delete(r.id); else wireOpen.add(r.id);
+    if (got.headers) bodies.append(wireHeadersView(got.headers, state.wireOpen, () => {
+      if (bodiesState !== state) return;
+      state.wireOpen = !state.wireOpen;
       bodiesKey = "";
       renderBodies(logR);
     }));
@@ -3613,7 +3633,7 @@ function routingPage(part) {
   addEventListener("request-text", () => {
     if (hidRead === requestTextID()) return;
     resetBodies();
-    if (view === "routing" && logR) renderBodies(logR);
+    if (shown() && logR) renderBodies(logR);
   });
   // holdStory keeps the story of the live request, its head and its lines,
   // as tall as the tallest of the last few requests told, at this
@@ -3974,6 +3994,7 @@ function routingPage(part) {
   // the pointer, and the stage and its story change above it (it used to
   // go up to the stage, which read as the page jumping to its top)
   function pick(r) {
+    if (bodiesFor && bodiesFor !== r.id) dropBodies(true);
     pinned = !day && r.id === newest()?.id ? null : r;
     awayAt = 0;
     if (rp) { rp = null; rbar.hidden = true; }
@@ -4311,6 +4332,7 @@ function routingPage(part) {
     renderHist(); // shown once there are days, though none are live
   }
   async function lookAt(d) {
+    dropBodies(true);
     if (rp) endReplay(true);
     day = d;
     past = [];
@@ -6057,7 +6079,7 @@ function routingPage(part) {
   const underWay = () => pinned || day ? [] : [...src().values()].filter((r) => !r.done && matchesPurpose(r)).sort((a, b) => a.id - b.id).slice(-LIVE);
   function resume() {
     stopPlays();
-    if (!loaded) return;
+    if (!loaded) { if (pinned) renderAll(); return; }
     if (!pinned && !rp) cur = told();
     if (cur) sync("back");
     else empty();
@@ -6098,6 +6120,7 @@ function routingPage(part) {
     seen = false;
     endReplay(true);
     leftPick();
+    dropBodies(false);
     for (const tr of trips) tr.res();
     trips = [];
     wake();
@@ -6154,6 +6177,7 @@ function routingPage(part) {
   countdown();
 
   function offline(msg) {
+    if (msg) dropBodies(true);
     off.textContent = msg;
     off.hidden = !msg;
     for (const e of [top, stage, foot, log]) e.hidden = !!msg;
@@ -6230,7 +6254,7 @@ function routingPage(part) {
         // are its own, so the page starts again from its whole trace
         const fromOther = loaded && (d.by?.pid || 0) !== (by?.pid || 0);
         by = d.by || null;
-        if (fromOther) { routes.clear(); seq = 0; loaded = false; hubText(); continue; }
+        if (fromOther) { if (!day) dropBodies(true); routes.clear(); seq = 0; loaded = false; hubText(); continue; }
         hubText();
         traceTotals = d.totals || traceTotals;
         if (!mine) {
@@ -6246,7 +6270,7 @@ function routingPage(part) {
           await new Promise((r) => setTimeout(r, 5000));
           continue;
         }
-        if (d.seq < seq) routes.clear(); // the gateway started over
+        if (d.seq < seq) { if (!day) dropBodies(true); routes.clear(); } // the gateway started over
         seq = d.seq;
         const first = !loaded;
         const fresh = [];
