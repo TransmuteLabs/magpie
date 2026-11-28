@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,25 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/update"
 )
+
+func TestUpdateStaleSigningOffersFreshDownload(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("local signing requires macOS")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	// A signing receipt left from a prior policy requires a new download.
+	if err := os.WriteFile(filepath.Join(dir, "local-signing.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := &updater{state: "ready", staged: filepath.Join(dir, "staged.app"), bundle: filepath.Join(dir, "running.app")}
+	if u.install(false) {
+		t.Fatal("installed a download with a stale signing receipt")
+	}
+	if got := u.json(); got.State != "error" || !got.Retry || u.staged != "" {
+		t.Fatalf("stale signing must drop staging and offer another download: %+v", got)
+	}
+}
 
 // coeo91 on Discord: "更新行为不对，他会在点击更新按钮后下载上一次或最近一次获取到的
 // 最新版本，而不是实际的最新版本". A click that updates acts on what the feed

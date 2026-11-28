@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/steady"
 )
 
 type signingFixture struct {
@@ -59,7 +61,7 @@ func fakeSigning(t *testing.T) *signingFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &signingFixture{t: t, der: der, id: SigningIdentity{Fingerprint: certFingerprint(cert), Name: "Same signing label", Team: "TEAM", Expires: cert.NotAfter}, states: map[string]bool{}, broken: map[string]bool{}, hashes: map[string]string{}}
+	f := &signingFixture{t: t, der: der, id: SigningIdentity{Fingerprint: certFingerprint(cert.Raw), Name: "Same signing label", Team: "TEAM", Expires: cert.NotAfter}, states: map[string]bool{}, broken: map[string]bool{}, hashes: map[string]string{}}
 	old := signingRun
 	signingRun = f.run
 	t.Cleanup(func() { signingRun = old })
@@ -817,6 +819,14 @@ func TestLocalSigningFeedRejectsHTTPRedirect(t *testing.T) {
 
 func TestLocalSigningIdentitiesSelectFullFingerprint(t *testing.T) {
 	f := fakeSigning(t)
+	signingRun = func(ctx context.Context, tool string, args ...string) ([]byte, []byte, error) {
+		out, diagnostic, err := f.run(ctx, tool, args...)
+		if tool == "/usr/bin/security" && args[0] == "find-certificate" && err == nil {
+			unrelated := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("unparseable DER")})
+			out = append(unrelated, out...)
+		}
+		return out, diagnostic, err
+	}
 	ids, err := SigningIdentities(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -831,5 +841,25 @@ func TestLocalSigningIdentitiesSelectFullFingerprint(t *testing.T) {
 	cancel()
 	if _, err := SigningIdentities(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancel lost", err)
+	}
+}
+
+func TestLocalSigningFirstWriteDoesNotPublishBeforeFlush(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := signingPath()
+	failedFlush := errors.New("fixture sync failure")
+	syncFile := steady.Sync
+	steady.Sync = func(*os.File) error {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Error("signing policy is visible before its first successful flush", err)
+		}
+		return failedFlush
+	}
+	t.Cleanup(func() { steady.Sync = syncFile })
+	if err := writeSigningJSON(path, SigningConfig{}); !errors.Is(err, failedFlush) {
+		t.Fatal("write did not propagate flush failure", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("failed first write left a signing policy", err)
 	}
 }

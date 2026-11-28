@@ -76,14 +76,14 @@ func SigningIdentities(ctx context.Context) ([]SigningIdentity, error) {
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("public signing certificate: %w", err)
-		}
-		fp := certFingerprint(cert)
+		fp := certFingerprint(block.Bytes)
 		name, ok := wanted[fp]
 		if !ok {
 			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("public signing certificate: %w", err)
 		}
 		if err := signingCertificate(cert); err != nil {
 			continue
@@ -98,8 +98,8 @@ func SigningIdentities(ctx context.Context) ([]SigningIdentity, error) {
 	return result, nil
 }
 
-func certFingerprint(cert *x509.Certificate) string {
-	h := sha1.Sum(cert.Raw)
+func certFingerprint(der []byte) string {
+	h := sha1.Sum(der)
 	return strings.ToUpper(hex.EncodeToString(h[:]))
 }
 
@@ -392,7 +392,7 @@ func embeddedSigningCertificate(ctx context.Context, path string, s *signingSnap
 	if s.Team != cert.Subject.OrganizationalUnit[0] {
 		return errors.New("embedded certificate and signature teams differ")
 	}
-	s.Fingerprint = certFingerprint(cert)
+	s.Fingerprint = certFingerprint(cert.Raw)
 	return nil
 }
 

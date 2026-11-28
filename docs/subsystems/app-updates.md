@@ -96,7 +96,8 @@ On macOS, Settings → About shows **Local update signing** with the update
 controls, immediately after **Download source**. Opening the menu lists usable
 local certificates; saving a selection pins its full fingerprint. Nothing is
 chosen on a page read. Two certificates with the same name show different
-fingerprint suffixes. The choice
+fingerprint suffixes. Certificates unrelated to the listed signing identities
+do not affect the menu. The choice
 is saved through `/api/update/signing`, outside the synchronized Settings.
 Turning it off does not change the installed application's signature.
 
@@ -128,6 +129,7 @@ the backup/sync collection. It contains public identifiers only: an exact leaf
 certificate fingerprint, team, bundle ID, exact custom feed URL and a fresh
 revision for each enrollment. An ad-hoc installed app also contributes its
 bootstrap signature snapshot. The file is written atomically with mode `0600`.
+A failed first write leaves the policy absent.
 A missing file means signing is off. A read or parse error means the policy is
 unknown and stops the operation; it does not silently disable signing.
 

@@ -777,7 +777,7 @@ func (u *updater) install(ask bool) bool {
 	}
 	u.err = ""
 	if errors.Is(err, update.ErrSigningStale) {
-		u.staged, u.state, u.err = "", "error", err.Error()
+		u.staged, u.state, u.err, u.retry = "", "error", err.Error(), true
 		return false
 	}
 	if errors.As(err, new(*update.BlockedError)) {

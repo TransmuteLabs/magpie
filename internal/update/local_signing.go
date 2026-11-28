@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
-	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
+	"github.com/yetone/magpie/internal/steady"
 )
 
 // SigningConfig is local to this computer. It is deliberately outside Settings
@@ -190,25 +190,19 @@ func writeSigningJSON(path string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		if err := f.Close(); err != nil {
+	return steady.WriteFileChecked(path, append(b, '\n'), 0o600, func() error {
+		s, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-	} else if !errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	s, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !s.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-	return edit.WriteAtomic(path, append(b, '\n'))
+		if !s.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		return nil
+	})
 }
 
 func signingLock() (func(), error) {
