@@ -199,7 +199,7 @@ func TestWholeSessionSpreadCountsAnAccountOnce(t *testing.T) {
 			if err := provider.SaveGroup(provider.Group{Name: "Codex", Members: []string{"cx/sol:medium", "cx/luna:max", "ds/v4"}, Affinity: mode}); err != nil {
 				t.Fatal(err)
 			}
-			routes.Forget("group/codex")
+			rotation.RoutingCatalog().Forget("group/codex")
 			s := New()
 			went := func(ses string) string {
 				t.Helper()
@@ -237,7 +237,7 @@ func TestWholeSessionSpreadKeepsOneAccountsFirstMember(t *testing.T) {
 	if err := provider.SaveGroup(provider.Group{Name: "Codex", Members: []string{"cx/sol:medium", "cx/luna:max"}, Affinity: provider.AffinitySession}); err != nil {
 		t.Fatal(err)
 	}
-	routes.Forget("group/codex")
+	rotation.RoutingCatalog().Forget("group/codex")
 	s := New()
 	for _, ses := range []string{"s1", "s2", "s3"} {
 		if code, out := postAs(t, s, ses, `{"model":"group/codex","messages":[{"role":"user","content":"start `+ses+`"}]}`); code != 200 {
@@ -281,7 +281,7 @@ func TestWholeSessionSpreadsToAModelsOwnWindow(t *testing.T) {
 	if err := provider.SaveGroup(provider.Group{Name: "Codex", Members: []string{"codex/gpt-6.2-sol", "codex/gpt-6-luna", "codex/gpt-6-spark"}, Affinity: provider.AffinitySession}); err != nil {
 		t.Fatal(err)
 	}
-	routes.Forget("group/codex")
+	rotation.RoutingCatalog().Forget("group/codex")
 	s := New()
 	for _, ses := range []string{"s1", "s2", "s3"} {
 		if code, out := postAs(t, s, ses, `{"model":"group/codex","messages":[{"role":"user","content":"start `+ses+`"}]}`); code != 200 {
