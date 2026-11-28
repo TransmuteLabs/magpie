@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -111,6 +114,62 @@ func TestMemoryStatsRoute(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("days=%s: %d", bad, rec.Code)
 		}
+	}
+}
+
+func TestMemoryTabIncludesStatsFromItsView(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	mux := http.NewServeMux()
+	memoryRoutes(mux)
+	text := "Prefers pnpm."
+	if _, _, err := memory.Save(memory.Input{Text: &text}, memory.FromUser, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec
+	}
+	tab := func(path string) *memory.Report {
+		t.Helper()
+		rec := get(path)
+		var v struct {
+			Memories []*memory.Memory `json:"memories"`
+			Stats    *memory.Report   `json:"stats"`
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &v) != nil || len(v.Memories) != 1 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		return v.Stats
+	}
+	for _, days := range []string{"7", "30"} {
+		path := "/api/memory/stats?days=" + days
+		rec := get(path)
+		var want memory.Report
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &want) != nil {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		if got := tab("/api/memory?statsDays=" + days); !reflect.DeepEqual(got, &want) {
+			t.Errorf("%s-day tab stats = %+v, want %+v", days, got, &want)
+		}
+	}
+	if got := tab("/api/memory"); got != nil {
+		t.Errorf("unrequested stats = %+v", got)
+	}
+	if rec := get("/api/memory?statsDays=9"); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid stats range: %d", rec.Code)
+	}
+	statsPath := filepath.Join(filepath.Dir(memory.Dir()), "memory-stats.json")
+	if err := os.WriteFile(statsPath, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := tab("/api/memory?statsDays=7"); got != nil {
+		t.Errorf("unreadable stats = %+v", got)
+	}
+	if rec := get("/api/memory/stats"); rec.Code < 400 {
+		t.Errorf("unreadable standalone stats: %d", rec.Code)
 	}
 }
 

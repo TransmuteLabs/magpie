@@ -21,10 +21,11 @@ type memoryView struct {
 	// Suggestions are memories to make global, and procedures to make
 	// skills (memory.Suggest)
 	Suggestions []memory.Suggestion `json:"suggestions"`
+	Stats       *memory.Report      `json:"stats,omitempty"`
 }
 
-func readMemory() (*memoryView, error) {
-	snap, err := memory.ReadTabView()
+func readMemory(statsDays int) (*memoryView, error) {
+	snap, err := memory.ReadTabView(statsDays)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +43,7 @@ func readMemory() (*memoryView, error) {
 	if sg == nil {
 		sg = []memory.Suggestion{}
 	}
-	return &memoryView{Memories: ms, Projects: ps, Digest: on, DigestOmitWhy: snap.DigestOmitWhy, Agents: agents, Suggestions: sg}, nil
+	return &memoryView{Memories: ms, Projects: ps, Digest: on, DigestOmitWhy: snap.DigestOmitWhy, Agents: agents, Suggestions: sg, Stats: snap.Stats}, nil
 }
 
 // memoryChanged publishes the user's change to the agents' instructions
@@ -54,7 +55,7 @@ func memoryChanged(rw http.ResponseWriter) {
 }
 
 func memoryResponse(rw http.ResponseWriter, perr error) {
-	v, err := readMemory()
+	v, err := readMemory(0)
 	if err != nil {
 		fail(rw, err)
 		return
@@ -90,7 +91,18 @@ func memoryRoutes(mux *http.ServeMux) {
 		writeJSON(rw, st)
 	})
 	mux.HandleFunc("GET /api/memory", func(rw http.ResponseWriter, r *http.Request) {
-		v, err := readMemory()
+		var n int
+		switch r.URL.Query().Get("statsDays") {
+		case "":
+		case "7":
+			n = 7
+		case "30":
+			n = 30
+		default:
+			http.Error(rw, "statsDays is 7 or 30", http.StatusBadRequest)
+			return
+		}
+		v, err := readMemory(n)
 		if err != nil {
 			fail(rw, err)
 			return

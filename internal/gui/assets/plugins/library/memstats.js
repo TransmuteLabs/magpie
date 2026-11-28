@@ -1,14 +1,15 @@
 // Library › Memory's numbers (the owner, 11-25: how fast memory is made,
 // recalled, updated and cleaned, with its trend): four tiles over the last
 // 7 or 30 days, each a value and a small column line of its days, and a
-// tile picked opens its chart. The counts are /api/memory/stats
+// tile picked opens its chart. The counts come with the tab's snapshot or
+// from /api/memory/stats when the range changes or needs refreshing
 // (memory.Stats, docs/subsystems/memory.md): this computer's own, counted
 // from the release that began counting. A day before that has no counts,
 // and draws none, except what was made, which the memories' files date.
 // client.js imports this when the tab first draws, so it weighs nothing on
 // the page until then.
 (() => {
-  let days = 7, open = "", data = {}, at = {}, seen = null, asking = null, card = null, failed = false;
+  let days = 7, open = "", data = {}, at = {}, seen = null, asking = {}, card = null, failed = false;
   // the chart as columns (the default) or a line, kept like Usage's
   // (magpie.ledChart); fade is set by the switch, for the one draw after it
   const MARK = "magpie.memStatsChart";
@@ -92,19 +93,30 @@
   // read again when memory changed here (a new mem), or a minute on, for
   // what agents did meanwhile; what was drawn stays until it's in
   function want(mem) {
-    const stale = !data[days] || seen !== mem || Date.now() - (at[days] || 0) > 60e3;
-    if (!stale || asking === days) return;
-    seen = mem;
-    const n = (asking = days);
-    api("memory/stats?days=" + n).then((r) => {
+    if (seen !== mem) {
+      seen = mem;
+      at = {};
+      asking = {};
+      const stats = mem?.stats, n = stats?.days?.length;
+      if (Array.isArray(stats?.days) && (n === 7 || n === 30)) {
+        data[n] = stats;
+        at[n] = Date.now();
+      }
+    }
+    const n = days;
+    if (asking[n] || Date.now() - (at[n] || 0) <= 60e3) return;
+    const asked = api("memory/stats?days=" + n).then((r) => {
+      if (asking[n] !== asked) return;
       // a magpie from before the counts answers with something else
       if (Array.isArray(r?.days) && r.days.length === n) data[n] = r;
       else failed = true;
       at[n] = Date.now();
-    }, () => { failed = true; }).finally(() => {
-      if (asking === n) asking = null;
+    }, () => { if (asking[n] === asked) failed = true; }).finally(() => {
+      if (asking[n] !== asked) return;
+      delete asking[n];
       if (card?.isConnected && n === days) card.replaceWith(draw());
     });
+    asking[n] = asked;
   }
 
   function sparkline(vals, max) {
@@ -338,8 +350,9 @@
 
   // the card for the tab as it is drawn now; mem is the tab's memories,
   // whose change reads the counts again
-  window.memStatsCard = (mem) => {
-    want(mem);
+  window.memStatsCard = (mem, loading) => {
+    if (!loading) want(mem);
     return draw();
   };
+  window.memStatsCard.days = () => days;
 })();

@@ -253,7 +253,7 @@ the memory, its file and the tab (`TestDigestOmitWhy`,
 
 | Route | Does |
 | --- | --- |
-| `GET /api/memory` | `{memories, projects, digest, agents}` |
+| `GET /api/memory` | `{memories, projects, digest, agents}`. Optional `statsDays=7\|30` adds `stats` from the same Memory records when the activity file can be read. |
 | `POST /api/memory` | `{id?, …Input}`: `Edit` with an id, else `Save` as the user's |
 | `POST /api/memory/remove` | `{ids}` |
 | `POST /api/memory/status` | `{ids, status}`: `SetStatus`, in one write, as `Edit` by the user per memory (`TestSetStatusOfSome`, `TestMemoryStatusRouteActsOnSome`) |

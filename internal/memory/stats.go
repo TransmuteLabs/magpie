@@ -210,11 +210,15 @@ type Report struct {
 
 // Stats is the last n days' counts (1 to keepDays).
 func Stats(n int) (*Report, error) {
-	n = max(1, min(n, keepDays))
 	f, err := view()
 	if err != nil {
 		return nil, err
 	}
+	return statsFrom(f.Memories, n)
+}
+
+func statsFrom(memories []*Memory, n int) (*Report, error) {
+	n = max(1, min(n, keepDays))
 	statsMu.Lock()
 	s, err := readStats()
 	statsMu.Unlock()
@@ -229,14 +233,14 @@ func Stats(n int) (*Report, error) {
 	// members superseded by it) is that member's, already counted
 	made := map[string]map[string]int{}
 	into := map[string]time.Time{}
-	for _, m := range f.Memories {
+	for _, m := range memories {
 		if m.SupersededBy != "" {
 			if at, ok := into[m.SupersededBy]; !ok || m.Created.Before(at) {
 				into[m.SupersededBy] = m.Created
 			}
 		}
 	}
-	for _, m := range f.Memories {
+	for _, m := range memories {
 		switch m.Status {
 		case Active:
 			r.Active++

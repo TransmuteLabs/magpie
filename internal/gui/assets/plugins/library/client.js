@@ -1236,7 +1236,8 @@ magpie.plugin("library", (ctx) => {
     if (memLoading) return;
     memLoading = true;
     try {
-      [mem, dist, sem] = await Promise.all([api("memory"), api("memory/distill").catch(() => null), api("memory/semantic").catch(() => null)]);
+      const days = window.memStatsCard?.days?.() ?? 7;
+      [mem, dist, sem] = await Promise.all([api("memory?statsDays=" + days), api("memory/distill").catch(() => null), api("memory/semantic").catch(() => null)]);
     } catch (e) {
       status(e.message, "err");
     }
@@ -1402,7 +1403,7 @@ magpie.plugin("library", (ctx) => {
   // still
   let memStatsAsked = false;
   function memStats() {
-    if (window.memStatsCard) return window.memStatsCard(mem);
+    if (window.memStatsCard) return window.memStatsCard(mem, memLoading);
     const hold = el("div", "lib-memstats-hold");
     if (!memStatsAsked) {
       memStatsAsked = true;

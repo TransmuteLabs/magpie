@@ -154,17 +154,23 @@ type TabView struct {
 	Projects      map[string]*Project
 	DigestOmitWhy bool
 	Suggestions   []Suggestion
+	Stats         *Report
 }
 
 // ReadTabView reads the Memory store once for the GUI tab response:
 // suggestions are derived before memories are sorted newest-change first,
-// matching Suggest and All on the same snapshot.
-func ReadTabView() (*TabView, error) {
+// matching Suggest and All on the same snapshot. A positive statsDays
+// includes activity from those same records when the counts can be read.
+func ReadTabView(statsDays int) (*TabView, error) {
 	f, err := view()
 	if err != nil {
 		return nil, err
 	}
 	suggestions := suggestFrom(f)
+	var stats *Report
+	if statsDays > 0 {
+		stats, _ = statsFrom(f.Memories, statsDays)
+	}
 	slices.SortStableFunc(f.Memories, func(a, b *Memory) int { return b.Updated.Compare(a.Updated) })
 	if f.Projects == nil {
 		f.Projects = map[string]*Project{}
@@ -174,6 +180,7 @@ func ReadTabView() (*TabView, error) {
 		Projects:      f.Projects,
 		DigestOmitWhy: f.DigestNoWhy,
 		Suggestions:   suggestions,
+		Stats:         stats,
 	}, nil
 }
 

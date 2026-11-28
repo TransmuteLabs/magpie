@@ -58,7 +58,7 @@ function month() {
   };
 }
 
-function server(lang, asked) {
+function server(lang, asked, tabStats) {
   return async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
@@ -72,7 +72,10 @@ function server(lang, asked) {
       return route.fulfill({ json: days === "30" ? month() : week() });
     }
     if (url.pathname === "/api/memory/semantic" || url.pathname === "/api/memory/distill") return route.fulfill({ json: null });
-    if (url.pathname === "/api/memory") return route.fulfill({ json: memories });
+    if (url.pathname === "/api/memory") {
+      const stats = tabStats?.(url.searchParams.get("statsDays"));
+      return route.fulfill({ json: stats ? { ...memories, stats } : memories });
+    }
     if (url.pathname === "/api/usage/quotas") return route.fulfill({ json: [] });
     if (url.pathname === "/api/groups") return route.fulfill({ json: { groups: [] } });
     if (url.pathname === "/api/providers") return route.fulfill({ json: { providers: [], gateway: { running: true } } });
@@ -93,6 +96,30 @@ const words = {
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": the first Memory chart uses the tab response", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 980, height: 900 } });
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(() => localStorage.setItem("magpie.libTab", "memory"));
+    const asked = [], ranges = [];
+    await page.route("**/*", server("en", asked, (days) => {
+      ranges.push(days);
+      return days === "7" ? week() : undefined;
+    }));
+    await page.goto("http://magpie.test/");
+    await page.locator('button[data-view="library"]').click();
+    const card = page.locator(`${view} .lib-memstats:not(.wait)`);
+    await card.waitFor();
+    assert.deepEqual(ranges, ["7"]);
+    assert.deepEqual(asked, []);
+    assert.match(await card.locator('[data-metric="recall"] .ms-sub').textContent(), /6 of 8 searches/);
+
+    await card.locator('.ms-range .opt[data-seg="30"]').click();
+    await card.locator('[data-metric="recall"] .ms-spark > span').nth(29).waitFor();
+    assert.deepEqual(asked, ["30"]);
+  });
+
   test(engine + ": the Memory tab shows how memory is made, recalled, updated and cleaned, and its trend", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
