@@ -87,7 +87,12 @@ function serve(lang, seen, ctl = {}) {
             { name: "pdf", calls: 10, sessions: 2, last: "2026-09-01", agents: { claude: 10 }, projects: [{ name: "/work/beta", calls: 10, sessions: 2 }] }],
         } });
     }
-    if (url.pathname === "/api/sessions/one") { seen.push("one " + q.get("key")); return json(full(q.get("key"))); }
+    if (url.pathname === "/api/sessions/one") {
+      const key = q.get("key");
+      seen.push("one " + key);
+      const detail = ctl.one ? await ctl.one(key) : full(key);
+      return json(detail);
+    }
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname === "/api/usage/quotas") return json([]); // an array, as the Go side writes it
     if (url.pathname.startsWith("/api/")) return json({});
@@ -251,6 +256,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await page.locator("#sessTop .sess-top").first().boundingBox()).y, y);
         await page.locator("#sessTop .sess-top").first().click();
         assert.equal(await page.locator("#sessTop .sess-detail").count(), 0);
+        ctl.one = (key) => ({ ...full(key), cwd: "/work/fresh-detail" });
+        try {
+          await first.click();
+          const detail = page.locator("#sessTop .sess-detail");
+          await detail.locator(".sess-line").first().waitFor();
+          assert.match(await detail.innerText(), /\/work\/fresh-detail/, "reopening must read the current detail");
+          assert.equal(seen.filter((x) => x === "one claude:s0").length, 2);
+          await first.click();
+        } finally {
+          delete ctl.one;
+        }
         await page.locator("#sessTop .segs .opt").nth(1).click();
         assert.equal(await page.locator("#sessTop .sess-top .name").first().innerText(), "Top session 2");
         assert.equal(await page.evaluate(() => localStorage.getItem("magpie.sessTop")), "cost");
@@ -260,6 +276,56 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.match(await gw.locator(".sub").innerText(), want[lang].gwSub);
         assert.match(await gw.locator(".sub").getAttribute("title"), want[lang].gwTip);
         assert.equal(await page.locator("#sessTop .sess-top").first().locator(".sub").getAttribute("title"), "/work/beta");
+      });
+
+      await t.test("top session details follow the visible row", async () => {
+        const rows = page.locator("#sessTop .sess-top");
+        const detail = page.locator("#sessTop .sess-detail");
+        await page.evaluate(() => {
+          const next = window.fetch;
+          window.fetch = (url, options) => {
+            if (!String(url).startsWith("/api/sessions/one?")) return next(url, options);
+            window.fetch = next;
+            return new Promise((resolve) => {
+              window.heldSessionDetail = {
+                signal: options.signal,
+                finish: (data) => resolve(new Response(JSON.stringify(data))),
+              };
+            });
+          };
+        });
+        await rows.first().click(); // s2, its reply held even if the caller aborts
+        await page.waitForFunction(() => !!window.heldSessionDetail);
+        await rows.nth(1).click(); // s1 supersedes it
+        await detail.getByText("s1", { exact: true }).waitFor();
+        assert.equal(await page.evaluate(() => window.heldSessionDetail.signal?.aborted), true);
+        await page.evaluate((data) => {
+          window.heldSessionDetail.finish(data);
+          delete window.heldSessionDetail;
+        }, { ...full("claude:s2"), cwd: "/work/late-detail" });
+        assert.equal(await detail.getByText("s1", { exact: true }).count(), 1);
+
+        const tabs = page.locator(':is(#usageTab .opt, .nav-sub[data-view="usage"]:not(.leaving) .nav-s):visible');
+        await tabs.nth(3).click(); // Context
+        assert.equal(await detail.count(), 0);
+        await tabs.nth(2).click(); // Sessions
+        assert.equal(await detail.count(), 0);
+        await rows.first().click();
+        await detail.getByText("s2", { exact: true }).waitFor();
+        assert.doesNotMatch(await detail.innerText(), /late-detail/);
+        await page.locator("#sessTop .segs .opt").nth(2).click(); // s2 is absent from this ranking
+        assert.equal(await detail.count(), 0);
+        await page.locator("#sessTop .segs .opt").nth(1).click();
+        assert.equal(await detail.count(), 0);
+
+        await rows.first().click();
+        await detail.getByText("s2", { exact: true }).waitFor();
+        await page.locator('#nav button[data-view="agents"]').click();
+        await page.locator("#view-agents").waitFor();
+        assert.equal(await detail.count(), 0);
+        await page.locator('#nav button[data-view="usage"]').click();
+        await rows.first().waitFor();
+        assert.equal(await detail.count(), 0);
       });
 
       await t.test("a project picked from its bar, the page left where it was", async () => {

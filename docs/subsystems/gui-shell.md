@@ -681,6 +681,11 @@ The Sessions page uses `sessions.ListAgent`; Usage → Sessions uses
 `sessions.List` and `StatsFor` through the handlers in
 [`sessions.go`](../../internal/gui/sessions.go) and
 [`sessions_manage.go`](../../internal/gui/sessions_manage.go).
+
+Top sessions keeps the detail response only while its row is open. Closing
+the row, picking another, or leaving the tab or page releases the detail
+and cancels its outstanding read. Reopening asks for current data.
+
 `ListAgent` also lists a session nothing was said in, so it can be cleared
 away; `List` leaves such a session out. The routes a row opens
 (conversation, Markdown, Terminal) look the session up with

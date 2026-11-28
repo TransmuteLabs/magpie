@@ -4313,9 +4313,30 @@ let sessFolder = ""; // "" for every folder
 let sessOver = null;
 let sessOverAt = "";
 let sessOverLoading = "";
-let sessTopOpen = ""; // the top session opened to its details
 let sessListOpen = ""; // with the Sessions page switched off, the listed session opened here to its details (#2311)
-const sessFull = new Map(); // a top session's key → the session read whole, or "…" while it is read
+let sessTopDetail = null; // the one open top session, its read and its details
+
+function closeSessTop() {
+  if (!sessTopDetail) return;
+  const detail = sessTopDetail;
+  sessTopDetail = null;
+  detail.read?.abort();
+  const row = $("#sessTop .sess-item.open");
+  row?.classList.remove("open");
+  row?.querySelector(".sess-detail")?.remove();
+}
+
+async function openSessTop(key) {
+  const detail = sessTopDetail = { key, read: new AbortController() };
+  try {
+    detail.full = await api("sessions/one?key=" + encodeURIComponent(key), undefined, undefined, detail.read.signal);
+  } catch (e) {
+    detail.error = e.message;
+  }
+  if (sessTopDetail !== detail) return;
+  detail.read = null;
+  renderSessTop();
+}
 
 function renderUsageTab() {
   const seg = $("#usageTab");
@@ -4336,6 +4357,7 @@ function renderUsageTab() {
   }
   slide(seg, "usageTab");
   const on = usageTab === "sessions";
+  if (!on) closeSessTop();
   // the Context tab has its own range, in its pane
   $("#period").hidden = on || usageTab === "context";
   $("#sessRange").hidden = !on;
@@ -5214,12 +5236,13 @@ function renderSessTop() {
   // ranked without the cache, shown with it: ranked again by the count the
   // reader sees, so the numbers still run down (#2591)
   if (sessTopBy === "tokens" && usageWithCache) list = [...list].sort((a, b) => usageTokens(b) - usageTokens(a));
+  if (sessTopDetail && !list.some((s) => s.key === sessTopDetail.key)) closeSessTop();
   const body = el("div", "sess-tops");
   if (!list.length) body.append(el("div", "sess-none", ov.top ? t("Nothing in this range.") : "…"));
   const icons = new Map((sessions?.sessions || []).map((s) => [s.app || s.agent, s.icon]));
   const names = sessStats?.agents || {};
   for (const s of list) {
-    const open = sessTopOpen === s.key;
+    const open = sessTopDetail?.key === s.key;
     const item = el("div", "sess-item" + (open ? " open" : ""));
     const r = el("div", "row sess sess-top");
     r.append(icon(icons.get(s.agent) || "generic"));
@@ -5237,19 +5260,14 @@ function renderSessTop() {
     r.append(el("div", "v", v));
     r.onclick = () => {
       if (window.getSelection()?.toString()) return;
-      sessTopOpen = open ? "" : s.key;
-      const had = sessFull.get(s.key);
-      if (!open && (!had || had.error)) {
-        sessFull.set(s.key, "…");
-        api("sessions/one?key=" + encodeURIComponent(s.key)).then((full) => sessFull.set(s.key, full), (e) => sessFull.set(s.key, { error: e.message }))
-          .then(() => { if (sessTopOpen === s.key && view === "usage" && usageTab === "sessions") renderSessTop(); });
-      }
+      closeSessTop();
+      if (!open) openSessTop(s.key);
       renderSessTop();
     };
     item.append(r);
     if (open) {
-      const full = sessFull.get(s.key);
-      item.append(!full || full === "…" ? el("div", "sess-detail sess-wait", t("Reading the session…")) : full.error ? el("div", "sess-detail sess-wait", full.error) : sessionDetail(full));
+      const { full, error } = sessTopDetail;
+      item.append(full ? sessionDetail(full) : el("div", "sess-detail sess-wait", error || t("Reading the session…")));
     }
     body.append(item);
   }
