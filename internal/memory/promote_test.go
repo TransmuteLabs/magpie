@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -41,6 +42,29 @@ func TestSuggestGlobalAcrossProjects(t *testing.T) {
 	ids := slices.Sorted(slices.Values(got[0].IDs))
 	if want := slices.Sorted(slices.Values([]string{a.ID, b.ID, c.ID})); !slices.Equal(ids, want) {
 		t.Fatalf("ids %v, want %v", ids, want)
+	}
+}
+
+func TestGlobalSuggestionsNormalizeOncePerMemory(t *testing.T) {
+	allocations := func(count int) float64 {
+		f := &file{Memories: make([]*Memory, 0, count)}
+		for i := range count {
+			f.Memories = append(f.Memories, &Memory{
+				ID: fmt.Sprintf("m%d", i), Text: fmt.Sprintf("Check Build %03d Now", i),
+				Scope: fmt.Sprintf("project:%d", i%4), Status: Active,
+			})
+		}
+		f.Memories[1].Text = "check   build 000 now！"
+		return testing.AllocsPerRun(5, func() {
+			got := globalSuggestions(f)
+			if len(got) != 1 || got[0].Key != "global:m0,m1" || !slices.Equal(got[0].Projects, []string{"0", "1"}) {
+				t.Fatalf("suggestions = %+v, want normalized match across projects 0 and 1", got)
+			}
+		})
+	}
+	small, large := allocations(64), allocations(256)
+	if large > 5*small {
+		t.Errorf("suggestion allocations grew from %.0f to %.0f for four times the memories, want at most %.0f", small, large, 5*small)
 	}
 }
 

@@ -69,7 +69,9 @@ func globalSuggestions(f *file) []Suggestion {
 		}
 	}
 	words := make([][]string, len(pool))
+	texts := make([]string, len(pool))
 	for i, m := range pool {
+		texts[i] = norm(m.Text)
 		w := Words(m.Text)
 		slices.Sort(w)
 		words[i] = slices.Compact(w)
@@ -92,7 +94,7 @@ func globalSuggestions(f *file) []Suggestion {
 			if pool[i].Scope == pool[j].Scope {
 				continue
 			}
-			if norm(pool[i].Text) == norm(pool[j].Text) || sameWords(words[i], words[j]) {
+			if texts[i] == texts[j] || sameWords(words[i], words[j]) {
 				up[root(j)] = root(i)
 			}
 		}
