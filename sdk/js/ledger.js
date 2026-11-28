@@ -42,6 +42,8 @@ export function validateLedgerCall(call) {
 }
 
 export function validateLedgerResult(value) {
-  if (value != null && (!object(value) || Object.keys(value).length)) invalid();
+  if (value != null && (!object(value) || Object.keys(value).length)) {
+    throw new SDKError("invalid_result", "Ledger observation cannot modify its row");
+  }
   return {};
 }

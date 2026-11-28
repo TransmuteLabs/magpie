@@ -10,7 +10,7 @@ their ordinary owners. Legacy installation and retired-account migration have
 their own [provider/plugin policy](provider-plugins.md); they are not an SDK
 startup grant or an automatic-install promise.
 
-The available host and Go SDK contract is API 1.22. Authors declare the minimum contract
+The host and both SDKs support API 1.22. Authors declare the minimum contract
 and capabilities their module uses; a newer SDK does not enable every adapter
 or raise an existing module's contract. Explicit SDK 1.0 single-primary modules
 remain supported. Capability-specific floors and failure rules belong to the
@@ -22,7 +22,7 @@ the same build `VERSION` via `make sdk-js-pack`, with a checked-in development
 placeholder of `0.0.0-alpha.0`; the release owner must pair both outputs from
 the same checkout. This packaging target does not publish or alter ordinary
 application build dependencies. Release versions are distinct from wire API
-1.21 and native ABI 1. Manifest minima, negotiation and capability gates retain
+1.22 and native ABI 1. Manifest minima, negotiation and capability gates retain
 their protocol numbering. See the [JS packaging instructions](../../sdk/js/README.md).
 
 | Task or reader | Owning reference |

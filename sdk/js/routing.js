@@ -12,8 +12,7 @@ const fail = message => { throw new SDKError("invalid_params", message); };
 export function validateRouting(manifest, reject) {
   const entries = manifest.routingStrategies;
   if (entries == null || Array.isArray(entries) && entries.length === 0) return;
-  const total = ["inbounds", "providers", "agents", "sessions", "tools"].reduce((count, field) => count + (manifest[field]?.length || 0), 0);
-  if (!Array.isArray(entries) || entries.length > 64 || total + entries.length > 1024 ||
+  if (!Array.isArray(entries) || entries.length > 64 ||
     manifest.contract.version.minor < 4 || !manifest.contract.capabilities.includes("module-rpc") || manifest.component != null) {
     reject("Routing strategies require root SDK API 1.4 module-rpc within descriptor limits");
   }

@@ -61,6 +61,21 @@ test("Library rules are bounded SDK 1.17 declarations without runtime authority"
   }
 });
 
+test("Library contributions share the manifest descriptor limit with tools", () => {
+  const tools = Array.from({ length: 1023 }, (_, index) => ({
+    name: `tool-${index}`, inputSchema: { type: "object" },
+  }));
+  const value = {
+    ...manifest, tools,
+    contract: { version: { major: 1, minor: 17 }, capabilities: ["module-rpc", "tool-provider"] },
+    contributions: [{ point: "library-rule", version: 1, libraryRule: { id: "style", body: "A rule" } }],
+  };
+  assert.equal(validateManifest(value).tools.length, 1023);
+  assert.throws(() => validateManifest({
+    ...value, tools: [...tools, { name: "extra", inputSchema: { type: "object" } }],
+  }), { code: "invalid" });
+});
+
 test("Library commands are bounded SDK 1.18 declarations without file or agent authority", () => {
   const command = { id: "review", description: "市".repeat(1000), prompt: "Review $1" };
   const declaration = { point: "library-command", version: 1, libraryCommand: command };

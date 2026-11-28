@@ -198,8 +198,9 @@ export function validateManifest(value) {
   if (has("request-policy") && contract.version.minor < 12) fail("Request policy requires SDK API 1.12");
   if (has("request-handoff") && (!has("request-policy") || !has("outbound-executor"))) fail("Request handoff requires request policy and an outbound executor");
   const groups = ["inbounds", "providers", "agents", "sessions", "tools"];
+  const descriptorGroups = [...groups, "routingStrategies", "searchSources", "contributions"];
   if (groups.some(key => manifest[key] !== undefined && !Array.isArray(manifest[key]))
-    || groups.reduce((count, key) => count + (manifest[key]?.length || 0), 0) > 1024) fail("Invalid extension descriptor lists");
+    || descriptorGroups.reduce((count, key) => count + (manifest[key]?.length || 0), 0) > 1024) fail("Invalid extension descriptor lists");
   for (const key of groups) {
     const ids = new Set(), paths = new Set();
     for (const descriptor of manifest[key] || []) {

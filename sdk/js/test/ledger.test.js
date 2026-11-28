@@ -79,6 +79,7 @@ test("real ledger RPC is unary, has no credentials and cannot rewrite accounting
       const result = await worker.received.next();
       assert.equal(result.kind, "result");
       assert.equal(!result.error, mode === "ordinary", mode);
+      if (mode === "result") assert.equal(result.error.code, "invalid_result");
       assert.equal(called, ["auth", "session", "operation"].includes(mode) ? 0 : 1);
     } finally {
       await worker.close();
