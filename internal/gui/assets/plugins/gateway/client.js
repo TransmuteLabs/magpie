@@ -21,6 +21,7 @@ let connectFolded = true;
 try { connectFolded = localStorage.getItem("magpie.gwConnectFolded") !== "0"; } catch {}
 const expandedCalls = new Set(); // recent-call ids whose wire bodies are open
 const callBodies = new Map(); // callRow → its bodies, read when it is opened (#1521)
+let callBodiesAbort = null; // cancels in-flight body reads on leave or privacy change
 // Show request content as the bodies were read (llxth1 on X): switched
 // in Settings › Privacy, the bodies read before go
 const requestTextID = () => [!!prefs?.hideRequestText, prefs?.requestTextGeneration].join("|");
@@ -28,6 +29,8 @@ let hidRead;
 addEventListener("request-text", () => {
   if (requestTextID() === hidRead) return;
   hidRead = requestTextID();
+  callBodiesAbort?.abort();
+  callBodiesAbort = null;
   callBodies.clear();
   const activity = $("#activity");
   if (view === "gateway" && providers?.gateway && activity) renderActivity();
@@ -38,6 +41,16 @@ const wireOpen = new Set(); // recent-call ids whose HTTP headers are open
 // says (callsPage)
 let callsPage = 20;
 let callsShown = callsPage;
+
+function clearGatewayActivity() {
+  callBodiesAbort?.abort();
+  callBodiesAbort = null;
+  callBodies.clear();
+  expandedCalls.clear();
+  wireOpen.clear();
+  callsShown = callsPage;
+  $("#activity")?.replaceChildren();
+}
 
 function renderGatewayLoading() {
   const page = $("#view-gateway");
@@ -792,17 +805,21 @@ function renderGatewayModels() {
 // bodies made every refresh of it 20 MB (#1521).
 function loadCallBodies(c, id) {
   const identity = requestTextID();
+  const abort = callBodiesAbort ||= new AbortController();
   const pending = { busy: true };
   callBodies.set(id, pending);
-  api(`gateway/call?id=${encodeURIComponent(c.id)}`)
+  api(`gateway/call?id=${encodeURIComponent(c.id)}`, undefined, undefined, abort.signal)
     .then((body) => {
-      if (callBodies.get(id) === pending && identity === requestTextID())
+      if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextID())
         callBodies.set(id, prefs?.hideRequestText ? { hidden: true, headers: body.headers } : body);
     })
     .catch((e) => {
-      if (callBodies.get(id) === pending && identity === requestTextID()) callBodies.set(id, { error: t(e.message) });
+      if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextID())
+        callBodies.set(id, { error: t(e.message) });
     })
-    .finally(() => { if (view === "gateway" && providers) renderActivity(); });
+    .finally(() => {
+      if (!abort.signal.aborted && view === "gateway" && providers) renderActivity();
+    });
 }
 
 // a recent call's row: by the gateway's number for it, as two calls of
@@ -811,7 +828,7 @@ const callRow = (c) => (c.id ? `#${c.id}` : `${c.time}|${c.agent}|${c.model}`);
 
 function renderActivity() {
   const g = providers.gateway;
-  if (requestTextID() !== hidRead) { hidRead = requestTextID(); callBodies.clear(); }
+  if (requestTextID() !== hidRead) { hidRead = requestTextID(); callBodiesAbort?.abort(); callBodiesAbort = null; callBodies.clear(); }
   // what calls left the ring keep, they let go of
   const ids = new Set(g.calls.map(callRow));
   for (const id of callBodies.keys()) if (!ids.has(id)) callBodies.delete(id);
@@ -957,6 +974,7 @@ magpie.plugin("gateway", (ctx) => {
     // not left as empty cards until the new one is in (#123)
     draft() {
       if (!$("#gateway").childElementCount) renderGatewayView();
+      else if ($("#activity") && !$("#activity").childElementCount && providers?.gateway && !$("#view-gateway").classList.contains("loading")) renderActivity();
     },
     // The page is looked at and left open: coming back to the window
     // redraws it only when something on it changed, and when only the calls
@@ -965,7 +983,7 @@ magpie.plugin("gateway", (ctx) => {
       const json = (a) => JSON.stringify(a, (k, v) => (k === "seen" ? undefined : v));
       const same = (a, b) => json(a) === json(b);
       if (was && !$("#view-gateway").classList.contains("loading") && same({ ...was, gateway: { ...was.gateway, calls: 0 } }, { ...providers, gateway: { ...providers.gateway, calls: 0 } })) {
-        if (!same(was.gateway.calls, providers.gateway.calls)) renderActivity();
+        if (($("#activity") && !$("#activity").childElementCount) || !same(was.gateway.calls, providers.gateway.calls)) renderActivity();
       } else renderGatewayView();
       // and what each key has used of its limits, read on open only before
       refreshGatewayKeys();
@@ -974,6 +992,7 @@ magpie.plugin("gateway", (ctx) => {
     calls() {
       if (view === "gateway" && providers && !$("#view-gateway").classList.contains("loading")) renderActivity();
     },
+    leave: clearGatewayActivity,
     open: loadGatewayKeys,
   });
 });

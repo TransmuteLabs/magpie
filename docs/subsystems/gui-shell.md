@@ -837,10 +837,15 @@ the API, so `magpie web`'s key guard covers it. The bodies are the ones the
 ring kept, masked as the request was (`redacted`); the route doesn't fetch
 S3 or change capture, export or archival. A call evicted from the ring, or
 a gateway served by another magpie, returns 404. The page keys a row by
-that id (`callRow`), keeps fetched bodies in memory while their calls
-remain in the list, preserves them across summary refreshes, and offers a
-retry after a failed read. See `TestRecentCallBodiesOnDemand` and
-`recent-call-bodies.test.cjs`.
+that id (`callRow`), keeps fetched bodies in memory while the Gateway page
+stays open and their calls remain in the list, preserves them across
+summary refreshes, and offers a retry after a failed read. Leaving the
+Gateway page (`leave` via `show()`) cancels in-flight body reads, clears
+fetched bodies, expanded rows, HTTP header disclosures, pagination
+expansion and the `#activity` DOM, and returning redraws collapsed rows
+from the current list without fetching bodies until opened. See
+`TestRecentCallBodiesOnDemand`, `recent-call-bodies.test.cjs` and
+`recent-call-bodies-leave.test.cjs`.
 
 With Settings › Privacy's "Show request content" off (`hideRequestText`,
 llxth1 on X; on by default, as these views are local, masked and in
