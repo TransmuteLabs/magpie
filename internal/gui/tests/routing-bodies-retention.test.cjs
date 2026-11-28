@@ -31,6 +31,8 @@ const routes = [
   done(100, 1, { archive: day + "/abc100" }),
   done(99, 2),
 ];
+const otherDay = "2026-01-20";
+const otherRoute = done(100, 1, { time: otherDay + "T12:00:00Z", archive: otherDay + "/other100" });
 const headers = {
   request: { "User-Agent": ["codex"] },
   upstream: [{ method: "POST", url: "https://api.deepseek.com/chat/completions", proto: "HTTP/1.1", status: 200, ms: 420,
@@ -66,7 +68,12 @@ function serve(seen) {
     }
     if (url.pathname === "/api/gateway/history") {
       const d = url.searchParams.get("day");
-      return json({ cut: false, days: [{ day, requests: routes.length }], routes: d ? routes : [] });
+      const rows = d === otherDay ? [otherRoute] : routes;
+      return json({ cut: false, days: [{ day, requests: routes.length }], routes: d ? rows : [] });
+    }
+    if (url.pathname === "/api/gateway/route") {
+      if (url.searchParams.get("day") === otherDay && url.searchParams.get("id") === "100") return json(otherRoute);
+      return json({}, 404);
     }
     if (url.pathname === "/api/gateway/call") {
       const id = url.searchParams.get("route");
@@ -202,6 +209,37 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.equal(await box.locator(".call-archive .call-details").count(), 0, "leaving Routing must drop cached archive preview");
     assert.equal(seen.calls.filter((id) => id === "100").length, 2, "returning to an open disclosure re-reads only the active route");
     assert.equal(seen.archives.length, 1, "returning to Routing must not auto-fetch the archive until asked");
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: opening a route from another day closes the previous request preview`, async (t) => {
+    const seen = { calls: [], archives: [] };
+    const { page, errors, tap, pick } = await openPage(engine, t, seen);
+    const bodyBtn = page.locator(".rt-log-head .rt-bodies-b");
+    const box = page.locator(".rt-bodies");
+
+    await pick(1);
+    await tap(bodyBtn);
+    await tap(box.locator(".call-archive button.text").first());
+    await box.locator(".call-archive .call-body").nth(1).waitFor();
+    assert.equal(seen.archives.length, 1);
+
+    // Usage opens the route by ID and time. A historical trace can reuse
+    // the same numeric ID, but it should start with a closed disclosure.
+    await page.evaluate(async ({ id, time }) => {
+      await window.openRoute(id, time);
+      await new Promise((done) => requestAnimationFrame(() => done()));
+    }, otherRoute);
+    assert.equal(await bodyBtn.getAttribute("aria-expanded"), "false", "opening another day kept the previous request preview open");
+    assert.equal(await box.evaluate((e) => e.childElementCount), 0);
+    assert.deepEqual(seen.calls, ["100"]);
+    assert.equal(seen.archives.length, 1);
+
+    await tap(bodyBtn);
+    await tap(box.locator(".call-archive button.text").first());
+    await box.locator(".call-archive .call-body").nth(1).waitFor();
+    assert.deepEqual(seen.calls, ["100", "100"]);
+    assert.deepEqual(seen.archives, [day + "/abc100", otherRoute.archive]);
     assert.deepEqual(errors, []);
   });
 

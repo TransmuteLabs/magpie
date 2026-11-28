@@ -854,10 +854,10 @@ card's text view say so with a way to the switch
 invalidates fetched bodies, pending reads and the context archive cache.
 The Routing page's Request and response call bodies, archive preview cache
 and HTTP header disclosure state belong to the single open disclosure while
-the Routing page is in sight; closing it, switching requests, replaying,
-changing request-text privacy or leaving the Routing page drops them and
-cancels outstanding reads, and reopening an archived request does not read
-the archive again until asked.
+the Routing page is in sight; closing it, switching requests or days,
+replaying, changing request-text privacy or leaving the Routing page drops
+them and cancels outstanding reads. Reopening an archived request does not
+read the archive again until asked.
 Usage › Requests still opens the archive directly; its preview belongs
 to the open request detail. Closing, replacing or leaving it drops the
 preview and cancels its outstanding read. Reopening does not read again

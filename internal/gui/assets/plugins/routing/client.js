@@ -4015,7 +4015,9 @@ function routingPage(part) {
       r = whole(await res.json());
       noteAccounts(r);
     }
-    day = routes.has(id) ? "" : r.time.slice(0, 10);
+    const nextDay = routes.has(id) ? "" : r.time.slice(0, 10);
+    if (day !== nextDay) dropBodies(true);
+    day = nextDay;
     if (day) {
       await loadDays(day);
       if (!past.some((x) => x.id === id)) past.push(r);
