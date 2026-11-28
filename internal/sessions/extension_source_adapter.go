@@ -66,13 +66,13 @@ func PrepareSessionSources(ctx context.Context) error {
 		for _, agent := range nativeHistoryOwners() {
 			owners[agent] = true
 		}
-		sourceView.Store(&sessionSourceView{epoch: epoch, owners: owners, problems: []string{err.Error()}})
+		publishPreparedSourceView(&sessionSourceView{epoch: epoch, owners: owners, problems: []string{err.Error()}})
 		return err
 	}
 	bindings := claims.bindings
 	view := &sessionSourceView{epoch: epoch, owners: claims.owners, agents: map[string]bool{}}
 	if _, err := os.Stat(extension.CatalogPath()); errors.Is(err, fs.ErrNotExist) {
-		sourceView.Store(view)
+		publishPreparedSourceView(view)
 		return nil
 	}
 	manager := sourceManager()
@@ -82,7 +82,7 @@ func PrepareSessionSources(ctx context.Context) error {
 			return ctx.Err()
 		}
 		view.problems = []string{err.Error()}
-		sourceView.Store(view)
+		publishPreparedSourceView(view)
 		return err
 	}
 	previous := sourceView.Load()
@@ -198,14 +198,26 @@ func PrepareSessionSources(ctx context.Context) error {
 		}
 	}
 	if err != nil {
-		sourceView.Store(&sessionSourceView{epoch: epoch, owners: view.owners, agents: view.agents})
+		publishPreparedSourceView(&sessionSourceView{epoch: epoch, owners: view.owners, agents: view.agents})
 		return err
 	}
 	for _, problem := range problems {
 		view.problems = append(view.problems, problem.Error())
 	}
-	sourceView.Store(view)
+	publishPreparedSourceView(view)
 	return errors.Join(problems...)
+}
+
+// Readers use the view pointer to detect a change while publishing history.
+// Preparation reuses unchanged record pointers after checking their grants.
+func publishPreparedSourceView(view *sessionSourceView) {
+	current := sourceView.Load()
+	if current != nil && current.epoch == view.epoch && maps.Equal(current.owners, view.owners) &&
+		maps.Equal(current.agents, view.agents) && slices.Equal(current.records, view.records) &&
+		slices.Equal(current.problems, view.problems) {
+		return
+	}
+	sourceView.Store(view)
 }
 
 func sourceBoundOwners(view *sessionSourceView) map[string]bool {

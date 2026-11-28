@@ -130,16 +130,8 @@ func SearchSaidSince(ctx context.Context, needle, agent string, since time.Time,
 	if len(saidTerms(needle)) == 0 {
 		return SaidFound{Hits: []SaidHit{}}, ErrNoWords
 	}
-	if err := prepareSaidSources(ctx); err != nil {
-		return SaidFound{Hits: []SaidHit{}}, err
-	}
+	prepareSourcesBeforeReadContext(ctx)
 	return saidIdx.searchSince(ctx, needle, agent, since, limit, true)
-}
-
-func prepareSaidSources(ctx context.Context) error {
-	preparing, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return PrepareSessionSources(preparing)
 }
 
 // SearchSaidOnce refreshes the index for a standalone command and then
@@ -151,9 +143,7 @@ func SearchSaidOnce(ctx context.Context, needle, agent string, since time.Time, 
 	if len(saidTerms(needle)) == 0 {
 		return SaidFound{Hits: []SaidHit{}}, ErrNoWords
 	}
-	if err := prepareSaidSources(ctx); err != nil {
-		return SaidFound{Hits: []SaidHit{}}, err
-	}
+	prepareSourcesBeforeReadContext(ctx)
 	return saidIdx.searchOnce(ctx, needle, agent, since, limit, wait, progress)
 }
 

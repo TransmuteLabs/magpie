@@ -54,6 +54,9 @@ func (x *TraceSessionIndex) Visible(agent, id string) bool {
 	}
 	snapshot := x.snapshot.Load()
 	if snapshot == nil || time.Since(snapshot.at) >= TraceIdentityTTL {
+		if !NativeTraceAllowed(agent) {
+			return false
+		}
 		if x.refresh.TryLock() {
 			// A refresh may have completed while this caller was acquiring the lock.
 			snapshot = x.snapshot.Load()
@@ -70,7 +73,7 @@ func (x *TraceSessionIndex) Visible(agent, id string) bool {
 // a request's first attempt. Join an in-progress scan rather than trusting a
 // cached miss; normal request-start checks remain nonblocking and cached.
 func (x *TraceSessionIndex) VisibleFresh(agent, id string) bool {
-	if (agent != "codex" && agent != "pi") || id == "" {
+	if (agent != "codex" && agent != "pi") || id == "" || !NativeTraceAllowed(agent) {
 		return false
 	}
 	x.refresh.Lock()

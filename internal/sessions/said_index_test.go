@@ -112,6 +112,29 @@ func saidAgents(f SaidFound) []string {
 	return out
 }
 
+func TestSearchSaidKeepsNativeHitsWhileSourcePreparationIsBusy(t *testing.T) {
+	consentHome(t)
+	if err := SetReads(nil, map[string]bool{"codex": true}); err != nil {
+		t.Fatal(err)
+	}
+	session := saidFile(t, t.TempDir(), "codex", "kept", time.Now(), cxSaid("user", "retained phrase"))
+	before := saidIdx
+	saidIdx = saidTestIndex(t, func() []saidSession { return []saidSession{session} })
+	t.Cleanup(func() { saidIdx = before })
+
+	sourcePreparing <- struct{}{}
+	defer func() { <-sourcePreparing }()
+	assertHit := func(found SaidFound, err error) {
+		t.Helper()
+		if err != nil || len(found.Hits) != 1 || found.Hits[0].Session.ID != session.s.ID {
+			t.Fatalf("native search while extension preparation is busy = %+v, %v", found, err)
+		}
+	}
+	needle := NeedleOf("retained phrase")
+	assertHit(SearchSaid(t.Context(), needle, "codex", 10))
+	assertHit(SearchSaidOnce(t.Context(), needle, "codex", time.Time{}, 10, time.Second, nil))
+}
+
 func TestSearchSaidReusesCompletedSlowRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		list := []saidSession{saidFile(t, t.TempDir(), "codex", "codex-session", time.Now(),

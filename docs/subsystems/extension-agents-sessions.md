@@ -115,6 +115,10 @@ locked listing/management/statistics reads, publication rechecks grants,
 consent, epoch and the immutable view outside the cache mutex. A changed view
 rebuilds the result, including cached unchanged replies; an update from a
 separate CLI cannot retain revoked rows through the old in-process epoch.
+Preparation keeps the current view when records, owners, and diagnostics are
+unchanged, so overlapping reads do not invalidate one another's results.
+Session search can use available sources while another refresh is preparing.
+It still checks current ownership and consent before publishing every hit.
 
 [`history_publication.go`](../../internal/sessions/history_publication.go)
 captures effective read consent from checked settings bytes, durable native

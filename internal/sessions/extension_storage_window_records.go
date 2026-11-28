@@ -112,7 +112,7 @@ func (catalog *windowStorageCatalog) sessionRef(index int) string {
 	return windowStorageRef("session", catalog.ref, index, catalog.records[index].storage.locator)
 }
 
-func (catalog *windowStorageCatalog) check(ctx context.Context, record *sessionSourceRecord) error {
+func (catalog *windowStorageCatalog) checkCurrent(ctx context.Context) error {
 	if time.Since(catalog.created) > 5*time.Minute {
 		return extension.ErrActionChanged
 	}
@@ -122,7 +122,17 @@ func (catalog *windowStorageCatalog) check(ctx context.Context, record *sessionS
 	windowStorageCatalogs.Lock()
 	current := windowStorageCatalogs.entries[windowStorageCatalogKey(catalog.snapshot, catalog.rootRef)]
 	windowStorageCatalogs.Unlock()
-	if current != catalog || !slices.Contains(catalog.records, record) || record.storage == nil {
+	if current != catalog {
+		return extension.ErrActionChanged
+	}
+	return nil
+}
+
+func (catalog *windowStorageCatalog) check(ctx context.Context, record *sessionSourceRecord) error {
+	if err := catalog.checkCurrent(ctx); err != nil {
+		return err
+	}
+	if !slices.Contains(catalog.records, record) || record.storage == nil {
 		return extension.ErrActionChanged
 	}
 	return record.storage.check(ctx)
@@ -203,9 +213,6 @@ func ListWindowStorage(ctx context.Context, owner WindowStorageOwner, source, vi
 	index := offset
 	for index < len(catalog.records) && len(out.Entries) < limit {
 		record := catalog.records[index]
-		if err := catalog.check(ctx, record); err != nil {
-			return WindowStoragePage{}, err
-		}
 		title := record.summary.Title
 		if len(title) > 4096 {
 			title = title[:4096]
@@ -231,7 +238,14 @@ func ListWindowStorage(ctx context.Context, owner WindowStorageOwner, source, vi
 	if index < len(catalog.records) {
 		out.NextCursor = fmt.Sprintf("%d.%s", index, windowStorageRef("cursor", catalog.ref, index))
 	}
-	if err := snapshot.check(ctx); err != nil {
+	// The page projects immutable summaries from one root. Check that root
+	// and the same catalog before publishing, regardless of the page size.
+	if len(out.Entries) != 0 {
+		if err := root.check(ctx); err != nil {
+			return WindowStoragePage{}, err
+		}
+	}
+	if err := catalog.checkCurrent(ctx); err != nil {
 		return WindowStoragePage{}, err
 	}
 	return out, nil

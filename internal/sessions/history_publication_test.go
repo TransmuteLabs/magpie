@@ -65,8 +65,15 @@ func TestHistoryPublicationWithoutSDKCatalog(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { sourceManager = previous })
+	previousPublish := sourceBeforePublish
+	sourceBeforePublish = func() {
+		if err := PrepareSessionSources(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { sourceBeforePublish = previousPublish })
 	if rows := ListAgent("claude"); len(rows) != 1 {
-		t.Fatal("background/native history unavailable without catalog", len(rows))
+		t.Fatal("an unchanged preparation without a catalog invalidated native history", len(rows))
 	}
 }
 

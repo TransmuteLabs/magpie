@@ -100,8 +100,16 @@ func TestNativeTraceFollowsHistoryAuthority(t *testing.T) {
 			if index.Visible("codex", id) {
 				t.Error("warm identity survived loss of native authority")
 			}
+			previous := index.snapshot.Load()
 			if index.VisibleFresh("codex", id) {
 				t.Error("fresh discovery read a native identity without authority")
+			}
+			if index.snapshot.Load() != previous {
+				t.Error("refused fresh discovery still refreshed the trace index")
+			}
+			coldIndex := new(TraceSessionIndex)
+			if coldIndex.Visible("codex", id) || coldIndex.snapshot.Load() != nil {
+				t.Error("refused identity still initialized a trace index")
 			}
 			write("next-longer-turn")
 			if spans := reader.Poll(true); len(spans) != 0 || len(reader.VisibleSessions()) != 0 {
