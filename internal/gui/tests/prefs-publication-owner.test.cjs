@@ -68,6 +68,10 @@ function fixture() {
         } else if (endpoint === "settings/codex-reset-wait") settings.codexResetWait = body.hours;
         else if (endpoint === "settings/alert-channels") {
           if ("discordWebhook" in body) settings.discordSet = Boolean(body.discordWebhook);
+        } else if (endpoint === "settings/codex-agents-v1") {
+          settings.codexAgentsV1 = Boolean(body.on);
+          if (body.on) settings.notice = "fixture uses multi-agent v2";
+          else delete settings.notice;
         } else if (endpoint === "settings") settings = { ...settings, ...body };
         else if (endpoint === "agents/arrange") {
           settings.agentOrder = body.order;
@@ -367,6 +371,19 @@ test("delivery rechecks a wrapped API result held before writingPrefs returns", 
   await pending;
   assert.equal(f.sandbox.prefs.contextCap, undefined);
   assert.equal(f.posts.length, 2);
+});
+
+test("a late Codex V1 response uses the current Settings warning", async () => {
+  const f = fixture(), held = f.hold("settings/codex-agents-v1");
+  const enabled = f.write("settings/codex-agents-v1", { on: true });
+  await held.requested;
+  held.release();
+  const disabled = f.write("settings/codex-agents-v1", { on: false });
+  await disabled;
+  const result = await enabled;
+  assert.equal(result.codexAgentsV1, false);
+  assert.equal(result.notice, undefined);
+  assert.equal(f.sandbox.prefs.notice, undefined);
 });
 
 for (const [endpoint, key, expected] of [

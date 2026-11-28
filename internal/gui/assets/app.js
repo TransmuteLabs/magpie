@@ -170,7 +170,7 @@ async function prefDeliver(data, since, signal) {
     result.stale = false;
   }
   const next = result.shape === "settings" ? { ...result.data, settings: prefSnapshot } : { ...prefSnapshot };
-  if (result.shape === "full") for (const key of ["notice", "refused", "rekeyed", "mtlsSaved"]) {
+  if (result.shape === "full") for (const key of ["refused", "rekeyed", "mtlsSaved"]) {
     if (Object.hasOwn(result.data, key)) next[key] = result.data[key];
   }
   prefResults.set(next, result);
