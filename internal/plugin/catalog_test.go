@@ -17,6 +17,9 @@ import (
 // refused, the list still comes, in stars order, with what the file kept
 // and nothing it made up.
 func TestTaggedReposFromTheBuiltList(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("MAGPIE_PLUGIN_MARKET", "")
+	t.Setenv("MAGPIE_PLUGIN_CATALOG", "")
 	file := func(at time.Time, ps ...Tagged) []byte {
 		b, _ := json.Marshal(catalogFile{Version: 1, Generated: at.UTC().Format(time.RFC3339), Plugins: ps})
 		return b

@@ -177,8 +177,8 @@ func TestProviderBaselineTracksRawAndFallbackSource(t *testing.T) {
 	}
 	newBad := `{"providers":[`
 	writeProviderFile(t, newBad)
-	if err := store(fallback); err == nil {
-		t.Fatal("fallback snapshot ignored the actual source change")
+	if err := store(fallback); !errors.Is(err, errProvidersChanged) {
+		t.Fatalf("fallback snapshot ignored the actual source change: %v", err)
 	}
 	if after, err := os.ReadFile(Path()); err != nil || string(after) != newBad {
 		t.Fatalf("newer invalid source was overwritten: %q, %v", after, err)
@@ -187,8 +187,38 @@ func TestProviderBaselineTracksRawAndFallbackSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store(current); err != nil {
-		t.Fatalf("unchanged fallback source could not be repaired: %v", err)
+	if err := store(current); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("broken hand edit was not preserved: %v", err)
+	}
+	if after, err := os.ReadFile(Path()); err != nil || string(after) != newBad {
+		t.Fatalf("broken hand edit was overwritten: %q, %v", after, err)
+	}
+	if err := os.WriteFile(Path(), make([]byte, 16), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zeroed, err := read()
+	if err != nil || len(zeroed.Providers) != 1 {
+		t.Fatalf("zeroed fallback fixture was not read: %+v, %v", zeroed, err)
+	}
+	newerZeroed := make([]byte, 32)
+	if err := os.WriteFile(Path(), newerZeroed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store(zeroed); !errors.Is(err, errProvidersChanged) {
+		t.Fatalf("zeroed fallback snapshot ignored the actual source change: %v", err)
+	}
+	if after, err := os.ReadFile(Path()); err != nil || !bytes.Equal(after, newerZeroed) {
+		t.Fatalf("newer zeroed source was overwritten: %x, %v", after, err)
+	}
+	repaired, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store(repaired); err != nil {
+		t.Fatalf("unchanged zeroed fallback source could not be repaired: %v", err)
+	}
+	if after, err := os.ReadFile(Path()); err != nil || !validProviders(after) {
+		t.Fatalf("repaired fallback source is not valid: %q, %v", after, err)
 	}
 }
 
