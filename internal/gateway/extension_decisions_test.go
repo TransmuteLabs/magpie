@@ -393,10 +393,13 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 						len(decisionExecutions(test, manager, "alice")) != 1 || len(decisionExecutions(test, manager, "bob")) != 0 {
 						test.Fatalf("partial classifier did not serve the original turn once: %d %s (dispatches %d)", reply.Code, reply.Body, dispatched.Load())
 					}
-					if len(server.trace.routes) != 1 || server.trace.routes[0].Rule == nil || server.trace.routes[0].Rule.Classified == nil {
-						test.Fatalf("partial answer absent from routing trace: %+v", server.trace.routes)
+					routes := server.trace.routes
+					if len(routes) != 2 || routes[0].Kind != "routing" || routes[0].Model != id+"/decision" ||
+						routes[0].Status != http.StatusOK || !routes[0].Done ||
+						routes[1].Model != "group/route" || routes[1].Rule == nil || routes[1].Rule.Classified == nil {
+						test.Fatal("missing classifier call or partial answer in the original turn's routing trace")
 					}
-					classified := server.trace.routes[0].Rule.Classified
+					classified := routes[1].Rule.Classified
 					if classified.Intent != mode.intent || classified.Effort != mode.effort || classified.Error != "" {
 						test.Fatalf("partial classification changed the answered fields: %+v", classified)
 					}
@@ -524,7 +527,13 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 				if len(alice) != 2 || len(bob) != 1 {
 					test.Fatalf("classifier replayed calibration or fenced an unstarted main: alice=%+v bob=%+v", alice, bob)
 				}
-				if records := decisionUsageRecords(test); len(records) != 2 || records[0].Input != 11 || records[1].Input != 41 {
+				if records := decisionUsageRecords(test); len(records) != 3 ||
+					records[0].ProviderAccount != "alice" || records[0].Status != http.StatusOK ||
+					records[0].Input != 11 || records[0].Output != 2 ||
+					records[1].ProviderAccount != "alice" || records[1].Status != http.StatusBadGateway ||
+					records[1].Input+records[1].Output+records[1].CacheRead+records[1].CacheWrite != 0 ||
+					records[2].ProviderAccount != "bob" || records[2].Status != http.StatusOK ||
+					records[2].Input != 41 || records[2].Output != 3 {
 					test.Fatalf("classifier reused calibration totals after safe fallback: %+v", records)
 				}
 			})

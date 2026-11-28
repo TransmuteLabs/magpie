@@ -201,8 +201,14 @@ func TestExtensionRequestObserverOrdinaryFallback(t *testing.T) {
 	}
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
-	if len(tap.rows) != 1 || tap.rows[0].Watched || tap.rows[0].Status != 200 || tap.rows[0].Input != 17 ||
-		tap.rows[0].Output != 3 || tap.rows[0].CallerKeyID != keys[0].ID || tap.rows[0].ProviderKeyID != provider.KeyID(backupKey) {
+	answers, handedOn := answersOf(tap.rows)
+	if len(answers) != 1 || answers[0].Watched || answers[0].Status != http.StatusOK || answers[0].Input != 17 ||
+		answers[0].Output != 3 || answers[0].CallerKeyID != keys[0].ID || answers[0].ProviderKeyID != provider.KeyID(backupKey) {
 		t.Fatalf("request observation changed ordinary ledger coverage or accounting: %+v", tap.rows)
+	}
+	if len(handedOn) != 1 || handedOn[0].Watched || !handedOn[0].TriedOnly() ||
+		handedOn[0].RouteID != answers[0].RouteID || handedOn[0].Status != http.StatusTooManyRequests ||
+		handedOn[0].CallerKeyID != keys[0].ID || handedOn[0].ProviderKeyID != provider.KeyID(primaryKey) {
+		t.Fatalf("ordinary fallback lost its unbilled attempt: %+v", handedOn)
 	}
 }

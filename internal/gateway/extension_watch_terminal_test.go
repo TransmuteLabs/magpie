@@ -353,10 +353,22 @@ func TestExtensionTerminalAttemptsReachWatchAndLedger(t *testing.T) {
 				t.Errorf("terminal SDK attempt disappeared: Begin=%d Attempt=%d End=%d, want 1/%d/1",
 					len(observer.begun), len(observer.attempts), len(observer.ends), wantAttempts)
 			}
-			if len(observer.rows) != 1 || !observer.rows[0].Watched || observer.rows[0].HandedOn {
+			answers, handedOn := answersOf(observer.rows)
+			if len(answers) != 1 || !answers[0].Watched {
 				t.Fatalf("SDK billing was duplicated or lost its watch: %+v", observer.rows)
 			}
-			row := observer.rows[0]
+			row := answers[0]
+			wantHandedOn := func(tries []usage.Record, watched bool) bool {
+				if mode != "not-started" {
+					return len(tries) == 0
+				}
+				return len(tries) == 1 && tries[0].Watched == watched && tries[0].TriedOnly() &&
+					tries[0].RouteID == row.RouteID && tries[0].Provider == id && tries[0].Model == "m1" &&
+					tries[0].Status >= http.StatusBadRequest
+			}
+			if !wantHandedOn(handedOn, true) {
+				t.Errorf("SDK observer lost or billed a handed-on attempt: %+v", handedOn)
+			}
 			if quiet {
 				_, tail, found := strings.Cut(reply.Body.String(), "inspect the operation before retrying (")
 				operation, _, ended := strings.Cut(tail, ")")
@@ -366,7 +378,10 @@ func TestExtensionTerminalAttemptsReachWatchAndLedger(t *testing.T) {
 					t.Errorf("idle stream named an unknown operation %q: %v", operation, err)
 				}
 			}
-			records := usage.Load(time.Time{})
+			records, ledgerHandedOn := answersOf(usage.Load(time.Time{}))
+			if !wantHandedOn(ledgerHandedOn, false) {
+				t.Errorf("SDK ledger lost or billed a handed-on attempt: %+v", ledgerHandedOn)
+			}
 			if len(records) != 1 || row.Status != status || row.Input != input || row.Output != output ||
 				records[0].Input != row.Input || records[0].Output != row.Output || records[0].Status != status {
 				t.Errorf("SDK billing differs from its snapshot: observer=%+v ledger=%+v", row, records)

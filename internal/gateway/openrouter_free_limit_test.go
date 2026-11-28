@@ -531,12 +531,19 @@ func TestOpenRouterFreeTierDuringAdvisorCall(t *testing.T) {
 				t.Fatalf("executor Usage rows: %+v", executorRows)
 			}
 			if test.scoped {
-				if len(advisorRows) != 1 || advisorRows[0].CallerKeyID != keys[0].ID ||
-					advisorRows[0].ProviderKeyID != vendorKeyID || advisorRows[0].Agent != callerAgent ||
-					advisorRows[0].Provider != "orf" ||
-					advisorRows[0].Requested != advisorGroup || advisorRows[0].Model != paid || advisorRows[0].Served != paid ||
-					advisorRows[0].Input != 41 || advisorRows[0].Output != 7 || advisorRows[0].Status != http.StatusOK {
+				answers, handedOn := answersOf(advisorRows)
+				if len(answers) != 1 || answers[0].CallerKeyID != keys[0].ID ||
+					answers[0].ProviderKeyID != vendorKeyID || answers[0].Agent != callerAgent ||
+					answers[0].Provider != "orf" ||
+					answers[0].Requested != advisorGroup || answers[0].Model != paid || answers[0].Served != paid ||
+					answers[0].Input != 41 || answers[0].Output != 7 || answers[0].Status != http.StatusOK {
 					t.Fatalf("paid advisor Usage rows: %+v", advisorRows)
+				}
+				if len(handedOn) != 1 || !handedOn[0].TriedOnly() || handedOn[0].Status != http.StatusTooManyRequests ||
+					handedOn[0].CallerKeyID != keys[0].ID || handedOn[0].ProviderKeyID != vendorKeyID ||
+					handedOn[0].Agent != callerAgent || handedOn[0].Provider != "orf" ||
+					handedOn[0].Requested != advisorGroup || handedOn[0].Model != firstFree {
+					t.Fatalf("free advisor attempt was lost or billed: %+v", handedOn)
 				}
 			} else if slices.ContainsFunc(advisorRows, func(row usage.Record) bool {
 				return row.CallerKeyID != keys[0].ID || row.Agent != callerAgent || row.Status == http.StatusOK ||
