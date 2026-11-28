@@ -23,6 +23,15 @@ import (
 )
 
 func TestResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T) {
+	testResponsesSocketPlanKeptDeltaNoFullPOST(t, false)
+}
+
+func TestResponsesSocketPlanKeptDeltaAfterWarmup(t *testing.T) {
+	testResponsesSocketPlanKeptDeltaNoFullPOST(t, true)
+}
+
+func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool) {
+	t.Helper()
 	fresh(t)
 	socketOn(t)
 
@@ -57,8 +66,21 @@ func TestResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T) {
 	}
 
 	history := codexSocketHistory(64)
-	turn1 := string(codexCreate([]byte(keptTurn("p04-plan-conv", "gpt-5.5", history...))))
-	events := client.turn(turn1)
+	turn1 := []byte(keptTurn("p04-plan-conv", "gpt-5.5", history...))
+	if warmup {
+		warm := withField(turn1, "generate", []byte("false"))
+		completed := last(client.turn(string(codexCreate(warm))))
+		warmID := completed.Get("response.id").String()
+		if completed.Get("type").String() != "response.completed" || warmID == "" {
+			t.Fatalf("warmup did not complete: %s", completed.Raw)
+		}
+		if posts, turns := backend.counts(); posts != 0 || turns != 0 || backend.opened() != 0 {
+			t.Fatalf("warmup reached upstream: posts=%d turns=%d handshakes=%d", posts, turns, backend.opened())
+		}
+		id, _ := json.Marshal(warmID)
+		turn1 = withField([]byte(keptTurn("p04-plan-conv", "gpt-5.5", userAgain)), "previous_response_id", id)
+	}
+	events := client.turn(string(codexCreate(turn1)))
 	if last(events).Get("type").String() != "response.completed" {
 		t.Fatalf("turn 1 failed: %v", last(events).Raw)
 	}
@@ -75,6 +97,19 @@ func TestResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T) {
 	if posts, turns := backend.counts(); posts != 0 || turns != 3 || backend.opened() != 1 {
 		t.Fatalf("upstream got posts=%d turns=%d handshakes=%d, want 0, 3, 1", posts, turns, backend.opened())
 	}
+	if warmup {
+		first := gjson.ParseBytes(backend.turn(0).msg)
+		want := append(history, userAgain)
+		input := first.Get("input").Array()
+		if first.Get("previous_response_id").Exists() || len(input) != len(want) {
+			t.Fatal("the first upstream turn must send the full warmup history")
+		}
+		for i, item := range input {
+			if item.Raw != want[i] {
+				t.Fatalf("first upstream turn changed input item %d", i)
+			}
+		}
+	}
 	for idx := 1; idx <= 2; idx++ {
 		got := gjson.ParseBytes(backend.turn(idx).msg)
 		wantPrev := fmt.Sprintf("resp-%d", idx)
@@ -86,6 +121,15 @@ func TestResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T) {
 	mu.Lock()
 	gotPlans := append([]*socketTurnPlan(nil), plans...)
 	mu.Unlock()
+	if warmup {
+		if len(gotPlans) != 3 {
+			t.Fatalf("observed %d socketTurnPlans after warmup, want 3", len(gotPlans))
+		}
+		if c := gotPlans[0].materializedCount(); c != 1 {
+			t.Fatalf("first upstream turn materialized full POST %d times, want 1", c)
+		}
+		gotPlans = gotPlans[1:]
+	}
 	if len(gotPlans) != 2 {
 		t.Fatalf("observed %d socketTurnPlans, want 2", len(gotPlans))
 	}

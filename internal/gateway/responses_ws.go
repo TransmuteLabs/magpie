@@ -556,10 +556,52 @@ func (rs *responsesSocket) keepOwned(id string, prior heldTurn, fresh, reply []j
 	t.items = append(t.items, prior.items...)
 	t.items = append(t.items, fresh...)
 	t.items = append(t.items, reply...)
+	rs.remember(t)
+}
+
+func (rs *responsesSocket) remember(t heldTurn) {
 	rs.turns = append(rs.turns, t)
 	if len(rs.turns) > socketKeep {
 		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
 	}
+}
+
+func (rs *responsesSocket) keepWarmup(id string, prior heldTurn, fresh []json.RawMessage, freshBytes int, compact bool) {
+	// A local warmup has no upstream reply to capture. Keep its input in the
+	// same canonical form as a completed Codex turn so the first full send
+	// can seed the kept socket and later deltas can skip rebuilding the POST.
+	if rs.path == CodexPath+"/responses" && (prior.count() == 0 || prior.canonical() && prior.prefix != nil) {
+		if len(fresh) == 0 {
+			prior.id = id
+			rs.remember(prior)
+			return
+		}
+		separators := len(fresh) - 1
+		if run, ok := appendTurnItems(make([]byte, 0, freshBytes+separators), fresh, false); ok {
+			items := make([]json.RawMessage, 0, len(prior.items)+1)
+			items = append(items, prior.items...)
+			items = append(items, run[:len(run):len(run)])
+			wireBytes := prior.canonWireBytes + len(run)
+			if len(prior.items) > 0 {
+				wireBytes++
+			}
+			rs.remember(heldTurn{
+				id:             id,
+				items:          items,
+				canonCount:     len(items),
+				canonWireBytes: wireBytes,
+				itemCount:      prior.count() + len(fresh),
+				itemBytes:      prior.itemBytes + len(run) - separators,
+				prefix:         extendHeldTurnPrefix(prior.prefix, run, len(fresh), nil),
+			})
+			return
+		}
+	}
+	if compact {
+		rs.keepOwned(id, prior, compactSocketItems(fresh, freshBytes), nil, freshBytes)
+		return
+	}
+	rs.keep(id, prior, fresh, nil, freshBytes)
 }
 
 func (rs *responsesSocket) keepBuilt(id string, prior heldTurn, built builtTurn, reply []json.RawMessage) {
@@ -642,10 +684,7 @@ func (rs *responsesSocket) keepCanonicalWithWitness(id string, prior heldTurn, b
 		}
 		t.prefix = extendHeldTurnPrefixWithSums(prior.prefix, freshSlice, built.freshCount, freshSums, freshRawSums, haveSums, replyCanonItems)
 	}
-	rs.turns = append(rs.turns, t)
-	if len(rs.turns) > socketKeep {
-		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
-	}
+	rs.remember(t)
 }
 
 func (rs *responsesSocket) keepPlan(id string, prior heldTurn, plan *socketTurnPlan, reply []json.RawMessage) {
@@ -700,10 +739,7 @@ func (rs *responsesSocket) keepPlan(id string, prior heldTurn, plan *socketTurnP
 		replyCanonItems := t.items[len(prior.items)+freshEntries:]
 		t.prefix = extendHeldTurnPrefixPrepared(prior.prefix, plan, replyCanonItems)
 	}
-	rs.turns = append(rs.turns, t)
-	if len(rs.turns) > socketKeep {
-		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
-	}
+	rs.remember(t)
 }
 
 // ownItems are items copied into one buffer of their own.
@@ -821,11 +857,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		resp["usage"] = map[string]any{"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 		b, _ = json.Marshal(map[string]any{"type": "response.completed", "response": resp})
 		if rs.write(ctx, b) == nil {
-			if compact {
-				rs.keepOwned(id, held, compactSocketItems(fresh, freshBytes), nil, freshBytes)
-			} else {
-				rs.keep(id, held, fresh, nil, freshBytes)
-			}
+			rs.keepWarmup(id, held, fresh, freshBytes, compact)
 		}
 		return
 	}

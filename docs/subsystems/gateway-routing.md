@@ -3648,6 +3648,11 @@ serves it on `/v1/responses`, `/responses` and the Codex backend's
   array alone exceeds the route's decoded-body limit. It measures the
   array as the HTTP request would serialize it, allowing inter-token
   whitespace, and leaves earlier response IDs available after a refusal.
+  A warmup on the native Codex route retains canonical input when the held
+  prefix is canonical or empty. The first upstream turn still sends the
+  complete history. Later matching turns on the kept socket can send
+  their delta without building the full POST
+  (`TestResponsesSocketPlanKeptDeltaAfterWarmup`).
 - `response.interrupt` naming the reply in flight cancels its request and
   is answered `response.interrupt.accepted`, then an interrupted
   `response.incomplete`; one naming another reply, or none in flight,
