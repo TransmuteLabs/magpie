@@ -44,8 +44,10 @@ func TestSpotlightOneAskStaleNeverWaits(t *testing.T) {
 	var asks satomic.Int32
 	release := make(chan struct{})
 	spotlightAsk = func(ids []string) map[string][]string {
-		if !slices.Contains(ids, "com.openai.codex") || len(ids) < 2 {
-			t.Errorf("asked for %q, want every known id", ids)
+		for _, id := range []string{"com.openai.codex", "com.openmausbot.app", "cc.newmax.desktop", "com.raycast.macos"} {
+			if !slices.Contains(ids, id) {
+				t.Errorf("one Spotlight request omitted %q from %q", id, ids)
+			}
 		}
 		if asks.Add(1) > 1 {
 			<-release

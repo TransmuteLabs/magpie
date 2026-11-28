@@ -48,6 +48,9 @@ type desktopApp struct {
 }
 
 var desktopApps = map[string]desktopApp{
+	"openmausbot": ombApp,
+	"newmax":      newMaxApp,
+	"raycast":     raycastApp,
 	// On Linux OpenAI's chatgpt package (a deb, an rpm and an Arch
 	// package, in preview since 08-11) installs the app to /usr/lib/chatgpt:
 	// ChatGPT, with its codex in resources and its version in
