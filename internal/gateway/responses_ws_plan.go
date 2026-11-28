@@ -626,6 +626,12 @@ func buildTurnPlan(q map[string]json.RawMessage, prior heldTurn, fresh []json.Ra
 		}
 	}
 
+	// The trace snapshot keeps slices of the envelope after the socket
+	// closes. A compact field can have come from a much larger raw value.
+	if cap(envelope) > 2*len(envelope) {
+		envelope = bytes.Clone(envelope)
+	}
+
 	var mv struct {
 		Model string `json:"model"`
 	}

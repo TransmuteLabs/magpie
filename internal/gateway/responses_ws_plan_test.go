@@ -23,14 +23,18 @@ import (
 )
 
 func TestResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T) {
-	testResponsesSocketPlanKeptDeltaNoFullPOST(t, false)
+	testResponsesSocketPlanKeptDeltaNoFullPOST(t, false, 0)
 }
 
 func TestResponsesSocketPlanKeptDeltaAfterWarmup(t *testing.T) {
-	testResponsesSocketPlanKeptDeltaNoFullPOST(t, true)
+	testResponsesSocketPlanKeptDeltaNoFullPOST(t, true, 0)
 }
 
-func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool) {
+func TestResponsesSocketPlanTraceEnvelopeCapacity(t *testing.T) {
+	testResponsesSocketPlanKeptDeltaNoFullPOST(t, false, 1<<20)
+}
+
+func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool, padding int) {
 	t.Helper()
 	fresh(t)
 	socketOn(t)
@@ -67,6 +71,9 @@ func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool) {
 
 	history := codexSocketHistory(64)
 	turn1 := []byte(keptTurn("p04-plan-conv", "gpt-5.5", history...))
+	if padding > 0 {
+		turn1 = withField(turn1, "reasoning", []byte(`{"effort":"low"}`))
+	}
 	if warmup {
 		warm := withField(turn1, "generate", []byte("false"))
 		completed := last(client.turn(string(codexCreate(warm))))
@@ -87,6 +94,13 @@ func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool) {
 
 	for i := 1; i <= 2; i++ {
 		body := keptTurn("p04-plan-conv", "gpt-5.5", userAgain)
+		if padding > 0 {
+			spaces := ""
+			if i == 1 {
+				spaces = strings.Repeat(" ", padding)
+			}
+			body = strings.Replace(body, `"instructions":"be brief"`, `"instructions":"be brief","reasoning":{`+spaces+`"effort":"low"}`, 1)
+		}
 		frame := string(codexCreate(withField([]byte(body), "previous_response_id", []byte(fmt.Sprintf(`"resp-%d"`, i)))))
 		events = client.turn(frame)
 		if last(events).Get("type").String() != "response.completed" {
@@ -132,6 +146,12 @@ func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool) {
 	}
 	if len(gotPlans) != 2 {
 		t.Fatalf("observed %d socketTurnPlans, want 2", len(gotPlans))
+	}
+	if padding > 0 {
+		envelope := gotPlans[0].envelope
+		if cap(envelope) > 2*len(envelope) {
+			t.Fatalf("prompt plan kept a %d-byte envelope in a %d-byte buffer", len(envelope), cap(envelope))
+		}
 	}
 	for i, p := range gotPlans {
 		if c := p.materializedCount(); c != 0 {
