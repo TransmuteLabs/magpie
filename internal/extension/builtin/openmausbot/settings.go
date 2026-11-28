@@ -16,6 +16,7 @@ import (
 const (
 	ConfigFile  = "config.json"
 	InstanceKey = "instances.magpie"
+	APIDriver   = "openai-compat"
 )
 
 // DefaultFleet is OpenMausBot's DEFAULT_FLEET (server/instance-fleets.ts at
@@ -72,12 +73,11 @@ const (
 )
 
 type SettingsOptions struct {
-	OpenAI           bool
 	Intent           SettingsIntent
 	ClaudeHome       string
 	Gateway          string
 	Key              string
-	Models           []string
+	SelectModels     func(driver, inheritedCLI string) (useAPI bool, models []string)
 	OwnsDefaultFleet bool
 }
 
@@ -91,11 +91,8 @@ func PlanSettings(options SettingsOptions, settings sdk.ActionSettings) (sdk.Age
 	current := instancesValue.Get("magpie")
 	switch options.Intent {
 	case Connect:
-		if len(options.Models) == 0 {
-			return plan, false, errors.New("no magpie model OpenMausBot can list: pick models for OpenMausBot first")
-		}
 	case Sync:
-		if !current.Exists() || len(options.Models) == 0 {
+		if !current.Exists() {
 			return plan, false, nil
 		}
 	case Off:
@@ -124,7 +121,18 @@ func PlanSettings(options SettingsOptions, settings sdk.ActionSettings) (sdk.Age
 			return plan, false, edit.AtFile(file.Path, err)
 		}
 	} else {
-		engine, err := mergeEngine(options, instances, current.Raw)
+		if options.SelectModels == nil {
+			return plan, false, errors.New("OpenMausBot settings plan requires model selection")
+		}
+		cli := inheritedCLI(instances)
+		useAPI, models := options.SelectModels(current.Get("driver").String(), cli)
+		if len(models) == 0 {
+			if options.Intent == Sync {
+				return plan, false, nil
+			}
+			return plan, false, errors.New("no magpie model OpenMausBot can list: pick models for OpenMausBot first")
+		}
+		engine, err := mergeEngine(options, useAPI, models, cli, current.Raw)
 		if err != nil {
 			return plan, false, edit.AtFile(file.Path, err)
 		}
@@ -156,45 +164,61 @@ func PlanSettings(options SettingsOptions, settings sdk.ActionSettings) (sdk.Age
 	return plan, addedDefaultFleet, nil
 }
 
-func mergeEngine(options SettingsOptions, instances map[string]json.RawMessage, current string) (any, error) {
+// EngineRouting reads the selected driver and the user's inherited CLI
+// from one read of the instances object.
+func EngineRouting(raw string) (driver, cli string) {
+	var instances map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &instances) != nil {
+		return "", ""
+	}
+	return gjson.GetBytes(instances["magpie"], "driver").String(), inheritedCLI(instances)
+}
+
+func inheritedCLI(instances map[string]json.RawMessage) string {
+	ids := make([]string, 0, len(instances))
+	for id := range instances {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if id == "magpie" {
+			continue
+		}
+		var engine struct {
+			Driver string         `json:"driver"`
+			Config map[string]any `json:"config"`
+		}
+		if json.Unmarshal(instances[id], &engine) != nil || engine.Driver != "claudeAgent" {
+			continue
+		}
+		if _, endpoint := engine.Config["endpointModels"]; endpoint {
+			continue
+		}
+		if cli, _ := engine.Config["cli"].(string); cli != "" {
+			return cli
+		}
+	}
+	return ""
+}
+
+func mergeEngine(options SettingsOptions, useAPI bool, models []string, cli, current string) (any, error) {
 	driver := "claudeAgent"
 	var config, env map[string]any
-	if options.OpenAI {
-		driver = "openai-compat"
+	if useAPI {
+		driver = APIDriver
 		config = map[string]any{
-			"url": options.Gateway + "/v1", "key": options.Key, "managedModels": options.Models,
+			"url": options.Gateway + "/v1", "key": options.Key, "managedModels": models,
 		}
 	} else {
 		config = map[string]any{
-			"configDir": options.ClaudeHome, "requireApiKey": true, "endpointModels": options.Models,
+			"configDir": options.ClaudeHome, "requireApiKey": true, "endpointModels": models,
 		}
-		ids := make([]string, 0, len(instances))
-		for id := range instances {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		for _, id := range ids {
-			if id == "magpie" {
-				continue
-			}
-			var engine struct {
-				Driver string         `json:"driver"`
-				Config map[string]any `json:"config"`
-			}
-			if json.Unmarshal(instances[id], &engine) != nil || engine.Driver != "claudeAgent" {
-				continue
-			}
-			if _, endpoint := engine.Config["endpointModels"]; endpoint {
-				continue
-			}
-			if cli, _ := engine.Config["cli"].(string); cli != "" {
-				config["cli"] = cli
-				break
-			}
+		if cli != "" {
+			config["cli"] = cli
 		}
 		env = map[string]any{
 			"ANTHROPIC_BASE_URL": options.Gateway, "ANTHROPIC_AUTH_TOKEN": options.Key,
-			"ANTHROPIC_API_KEY": options.Key, "ANTHROPIC_MODEL": options.Models[0],
+			"ANTHROPIC_API_KEY": options.Key, "ANTHROPIC_MODEL": models[0],
 		}
 	}
 	want := map[string]any{
@@ -224,7 +248,7 @@ func mergeEngine(options SettingsOptions, instances map[string]json.RawMessage, 
 			if !isText || slices.Contains(routingEnvironment, name) {
 				continue
 			}
-			if name != "ANTHROPIC_MODEL" || slices.Contains(options.Models, text) {
+			if name != "ANTHROPIC_MODEL" || slices.Contains(models, text) {
 				env[name] = text
 			}
 		}

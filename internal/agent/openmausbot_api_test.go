@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/testenv"
@@ -223,7 +225,11 @@ func TestOpenMausBotFindsClaudeCode(t *testing.T) {
 	dir := filepath.Join(home, ".openmausbot")
 	path := filepath.Join(dir, "config.json")
 	writeFile(t, path, `{"instances":{"codex":{"driver":"codex"}}}`)
-	has := func() bool { proc.Forget(); return ombClaudeCLI(path, dir) }
+	has := func() bool {
+		proc.Forget()
+		_, cli := ombRouting(path)
+		return ombClaudeCLI(cli, dir)
+	}
 	if has() {
 		t.Fatal("found a claude CLI on a computer with none")
 	}
@@ -254,5 +260,34 @@ func TestOpenMausBotFindsClaudeCode(t *testing.T) {
 	testenv.Program(t, cli, "#!/bin/sh\nexit 0\n")
 	if !has() {
 		t.Error("the user's own cli not found")
+	}
+}
+
+// Selecting a driver may inspect the machine for Claude Code. A user's
+// newer engine choice made during that probe has to survive the attempt.
+func TestOpenMausBotDriverUsesCheckedSettings(t *testing.T) {
+	home := syncHome(t)
+	stashHome(t)
+	ombRelay(t)
+	a := openMausBot(home)
+	const original = `{"instances":{"claude":{"driver":"claudeAgent","config":{"cli":"my-claude"}}}}`
+	const edited = `{"instances":{"magpie":{"driver":"openai-compat","displayName":"User's engine"}}}`
+	writeFile(t, a.Path, original)
+	was := ombClaudeCLI
+	t.Cleanup(func() { ombClaudeCLI = was })
+	calls := 0
+	ombClaudeCLI = func(_, _ string) bool {
+		calls++
+		writeFile(t, a.Path, edited)
+		return true
+	}
+	if err := a.Apply("provider", magpieID); !errors.Is(err, extension.ErrActionChanged) || readFile(a.Path) != edited || calls != 1 {
+		t.Fatalf("driver selection published over concurrent edit: err=%v, kept=%t, probes=%d", err, readFile(a.Path) == edited, calls)
+	}
+	if err := a.Apply("provider", magpieID); err != nil {
+		t.Fatal(err)
+	}
+	if engine := ombAPIFormat(t, ombRead(t, a.Path)[magpieID]); engine.DisplayName != "User's engine" || calls != 1 {
+		t.Errorf("retry took the stale driver: name=%q, probes=%d", engine.DisplayName, calls)
 	}
 }

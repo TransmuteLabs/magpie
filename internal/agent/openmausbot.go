@@ -194,7 +194,7 @@ func ombModels() []string {
 
 // ombAPIDriver is OpenMausBot's OpenAI-compatible driver, which calls a
 // model's API itself and needs no CLI.
-const ombAPIDriver = "openai-compat"
+const ombAPIDriver = builtinomb.APIDriver
 
 // ombDriver is the driver of magpie's engine at path, "" with none.
 func ombDriver(path string) string {
@@ -202,40 +202,18 @@ func ombDriver(path string) string {
 	return d
 }
 
-// ombOnAPI says magpie's engine at path, in the folder dir, is to be
-// OpenAI-compatible: it is already, or OpenMausBot has no Claude Code to
-// run it as a Claude endpoint.
-func ombOnAPI(path, dir string) bool {
-	return ombDriver(path) == ombAPIDriver || !ombClaudeCLI(path, dir)
+// ombRouting reads the engine's driver and inherited CLI in one probe.
+func ombRouting(path string) (driver, cli string) {
+	raw, _ := edit.GetJSON(path, "instances")
+	return builtinomb.EngineRouting(raw)
 }
 
-// ombInheritedCLI is the Claude Code the user gave OpenMausBot
-// (inheritedCli): the cli of the first claudeAgent that is no endpoint.
-func ombInheritedCLI(path string) string {
-	raw, ok := edit.GetJSON(path, "instances")
-	if !ok {
-		return ""
+// ombSelectModels chooses the driver and matches its catalog to that choice.
+func ombSelectModels(driver, cli, dir string) (bool, []string) {
+	if driver == ombAPIDriver || !ombClaudeCLI(cli, dir) {
+		return true, ombAPIModels()
 	}
-	var insts map[string]struct {
-		Driver string         `json:"driver"`
-		Config map[string]any `json:"config"`
-	}
-	json.Unmarshal([]byte(raw), &insts)
-	ids := make([]string, 0, len(insts))
-	for id := range insts {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		e := insts[id]
-		if _, endpoint := e.Config["endpointModels"]; id == magpieID || e.Driver != "claudeAgent" || endpoint {
-			continue
-		}
-		if cli, _ := e.Config["cli"].(string); cli != "" {
-			return cli
-		}
-	}
-	return ""
+	return false, ombModels()
 }
 
 // ombClaudeCLI says OpenMausBot has a claude CLI to run a claudeAgent
@@ -245,8 +223,8 @@ func ombInheritedCLI(path string) string {
 // its data folder), or claude on PATH and in the folders it adds to it
 // (~/.local/bin, npm's, bun's, Volta's, ~/.claude/local, Homebrew's). A var
 // so tests say.
-var ombClaudeCLI = func(path, dir string) bool {
-	if cli := ombInheritedCLI(path); cli != "" {
+var ombClaudeCLI = func(cli, dir string) bool {
+	if cli != "" {
 		if filepath.IsAbs(cli) && isFile(cli) || !filepath.IsAbs(cli) && binAt(cli) != "" {
 			return true
 		}
@@ -272,21 +250,14 @@ func ombAPIModels() []string {
 	return out
 }
 
-// ombWanted is the models magpie lists in its engine at path, in the folder
-// dir, as the engine it is to be takes them.
-func ombWanted(path, dir string) []string {
-	if ombOnAPI(path, dir) {
-		return ombAPIModels()
-	}
-	return ombModels()
-}
-
 // ombSaved is the models magpie's engine at path lists in OpenMausBot's
 // picker, as the file has them: a Claude endpoint's endpointModels, an
 // OpenAI-compatible engine's managedModels.
-func ombSaved(path string) []string {
+func ombSaved(path string) []string { return ombSavedFor(path, ombDriver(path)) }
+
+func ombSavedFor(path, driver string) []string {
 	key := ".config.endpointModels"
-	if ombDriver(path) == ombAPIDriver {
+	if driver == ombAPIDriver {
 		key = ".config.managedModels"
 	}
 	raw, _ := edit.GetJSON(path, ombInstance+key)
@@ -307,7 +278,7 @@ func ombPart(path string) string {
 		url, _ = edit.GetJSON(path, ombInstance+".config.url")
 		model = ""
 	}
-	return driver + "\n" + url + "\n" + model + "\n" + strings.Join(ombSaved(path), "\n")
+	return driver + "\n" + url + "\n" + model + "\n" + strings.Join(ombSavedFor(path, driver), "\n")
 }
 
 // ombListStale says magpie's engine at path lists other models than magpie
@@ -320,19 +291,20 @@ func ombPart(path string) string {
 // follows to write the list again.
 //
 // So is a Claude endpoint OpenMausBot has no Claude Code to run
-// (ombOnAPI): it never answered, and nothing else writes it over.
+// (ombSelectModels): it never answered, and nothing else writes it over.
 //
 // It is not a Check drift: that reads as unwired, and a port change
 // rewires only agents without one.
 func ombListStale(path, dir string) bool {
-	want := ombWanted(path, dir)
+	driver, cli := ombRouting(path)
+	useAPI, want := ombSelectModels(driver, cli, dir)
 	if len(want) == 0 {
 		return false
 	}
-	if ombOnAPI(path, dir) && ombDriver(path) != ombAPIDriver {
+	if useAPI && driver != ombAPIDriver {
 		return true
 	}
-	have := ombSaved(path)
+	have := ombSavedFor(path, driver)
 	if len(have) != len(want) {
 		return true
 	}
@@ -393,11 +365,8 @@ func ombChange(path, dir string, intent builtinomb.SettingsIntent) error {
 		options.Gateway = gateway.URL()
 		options.Key = agentKeyAt("openmausbot", options.Gateway)
 		options.ClaudeHome = filepath.Join(dir, "providers", magpieID)
-		options.OpenAI = ombOnAPI(path, dir)
-		if options.OpenAI {
-			options.Models = ombAPIModels()
-		} else {
-			options.Models = ombModels()
+		options.SelectModels = func(driver, cli string) (bool, []string) {
+			return ombSelectModels(driver, cli, dir)
 		}
 	}
 	var addedFleet bool
