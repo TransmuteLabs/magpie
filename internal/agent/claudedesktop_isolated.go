@@ -330,7 +330,11 @@ func SetDesktopIsolated(home string, on bool) (string, error) {
 		return err
 	}
 	if err := desktopSettingsAction(append(slices.Clone(usual), iso), commit, func(draft *desktopDraft) error {
-		if draft.saved[desktopIsolatedFrom] != "" {
+		wired, err := draft.wired(iso)
+		if err != nil {
+			return err
+		}
+		if wired && draft.saved[desktopIsolatedFrom] != "" {
 			for _, p := range usual {
 				if src != "" {
 					p.app = src

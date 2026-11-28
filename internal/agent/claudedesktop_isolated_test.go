@@ -157,6 +157,34 @@ func TestClaudeDesktopIsolatedMovesThere(t *testing.T) {
 	}
 }
 
+func TestClaudeDesktopIsolatedOffKeepsExplicitDisconnect(t *testing.T) {
+	home, usual, iso, on := isolatedSandbox(t)
+	desktopWrite(t, usual.config, `{"mcpServers":{"fs":{"command":"npx"}}}`)
+	before := desktopTree(t, usual)
+	f := claudeDesktop(home).Field("provider")
+	if err := f.Set("magpie"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetDesktopIsolated(home, true); err != nil {
+		t.Fatal(err)
+	}
+	if !*on || !desktopWired(iso) || desktopWired(usual) {
+		t.Fatal("Claude Magpie did not take over the wiring")
+	}
+	if err := claudeDesktop(home).Field("provider").Set(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetDesktopIsolated(home, false); err != nil {
+		t.Fatal(err)
+	}
+	if *on || desktopWired(usual) || desktopWired(iso) {
+		t.Fatal("turning off isolation restored an explicitly disconnected provider")
+	}
+	if after := desktopTree(t, usual); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the user's own Desktop:\n%v\nwas:\n%v", after, before)
+	}
+}
+
 // Turned on with Desktop not on magpie, nothing of the user's is written:
 // the app is made, and connecting later wires Claude-Magpie-3p only.
 func TestClaudeDesktopIsolatedBeforeConnecting(t *testing.T) {
