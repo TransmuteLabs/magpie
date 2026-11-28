@@ -16,7 +16,7 @@ func (provider Provider) CheckExecutor(ctx context.Context) error {
 			return err
 		}
 	}
-	if provider.IsPlugin() && currentSubscriptionOwners(ctx).replaces(provider.PluginProvider()) {
+	if provider.IsPlugin() && currentSubscriptionOwners(ctx).frozen(provider.PluginProvider()) {
 		return errSubscriptionOwnerChanged
 	}
 	return extension.CheckExecutor(ctx, module, namespace)

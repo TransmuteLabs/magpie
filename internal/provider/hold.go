@@ -654,7 +654,7 @@ func heldPluginsContext(ctx context.Context) []plugin.Provider {
 		pluginsBuilt.Add(1)
 		owners := heldSubscriptionOwnersContext(ctx)
 		return slices.Clip(slices.DeleteFunc(plugin.Cached(), func(entry plugin.Provider) bool {
-			return owners.replaces(entry.ID)
+			return owners.frozen(entry.ID)
 		}))
 	})
 }

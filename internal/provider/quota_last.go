@@ -84,7 +84,7 @@ func keepLastContext(ctx context.Context, q SubscriptionQuota, user string) Subs
 		return q
 	}
 	owners := heldSubscriptionOwnersContext(ctx)
-	if _, owned := owners.byPublicID(q.Provider); owned || owners.err != nil {
+	if _, owned := owners.byPublicID(q.Provider); owned || owners.frozen(q.Provider) {
 		return q
 	}
 	key := q.Provider + "/" + strings.ToLower(user)

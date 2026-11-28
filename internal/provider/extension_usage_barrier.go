@@ -321,7 +321,7 @@ func subscriptionQuotaCheckWithOwners(ctx context.Context, selected *extensionSu
 		}
 		snapshot := owners()
 		_, owned := snapshot.byPublicID(quota.Provider)
-		if owned || snapshot.err != nil || ctx.Err() != nil {
+		if owned || snapshot.frozen(quota.Provider) || ctx.Err() != nil {
 			return false
 		}
 		if selected := quota.pluginUsage; selected != nil {

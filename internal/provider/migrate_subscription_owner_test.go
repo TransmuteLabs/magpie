@@ -145,6 +145,14 @@ func TestSubscriptionOwnershipGuardsLegacyMigrationLifecycle(t *testing.T) {
 			setFakeLogins(t, fakeLogin("a@fake", "r-a", true, true))
 			writeMigrateSubscriptionOwners(t, tc.record)
 
+			if err := PluginForTest("fakeco", "fakeco").CheckExecutor(ctx); err != errSubscriptionOwnerChanged {
+				t.Fatalf("Community executor admitted a frozen subscription: %v", err)
+			}
+			quota := SubscriptionQuota{Provider: "fakeco", User: "a@fake", Balance: "12"}
+			if got := ValidateSubscriptionQuotas(ctx, []SubscriptionQuota{quota})[0]; !got.ReadDeferred || got.Balance != "" {
+				t.Fatalf("cached Community quota survived a frozen subscription: %+v", got)
+			}
+
 			if got := MoveCandidates(); len(got) != 0 {
 				t.Fatalf("MoveCandidates() = %+v, want empty", got)
 			}

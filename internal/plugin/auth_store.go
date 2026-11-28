@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/lastgood"
@@ -198,8 +199,20 @@ func checkCommunitySubscription(ctx context.Context, path, provider string) erro
 	return err
 }
 
+var communityOwners struct {
+	sync.Mutex
+	root  string
+	store *extension.Store
+}
+
 func frozenCommunitySubscriptions(ctx context.Context, path string) (map[string]bool, error) {
-	store := extension.NewStore(filepath.Join(filepath.Dir(path), "extensions"))
+	root := filepath.Join(filepath.Dir(path), "extensions")
+	communityOwners.Lock()
+	if communityOwners.root != root {
+		communityOwners.root, communityOwners.store = root, extension.NewStore(root)
+	}
+	store := communityOwners.store
+	communityOwners.Unlock()
 	rows, err := store.SubscriptionOwners(ctx)
 	if err != nil {
 		return nil, err

@@ -265,7 +265,7 @@ func withAccountNamesContext(ctx context.Context, qs []SubscriptionQuota) []Subs
 			if _, owned := owners.byPublicID(q.Provider); owned || strings.HasPrefix(q.Provider, "extension-") {
 				if sdkNames == nil {
 					sdkNames = map[sdkAccount]string{}
-					for _, login := range listExtensionLoginsContext(ctx, "") {
+					for _, login := range listExtensionLoginsWithOwnersContext(ctx, "", &owners) {
 						if name := login.ExtensionAccountName(); name != "" {
 							sdkNames[sdkAccount{login.Agent, login.User}] = name
 						}

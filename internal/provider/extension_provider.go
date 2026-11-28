@@ -842,7 +842,7 @@ func extensionLoginsWithOwnersContext(ctx context.Context, agent string, owners 
 	if _, owned := current.byPublicID(agent); !owned {
 		return nil, false
 	}
-	return listExtensionLoginsWithOwnersContext(ctx, agent, owners), true
+	return listExtensionLoginsWithOwnersContext(ctx, agent, current), true
 }
 
 // listExtensionLogins accepts an empty agent to list every SDK account.
