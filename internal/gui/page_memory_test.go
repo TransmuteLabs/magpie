@@ -1,10 +1,18 @@
 package gui
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // The pages a poll's reads left go back once no read is in flight: not
@@ -213,5 +221,124 @@ func TestPageAwayIgnoresSupersededTimer(t *testing.T) {
 	callbacks[1]()
 	if kept() || pending() != nil {
 		t.Fatal("current page-away callback did not clear the cache and timer")
+	}
+}
+
+// Through the published /api/sessions/one and /api/page-away endpoints,
+// gatewayCache stays held when page-away is superseded or cancelled by a
+// subsequent page read, releases its entry once page-away completes, and
+// reopens with byte-identical JSON.
+func TestPageAwayReleasesGatewayCacheAndReopensEqual(t *testing.T) {
+	sandboxHome(t)
+	sessions.Reset()
+	t.Cleanup(sessions.Reset)
+	oldDelay, oldScheduler := pageAwayFor, pageAwayAfterFunc
+	pageAwayFor = time.Hour
+	var callbacks []func()
+	var timers []*time.Timer
+	pageAwayAfterFunc = func(delay time.Duration, callback func()) *time.Timer {
+		timer := time.NewTimer(delay)
+		timers = append(timers, timer)
+		callbacks = append(callbacks, callback)
+		return timer
+	}
+	t.Cleanup(func() {
+		pageAway.Lock()
+		for _, timer := range timers {
+			timer.Stop()
+		}
+		pageAway.t, pageAway.at = nil, time.Time{}
+		pageAwayFor, pageAwayAfterFunc = oldDelay, oldScheduler
+		pageAway.Unlock()
+		pageReads.Lock()
+		if pageReads.due != nil {
+			pageReads.due.Stop()
+			pageReads.due = nil
+		}
+		pageReads.last = time.Time{}
+		pageReads.Unlock()
+		forgetStats()
+		usage.ForgetPages()
+	})
+
+	now := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.MkdirAll(filepath.Dir(usage.Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(usage.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := json.NewEncoder(f)
+	for i := range 2*512 + 10 {
+		at := now.Add(-time.Duration(i) * time.Minute)
+		if err := enc.Encode(usage.Record{
+			Time:     at,
+			Agent:    "opencode",
+			Provider: "fake",
+			Model:    "m",
+			Session:  fmt.Sprint("gw-", i),
+			Input:    10,
+			Output:   2,
+			Status:   200,
+		}); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	usage.ForgetPages()
+	handler := Handler(nil, nil)
+	getOne := func() []byte {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/api/sessions/one?key=opencode:gw-0", nil))
+		if reply.Code != http.StatusOK {
+			t.Fatalf("GET /api/sessions/one returned %d: %s", reply.Code, reply.Body)
+		}
+		return bytes.Clone(reply.Body.Bytes())
+	}
+	postAway := func() {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequest(http.MethodPost, "/api/page-away", nil))
+		if reply.Code != http.StatusNoContent {
+			t.Fatalf("POST /api/page-away returned %d: %s", reply.Code, reply.Body)
+		}
+	}
+
+	before := getOne()
+	postAway()
+	postAway()
+	// Superseded timer must not drop gatewayCache.entry.
+	callbacks[0]()
+	// A read arriving after POST /api/page-away cancels the pending release.
+	time.Sleep(2 * time.Millisecond)
+	if during := getOne(); !bytes.Equal(during, before) {
+		t.Fatal("GET /api/sessions/one during cancelled page-away changed response bytes")
+	}
+	callbacks[1]()
+	if !usage.ForgetPages() {
+		t.Fatal("gatewayCache.entry was not retained across superseded and read-cancelled page-away")
+	}
+
+	// Reopen repopulates gatewayCache.entry; an uncancelled /api/page-away releases it.
+	if reopened := getOne(); !bytes.Equal(reopened, before) {
+		t.Fatal("reopen after ForgetPages changed response bytes")
+	}
+	time.Sleep(2 * time.Millisecond)
+	postAway()
+	callbacks[2]()
+	if usage.ForgetPages() {
+		t.Fatal("POST /api/page-away did not release gatewayCache.entry")
+	}
+	if reopened := getOne(); !bytes.Equal(reopened, before) {
+		t.Fatal("reopen after POST /api/page-away changed response bytes")
+	}
+	if !usage.ForgetPages() {
+		t.Fatal("reopen after POST /api/page-away did not repopulate gatewayCache.entry")
 	}
 }

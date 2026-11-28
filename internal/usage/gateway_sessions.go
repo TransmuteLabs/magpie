@@ -266,8 +266,11 @@ type gatewayProjectionEntry struct {
 // config directory.
 var gatewayCache struct {
 	sync.Mutex
-	entry  *gatewayProjectionEntry
-	prefix *gatewayPrefix
+	entry    *gatewayProjectionEntry
+	prefix   *gatewayPrefix
+	lastUsed time.Time
+	armed    bool
+	idleOff  bool
 }
 
 func gatewayProjection() gatewayProjectionEntry {
@@ -282,6 +285,7 @@ func gatewayProjectionFor(agents *sessionAgents, zone *time.Location) gatewayPro
 	gatewayCache.Lock()
 	defer gatewayCache.Unlock()
 	if e := gatewayCache.entry; e != nil && e.version == snapshot.version && e.meta == meta && e.agents == agents && e.zone == zone {
+		gatewayTouchLocked()
 		return *e
 	}
 	ss, prefix := foldGateway(snapshot, meta, zone, alias, agents, gatewayCache.prefix)
@@ -292,6 +296,7 @@ func gatewayProjectionFor(agents *sessionAgents, zone *time.Location) gatewayPro
 	// A failed or partial read must be retried, not published as current.
 	if snapshot.complete() {
 		gatewayCache.entry, gatewayCache.prefix = &e, prefix
+		gatewayTouchLocked()
 	}
 	return e
 }

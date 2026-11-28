@@ -66,6 +66,16 @@ prefix even when the ledger is unchanged. A routing list read later through
 `ViaIndex.Of` uses the rules it captured when it was made. The Sessions
 list's conditional response includes the same agent-rule version.
 
+`gatewayCache` separates page-away release from full idle eviction while keeping
+the shared `logIndex` blocks intact. `usage.ForgetPages` (after `/api/page-away`)
+drops only the materialized `entry` and leaves the counted full-block `prefix`
+plus the armed idle timer in place so a prompt reopen folds incrementally from
+the prefix without scanning every block. An independent 3-minute idle check
+(`gatewayIdleCheck`, tracking `lastUsed` and `armed` under `gatewayCache.Lock`)
+revalidates idle time under that lock and drops both `entry` and `prefix` once
+no Sessions read has occurred for `derivedIdle`, even if `entry` was already
+cleared by page-away.
+
 WorkBuddy and CodeBuddy Code name their conversation in `X-Conversation-ID`.
 The gateway reads it as a native session header, after the existing native
 headers; `X-Magpie-Session` still overrides the recorded session without

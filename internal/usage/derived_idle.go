@@ -22,7 +22,10 @@ var derivedKept struct {
 	off   bool
 }
 
-func init() { derivedKept.off = testing.Testing() }
+func init() {
+	derivedKept.off = testing.Testing()
+	gatewayCache.idleOff = testing.Testing()
+}
 
 // derivedUsed notes a read of the per-chunk caches and arms the idle
 // check.
@@ -56,6 +59,58 @@ func derivedIdleCheck() {
 	if n > 0 {
 		debug.FreeOSMemory()
 	}
+}
+
+// gatewayTouchLocked records a gatewayCache use under gatewayCache.Lock() and
+// arms gatewayIdleCheck when not already scheduled.
+func gatewayTouchLocked() {
+	if gatewayCache.idleOff {
+		return
+	}
+	gatewayCache.lastUsed = time.Now()
+	if gatewayCache.armed {
+		return
+	}
+	gatewayCache.armed = true
+	time.AfterFunc(derivedIdle, gatewayIdleCheck)
+}
+
+// gatewayIdleCheck lets gatewayCache (both entry and prefix) go once nothing
+// has read it for derivedIdle, revalidating lastUsed under gatewayCache.Lock()
+// before dropping and rescheduling outside the lock if read meanwhile.
+func gatewayIdleCheck() {
+	gatewayCache.Lock()
+	if gatewayCache.idleOff { // a test's timer, after it ended
+		gatewayCache.armed = false
+		gatewayCache.Unlock()
+		return
+	}
+	if gatewayCache.entry == nil && gatewayCache.prefix == nil {
+		gatewayCache.armed = false
+		gatewayCache.Unlock()
+		return
+	}
+	if left := derivedIdle - time.Since(gatewayCache.lastUsed); left > 0 {
+		gatewayCache.Unlock()
+		time.AfterFunc(left, gatewayIdleCheck)
+		return
+	}
+	gatewayCache.entry, gatewayCache.prefix, gatewayCache.armed = nil, nil, false
+	gatewayCache.Unlock()
+	debug.FreeOSMemory()
+}
+
+// dropGatewayEntry lets go of the materialized gateway session slice and
+// lookup map on page-away while keeping the full-block prefix and armed idle
+// timer so a prompt reopen folds incrementally and full idle clears both.
+func dropGatewayEntry() int {
+	gatewayCache.Lock()
+	defer gatewayCache.Unlock()
+	if gatewayCache.entry == nil {
+		return 0
+	}
+	gatewayCache.entry = nil
+	return 1
 }
 
 // dropDerived lets go of what is kept of every chunk by its serial and
@@ -150,5 +205,6 @@ func ForgetPages() bool {
 	idx.trim(0)
 	idx.Unlock()
 	n += dropDerived()
+	n += dropGatewayEntry()
 	return n > 0
 }
