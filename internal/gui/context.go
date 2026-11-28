@@ -567,6 +567,17 @@ func contextOfRecsFor(routes []ctxRec, days int, only string) ctxJSON {
 			routes[i].Agent = scriptsAgent
 		}
 	}
+	if only != "" {
+		// Ownership and the agent name must be resolved before matching the
+		// key. The single-session response only uses the matching points.
+		matching := routes[:0]
+		for i := range routes {
+			if ctxKey(&routes[i]) == only {
+				matching = append(matching, routes[i])
+			}
+		}
+		routes = matching
+	}
 	tooled := toolSessions(routes)
 	var order []string
 	for i := range routes {
@@ -657,9 +668,6 @@ func contextOfRecsFor(routes []ctxRec, days int, only string) ctxJSON {
 	}
 	for _, sk := range order {
 		s := sess[sk]
-		if only != "" && sk != only {
-			continue
-		}
 		if acc := agents[s.Agent]; acc != nil && s.Requests > 1 {
 			acc.fills = append(acc.fills, float64(s.Peak)/float64(s.Window))
 		}
