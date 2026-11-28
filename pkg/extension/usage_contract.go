@@ -30,10 +30,11 @@ func ValidateUsageResult(manifest Manifest, raw json.RawMessage) (UsageResult, b
 		return result, false, errors.New("invalid usage result")
 	}
 	var presence struct {
-		Revision json.RawMessage              `json:"revision"`
-		AsOf     json.RawMessage              `json:"asOf"`
-		Windows  []map[string]json.RawMessage `json:"windows"`
-		StateCAS json.RawMessage              `json:"stateCas"`
+		Revision   json.RawMessage              `json:"revision"`
+		AsOf       json.RawMessage              `json:"asOf"`
+		Windows    []map[string]json.RawMessage `json:"windows"`
+		StateCAS   json.RawMessage              `json:"stateCas"`
+		StateCheck json.RawMessage              `json:"stateCheck"`
 	}
 	if json.Unmarshal(raw, &presence) != nil || len(presence.Windows) != len(result.Windows) {
 		return result, false, errors.New("invalid usage windows")
@@ -54,6 +55,18 @@ func ValidateUsageResult(manifest Manifest, raw json.RawMessage) (UsageResult, b
 	}
 	if presence.StateCAS != nil && bytes.Equal(bytes.TrimSpace(presence.StateCAS), []byte("null")) {
 		return result, false, errors.New("invalid usage state CAS")
+	}
+	if presence.StateCheck != nil {
+		if manifest.Contract.Version.Minor < UsageStateCheckAPIMinor {
+			return result, false, errors.New("usage state check requires SDK API 1.22")
+		}
+		check := result.StateCheck
+		if check == nil || check.Key == "" || result.StateCAS != nil || result.ReadDeferred || result.Error != "" {
+			return result, false, errors.New("invalid usage state check")
+		}
+		if _, err := ParseUsageRevision(check.Version); err != nil {
+			return result, false, errors.New("invalid usage state check version")
+		}
 	}
 	fresh, ordinary := result.Error == "" && result.AsOf == 0 && !result.ReadDeferred, false
 	for index, window := range result.Windows {

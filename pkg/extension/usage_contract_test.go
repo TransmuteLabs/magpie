@@ -141,3 +141,102 @@ func TestUsage21CompatibilityBoundary(t *testing.T) {
 		t.Fatal("new host accepted stateCas from unnegotiated 1.12 SDK")
 	}
 }
+
+func TestUsage22StateCheckValidation(t *testing.T) {
+	manifest := Manifest{Contract: Contract{Version: APIVersion{Major: 1, Minor: UsageStateCheckAPIMinor}}}
+	for _, version := range []string{"0", "2"} {
+		raw, err := json.Marshal(UsageResult{
+			Revision:   "1",
+			Windows:    []UsageWindow{{Name: "quota", Used: 20}},
+			StateCheck: &StateVersionCheck{Key: "quota.paid-downshift", Version: version},
+		})
+		if err != nil {
+			t.Fatalf("marshal stateCheck version %q: %v", version, err)
+		}
+		result, fresh, err := ValidateUsageResult(manifest, raw)
+		if err != nil || !fresh || result.StateCheck == nil ||
+			result.StateCheck.Key != "quota.paid-downshift" || result.StateCheck.Version != version {
+			t.Fatalf("valid fresh stateCheck version %q = %+v fresh=%v err=%v", version, result.StateCheck, fresh, err)
+		}
+	}
+
+	for _, raw := range []string{
+		`{"revision":"1","asOf":1,"windows":[{"name":"quota","used":20}],"stateCheck":{"key":"quota.paid-downshift","version":"0"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20,"asOf":1}],"stateCheck":{"key":"quota.paid-downshift","version":"1"}}`,
+		`{"revision":"1","windows":[{"name":"quota","unknown":true}],"stateCheck":{"key":"quota.paid-downshift","version":"0"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20},{"name":"benefit","unknown":true}],"stateCheck":{"key":"quota.paid-downshift","version":"2"}}`,
+		`{"revision":"1","windows":[{"name":"quota","error":"partial"}],"stateCheck":{"key":"quota.paid-downshift","version":"1"}}`,
+		`{"revision":"1","windows":[],"stateCheck":{"key":"quota.paid-downshift","version":"0"}}`,
+	} {
+		result, fresh, err := ValidateUsageResult(manifest, json.RawMessage(raw))
+		if err != nil || fresh || result.StateCheck == nil || result.StateCheck.Key != "quota.paid-downshift" {
+			t.Errorf("partial usage stateCheck was rejected: %+v fresh=%v err=%v raw=%s", result.StateCheck, fresh, err, raw)
+		}
+	}
+
+	valid := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"quota.paid-downshift","version":"0"}}`)
+	for _, minor := range []int{3, 4, 12, 20, 21} {
+		oldManifest := Manifest{Contract: Contract{Version: APIVersion{Major: 1, Minor: minor}}}
+		if _, _, err := ValidateUsageResult(oldManifest, valid); err == nil {
+			t.Fatalf("contract 1.%d accepted usage stateCheck", minor)
+		}
+	}
+
+	for _, raw := range []string{
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":null}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCas":{"key":"k","version":"0","value":{}},"stateCheck":{"key":"k","version":"0"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCas":null,"stateCheck":{"key":"k","version":"0"}}`,
+		`{"revision":"1","readDeferred":true,"windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":"0"}}`,
+		`{"revision":"1","error":"failed","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":"0"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"","version":"0"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"version":"0"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":""}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":null}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":"01"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":"-1"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":"abc"}}`,
+		`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"k","version":" 1"}}`,
+	} {
+		if _, _, err := ValidateUsageResult(manifest, json.RawMessage(raw)); err == nil {
+			t.Errorf("invalid usage stateCheck was accepted: %s", raw)
+		}
+	}
+}
+
+func TestUsage22CompatibilityBoundary(t *testing.T) {
+	// Control 1: Old host (1.21) + New SDK (1.22, ^1.22) is rejected at admission before dispatch.
+	oldHost := FullContract()
+	oldHost.Version = APIVersion{Major: 1, Minor: UsageStateCASAPIMinor}
+	newSDK := testManifest(AccountAuth, OutboundExecutor, UsageReporter)
+	newSDK.Providers = []ProviderDescriptor{providerDescriptor()}
+	newSDK.Contract.Version = APIVersion{Major: 1, Minor: UsageStateCheckAPIMinor}
+	newSDK.Compatibility = &Compatibility{HostAPI: "^1.22"}
+	if err := CheckCompatibility(newSDK); err != nil {
+		t.Fatalf("new host refused valid 1.22 SDK manifest: %v", err)
+	}
+	if err := oldHost.Check(newSDK.Contract); err == nil {
+		t.Fatal("old 1.21 host admitted 1.22 SDK manifest instead of rejecting before dispatch")
+	}
+
+	// Control 2: New host (1.22) + Old SDK (1.21, ^1.21) is admitted, accepts stateCas, and rejects stateCheck.
+	oldSDK := testManifest(AccountAuth, OutboundExecutor, UsageReporter)
+	oldSDK.Providers = []ProviderDescriptor{providerDescriptor()}
+	oldSDK.Contract.Version = APIVersion{Major: 1, Minor: UsageStateCASAPIMinor}
+	oldSDK.Compatibility = &Compatibility{HostAPI: "^1.21"}
+	if err := CheckCompatibility(oldSDK); err != nil {
+		t.Fatalf("new 1.22 host refused existing 1.21 SDK manifest: %v", err)
+	}
+	ordinary := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":20}]}`)
+	if _, fresh, err := ValidateUsageResult(oldSDK, ordinary); err != nil || !fresh {
+		t.Fatalf("new host rejected ordinary usage from 1.21 SDK: fresh=%v err=%v", fresh, err)
+	}
+	withCAS := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":100}],"stateCas":{"key":"quota.paid-downshift","version":"0","value":{"day":"2026-11-27","regular_models":["m1"]}}}`)
+	if _, fresh, err := ValidateUsageResult(oldSDK, withCAS); err != nil || !fresh {
+		t.Fatalf("new host rejected stateCas from 1.21 SDK: fresh=%v err=%v", fresh, err)
+	}
+	withCheck := json.RawMessage(`{"revision":"1","windows":[{"name":"quota","used":20}],"stateCheck":{"key":"quota.paid-downshift","version":"0"}}`)
+	if _, _, err := ValidateUsageResult(oldSDK, withCheck); err == nil {
+		t.Fatal("new host accepted stateCheck from unnegotiated 1.21 SDK")
+	}
+}

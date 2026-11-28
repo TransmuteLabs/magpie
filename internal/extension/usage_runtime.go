@@ -65,6 +65,9 @@ func (l *Lease) finishUsageRead(ctx context.Context, scope sdk.Scope, stamp *Usa
 		if result.StateCAS != nil {
 			return storeError("invalid_state", "Usage state CAS requires an account-scoped usage read.")
 		}
+		if result.StateCheck != nil {
+			return storeError("invalid_state", "Usage state check requires an account-scoped usage read.")
+		}
 		return nil
 	}
 	if result.Revision != stamp.Version() {
@@ -129,6 +132,9 @@ func (l *Lease) finishUsageRead(ctx context.Context, scope sdk.Scope, stamp *Usa
 	}
 	if fresh && stamp.Dirty {
 		return m.withProviderPublication(ctx, entry, l.ConfigVersion(), scope, func(root *os.Root) error {
+			if err := checkUsageStateVersion(root, scope, result.StateCheck); err != nil {
+				return err
+			}
 			_, err := acknowledgeUsageLocked(ctx, root, scope, stamp.Revision)
 			return err
 		})
@@ -141,8 +147,29 @@ func (l *Lease) finishUsageRead(ctx context.Context, scope sdk.Scope, stamp *Usa
 		if current.Revision != stamp.Revision {
 			return storeError("usage_stale", "The usage read preceded an invalidation.")
 		}
-		return nil
+		return checkUsageStateVersion(root, scope, result.StateCheck)
 	})
+}
+
+func checkUsageStateVersion(root *os.Root, scope sdk.Scope, check *sdk.StateVersionCheck) error {
+	if check == nil {
+		return nil
+	}
+	if scope.Account == "" || scope.Generation == 0 || !storeToken(check.Key) || check.Key == moduleConfigKey {
+		return storeError("invalid_state", "Usage state check key or scope is not permitted.")
+	}
+	expected, err := sdk.ParseUsageRevision(check.Version)
+	if err != nil {
+		return err
+	}
+	record, err := storeReadState(root, scope, check.Key)
+	if err != nil {
+		return err
+	}
+	if record.Version != expected {
+		return storeError("usage_stale", "Usage state version changed during read.")
+	}
+	return nil
 }
 
 func (m *Manager) invalidateUsage(ctx context.Context, scope sdk.Scope, raw json.RawMessage, authority hostAuthority) (any, error) {

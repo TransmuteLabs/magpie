@@ -57,6 +57,7 @@ type ProviderRequest = ExecuteRequest
 
 const ExecuteCallerAPIMinor = 19
 const UsageStateCASAPIMinor = 21
+const UsageStateCheckAPIMinor = 22
 
 type ExecuteCaller struct {
 	Agent string   `json:"agent"`
@@ -202,13 +203,19 @@ type UsageWindow struct {
 }
 
 type UsageResult struct {
-	Revision     string           `json:"revision,omitempty"`
-	Usage        Usage            `json:"usage"`
-	Windows      []UsageWindow    `json:"windows,omitempty"`
-	AsOf         int64            `json:"asOf,omitempty"`
-	ReadDeferred bool             `json:"readDeferred,omitempty"`
-	Error        string           `json:"error,omitempty"`
-	StateCAS     *StateCASRequest `json:"stateCas,omitempty"`
+	Revision     string             `json:"revision,omitempty"`
+	Usage        Usage              `json:"usage"`
+	Windows      []UsageWindow      `json:"windows,omitempty"`
+	AsOf         int64              `json:"asOf,omitempty"`
+	ReadDeferred bool               `json:"readDeferred,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	StateCAS     *StateCASRequest   `json:"stateCas,omitempty"`
+	StateCheck   *StateVersionCheck `json:"stateCheck,omitempty"`
+}
+
+type StateVersionCheck struct {
+	Key     string `json:"key"`
+	Version string `json:"version"`
 }
 
 type UsageInvalidateRequest struct{}

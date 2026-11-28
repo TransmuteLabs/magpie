@@ -911,6 +911,13 @@ The state and account files are renamed separately. If the acknowledgment
 fails after the state write, the state remains committed and Usage stays dirty.
 Module state must converge on retry. Older contract versions omit `stateCas`.
 
+API 1.22 adds an optional `stateCheck` for account-scoped `provider.usage`.
+It contains one private state key and the canonical version string returned
+by the selected account's state read. Version `"0"` checks that the record
+still does not exist. The host compares the version during publication and
+returns `usage_stale` on disagreement. The check never writes that state
+record and is mutually exclusive with `stateCas`.
+
 The Usage page and quota exports both check the current subscription owner
 before showing cached local readings. A legacy card kept under a public ID
 that has transferred to SDK ownership is deferred until that owner produces
