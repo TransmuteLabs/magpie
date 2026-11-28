@@ -395,6 +395,12 @@ func testClineConnectCreatesPrivateSettings(t *testing.T, symlinked bool) {
 	state := filepath.Join(data, "globalState.json")
 	secrets := filepath.Join(data, "secrets.json")
 	writeFile(t, state, `{"telemetrySetting":"disabled"}`)
+	if runtime.GOOS != "windows" {
+		// Pin the existing mode independently of the test runner's umask.
+		if err := os.Chmod(state, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if symlinked {
 		if runtime.GOOS == "windows" {
 			t.Skip("directory symlinks need Windows privileges")

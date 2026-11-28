@@ -44,8 +44,15 @@ func TestDshACPSettingsGetTheRoute(t *testing.T) {
 	// the user's own: a route of theirs, a section of another plugin's, the
 	// protocol they picked for magpie's route in dsh's Models page
 	own := "# mine\nllm-deepseek:\n  thinking: enabled\nllm-pi-ai:\n  providers:\n    mine:\n      displayName: Mine\n      apiKeyEnv: MINE_API_KEY\n      api: openai-completions\n      baseURL: https://mine.example/v1\n      models:\n        - id: m1\n    magpie:\n      api: openai-responses\n"
-	os.Remove(settings)
-	os.WriteFile(settings, []byte(own), 0o644)
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, settings, own)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(settings, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := a.Sync(); err != nil {
 		t.Fatal(err)
 	}
