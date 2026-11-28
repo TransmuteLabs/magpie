@@ -338,11 +338,14 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			decision := resolveFinalPolicy(r.Context(), c, refusal, next >= 0, nil)
 			code, err = policyStatus(refusal), errors.New(finalPolicyMessage(refusal))
 			if decision.Action == requestpolicy.ActionWait {
+				tried(code, err)
 				extensionAttempt.ClearFinalRefusal()
 				i--
 				continue
 			}
 			if decision.Action == requestpolicy.ActionNext {
+				tried(code, err)
+				skipped = append(skipped, c.label()+": "+err.Error())
 				extensionAttempt.ClearFinalRefusal()
 				i = next - 1
 				continue

@@ -679,6 +679,11 @@ func TestEmbeddingsFinalRefusalUsesGroupBudget(t *testing.T) {
 			if response.Code != tc.status || int(sends.Load()) != tc.sends {
 				t.Fatalf("response %d with %d dispatches, want %d with %d: %s", response.Code, sends.Load(), tc.status, tc.sends, response.Body)
 			}
+			routes := server.Trace(t.Context(), 0, 0).Routes
+			if len(routes) != 1 || !routes[0].Done || len(routes[0].Tries) != tc.sends ||
+				!routes[0].Tries[0].Done || routes[0].Tries[0].Status != http.StatusForbidden {
+				t.Fatalf("the completed group route lost the first refusal: %+v", routes)
+			}
 		})
 	}
 }
