@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -97,26 +96,6 @@ var bom = []byte("\xef\xbb\xbf")
 // read some other way than Read.
 func TrimBOM(b []byte) []byte { return bytes.TrimPrefix(b, bom) }
 
-// keepBOM is data with the byte order mark the file at path starts with,
-// when it starts with one and data doesn't: the user's file keeps the
-// encoding it was saved in, for the tools that wrote it that way, and the
-// agent read it with the mark before.
-func keepBOM(path string, data []byte) []byte {
-	if len(data) == 0 || bytes.HasPrefix(data, bom) {
-		return data
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return data
-	}
-	defer f.Close()
-	head := make([]byte, len(bom))
-	if n, _ := io.ReadFull(f, head); n < len(bom) || !bytes.Equal(head, bom) {
-		return data
-	}
-	return append(append(make([]byte, 0, len(bom)+len(data)), bom...), data...)
-}
-
 // filter, while Filtered runs, is given each file WriteAtomic is about to
 // write and returns what is written in its place.
 var (
@@ -176,12 +155,16 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 		if f := filter.Load(); f != nil {
 			data = (*f)(path, data)
 		}
-		data = keepBOM(path, data)
+	}
+	cur, readErr := os.ReadFile(path)
+	// Preserve the existing encoding using the same bytes we compare below.
+	if original == nil && len(data) != 0 && bytes.HasPrefix(cur, bom) && !bytes.HasPrefix(data, bom) {
+		data = append(append(make([]byte, 0, len(bom)+len(data)), bom...), data...)
 	}
 	// A file that already holds these bytes is left alone: a new mtime
 	// wakes every watcher of it, and a rename swaps the file under an
 	// agent reading it, for nothing (#3870).
-	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
+	if readErr == nil && bytes.Equal(cur, data) {
 		if check != nil {
 			return check()
 		}
