@@ -322,7 +322,56 @@ var (
 	provSettling bool
 	provGates    int
 	provOwner    context.Context
+	// provOwn is set by an invalidation of magpie's own (a plugin added,
+	// an account signed in from magpie) since the last listing began,
+	// which is listed at once; one the host told (forgetProvidersBy)
+	// waits its turn (relistWait). provEnd is when the last listing
+	// ended, and provStreak how many began, each this soon after the one
+	// before, for what the host told alone. provWaiting is set while a
+	// listing waits its turn.
+	provOwn     bool
+	provEnd     time.Time
+	provStreak  int
+	provWaiting bool
 )
+
+// What the host tells (a plugin saving a sign-in) starts listings again
+// at this pace at most: the first relistFree of a streak at once, then
+// relistStep, doubled each time, up to relistMost. A listing that begins
+// within relistGap of the last one's end is in its streak. Each listing
+// asks every plugin its models, and a plugin's models hook may download
+// its vendor's whole catalog: a host telling of a save as each listing
+// ran had every plugin listed again at once, without end (JackChen on
+// Discord: 5 GB in minutes).
+var (
+	relistGap  = 10 * time.Second
+	relistFree = 2
+	relistStep = time.Second
+	relistMost = 10 * time.Minute
+)
+
+// relistWait is how long the listing about to begin waits, under
+// provMu: none for magpie's own invalidation, else its place in the
+// streak of listings the host's events began.
+func relistWait() time.Duration {
+	if provOwn {
+		provOwn, provStreak = false, 0
+		return 0
+	}
+	if !provEnd.IsZero() && time.Since(provEnd) < relistGap {
+		provStreak++
+	} else {
+		provStreak = 0
+	}
+	if provStreak < relistFree {
+		return 0
+	}
+	d := relistStep
+	for i := relistFree; i < provStreak && d < relistMost; i++ {
+		d *= 2
+	}
+	return min(d, relistMost)
+}
 
 func providersPath() string { return filepath.Join(settings.Dir(), "plugin-providers.json") }
 
@@ -336,15 +385,45 @@ func ListedAt() (time.Time, bool) {
 	return st.ModTime(), true
 }
 
-func forgetProviders() {
+func forgetProviders() { forgetProvidersBy(false) }
+
+// forgetProvidersBy has the plugins listed again. One magpie made
+// stops a listing under way and is listed at once; one the host told
+// lets the listing under way end, and the next waits its turn
+// (relistWait): a save a plugin made as it was being listed stopped that
+// listing and began the next, which saved again.
+func forgetProvidersBy(host bool) {
 	provMu.Lock()
 	provGood = false
 	provTried = false
 	provEpoch++
-	if provCancel != nil {
-		provCancel()
+	if !host {
+		provOwn = true
+		if provCancel != nil {
+			provCancel()
+		}
 	}
 	provMu.Unlock()
+}
+
+// listFailed is whether the plugins' last list said the provider's
+// account at key fell back to its defaults or failed: a sign-in saved
+// again may be what it lacked.
+func listFailed(provider, key string) bool {
+	provMu.Lock()
+	defer provMu.Unlock()
+	for _, p := range provCache {
+		if p.ID != provider {
+			continue
+		}
+		for _, a := range p.Accounts {
+			if a.Key == key && (a.FellBack || a.ListError != "") {
+				return true
+			}
+		}
+		return p.FellBack || p.ListError != ""
+	}
+	return false
 }
 
 // Providers asks the plugins for their providers, starting the host if
@@ -505,10 +584,26 @@ func refreshProvidersWithRetry(ctx, startup context.Context, epoch uint64) {
 // the latest state too. Invalidation cancels only the old listing, not startup.
 func refreshProvidersInBackground(ctx, owner context.Context, epoch uint64, done chan struct{}) {
 	for {
-		if len(list().Plugins) != 0 && canListProviders(ctx) {
+		provMu.Lock()
+		wait := relistWait()
+		provWaiting = wait > 0
+		provMu.Unlock()
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				// magpie's own change (listed at once) or Settle: the
+				// loop below goes on to it, or ends
+			}
+			provMu.Lock()
+			provWaiting = false
+			provMu.Unlock()
+		}
+		if ctx.Err() == nil && len(list().Plugins) != 0 && canListProviders(ctx) {
 			refreshProvidersWithRetry(ctx, owner, epoch)
 		}
 		provMu.Lock()
+		provEnd = time.Now()
 		provCancel()
 		if provEpoch != epoch && !provGood && !provTried && owner == backgroundListingContextLocked() {
 			epoch = provEpoch
@@ -521,6 +616,28 @@ func refreshProvidersInBackground(ctx, owner context.Context, epoch uint64, done
 		close(done)
 		provMu.Unlock()
 		return
+	}
+}
+
+// WaitListed waits, up to ctx, for the plugins' answer to the latest
+// change of them or their sign-ins: at once when what Cached keeps is
+// that answer, else for the background listing Cached begins (or the one
+// under way) to end. It asks nothing itself: the listing is the one
+// every caller waiting shares, started at the pace relistWait keeps. A
+// caller that asked the plugins directly instead (OnSignIn's handler,
+// told of an account it couldn't find) began a listing of every plugin
+// for each thing a host said, beside the paced one (#8064).
+func WaitListed(ctx context.Context) {
+	Cached()
+	provMu.Lock()
+	done := provDone
+	provMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -804,10 +921,15 @@ func Answered() bool {
 func Settle() {
 	provMu.Lock()
 	provSettling = true
+	// a listing waiting its turn (relistWait) is not waited for
+	if provWaiting && provCancel != nil {
+		provCancel()
+	}
 	provMu.Unlock()
 	defer func() {
 		provMu.Lock()
 		provSettling = false
+		provEnd, provStreak, provOwn = time.Time{}, 0, false
 		provMu.Unlock()
 	}()
 	Refreshed()
@@ -840,6 +962,7 @@ func Settle() {
 	cancelCatalogSyncs()
 	// nor a Bun download, which writes in the test's folder
 	endBunFetches()
+	SetEfficiencyMode(false)
 }
 
 // Cached is the plugins' providers as last asked, without starting the

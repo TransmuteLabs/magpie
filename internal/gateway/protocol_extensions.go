@@ -203,6 +203,16 @@ func (server *Server) protocolEntry(next http.Handler) http.Handler {
 		if contextual, ok := reply.(interface{ SetContext(context.Context) }); ok {
 			contextual.SetContext(request.Context())
 		}
+		switch decoded.Protocol {
+		case sdk.Chat, sdk.Responses, sdk.Messages, sdk.Anthropic, sdk.Gemini, sdk.Models, sdk.AccountOperation:
+			if refuseKeySurface(reply, request, true, false) {
+				return
+			}
+		case sdk.Tool:
+			if refuseKeySurface(reply, request, false, true) {
+				return
+			}
+		}
 		if decoded.Protocol == sdk.AccountOperation {
 			if err := server.protocolAccountOperation(reply, request, inbound, decoded); err != nil {
 				reply.Header().Set("X-Should-Retry", "false")

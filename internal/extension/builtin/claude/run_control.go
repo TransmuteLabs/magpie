@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/claudetui"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -36,7 +37,8 @@ type controlReply struct {
 	RequestID string `json:"request_id"`
 	Error     string `json:"error"`
 	Response  struct {
-		Rewound bool `json:"rewound"`
+		Rewound bool     `json:"rewound"`
+		Rows    []string `json:"rows"`
 	} `json:"response"`
 }
 
@@ -82,6 +84,19 @@ func (c *runControl) Rewind(turn string, wait time.Duration) error {
 		return errors.New("Claude Code did not rewind")
 	}
 	return nil
+}
+
+func (c *runControl) Screen(ctx context.Context, id string, wait time.Duration) ([]string, error) {
+	reply, err := c.exchange(ctx, id, controlRequest{Subtype: claudetui.ScreenRequest}, wait)
+	switch {
+	case errors.Is(err, errRunEnded):
+		return nil, c.io.Ended("answered magpie's screen request")
+	case err != nil:
+		return nil, err
+	case reply.Subtype != "success":
+		return nil, fmt.Errorf("Claude Code refused it: %s", reply.Error)
+	}
+	return reply.Response.Rows, nil
 }
 
 func (c *runControl) shortID(prefix string) string {

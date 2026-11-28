@@ -192,6 +192,9 @@ func passingForResponse(ctx context.Context, providerID string, status int, head
 	case qwenBusy:
 		classification.Class, classification.Scope, classification.Rule, safe = requestpolicy.Rate, "account", "gateway.qwen-plan-busy", true
 	case busyStatus(status):
+		if restrictedSaid(status, body) {
+			return 0, false
+		}
 		if bodyHas(body, didNotStream) || bodyHas(body, cutVoidWords) {
 			return 0, false
 		}
@@ -202,7 +205,7 @@ func passingForResponse(ctx context.Context, providerID string, status int, head
 		}
 		classification.Class, classification.Rule, safe = requestpolicy.Outage, "gateway.outage", true
 	case status == 429:
-		if failure(status, body) == failRate && !creditWords.Match(wordsOf(body)) && !walled(body) {
+		if failure(status, body) == failRate && !moneySaid(body) && !walled(body) {
 			classification.Class, classification.Scope, classification.Rule, safe = requestpolicy.Rate, "account", "gateway.rate", true
 		} else {
 			classification.Class, classification.Scope, classification.Rule = requestpolicy.Quota, "account", "gateway.quota"

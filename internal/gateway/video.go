@@ -70,8 +70,9 @@ const videoTimeout = 5 * time.Minute
 // Videomakers are the models a provider can make videos with: a Grok
 // subscription's, another magpie's, a preset plan's models when magpie
 // implements that vendor's video API, a MiniMax API key's H3 models
-// (video_minimax.go), and those a provider's own model list marks as video
-// models (customVideomakers).
+// (video_minimax.go), a WorkBuddy plan's those its config lists
+// (video_workbuddy.go), and those a provider's own model list marks as
+// video models (customVideomakers).
 func Videomakers(p provider.Provider) []catalog.Model { return VideomakersOf(p, p.Available) }
 
 // VideomakersOf is Videomakers with p's model list from avail, called only
@@ -90,6 +91,9 @@ func VideomakersOf(p provider.Provider, avail func() []catalog.Model) []catalog.
 	}
 	if filmsMiniMax(p) {
 		return minimaxVideomakers(p)
+	}
+	if filmsWorkBuddy(p) {
+		return wbVideomakers(p)
 	}
 	if !drawsGrok(p) {
 		return customVideomakersOf(p, avail)
@@ -129,6 +133,9 @@ func customVideomakers(p provider.Provider) []catalog.Model {
 }
 
 func customVideomakersOf(p provider.Provider, avail func() []catalog.Model) []catalog.Model {
+	if filmsWorkBuddy(p) {
+		return nil // its config's, at WorkBuddy's own videos API
+	}
 	if p.IsExtension() {
 		if !p.ExtensionSupportsOperation(sdk.OperationVideoCreate) {
 			return nil
@@ -159,7 +166,7 @@ func customVideomakersOf(p provider.Provider, avail func() []catalog.Model) []ca
 	for i := range out {
 		out[i].Provider = p.ID
 	}
-	if isArk(p) {
+	if arkMedia(p) {
 		// a Volcengine Ark key's Seedance models (pay-as-you-go, or one
 		// added by hand), those its list has and those the user picked, as
 		// Drawers takes a Seedream; Ark makes them at its own
@@ -189,11 +196,12 @@ func customVideomakersOf(p provider.Provider, avail func() []catalog.Model) []ca
 }
 
 // videoBase is the root of the OpenAI-shaped videos API of another magpie
-// or a provider set up with a base URL: its Chat base, or a Responses-only
+// or a provider set up with a base URL: the images and videos URL the user
+// gave it (provider.MediaBase), else its Chat base, or a Responses-only
 // relay's Responses base, under which it serves the images API too; a
 // plugin's fetch whatever API its chat is on (Provider.OpenAIBase).
 func videoBase(p provider.Provider) string {
-	return strings.TrimRight(cmp.Or(p.OpenAIBase(), p.Base(provider.Responses)), "/")
+	return cmp.Or(p.MediaBase(), strings.TrimRight(cmp.Or(p.OpenAIBase(), p.Base(provider.Responses)), "/"))
 }
 
 // filmsCustom is whether p makes model as its model list says
@@ -223,12 +231,12 @@ func arkFilms(p provider.Provider, model string) bool {
 	if p.Preset == "volcengine" && slices.ContainsFunc(p.PlanVideos(), func(m catalog.Model) bool { return m.ID == model }) {
 		return true
 	}
-	return isArk(p) && filmsCustom(p, model)
+	return arkMedia(p) && filmsCustom(p, model)
 }
 
-// arkTasks is where p, at Volcengine Ark, starts and is asked after a video.
+// arkTasks is where p, in Ark's format, starts and is asked after a video.
 func arkTasks(p provider.Provider) string {
-	return cmp.Or(strings.TrimRight(p.Base(provider.Responses), "/"), strings.TrimRight(p.Base(provider.Chat), "/")) + "/contents/generations/tasks"
+	return arkRoot(p) + "/contents/generations/tasks"
 }
 
 // keyMark is the mark of the key p sends with, in the id of a video it
@@ -346,7 +354,9 @@ func videomakerMissingFrom(providers []provider.Provider, v string) string {
 // with: the first model of the first provider that makes any. "" when none
 // can. A MiniMax API key's H3 comes after every other: it is paid by the
 // second from the key's balance, and a key set up for chat would
-// otherwise take videos a subscription made before.
+// otherwise take videos a subscription made before. A WorkBuddy plan's
+// are never picked, as its images aren't (AutoDrawer): each costs the
+// plan's credits.
 func AutoVideomaker() string {
 	video := ProjectVideoSettings("")
 	video.Settle()
@@ -380,7 +390,7 @@ func autoVideomakerFrom(providers []provider.Provider, held string) string {
 	if held != "" {
 		if index := slices.IndexFunc(providers, func(p provider.Provider) bool { return p.ID == held }); index >= 0 {
 			p := providers[index]
-			if p.On() && !p.DecideOnly() {
+			if p.On() && !p.DecideOnly() && !filmsWorkBuddy(p) {
 				if ms := OfferedVideomakers(p); len(ms) > 0 {
 					return p.ID + "/" + ms[0].ID
 				}
@@ -389,7 +399,9 @@ func autoVideomakerFrom(providers []provider.Provider, held string) string {
 	}
 	paid := ""
 	for _, p := range providers {
-		if !p.On() || p.DecideOnly() {
+		if !p.On() || p.DecideOnly() || filmsWorkBuddy(p) {
+			// a WorkBuddy plan's videos cost its credits: it makes them
+			// only with its model picked or named, as it draws
 			continue
 		}
 		if ms := OfferedVideomakers(p); len(ms) > 0 {
@@ -979,6 +991,14 @@ func videoMaker(id string) (p provider.Provider, vendorID string, started time.T
 		}
 		return q, vendorID, started, nil
 	}
+	if ferr == nil && filmsWorkBuddy(*found) {
+		// a WorkBuddy task is the account's that started it: asked on it
+		q, ok := markedKey(*found, by)
+		if !ok {
+			return p, "", started, fmt.Errorf("this video was started with a %s account that is no longer signed in or on: turn it back on to get the video", found.Name)
+		}
+		return q, vendorID, started, nil
+	}
 	if ferr == nil && !drawsGrok(*found) && !found.IsRemoteMagpie() && len(found.PlanVideos()) == 0 && len(customVideomakers(*found)) > 0 {
 		// asked on the key that started it
 		q, ok := markedKey(*found, by)
@@ -1065,7 +1085,7 @@ func asOurs(b []byte, p provider.Provider, id string) (map[string]any, error) {
 // another magpie, or a provider whose model list marks video models, but
 // for xAI's own API (filmsXAI), which has none.
 func filmsOpenAI(p provider.Provider) bool {
-	return p.IsRemoteMagpie() || len(customVideomakers(p)) > 0 && !isArk(p) && !xaiHost(p)
+	return p.IsRemoteMagpie() || len(customVideomakers(p)) > 0 && !arkMedia(p) && !xaiHost(p)
 }
 
 // xaiHost is whether p is a provider set up with a key for xAI's own API.
@@ -1104,9 +1124,12 @@ func (s *Server) videoStatus(ctx context.Context, p provider.Provider, vendorID 
 	if filmsDashScope(p) {
 		return s.dashScopeVideoStatus(ctx, p, vendorID)
 	}
+	if filmsWorkBuddy(p) {
+		return s.wbVideoStatus(ctx, p, vendorID)
+	}
 	var st videoState
 	at := grokVideosRoot(p) + "/videos/" + url.PathEscape(vendorID)
-	ark := p.Preset == "volcengine" || isArk(p)
+	ark := p.Preset == "volcengine" || arkMedia(p)
 	if ark {
 		at = arkTasks(p) + "/" + url.PathEscape(vendorID)
 	}
@@ -1403,7 +1426,7 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 		// an Ark key's video is a task of that key's account: its id names
 		// the key, as a plan's does, and it is asked after there; an xAI
 		// key's request likewise
-		onKey = isArk(p) || filmsXAI(p, model)
+		onKey = arkMedia(p) || filmsXAI(p, model)
 	} else if makesMiniMaxVideo(p, model) || makesDashScopeVideo(p, model) {
 		// on the first key a chat for the model would go to that the
 		// calling key may use, the next while one's plan doesn't make H3
@@ -1414,6 +1437,18 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 			return videoStart{p: p}, code, errors.New(msg)
 		}
 		p, keys = cs[0].p, cs[1:]
+		onKey = true
+	} else if filmsWorkBuddy(p) {
+		// on the plan's accounts as it draws (drawingAccounts): an
+		// account's own list of chat models never names its video
+		// models; the video's id names the account it is asked after on
+		if p.Account != nil || p.Key != "" {
+			cs, code, _, msg := s.drawingAccounts(r, p, model, f.Model)
+			if code != 0 {
+				return videoStart{p: p}, code, errors.New(msg)
+			}
+			p, keys = cs[0].p, cs[1:]
+		}
 		onKey = true
 	} else if !p.IsRemoteMagpie() && p.PlansMixed() {
 		// keys on plans of their own (KeyAccount.Plan): sent on a key
@@ -1443,10 +1478,18 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 	v.custom = !v.remote && !volcengine && !xai && filmsCustom(p, model)
 	minimax := !v.remote && !v.custom && makesMiniMaxVideo(p, model)
 	dashscope := !v.remote && !v.custom && !minimax && makesDashScopeVideo(p, model)
+	var wb wbImageModel
+	workbuddy := false
+	if !v.remote && !v.custom && !minimax && !dashscope && filmsWorkBuddy(p) {
+		var err error
+		if wb, workbuddy, err = s.wbVideoModel(ctx, p, model); err != nil && !workbuddy {
+			return v, 502, err
+		}
+	}
 	// any grok-imagine-video*, not only those listed: the vendor's newer ones work before magpie names them
-	if !v.remote && !v.custom && !volcengine && !minimax && !dashscope && !xai && (!drawsGrok(p) || !strings.HasPrefix(model, grokVideoFamily)) {
+	if !v.remote && !v.custom && !volcengine && !minimax && !dashscope && !workbuddy && !xai && (!drawsGrok(p) || !strings.HasPrefix(model, grokVideoFamily)) {
 		v.unfit = true
-		return v, 400, fmt.Errorf(`%s/%s can't make videos: magpie makes videos with a Grok subscription's or an xAI API key's grok-imagine-video, Volcengine Agent Plan's or an Ark key's Seedance models, a MiniMax API key's MiniMax-H3 models, an Alibaba Token Plan's Wan 3.0 and HappyHorse models, another magpie's, and a provider's models its own model list marks "kind": "video" or that you mark a Video model (right-click the model in the provider's editor: Makes…)`, p.ID, model)
+		return v, 400, fmt.Errorf(`%s/%s can't make videos: magpie makes videos with a Grok subscription's or an xAI API key's grok-imagine-video, Volcengine Agent Plan's or an Ark key's Seedance models, a MiniMax API key's MiniMax-H3 models, an Alibaba Token Plan's Wan 3.0 and HappyHorse models, a WorkBuddy plan's video models its config lists (%s), another magpie's, and a provider's models its own model list marks "kind": "video" or that you mark a Video model (right-click the model in the provider's editor: Makes…)`, p.ID, model, wbVideoNames(wbVideomakers(p)))
 	}
 	// another magpie is asked at its videos API, which says itself what
 	// it can't make
@@ -1471,6 +1514,12 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 			return v, 400, err
 		}
 		at, field = dashScopeVideoURL(p), "task_id"
+	case workbuddy:
+		var err error
+		if body, err = s.wbVideoBody(ctx, model, wb, f); err != nil {
+			return v, 400, err
+		}
+		at, field = strings.TrimRight(p.Base(provider.Chat), "/")+"/videos/generations", "task_id"
 	default:
 		var err error
 		if body, err = grokVideoBody(model, f); err != nil {
@@ -1498,6 +1547,12 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 			code = 502
 		}
 	}
+	if workbuddy && err == nil {
+		// WorkBuddy's refusal comes as a 200 whose code isn't 0
+		if b, err = wbVideoStarted(p, model, b); err != nil {
+			code = 502
+		}
+	}
 	if minimax {
 		if err != nil {
 			err = minimaxError(code, b, err)
@@ -1522,7 +1577,7 @@ func videoAsker(r *http.Request, p provider.Provider) (provider.Provider, string
 	if !held {
 		return p, ""
 	}
-	if !p.IsRemoteMagpie() && (filmsOpenAI(p) || filmsMiniMax(p) || filmsDashScope(p) || isArk(p) && len(customVideomakers(p)) > 0) {
+	if !p.IsRemoteMagpie() && (filmsOpenAI(p) || filmsMiniMax(p) || filmsDashScope(p) || filmsWorkBuddy(p) || arkMedia(p) && len(customVideomakers(p)) > 0) {
 		if p.Key == "" && p.Account == nil || accountAllowed(who, p, provider.CurrentAccountIDs(r.Context())) {
 			return p, ""
 		}

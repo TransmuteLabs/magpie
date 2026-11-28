@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"encoding/json"
+	"strings"
+	"sync/atomic"
 
 	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/lazyre"
@@ -56,24 +58,31 @@ func withoutPassthrough(body []byte, field string) ([]byte, bool) {
 	return withoutPassthroughIf(body, func(f string) bool { return f == field })
 }
 
+// passthroughScans counts the bodies withoutPassthroughIf reads.
+var passthroughScans atomic.Int64
+
 // withoutPassthroughIf drops each passthrough member drop says, and the
-// whole passthrough where drop("") does.
+// whole passthrough where drop("") does. It reads body once: each item
+// is found by walking the input array, never looked up again from the
+// start of the body, so a long conversation costs its size and not its
+// size times its items (BigFish on Discord, #feedback).
 func withoutPassthroughIf(body []byte, drop func(field string) bool) ([]byte, bool) {
+	passthroughScans.Add(1)
 	if !gjson.ValidBytes(body) {
 		return body, false
 	}
 	input := getIn(body, "input")
-	if !input.IsArray() {
+	if !input.IsArray() || !placedIn(body, input) {
 		return body, false
 	}
 	var out, fields []byte
 	last := 0
 	input.ForEach(func(_ gjson.Result, item gjson.Result) bool {
-		if !item.IsObject() || item.Index <= 0 {
+		if !item.IsObject() || !placedIn(body, item) {
 			return true
 		}
 		metadata := item.Get(passthroughKey)
-		if !metadata.Exists() || metadata.Index <= 0 {
+		if !metadata.Exists() || !placedIn(body, metadata) {
 			return true
 		}
 		section := metadata
@@ -128,24 +137,50 @@ func withoutPassthroughIf(body []byte, drop func(field string) bool) ([]byte, bo
 	return append(out, body[last:]...), true
 }
 
-// withoutRefusedPassthrough is body without the passthrough members
-// providerID turned away before.
-func (s *Server) withoutRefusedPassthrough(providerID string, proto provider.Protocol, body []byte) []byte {
-	if proto != provider.Responses || !bodyHas(body, passthroughKey) {
-		return body
-	}
+// placedIn is whether r's Index places its Raw in body, as a cut needs.
+func placedIn(body []byte, r gjson.Result) bool {
+	return r.Index > 0 && r.Index+len(r.Raw) <= len(body) && string(body[r.Index:r.Index+len(r.Raw)]) == r.Raw
+}
+
+// refusedPassthroughs is what of the passthrough providerID turned away
+// on proto: all of it, or the members it named.
+func (s *Server) refusedPassthroughs(providerID string, proto provider.Protocol) (whole bool, fields map[string]bool) {
+	pre := providerID + "\x00" + passthroughRefused("")
+	suf := "\x00" + string(proto)
 	s.mu.Lock()
-	empty := len(s.unfit) == 0
-	s.mu.Unlock()
-	if empty {
+	defer s.mu.Unlock()
+	for k, v := range s.unfit {
+		if !v || len(k) < len(pre)+len(suf) || !strings.HasPrefix(k, pre) || !strings.HasSuffix(k, suf) {
+			continue
+		}
+		switch f := k[len(pre) : len(k)-len(suf)]; {
+		case f == "":
+			whole = true
+		case f[0] == '.' && len(f) > 1:
+			if fields == nil {
+				fields = map[string]bool{}
+			}
+			fields[f[1:]] = true
+		}
+	}
+	return whole, fields
+}
+
+// withoutRefusedPassthrough is body without the passthrough members
+// providerID turned away before. A provider that turned none away, as
+// nearly every one, gets body as it came, unread.
+func (s *Server) withoutRefusedPassthrough(providerID string, proto provider.Protocol, body []byte) []byte {
+	if proto != provider.Responses {
 		return body
 	}
-	if !s.fits(providerID, passthroughRefused(""), proto) {
+	whole, fields := s.refusedPassthroughs(providerID, proto)
+	if !whole && len(fields) == 0 || !bodyHas(body, passthroughKey) {
+		return body
+	}
+	if whole {
 		b, _ := withoutPassthrough(body, "")
 		return b
 	}
-	b, _ := withoutPassthroughIf(body, func(f string) bool {
-		return f != "" && !s.fits(providerID, passthroughRefused(f), proto)
-	})
+	b, _ := withoutPassthroughIf(body, func(f string) bool { return fields[f] })
 	return b
 }

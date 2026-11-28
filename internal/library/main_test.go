@@ -18,10 +18,10 @@ func TestMain(m *testing.M) {
 	if coderun.Helping() {
 		os.Exit(coderun.Main())
 	}
-	// started as magpie's own image, browser or memory server (Args mcp
-	// image, mcp browser, mcp memory): the fake server, for the hub to
-	// take it for that one
-	if len(os.Args) >= 3 && os.Args[1] == "mcp" && (os.Args[2] == "image" || os.Args[2] == "browser" || os.Args[2] == "memory") {
+	// started as magpie's own image, browser, memory or artifacts server
+	// (Args mcp image, mcp browser, mcp memory, mcp artifacts): the fake
+	// server, for the hub to take it for that one
+	if len(os.Args) >= 3 && os.Args[1] == "mcp" && (os.Args[2] == "image" || os.Args[2] == "browser" || os.Args[2] == "memory" || os.Args[2] == "artifacts") {
 		os.Args = []string{os.Args[0], "-test.run=^TestFakeMCPServer$"}
 	}
 	if os.Getenv(testenv.Marker) != "" {

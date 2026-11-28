@@ -21,10 +21,11 @@ import (
 // cliGone says whether an agent's command is not installed on this
 // computer. An agent with no command of its own (an app) is never gone.
 // A var so tests can say; a test run answers false.
-var cliGone = func(agent string) bool {
-	if testing.Testing() {
-		return false
-	}
+var cliGone = func(agent string) bool { return !testing.Testing() && cliMissing(agent) }
+
+// cliMissing is cliGone as this computer answers it: the command is found
+// nowhere a terminal or the Agents page would find it (lookOK).
+func cliMissing(agent string) bool {
 	if agent == "hermes" {
 		return !lookOK("hermes")
 	}

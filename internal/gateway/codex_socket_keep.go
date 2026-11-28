@@ -2,11 +2,13 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -41,9 +43,11 @@ import (
 //
 // A kept socket that fails before the reply is handed on (it was closed
 // while kept, the write fails, an error frame comes first, such as
-// previous_response_not_found or the connection limit) is closed, and the
-// turn goes whole on a new socket, and from there over HTTP, as a turn
-// with no kept socket does.
+// previous_response_not_found or the connection limit, or it is found
+// dead: codex_socket_alive.go) is closed, and the turn goes whole on a new
+// socket, and from there over HTTP, as a turn with no kept socket does. A
+// kept socket the backend ends, or that is found dead, while it waits is
+// let go then.
 
 var (
 	// codexKeepIdle is how long a kept socket waits for its next turn
@@ -70,6 +74,7 @@ var (
 // got back.
 type codexKept struct {
 	c        *websocket.Conn
+	cancel   context.CancelFunc
 	key      string // "" for a turn that names no conversation
 	host     string
 	header   http.Header // the handshake's, as each reply carries them
@@ -90,12 +95,29 @@ type codexKept struct {
 	replyID string
 	copilot bool // Copilot's socket (copilotCreate)
 	relay   bool // a relay's (provider.SocketRelay)
+
+	// what tells a live socket from a dead one (codex_socket_alive.go)
+	wire       *codexWire
+	bounds     codexAliveBounds
+	frames     chan codexFrame
+	done       <-chan struct{}
+	probe      chan struct{}
+	reading    atomic.Bool  // the reader waits on the socket
+	reads      atomic.Int64 // reads ended
+	readClosed atomic.Bool  // the socket reader returned an error
+	heard      atomic.Int64 // when a frame or a pong last came
+	heardAt    atomic.Int64 // wire.written then
+	writing    atomic.Bool  // a turn's message is being written
+	dead       atomic.Pointer[string]
 }
 
 // close ends the socket at once.
 func (k *codexKept) close() {
 	k.once.Do(func() {
 		k.c.CloseNow()
+		if k.cancel != nil {
+			k.cancel()
+		}
 	})
 }
 
@@ -104,6 +126,9 @@ func (k *codexKept) closeNormally() {
 	k.once.Do(func() {
 		go func() {
 			k.c.Close(websocket.StatusNormalClosure, "")
+			if k.cancel != nil {
+				k.cancel()
+			}
 		}()
 	})
 }
@@ -150,7 +175,7 @@ func codexKeepTake(key string) *codexKept {
 		k.timer.Stop()
 	}
 	codexKeepMu.Unlock()
-	if k != nil && time.Since(k.opened) >= codexKeepAge {
+	if k != nil && (k.readClosed.Load() || k.dead.Load() != nil || time.Since(k.opened) >= codexKeepAge) {
 		k.close()
 		return nil
 	}
@@ -166,6 +191,13 @@ func codexKeepPut(k *codexKept) {
 	}
 	k.used = time.Now()
 	codexKeepMu.Lock()
+	// A reader that ended while k was still in use could not remove it
+	// from the pool. Check again under the same lock as codexKeepDrop.
+	if k.readClosed.Load() || k.dead.Load() != nil {
+		codexKeepMu.Unlock()
+		k.close()
+		return
+	}
 	old := codexKeepPool[k.key]
 	if old != nil {
 		old.timer.Stop()
@@ -197,6 +229,7 @@ func codexKeepDrop(k *codexKept) {
 	kept := codexKeepPool[k.key] == k
 	if kept {
 		delete(codexKeepPool, k.key)
+		k.timer.Stop()
 	}
 	codexKeepMu.Unlock()
 	if kept {

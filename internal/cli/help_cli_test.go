@@ -132,7 +132,7 @@ func runCommands(t *testing.T) []string {
 	if len(cmds) < 40 {
 		t.Fatalf("read %d commands from the CLI dispatcher: %v", len(cmds), cmds)
 	}
-	return append(cmds, "healthcheck", "heap", "cpu", "goroutines", "mtls", "https")
+	return append(cmds, "healthcheck", "heap", "cpu", "goroutines", "mtls", "https", "lan")
 }
 
 func types(ix *ast.IndexExpr) string {

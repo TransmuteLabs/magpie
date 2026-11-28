@@ -1527,19 +1527,23 @@ magpie.plugin("sessions", (ctx) => {
     return d;
   }
 
-  // exportBtn saves a session's whole conversation as Markdown (#1276),
-  // read from the agent's own file by the server: in magpie web the browser
+  // exportBtn saves a session's conversation as Markdown (#1276), read
+  // from the agent's own file by the server: the whole of it, or only what
+  // the user and the agent said, no thinking or tools (usrname1833 on
+  // Discord), picked in the app's menu. In magpie web the browser
   // downloads it, in the app it goes to Downloads and the status says where.
   function exportBtn(s) {
-    const b = el("button", "text sess-export", t("Export Markdown"));
+    const b = el("button", "text sess-export");
     b.type = "button";
-    b.title = t("Save the whole conversation as a Markdown file");
+    b.setAttribute("aria-haspopup", "menu");
+    b.setAttribute("aria-expanded", "false");
+    b.append(el("span", "", t("Export Markdown")), svg(CHEV, 11, 1.6));
     const q = "agent=" + encodeURIComponent(s.agent) + "&id=" + encodeURIComponent(s.id);
-    b.onclick = async (e) => {
-      e.stopPropagation();
+    const save = async (only) => {
+      const qo = q + (only ? "&only=" + only : "");
       if (web) {
         const a = el("a");
-        a.href = "/api/sessions/markdown?" + q;
+        a.href = "/api/sessions/markdown?" + qo;
         a.download = "";
         a.click();
         return;
@@ -1548,7 +1552,7 @@ magpie.plugin("sessions", (ctx) => {
       b.disabled = true;
       b.classList.add("busy");
       try {
-        const r = await api("sessions/export?" + q, {});
+        const r = await api("sessions/export?" + qo, {});
         status(t("Saved to {path}", { path: r.path }), "ok");
       } catch (err) {
         status(err.message, "err");
@@ -1556,6 +1560,14 @@ magpie.plugin("sessions", (ctx) => {
         b.disabled = false;
         b.classList.remove("busy");
       }
+    };
+    b.onclick = (e) => {
+      e.stopPropagation();
+      if (b.classList.contains("open")) return closeProtoMenu();
+      openProtoMenu(b, [
+        { v: "", name: "Whole conversation", note: "", title: t("Save the whole conversation as a Markdown file") },
+        { v: "said", name: "Messages only", note: "", title: t("Only what the user and the agent said, without thinking or tool calls") },
+      ], null, (v) => { b.focus({ preventScroll: true }); save(v); }, "Export Markdown", "sess-export-menu", "right");
     };
     return b;
   }
@@ -1612,7 +1624,36 @@ magpie.plugin("sessions", (ctx) => {
     }, (err) => status(err.message, "err"));
   }
 
-  function drawTalk(box, transcript, find) {
+  // stepSaid is one step of a turn, in its fold: thinking and what the
+  // agent put in itself fold to their line as they always have; anything
+  // else long shows its first lines, and a click (or Enter) shows it whole
+  // and back, unless it was to select words in it
+  function stepSaid(it, stepFull) {
+    const n = ledSaid(it.p, it.model);
+    if (n.tagName === "DETAILS") return n;
+    n.querySelector(":scope > .cx-more")?.remove();
+    n.classList.remove("clamp");
+    const text = it.p.text || "";
+    if (text.length <= 240 && text.split("\n").length <= 3 && !it.p.cut) return n;
+    n.classList.add("brief");
+    const whole = (on) => {
+      n.classList.toggle("full", on);
+      n.setAttribute("aria-expanded", on);
+      if (on) stepFull.add(it.key); else stepFull.delete(it.key);
+    };
+    whole(stepFull.has(it.key));
+    n.tabIndex = 0;
+    n.onclick = () => { if (!String(getSelection?.() || "")) whole(!n.classList.contains("full")); };
+    n.onkeydown = (e) => {
+      if (e.target !== n || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      whole(!n.classList.contains("full"));
+    };
+    return n;
+  }
+
+  // drawTalk fills box with what was said in a session, using per-sheet state
+  function drawTalk(box, transcript, find, sheet) {
     const parts = transcript?.parts || [];
     const out = [];
     // read from where the words were said, the start left out
@@ -1621,20 +1662,84 @@ magpie.plugin("sessions", (ctx) => {
     // each reply names its model once, at its first part, and again
     // only where the model changes inside it (#2253): the model its own
     // line in the agent's file names, so none where the file names none
-    let said = "", fresh = true, foundOne = false;
-    for (const p of parts) {
+    let said = "", fresh = true;
+    const turns = [];
+    let turn = null;
+    const base = transcript?.from || 0;
+    parts.forEach((p, idx) => {
       let model = "";
       if (p.role === "assistant") {
         if (p.model && (fresh || p.model !== said)) model = p.model;
         said = p.model || "";
         fresh = false;
       } else if (p.role === "user") fresh = true;
-      const said1 = ledSaid(p, model);
-      if (p.role === "user" && (!p.kind || p.kind === "text")) said1.dataset.turn = "1";
-      if (find && !foundOne && (!p.kind || p.kind === "text" || p.kind === "context") && needleOf(p.text || "").includes(find)) { said1.classList.add("sess-found"); foundOne = true; }
-      out.push(said1);
-    }
-    if (transcript?.cut) out.push(el("p", "cx-none", t("There was more than is shown here")));
+      // a turn is the user's words, the steps the agent took, and its
+      // last words, which answer them (usrname1833 on Discord)
+      const it = { p, key: base + idx, model, words: p.role === "user" && (!p.kind || p.kind === "text") };
+      const asks = p.role === "user" && (!p.kind || p.kind === "text" || p.kind === "image");
+      if (asks && turn && !turn.rest.length) turn.head.push(it);
+      else if (asks && (it.words || !turn)) turns.push(turn = { head: [it], rest: [] });
+      else {
+        if (!turn) turns.push(turn = { head: [], rest: [] });
+        turn.rest.push(it);
+      }
+    });
+    // the first part a search found is known before anything is drawn, so
+    // the fold that holds it is drawn with its steps
+    const hit = find ? parts.find((p) => (!p.kind || p.kind === "text" || p.kind === "context") && needleOf(p.text || "").includes(find)) : null;
+    let found = null;
+    const node = (it, n) => {
+      if (it.words) n.dataset.turn = "1";
+      if (it.p === hit) { n.classList.add("sess-found"); found = n; }
+      return n;
+    };
+    const open = sheet.stepsOpen;
+    turns.forEach((tn, i) => {
+      for (const it of tn.head) {
+        const n = node(it, ledSaid(it.p, it.model));
+        n.classList.add("sess-ask");
+        out.push(n);
+      }
+      let fi = -1;
+      tn.rest.forEach((it, j) => { if (it.p.role === "assistant" && (!it.p.kind || it.p.kind === "text")) fi = j; });
+      const steps = tn.rest.filter((_, j) => j !== fi);
+      if (steps.length) {
+        const d = el("details", "sess-steps");
+        const sum = el("summary");
+        sum.append(el("span", "", t(steps.length === 1 ? "1 step" : "{n} steps", { n: steps.length })), svg(CHEV, 11, 1.6));
+        d.append(sum);
+        // a fold's steps are drawn when it is first opened: a long
+        // session's thinking and tool output stay out of the page until
+        // asked for (usrname1833 on Discord)
+        let drawn = false;
+        const fill = () => { if (!drawn) { drawn = true; d.append(...steps.map((it) => node(it, stepSaid(it, sheet.stepFull)))); } };
+        if (open.has(i) || steps.some((it) => it.p === hit)) fill();
+        // drawn on the click, before the fold opens, so it never opens
+        // empty; what the click does is kept at once, since toggle comes a
+        // task later and a sheet drawn again before it would undo the click
+        sum.addEventListener("click", () => { fill(); if (d.open) open.delete(i); else open.add(i); });
+        d.open = open.has(i);
+        // a fold drawn over since says nothing about the one now shown
+        d.addEventListener("toggle", () => { if (!d.isConnected) return; if (d.open) { fill(); open.add(i); } else open.delete(i); });
+        out.push(d);
+      }
+      if (fi >= 0) {
+        const it = tn.rest[fi];
+        // the fold may hold where this reply's model was named
+        const n = node(it, ledSaid(it.p, it.model || it.p.model || ""));
+        n.classList.add("sess-final");
+        out.push(n);
+      }
+    });
+    // what a search found is shown, in whatever fold holds it
+    const fold = found?.closest(".sess-steps");
+    if (fold) fold.open = true;
+    if (found?.classList.contains("brief")) found.classList.add("full");
+    // a long session is read a part at a time: the rest of the agent's
+    // file is read when asked, never left out unsaid (usrname1833 on
+    // Discord). What the gateway kept has no rest to read.
+    if (transcript?.cut && transcript?.source !== "gateway") out.push(sheet.restButton());
+    else if (transcript?.cut) out.push(el("p", "cx-none", t("There was more than is shown here")));
     out.push(el("p", "cx-src", t(transcript?.source === "gateway" ? "Recorded gateway traffic only; earlier, expired or uncaptured content may be missing" : "Read from the agent's session file; magpie keeps no copy")));
     box.replaceChildren(...out);
     box.dispatchEvent(new Event("talkdrawn"));
@@ -1676,13 +1781,19 @@ magpie.plugin("sessions", (ctx) => {
     const turns = () => [...box.querySelectorAll("[data-turn]")];
     const at = (n) => n.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
     const SLACK = 8;
+    let current = null;
+    const stepsOpen = new Set();
+    const stepFull = new Set();
     const sync = () => {
       const ts = turns(), y = body.scrollTop;
       const tops = ts.map(at);
       const atEnd = y + body.clientHeight >= body.scrollHeight - 1;
       const here = ts.length ? (atEnd ? ts.length : Math.max(1, tops.filter((x) => x <= y + SLACK).length)) : 0;
+      // a long session is read a part at a time: its turns are counted
+      // in the whole file, and those before what is shown (usrname1833)
+      const before = current?.turnsBefore || 0;
       count.hidden = !ts.length;
-      count.textContent = here + " / " + ts.length;
+      count.textContent = (before + here) + " / " + Math.max(current?.turns || 0, before + ts.length);
       prev.disabled = !tops.some((x) => x < y - SLACK);
       next.disabled = here >= ts.length;
       top.disabled = y <= 0;
@@ -1709,6 +1820,9 @@ magpie.plugin("sessions", (ctx) => {
       read?.abort();
       clearHighlight();
       if (queued) cancelAnimationFrame(queued);
+      current = null;
+      stepsOpen.clear();
+      stepFull.clear();
     });
     watch.observe(modal, { attributes: true, attributeFilter: ["class"] });
     watch.observe(ed.parentElement, { childList: true });
@@ -1726,6 +1840,40 @@ magpie.plugin("sessions", (ctx) => {
     const query = new URLSearchParams({ agent: s.agent, id: s.id });
     if (sa?.id) query.set("sub", sa.id);
     if (find) query.set("find", find);
+    const sheet = {
+      stepsOpen,
+      stepFull,
+      restButton() {
+        const b = el("button", "text sess-rest", t("Show the rest"));
+        b.type = "button";
+        b.onclick = () => {
+          if (!current || b.disabled || !active()) return;
+          read?.abort();
+          const request = read = new AbortController();
+          const snapshot = current;
+          b.disabled = true;
+          b.textContent = t("Reading…");
+          const after = (snapshot.from || 0) + (snapshot.parts?.length || 0);
+          const restQuery = new URLSearchParams({ agent: s.agent, id: s.id });
+          if (sa?.id) restQuery.set("sub", sa.id);
+          restQuery.set("after", String(after));
+          api("sessions/transcript?" + restQuery, undefined, undefined, request.signal).then((more) => {
+            if (!active() || request.signal.aborted || current !== snapshot) return;
+            current = { ...snapshot, parts: [...(snapshot.parts || []), ...(more?.parts || [])], cut: !!more?.cut && (more?.parts || []).length > 0 };
+            drawTalk(box, current, find, sheet);
+            box.querySelector(":scope > .sess-rest")?.focus({ preventScroll: true });
+          }, (err) => {
+            if (!active() || request.signal.aborted) return;
+            b.disabled = false;
+            b.textContent = t("Show the rest");
+            status(err.message, "err");
+          }).finally(() => {
+            if (read === request) read = null;
+          });
+        };
+        return b;
+      },
+    };
     box.again = async () => {
       if (!active()) return;
       read?.abort();
@@ -1734,7 +1882,10 @@ magpie.plugin("sessions", (ctx) => {
       box.replaceChildren(el("p", "cx-none", t("Reading…")));
       try {
         const transcript = await api("sessions/transcript?" + query, undefined, undefined, request.signal);
-        if (active() && !request.signal.aborted) drawTalk(box, transcript, find);
+        if (active() && !request.signal.aborted) {
+          current = transcript;
+          drawTalk(box, current, find, sheet);
+        }
       } catch (err) {
         if (active() && !request.signal.aborted) box.replaceChildren(el("p", "cx-none", err.message));
       } finally {

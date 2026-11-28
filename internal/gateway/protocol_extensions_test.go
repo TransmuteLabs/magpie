@@ -214,6 +214,46 @@ func TestProtocolBridgeKeepsCallerRestrictions(t *testing.T) {
 	}
 }
 
+func TestProtocolBridgeKeepsKeySurfaces(t *testing.T) {
+	fresh(t)
+	calls := limitedUpstream(t, 0)
+	keys, secrets := newCaller(t, "MCP only", "Models only")
+	if _, err := access.Update("models-key", access.Change{Key: keys[0].ID, Models: []string{access.NoModels}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := access.Update("mcp-key", access.Change{Key: keys[1].ID, MCP: []string{access.NoMCP}}); err != nil {
+		t.Fatal(err)
+	}
+	chat := fixtureInbound{}
+	catalog := fixtureInbound{id: "catalog", path: "/fixture/models", contract: sdk.CatalogContract(),
+		decode: func(context.Context, http.Header, []byte) (sdk.Request, error) {
+			return sdk.Request{Protocol: sdk.Models}, nil
+		}}
+	tool := fixtureInbound{id: "tool", path: "/fixture/tool", contract: sdk.ToolContract(),
+		decode: func(context.Context, http.Header, []byte) (sdk.Request, error) {
+			return sdk.Request{Protocol: sdk.Tool}, nil
+		}}
+	handler := protocolServer(t, chat, catalog, tool).Front()
+	for _, test := range []struct {
+		path, body, key, reason string
+	}{
+		{chat.Path(), "plan/m1", secrets[0], KeyNoModelsCode},
+		{catalog.Path(), "", secrets[0], KeyNoModelsCode},
+		{tool.Path(), "", secrets[1], KeyNoMCPCode},
+	} {
+		response := protocolPost(handler, test.path, test.body, test.key)
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), test.reason) {
+			t.Errorf("%s: got %d %s, want 403 %s", test.path, response.Code, response.Body, test.reason)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("refused requests reached the provider %d times", calls.Load())
+	}
+	if response := protocolPost(handler, chat.Path(), "plan/m1", secrets[1]); response.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("allowed chat: %d calls=%d %s", response.Code, calls.Load(), response.Body)
+	}
+}
+
 func TestProtocolBridgeCatalogAliasesBeforeScopedBudget(t *testing.T) {
 	fresh(t)
 	calls := limitedUpstream(t, 0)

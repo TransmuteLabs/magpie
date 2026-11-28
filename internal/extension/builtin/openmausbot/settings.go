@@ -72,6 +72,7 @@ const (
 )
 
 type SettingsOptions struct {
+	OpenAI           bool
 	Intent           SettingsIntent
 	ClaudeHome       string
 	Gateway          string
@@ -156,47 +157,68 @@ func PlanSettings(options SettingsOptions, settings sdk.ActionSettings) (sdk.Age
 }
 
 func mergeEngine(options SettingsOptions, instances map[string]json.RawMessage, current string) (any, error) {
-	config := map[string]any{
-		"configDir": options.ClaudeHome, "requireApiKey": true, "endpointModels": options.Models,
-	}
-	ids := make([]string, 0, len(instances))
-	for id := range instances {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if id == "magpie" {
-			continue
+	driver := "claudeAgent"
+	var config, env map[string]any
+	if options.OpenAI {
+		driver = "openai-compat"
+		config = map[string]any{
+			"url": options.Gateway + "/v1", "key": options.Key, "managedModels": options.Models,
 		}
-		var engine struct {
-			Driver string         `json:"driver"`
-			Config map[string]any `json:"config"`
+	} else {
+		config = map[string]any{
+			"configDir": options.ClaudeHome, "requireApiKey": true, "endpointModels": options.Models,
 		}
-		if json.Unmarshal(instances[id], &engine) != nil || engine.Driver != "claudeAgent" {
-			continue
+		ids := make([]string, 0, len(instances))
+		for id := range instances {
+			ids = append(ids, id)
 		}
-		if _, endpoint := engine.Config["endpointModels"]; endpoint {
-			continue
+		slices.Sort(ids)
+		for _, id := range ids {
+			if id == "magpie" {
+				continue
+			}
+			var engine struct {
+				Driver string         `json:"driver"`
+				Config map[string]any `json:"config"`
+			}
+			if json.Unmarshal(instances[id], &engine) != nil || engine.Driver != "claudeAgent" {
+				continue
+			}
+			if _, endpoint := engine.Config["endpointModels"]; endpoint {
+				continue
+			}
+			if cli, _ := engine.Config["cli"].(string); cli != "" {
+				config["cli"] = cli
+				break
+			}
 		}
-		if cli, _ := engine.Config["cli"].(string); cli != "" {
-			config["cli"] = cli
-			break
+		env = map[string]any{
+			"ANTHROPIC_BASE_URL": options.Gateway, "ANTHROPIC_AUTH_TOKEN": options.Key,
+			"ANTHROPIC_API_KEY": options.Key, "ANTHROPIC_MODEL": options.Models[0],
 		}
-	}
-	env := map[string]any{
-		"ANTHROPIC_BASE_URL": options.Gateway, "ANTHROPIC_AUTH_TOKEN": options.Key,
-		"ANTHROPIC_API_KEY": options.Key, "ANTHROPIC_MODEL": options.Models[0],
 	}
 	want := map[string]any{
-		"driver": "claudeAgent", "displayName": "magpie", "access": "custom",
-		"config": config, "environment": env,
+		"driver": driver, "displayName": "magpie", "access": "custom", "config": config,
+	}
+	if env != nil {
+		want["environment"] = env
 	}
 	var have map[string]json.RawMessage
 	if json.Unmarshal([]byte(current), &have) != nil || have == nil {
 		return want, nil
 	}
+	var oldDriver string
+	if json.Unmarshal(have["driver"], &oldDriver) != nil || oldDriver != driver {
+		for key := range have {
+			switch key {
+			case "displayName", "accentColor", "icon", "enabled", "hidden":
+			default:
+				delete(have, key)
+			}
+		}
+	}
 	var theirs map[string]any
-	if json.Unmarshal(have["environment"], &theirs) == nil {
+	if env != nil && json.Unmarshal(have["environment"], &theirs) == nil {
 		for name, value := range theirs {
 			text, isText := value.(string)
 			if !isText || slices.Contains(routingEnvironment, name) {
@@ -218,5 +240,8 @@ func mergeEngine(options SettingsOptions, instances map[string]json.RawMessage, 
 	if err := json.Unmarshal(body, &replacement); err != nil {
 		return nil, err
 	}
-	return edit.MergeJSONObjects(have, replacement, []string{"environment"}), nil
+	if env != nil {
+		return edit.MergeJSONObjects(have, replacement, []string{"environment"}), nil
+	}
+	return edit.MergeJSONObjects(have, replacement, nil), nil
 }

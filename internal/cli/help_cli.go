@@ -59,6 +59,10 @@ func helpFor(args []string) string {
 			return sdkPluginUsage
 		}
 		return pluginUsage
+	case "agent", "agents":
+		if cmd == "agent" || len(args) > 1 && args[1] == "config" {
+			return agentConfigUsage
+		}
 	case "quota", "quotas":
 		return quotaUsage
 	case "statusline":
@@ -69,6 +73,8 @@ func helpFor(args []string) string {
 		return mtlsUsage
 	case "https":
 		return httpsUsage
+	case "lan":
+		return lanUsage
 	case "heap":
 		return heapUsage
 	case "cpu":

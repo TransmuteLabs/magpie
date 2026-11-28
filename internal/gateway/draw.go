@@ -1523,49 +1523,9 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 		tried(code, err)
 		return p, out, code, time.Time{}, err
 	}
-	q := p
-	q.Fallback = nil
-	cs := s.candidates(q, model, provider.Chat)
-	// an account whose list lacks the image model is put aside for text
-	// when another's list is unknown; for drawing it is asked last
-	_, _, left, barred := perKeyBarred(q, model, provider.Chat)
-	if listsCantName(q) {
-		// its accounts' own lists of models are picked from its chat
-		// models, which its image models are never among: a list keeps
-		// an account from no drawing, as it couldn't name one
-		for _, c := range barred {
-			if c.capped == nil {
-				left = append(left, c)
-			}
-		}
-		barred = slices.DeleteFunc(barred, func(c candidate) bool { return c.capped == nil })
-	}
-	for _, c := range left {
-		if !slices.ContainsFunc(cs, func(o candidate) bool { return o.p.AccountID() == c.p.AccountID() }) {
-			cs = append(cs, c)
-		}
-	}
-	// the accounts the calling key may not use are left out of the whole
-	// fan-out (#905): the next one a refusal hands the request to no less
-	// than the first, so none it may not use draws
-	if keyWho, held := accountHolds(r); held {
-		current := provider.CurrentAccountIDs(r.Context())
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c.p, current) })
-		if len(cs) == 0 {
-			return p, drawn{}, http.StatusForbidden, time.Time{}, errors.New(keyAccountsError(keyWho, d.Model))
-		}
-	}
-	if len(cs) == 0 && slices.ContainsFunc(barred, func(c candidate) bool { return c.capped != nil }) {
-		// every account is held at its usage cap
-		msg, back := cappedError(model, s.barredOf(barred, q, false, provider.Chat, nil), time.Now())
-		return p, drawn{}, http.StatusTooManyRequests, back, errors.New(msg)
-	}
-	if len(cs) == 0 && len(barred) > 0 {
-		// every key or account is set not to serve the model (#474)
-		return p, drawn{}, http.StatusForbidden, time.Time{}, errors.New(barredError(d.Model, s.barredOf(barred, q, false, provider.Chat, nil)))
-	}
-	if len(cs) == 0 {
-		cs = []candidate{{p: p, model: model, rest: p.ID}}
+	cs, refused, back, msg := s.drawingAccounts(r, p, model, d.Model)
+	if refused != 0 {
+		return p, drawn{}, refused, back, errors.New(msg)
 	}
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	var out drawn
@@ -1606,6 +1566,63 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	return p, out, code, time.Time{}, err
 }
 
+// drawingAccounts are the accounts or keys of p (which has some) a request
+// for model that isn't a chat goes over when model is one magpie names
+// itself beside p's chat models (a drawing, a WorkBuddy plan's video), in
+// the order its text requests go over them: an account's own list of
+// models never bars one where it can't name it (listsCantName), an
+// account whose list lacks it is asked last, and those the calling key may
+// not use are left out (#905). With none left it gives the status, when
+// it is back for a cap (else zero), and what the caller is told (asked is
+// the model as the caller named it).
+func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, time.Time, string) {
+	q := p
+	q.Fallback = nil
+	cs := s.candidates(q, model, provider.Chat)
+	// an account whose list lacks the image model is put aside for text
+	// when another's list is unknown; for drawing it is asked last
+	_, _, left, barred := perKeyBarred(q, model, provider.Chat)
+	if listsCantName(q) {
+		// its accounts' own lists of models are picked from its chat
+		// models, which its image models are never among: a list keeps
+		// an account from no drawing, as it couldn't name one
+		for _, c := range barred {
+			if c.capped == nil {
+				left = append(left, c)
+			}
+		}
+		barred = slices.DeleteFunc(barred, func(c candidate) bool { return c.capped == nil })
+	}
+	for _, c := range left {
+		if !slices.ContainsFunc(cs, func(o candidate) bool { return o.p.AccountID() == c.p.AccountID() }) {
+			cs = append(cs, c)
+		}
+	}
+	// the accounts the calling key may not use are left out of the whole
+	// fan-out (#905): the next one a refusal hands the request to no less
+	// than the first, so none it may not use draws
+	if keyWho, held := accountHolds(r); held {
+		current := provider.CurrentAccountIDs(r.Context())
+		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c.p, current) })
+		if len(cs) == 0 {
+			return nil, http.StatusForbidden, time.Time{}, keyAccountsError(keyWho, asked)
+		}
+	}
+	if len(cs) == 0 && slices.ContainsFunc(barred, func(c candidate) bool { return c.capped != nil }) {
+		// every account is held at its usage cap
+		msg, back := cappedError(model, s.barredOf(barred, q, false, provider.Chat, nil), time.Now())
+		return nil, http.StatusTooManyRequests, back, msg
+	}
+	if len(cs) == 0 && len(barred) > 0 {
+		// every key or account is set not to serve the model (#474)
+		return nil, http.StatusForbidden, time.Time{}, barredError(asked, s.barredOf(barred, q, false, provider.Chat, nil))
+	}
+	if len(cs) == 0 {
+		cs = []candidate{{p: p, model: model, rest: p.ID}}
+	}
+	return cs, 0, time.Time{}, ""
+}
+
 // restDrawer rests the image model on c's account when the account is out
 // of its quota for it, until the reset the refusal names (Antigravity's
 // "Your quota will reset after 3h19m30s.", resetsAt), or a ChatGPT
@@ -1620,7 +1637,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 // key, a request refused, a vendor down; nor does any on a provider set
 // never to rest for a limit (LimitRestOff).
 func restDrawer(c candidate, code int, msg string) {
-	if c.p.Account == nil || c.p.LimitRestOff || c.model == "" {
+	if c.p.Account == nil || c.p.LimitRestOff || c.model == "" || c.off {
 		return
 	}
 	now := time.Now()
@@ -1976,7 +1993,7 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	if isModelScope(p) {
 		return s.drawModelScope(ctx, p, model, d)
 	}
-	if isArk(p) {
+	if arkMedia(p) {
 		return s.drawArk(ctx, p, model, d)
 	}
 	if dashScopeDraws(p, model) {
@@ -1989,6 +2006,8 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	if drawsCodex(p) || drawsGrok(p) {
 		base = strings.TrimRight(p.Base(provider.Responses), "/")
 	}
+	// the images API's own root, where the user gave one apart from chat
+	base = cmp.Or(p.MediaBase(), base)
 	var body []byte
 	var ct, url string
 	m := strings.ToLower(model)

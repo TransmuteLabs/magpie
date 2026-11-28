@@ -23,6 +23,23 @@ type Transcript struct {
 	From     int    `json:"from,omitempty"`
 	Source   string `json:"source,omitempty"`
 	Captured int    `json:"captured,omitempty"`
+	// Turns is the user's messages in the whole file, and TurnsBefore
+	// those among the From parts left out: what a sheet showing only
+	// part of a long session counts its turns against (TurnsOf)
+	Turns       int `json:"turns,omitempty"`
+	TurnsBefore int `json:"turnsBefore,omitempty"`
+	size        int // characters of Parts' text, kept up as they are added
+	whole       bool
+}
+
+// Next is the number of the message a read of the rest starts at (as
+// From, TranscriptAfter's n), when t stops before the session's end; 0
+// when it reaches it.
+func (t Transcript) Next() int {
+	if !t.Cut {
+		return 0
+	}
+	return t.From + len(t.Parts)
 }
 
 // transcriptMax is the characters of all of a transcript's parts.
@@ -45,7 +62,7 @@ func HasTranscript(agent string) bool {
 		return false
 	}
 	switch agent {
-	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "omp", "cursor", "opencode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy":
+	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "omp", "cursor", "opencode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes":
 		return true
 	}
 	return false
@@ -59,16 +76,13 @@ func readable(s Session) bool {
 }
 
 func (t *Transcript) add(_ bool, p Part) bool {
-	size := 0
-	for _, x := range t.Parts {
-		size += len(x.Text)
-	}
-	if size >= transcriptMax {
+	if t.size >= transcriptMax {
 		t.Cut = true
 		return false
 	}
-	if p, ok := keep(p); ok {
+	if p, ok := keepAs(p, t.whole); ok {
 		t.Parts = append(t.Parts, p)
+		t.size += len(p.Text)
 	}
 	return true
 }
@@ -78,7 +92,16 @@ func TranscriptOf(s Session) (Transcript, error) {
 	return TranscriptOfContext(context.Background(), s)
 }
 
-func TranscriptOfContext(ctx context.Context, s Session) (out Transcript, err error) {
+func TranscriptOfContext(ctx context.Context, s Session) (Transcript, error) {
+	return transcriptOfContext(ctx, s, false)
+}
+
+// transcriptOf is TranscriptOf, each part whole with whole.
+func transcriptOf(s Session, whole bool) (Transcript, error) {
+	return transcriptOfContext(context.Background(), s, whole)
+}
+
+func transcriptOfContext(ctx context.Context, s Session, whole bool) (out Transcript, err error) {
 	owner, err := selectSessionHistoryOwner(ctx, s)
 	if err != nil {
 		if errors.Is(err, ErrNotRead) {
@@ -94,7 +117,7 @@ func TranscriptOfContext(ctx context.Context, s Session) (out Transcript, err er
 	if owner.mode == historyDelegated {
 		return extensionSourceTranscript(ctx, owner.session.source)
 	}
-	out = Transcript{Parts: []Part{}}
+	out = Transcript{Parts: []Part{}, whole: whole}
 	if !HasTranscript(s.Agent) || s.Path == "" {
 		return out, ErrNoTranscript
 	}
@@ -115,9 +138,18 @@ func TranscriptAt(s Session, needle string) (Transcript, error) {
 	return TranscriptAtContext(context.Background(), s, needle)
 }
 
-func TranscriptAtContext(ctx context.Context, session Session, needle string) (out Transcript, err error) {
+func TranscriptAtContext(ctx context.Context, session Session, needle string) (Transcript, error) {
+	return transcriptAtContext(ctx, session, needle, false)
+}
+
+// transcriptAt is TranscriptAt, each part whole with whole.
+func transcriptAt(s Session, needle string, whole bool) (Transcript, error) {
+	return transcriptAtContext(context.Background(), s, needle, whole)
+}
+
+func transcriptAtContext(ctx context.Context, session Session, needle string, whole bool) (out Transcript, err error) {
 	if needle == "" {
-		return TranscriptOfContext(ctx, session)
+		return transcriptOfContext(ctx, session, whole)
 	}
 	owner, err := selectSessionHistoryOwner(ctx, session)
 	if err != nil {
@@ -141,7 +173,7 @@ func TranscriptAtContext(ctx context.Context, session Session, needle string) (o
 	// found one's place among them noted, and the characters before it
 	at, saidAt, n, size, sizeAt, saidSize := -1, -1, 0, 0, 0, 0
 	if err := owner.walkParts(ctx, historyRead{}, func(_ bool, p Part) bool {
-		p, ok := keep(p)
+		p, ok := keepAs(p, whole)
 		if !ok {
 			return true
 		}
@@ -168,23 +200,142 @@ func TranscriptAtContext(ctx context.Context, session Session, needle string) (o
 		at, sizeAt = saidAt, saidSize
 	}
 	if at < 0 || sizeAt < transcriptMax {
-		out = Transcript{Parts: []Part{}}
+		out = Transcript{Parts: []Part{}, whole: whole}
 		err = owner.walkParts(ctx, historyRead{}, out.add)
 		return out, err
 	}
-	out = Transcript{Parts: []Part{}, From: max(0, at-transcriptLead)}
+	from := max(0, at-transcriptLead)
+	out = Transcript{Parts: []Part{}, From: from, whole: whole}
 	i := 0
 	err = owner.walkParts(ctx, historyRead{}, func(in bool, p Part) bool {
 		if _, ok := keep(p); !ok {
 			return true
 		}
 		i++
-		if i <= out.From {
+		if i <= from {
 			return true
 		}
 		return out.add(in, p)
 	})
 	return out, err
+}
+
+// TranscriptAfter is TranscriptOf from the part after the first n it
+// keeps, and From says n: the rest of a transcript that was Cut, read
+// when the reader asks for it, so that a long session is never shown
+// only up to its first transcriptMax characters (usrname1833 on Discord:
+// a long session's sheet stopped before its last turns).
+func TranscriptAfter(s Session, n int) (Transcript, error) {
+	return TranscriptAfterContext(context.Background(), s, n)
+}
+
+func TranscriptAfterContext(ctx context.Context, s Session, n int) (Transcript, error) {
+	return transcriptAfterContext(ctx, s, n, false)
+}
+
+// transcriptAfter is TranscriptAfter, each part whole with whole: the
+// parts are numbered as TranscriptAfter numbers them, since a part is
+// left out only when it says nothing, whole or not.
+func transcriptAfter(s Session, n int, whole bool) (Transcript, error) {
+	return transcriptAfterContext(context.Background(), s, n, whole)
+}
+
+func transcriptAfterContext(ctx context.Context, s Session, n int, whole bool) (out Transcript, err error) {
+	if n <= 0 {
+		return transcriptOfContext(ctx, s, whole)
+	}
+	owner, err := selectSessionHistoryOwner(ctx, s)
+	if err != nil {
+		if errors.Is(err, ErrNotRead) {
+			return Transcript{Parts: []Part{}}, err
+		}
+		return Transcript{}, err
+	}
+	defer func() {
+		if changed := owner.check(ctx); changed != nil {
+			out, err = Transcript{}, changed
+		}
+	}()
+	if owner.mode != historyDelegated && (!HasTranscript(s.Agent) || s.Path == "") {
+		return Transcript{Parts: []Part{}}, ErrNoTranscript
+	}
+	out = Transcript{Parts: []Part{}, From: n, whole: whole}
+	i := 0
+	err = owner.walkParts(ctx, historyRead{}, func(in bool, p Part) bool {
+		if _, ok := keep(p); !ok {
+			return true
+		}
+		i++
+		if i <= n {
+			return true
+		}
+		return out.add(in, p)
+	})
+	return out, err
+}
+
+// turn says whether a kept part starts a turn as a sheet counts them: a
+// message the user wrote (a [data-turn] in the GUI's drawTalk).
+func turn(p Part) bool {
+	return p.Role == "user" && (p.Kind == "" || p.Kind == "text")
+}
+
+// TurnsOf reads a session's whole file to count its turns, and those
+// among the first before parts it keeps: a long session's sheet is read
+// a part at a time, and still says how many turns the session has
+// (usrname1833 on Discord: "turn i / N" counted only what was read).
+func TurnsOf(s Session, before int) (all, inBefore int, err error) {
+	return TurnsOfContext(context.Background(), s, before)
+}
+
+func TurnsOfContext(ctx context.Context, s Session, before int) (all, inBefore int, err error) {
+	owner, err := selectSessionHistoryOwner(ctx, s)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() {
+		if changed := owner.check(ctx); changed != nil {
+			all, inBefore, err = 0, 0, changed
+		}
+	}()
+	if owner.mode != historyDelegated && (!HasTranscript(s.Agent) || s.Path == "") {
+		return 0, 0, ErrNoTranscript
+	}
+	i := 0 // the parts kept so far, as keep keeps them
+	err = owner.walkParts(ctx, historyRead{}, func(_ bool, p Part) bool {
+		p, ok := keep(p)
+		if !ok {
+			return true
+		}
+		if turn(p) {
+			all++
+			if i < before {
+				inBefore++
+			}
+		}
+		i++
+		return true
+	})
+	return all, inBefore, err
+}
+
+// Counted is t with Turns and TurnsBefore filled in, when t holds only
+// part of the session (it was cut, or starts past From); a whole one's
+// turns are its own.
+func Counted(s Session, t Transcript) (Transcript, error) {
+	return CountedContext(context.Background(), s, t)
+}
+
+func CountedContext(ctx context.Context, s Session, t Transcript) (Transcript, error) {
+	if !t.Cut && t.From <= 0 {
+		return t, nil
+	}
+	all, before, err := TurnsOfContext(ctx, s, t.From)
+	if err != nil {
+		return t, err
+	}
+	t.Turns, t.TurnsBefore = all, before
+	return t, nil
 }
 
 func readHistoryTranscript(ctx context.Context, owner sessionHistoryOwner, keep func([]byte) bool, add func(bool, Part) bool) error {
@@ -224,6 +375,15 @@ func readClaudeHistoryParts(ctx context.Context, session Session, read historyRe
 
 func readNativeHistoryParts(ctx context.Context, s Session, read historyRead, add func(bool, Part) bool) error {
 	keep, spokenOnly := read.keep, read.spokenOnly
+	spoken := add
+	if spokenOnly {
+		spoken = func(in bool, p Part) bool {
+			if !said(p) {
+				return true
+			}
+			return add(in, p)
+		}
+	}
 	switch s.Agent {
 	case "opencode":
 		return openCodeTranscript(ctx, s, spokenOnly, add)
@@ -239,8 +399,12 @@ func readNativeHistoryParts(ctx context.Context, s Session, read historyRead, ad
 		return antigravityTranscriptOf(ctx, s.Path, keep, spokenOnly, add)
 	case "openmausbot":
 		return ombTranscript(ctx, s, spokenOnly, add)
+	case "hermes":
+		return hermesTranscript(s, spoken)
 	case "catpaw":
 		return catpawTranscript(ctx, s, spokenOnly, add)
+	case "dim":
+		return dimTranscript(s, spoken)
 	case "liveagent":
 		return liveagentTranscript(ctx, s.Path, spokenOnly, add)
 	case "workbuddy", "workbuddy-ai", "codebuddy":

@@ -278,14 +278,15 @@ func (f ocFile) setSmall(v string) error {
 }
 
 func (f ocFile) setPrimary(model, gateway string, checkChamber bool) error {
-	ref, prefixed := strings.CutPrefix(model, magpieID+"/")
+	base, variant := openCodeCut(model)
+	ref, prefixed := strings.CutPrefix(base, magpieID+"/")
 	var dropProvider bool
 	pick := builtinopencode.PrimaryModelOptions{
 		Model:  model,
 		Routed: prefixed && isMagpie(ref),
 		OwnModel: func(config gjson.Result) string {
 			if own := openCodeOwnGatewayProvider(ref, gateway, openCodeSnapshotValues(config)); own != "" {
-				return own + "/" + ref
+				return openCodeJoin(own+"/"+ref, variant)
 			}
 			return ""
 		},
@@ -412,4 +413,19 @@ func openCodeFromV1(raw []byte) (orderedJSON, bool) {
 		out = append(out, jsonPair{"models", ms})
 	}
 	return out, true
+}
+
+// dropEmpty takes out each of keys, in order, that is an empty object.
+func (f ocFile) dropEmpty(keys ...string) error {
+	for _, k := range keys {
+		if raw, ok := edit.GetJSONRaw(f.path, k); ok {
+			var m map[string]json.RawMessage
+			if json.Unmarshal([]byte(raw), &m) == nil && m != nil && len(m) == 0 {
+				if err := edit.DelJSON(f.path, k); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

@@ -13,10 +13,12 @@
 // A provider fetch asks {id, event: "admitFetch", account, authEpoch} before
 // dispatch, and waits for "fetchAdmission" with its id or is aborted.
 // host → magpie, unasked: {event: "log", level, message} and {event:
-// "toast", ...} (what a plugin logs or shows), {event: "auth", provider}
-// (a sign-in the host saved or refreshed). The host asks magpie to read or
-// replace the saved sign-ins over "authStore". "drain" tells the host to
-// finish its pending work while keeping the pipe open for those replies.
+// "toast", ...} (what a plugin logs or shows), {event: "auth", provider,
+// account, again} (a sign-in the host saved or refreshed; again when the
+// account was signed in already and only saved again). The host asks magpie
+// to read or replace the saved sign-ins over "authStore". "drain" tells the
+// host to finish its pending work while keeping the pipe open for those
+// replies.
 //
 // The plugins get what OpenCode hands them (PluginInput): a client whose
 // auth.set saves to magpie's plugin-auth.json in OpenCode's auth.json shape,
@@ -1262,10 +1264,12 @@ async function editScopedAuth(key, body) {
   const guarded = local?.key === key && local.saved !== null
   const explicit = local?.key === key && local.saved === null
   const epoch = explicit && body !== undefined ? randomUUID() : ""
+  let again = false
   const kept = await changeAuth((all, known) => {
     if (guarded && (!known || !local.saved.known || !isDeepStrictEqual(all[key], local.saved.record))) return false
     const record = body === undefined ? undefined : withAuthEpoch(body, epoch || all[key]?.[AUTH_EPOCH])
     if (isDeepStrictEqual(all[key], record)) return false
+    again = !explicit && record !== undefined && key in all
     if (record === undefined) delete all[key]
     else all[key] = record
     return record
@@ -1275,7 +1279,13 @@ async function editScopedAuth(key, body) {
   if (kept === false) return
   if (explicit) unrenewed.delete(key)
   forgetAccount(key)
-  send({ event: "auth", provider: providerOf(key), account: key })
+  // again: an account signed in already, saved again (a token
+  // renewed, a field the plugin keeps beside it). Its plugin's
+  // list is not asked again for it: a models hook that saves
+  // its sign-in each time it is asked had every plugin listed
+  // again at once, over and over (JackChen on Discord: 5 GB in
+  // minutes, zen-free's catalog among them)
+  send({ event: "auth", provider: providerOf(key), account: key, ...(again ? { again: true } : {}) })
 }
 
 function piCredential(key, saved = savedAuth(key)) {
@@ -1289,15 +1299,17 @@ async function modifyPiCredential(key, edit) {
   const next = await edit(piCredential(key, before))
   if (next === undefined) return piCredential(key, before)
   let selected
+  let again = false
   const kept = await changeAuth((all, known) => {
     selected = { record: all[key], known }
     if (!known || !before.known || !isDeepStrictEqual(selected.record, before.record)) return false
+    again = key in all
     all[key] = withAuthEpoch(next, before.record?.[AUTH_EPOCH])
     selected.record = all[key]
   })
   if (kept !== false) {
     forgetAccount(key)
-    send({ event: "auth", provider: providerOf(key), account: key })
+    send({ event: "auth", provider: providerOf(key), account: key, ...(again ? { again: true } : {}) })
   }
   return piCredential(key, selected)
 }
@@ -3360,7 +3372,7 @@ async function renewLocked(provider, key, a, was) {
   if (kept === false) return
   unrenewed.delete(key)
   forgetAccount(key)
-  send({ event: "auth", provider, account: key })
+  send({ event: "auth", provider, account: key, again: true })
   signInNotice(provider, key, "renewed", { record: was, known: true })
 }
 

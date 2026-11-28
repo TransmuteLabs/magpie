@@ -27,6 +27,7 @@ function previewForm(draft) {
 export function providerPreview(root, owner, provider, live, replace) {
   let host = root, source = provider, field = null, ref = "", value = "", saving = null;
   let retired = false, suspended = false, invalid = false, menuAnchor = null, events = null, continuing = null;
+  let balAuth = null, balAuthLoader = null, balAuthToken = 0;
   const active = () => !retired && !suspended && live() && host.isConnected;
   const control = (node) => {
     for (let at = node; at && at !== host.parentElement; at = at.parentElement) {
@@ -35,9 +36,12 @@ export function providerPreview(root, owner, provider, live, replace) {
     return null;
   };
   const inMenu = (node) => [agentMenu, protoMenu].some((menu) => menu && menu.anchor === menuAnchor && menu.box.contains(node));
+  const inBalanceAuth = (node) => !!(balAuth && balAuth.isConnected && balAuth.contains(node));
   const remember = () => { if (field) value = field.value; };
   const draftChanged = () => host.dispatchEvent(new Event("provider-draft-change"));
   const clear = () => {
+    balAuthToken++;
+    balAuth?.remove(); balAuth = null;
     if (field) field.value = "";
     field = null; ref = value = ""; invalid = false; menuAnchor = null;
     draftChanged();
@@ -58,7 +62,7 @@ export function providerPreview(root, owner, provider, live, replace) {
       else if (event.key === "Escape") { clear(); renderProviders(); }
     };
     next.onblur = (event) => {
-      if (field !== next || !active() || saving || control(event.relatedTarget) || inMenu(event.relatedTarget)) return;
+      if (field !== next || !active() || saving || control(event.relatedTarget) || inMenu(event.relatedTarget) || inBalanceAuth(event.relatedTarget)) return;
       if (next.value.trim()) api.commit();
       else { clear(); renderProviders(); }
     };
@@ -67,6 +71,10 @@ export function providerPreview(root, owner, provider, live, replace) {
       const shown = row.querySelector(".plan.mono");
       if (shown) shown.replaceWith(next);
       else row.querySelector(".n.rename").after(next);
+    }
+    if (source?.keyBalanceAuth && balAuthLoader) {
+      if (!balAuth) balAuth = balAuthLoader(source, account, () => { clear(); renderProviders(); }, clear);
+      if (balAuth.parentElement !== row) row.append(balAuth);
     }
   };
   const api = {
@@ -86,12 +94,23 @@ export function providerPreview(root, owner, provider, live, replace) {
         if (ref && active() && control(event.target)) event.preventDefault();
       }, options);
       document.addEventListener("focusin", (event) => {
-        if (ref && active() && !saving && event.target !== field && !control(event.target) && !inMenu(event.target)) api.commit();
+        if (ref && active() && !saving && event.target !== field && !control(event.target) && !inMenu(event.target) && !inBalanceAuth(event.target)) api.commit();
       }, options);
       mount();
     },
     edit(row, key) {
       if (!active() || saving || row.querySelector(".key-value-in")) return;
+      if (source?.keyBalanceAuth && !balAuthLoader) {
+        const token = ++balAuthToken;
+        import("./keyedit.js").then((mod) => {
+          balAuthLoader = mod.balanceAuth;
+          if (token !== balAuthToken || !active() || saving || row.querySelector(".key-value-in")) return;
+          clear(); ref = key.id;
+          mount();
+          field?.focus(NO_SCROLL);
+        }, statusErr);
+        return;
+      }
       clear(); ref = key.id;
       mount();
       field?.focus(NO_SCROLL);

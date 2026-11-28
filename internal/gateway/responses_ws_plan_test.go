@@ -756,7 +756,10 @@ func dialTestKeptSocket(t *testing.T, srv *httptest.Server, key, replyID string,
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/backend-api/codex/responses", nil)
+	wire := &codexWire{}
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/backend-api/codex/responses", &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: codexWireTrip{http.DefaultTransport, wire}},
+	})
 	if err != nil {
 		t.Fatalf("dial kept socket: %v", err)
 	}
@@ -771,7 +774,11 @@ func dialTestKeptSocket(t *testing.T, srv *httptest.Server, key, replyID string,
 		input:   input,
 		output:  output,
 		replyID: replyID,
+		wire:    wire,
 	}
+	socketCtx, cancelSocket := context.WithCancel(context.Background())
+	k.cancel = cancelSocket
+	k.start(socketCtx)
 	t.Cleanup(k.close)
 	return k
 }

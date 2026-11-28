@@ -1,49 +1,353 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/jsonc"
+
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtincopilot "github.com/yetone/magpie/internal/extension/builtin/copilot"
 	"github.com/yetone/magpie/internal/gateway"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+// Copilot CLI takes its own model providers from providers.json (BYOK,
+// docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-byok-models):
+//
+//	{"providers": [{"name", "type", "baseUrl", "apiKey", "wireApi"}],
+//	 "models":    [{"id", "provider", "name", "maxPromptTokens", "maxOutputTokens",
+//	                "capabilities": {"supports": {"vision", "reasoning_effort"}}, ...}]}
+//
+// and a model is picked as <provider>/<id> (settings.json "model"). It needs
+// no GitHub sign-in. magpie owns the entry named magpie in providers and the
+// entries of models that name it; every other entry, and any other key the
+// file has, is the user's and stays, as does a key the user added to one of
+// magpie's models that magpie doesn't write (copilotModelKeys).
+
+func copilotParseCatalog(raw []byte, path string) (map[string]json.RawMessage, error) {
+	top := map[string]json.RawMessage{}
+	b := edit.TrimBOM(raw)
+	if len(bytes.TrimSpace(b)) == 0 {
+		return top, nil
+	}
+	if err := json.Unmarshal(b, &top); err != nil || top == nil {
+		return nil, fmt.Errorf("%s isn't a JSON object, so magpie leaves it as it is", path)
+	}
+	return top, nil
+}
+
+func copilotList(top map[string]json.RawMessage, key string) ([]json.RawMessage, error) {
+	raw, ok := top[key]
+	if !ok || string(bytes.TrimSpace(raw)) == "null" {
+		return nil, nil
+	}
+	var l []json.RawMessage
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, fmt.Errorf("providers.json's %s isn't a list, so magpie leaves it as it is", key)
+	}
+	return l, nil
+}
+
+// copilotOwn reports whether entry (a provider, or a model by its provider
+// key) is magpie's.
+func copilotOwn(entry json.RawMessage, key string) bool {
+	var e map[string]any
+	if json.Unmarshal(entry, &e) != nil {
+		return false
+	}
+	n, _ := e[key].(string)
+	return n == magpieID
+}
+
+// copilotProvider is magpie's provider entry in the file at path, empty
+// when there is none.
 func copilotProvider(path string) map[string]any {
 	raw, err := edit.Read(path)
 	if err != nil {
-		return nil
+		return map[string]any{}
 	}
-	return builtincopilot.Provider(raw)
+	if prov := builtincopilot.Provider(raw); prov != nil {
+		return prov
+	}
+	return map[string]any{}
 }
 
-func copilotCatalogOptions(url, key string) builtincopilot.CatalogOptions {
-	return builtincopilot.CatalogOptions{URL: url, Key: key, Models: func() []builtincopilot.Model {
-		models := sharedModels("copilot")
-		out := make([]builtincopilot.Model, 0, len(models))
-		for _, model := range models {
-			out = append(out, builtincopilot.Model{
-				ID: model.ID, Name: model.Name, Context: model.Context, Output: maxTokens(model),
-			})
+// copilotBlock is magpie's provider and its models for the gateway at url
+// (ending in /v1), as the catalog lists them for Copilot. The wire is
+// OpenAI's chat completions, which the gateway translates for every model.
+func copilotBlock(url, key string) (map[string]any, []map[string]any) {
+	prov := map[string]any{"name": magpieID, "type": "openai", "baseUrl": url, "apiKey": key}
+	ms := []map[string]any{}
+	for _, m := range sharedModels("copilot") {
+		e := map[string]any{"id": m.ID, "provider": magpieID}
+		if m.Name != "" {
+			e["name"] = m.Name
 		}
-		return out
-	}}
+		if out := maxTokens(m); out > 0 {
+			e["maxOutputTokens"] = out
+		}
+		if m.Context > 0 {
+			e["maxContextWindowTokens"] = m.Context
+			prompt := m.Context
+			if out := maxTokens(m); out > 0 && out < prompt {
+				prompt -= out
+			}
+			e["maxPromptTokens"] = prompt
+		}
+		sup := map[string]any{"vision": m.Images}
+		if l := copilotEfforts(m.Efforts); len(l) > 0 {
+			sup["reasoning_effort"] = l
+		}
+		e["capabilities"] = map[string]any{"supports": sup}
+		ms = append(ms, e)
+	}
+	return prov, ms
+}
+
+// copilotLevels are the reasoning levels Copilot's capabilities.supports.
+// reasoning_effort takes, weakest first (the CLI's --reasoning-effort
+// values, 1.0.116; docs.github.com's cli-config-dir-reference).
+var copilotLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// copilotEfforts are a model's reasoning levels in Copilot's words and
+// order. /model offers a model's effort (<-/->) only from this list: with
+// none, or with the boolean reasoningEffort, it shows "-" and keeps none
+// (TonyRL on Discord). The gateway fits a level Copilot sends to the
+// model's own (fitEffort), so a vendor's word for one (Trae's light) is
+// listed as the level it is.
+func copilotEfforts(efforts []string) []string {
+	var out []string
+	for _, l := range copilotLevels {
+		if slices.ContainsFunc(efforts, func(e string) bool { return catalog.EffortLevel(e) == l }) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// copilotModelKeys are the keys of a model entry magpie writes, each
+// path into capabilities included: magpie's again on every write, so one
+// the catalog no longer gives (a model's efforts gone) goes with it. Every
+// other key the user put in one of magpie's models stays (wireModel,
+// systemMessage, capabilities.supports.toolCalls, as /model's Edit
+// writes them).
+var copilotModelKeys = [][]string{
+	{"id"}, {"provider"}, {"name"}, {"maxOutputTokens"}, {"maxContextWindowTokens"}, {"maxPromptTokens"},
+	{"capabilities", "supports", "vision"}, {"capabilities", "supports", "reasoning_effort"},
+}
+
+// copilotModel is magpie's model entry want with what the user added to
+// it in have, the file's entry of the same id.
+func copilotModel(have json.RawMessage, want map[string]any) json.RawMessage {
+	b, _ := json.Marshal(want)
+	var h map[string]any
+	d := json.NewDecoder(bytes.NewReader(have))
+	d.UseNumber() // a number of the user's goes back as they wrote it
+	if len(have) == 0 || d.Decode(&h) != nil || h == nil {
+		return b
+	}
+	for _, path := range copilotModelKeys {
+		at := h
+		for _, k := range path[:len(path)-1] {
+			at, _ = at[k].(map[string]any)
+		}
+		if at != nil {
+			delete(at, path[len(path)-1])
+		}
+	}
+	hb, _ := json.Marshal(h)
+	var hm, wm map[string]json.RawMessage
+	if json.Unmarshal(hb, &hm) != nil || json.Unmarshal(b, &wm) != nil {
+		return b
+	}
+	out, err := json.Marshal(mergeTheirs(hm, wm, nil))
+	if err != nil {
+		return b
+	}
+	return out
+}
+
+func copilotPlanCatalog(file sdk.ActionSettingFile, url, key string, write, syncOnly bool) (sdk.AgentPlan, error) {
+	var plan sdk.AgentPlan
+	top, err := copilotParseCatalog(file.Body, file.Path)
+	if err != nil {
+		if syncOnly {
+			return plan, nil
+		}
+		return plan, err
+	}
+	provs, err := copilotList(top, "providers")
+	if syncOnly && !slices.ContainsFunc(provs, func(e json.RawMessage) bool { return copilotOwn(e, "name") }) {
+		return plan, nil
+	}
+	if err != nil {
+		return plan, edit.AtFile(file.Path, err)
+	}
+	models, err := copilotList(top, "models")
+	if err != nil {
+		return plan, edit.AtFile(file.Path, err)
+	}
+	if !write {
+		if len(top) == 0 {
+			return plan, nil
+		}
+		provCount, modelCount := len(provs), len(models)
+		provs = slices.DeleteFunc(provs, func(e json.RawMessage) bool { return copilotOwn(e, "name") })
+		models = slices.DeleteFunc(models, func(e json.RawMessage) bool { return copilotOwn(e, "provider") })
+		if len(provs) == provCount && len(models) == modelCount {
+			return plan, nil
+		}
+		if provs == nil {
+			provs = []json.RawMessage{}
+		}
+		if models == nil {
+			models = []json.RawMessage{}
+		}
+	} else {
+		prov, ms := copilotBlock(url, key)
+		want, _ := json.Marshal(prov)
+		var wm map[string]json.RawMessage
+		_ = json.Unmarshal(want, &wm)
+		placed := false
+		var outP []json.RawMessage
+		for _, e := range provs {
+			if !copilotOwn(e, "name") {
+				outP = append(outP, e)
+				continue
+			}
+			if placed {
+				continue
+			}
+			placed = true
+			var have map[string]json.RawMessage
+			merged := wm
+			if json.Unmarshal(e, &have) == nil && have != nil {
+				merged = mergeTheirs(have, wm, nil)
+			}
+			b, _ := json.Marshal(merged)
+			outP = append(outP, b)
+		}
+		if !placed {
+			outP = append(outP, want)
+		}
+		var outM []json.RawMessage
+		first := -1
+		had := map[string]json.RawMessage{}
+		for _, e := range models {
+			if copilotOwn(e, "provider") {
+				if first < 0 {
+					first = len(outM)
+				}
+				var id struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(e, &id) == nil && id.ID != "" {
+					if _, ok := had[id.ID]; !ok {
+						had[id.ID] = e
+					}
+				}
+				continue
+			}
+			outM = append(outM, e)
+		}
+		if first < 0 {
+			first = len(outM)
+		}
+		var mine []json.RawMessage
+		for _, m := range ms {
+			mine = append(mine, copilotModel(had[m["id"].(string)], m))
+		}
+		outM = append(outM[:first], append(mine, outM[first:]...)...)
+		provs, models = outP, outM
+	}
+	top["providers"], _ = json.Marshal(provs)
+	top["models"], _ = json.Marshal(models)
+	body, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return plan, edit.AtFile(file.Path, err)
+	}
+	body = append(body, '\n')
+	if !bytes.Equal(file.Body, body) {
+		plan.Files = []sdk.FileChange{{Path: file.Path, Body: body, BeforeHash: file.BeforeHash}}
+	}
+	return plan, nil
 }
 
 func copilotSetModel(path, catalog, model string) error {
-	options := builtincopilot.ModelOptions{Model: model}
+	ref, ok := strings.CutPrefix(model, magpieID+"/")
+	routed := ok && isMagpie(ref)
+	withCatalog := model == "" || routed
 	files := []extension.LinkedActionFile{{Name: builtincopilot.SettingsFile, Path: path}}
-	if ref, ok := strings.CutPrefix(model, magpieID+"/"); ok && isMagpie(ref) {
-		catalog := copilotCatalogOptions(gateway.URL()+"/v1", agentKey("copilot"))
-		options.Catalog = &catalog
-	}
-	if model == "" || options.Catalog != nil {
+	if withCatalog {
 		files = append(files, extension.LinkedActionFile{Name: builtincopilot.CatalogFile, Path: catalog})
 	}
-	return extension.ApplyLinkedAgentPlan(options, builtincopilot.PlanModel, files...)
+	return extension.ApplyLinkedAgentPlan(model, func(model string, snap sdk.ActionSettings) (sdk.AgentPlan, error) {
+		if withCatalog && (len(snap.Files) != 2 || snap.Files[1].Path != builtincopilot.CatalogFile) ||
+			!withCatalog && len(snap.Files) != 1 || snap.Files[0].Path != builtincopilot.SettingsFile {
+			return sdk.AgentPlan{}, errors.New("Copilot model plan needs settings.json and any affected providers.json")
+		}
+		config := snap.Files[0]
+		var set []edit.KV
+		var remove []string
+		if model != "" {
+			set = []edit.KV{{Path: "model", Value: model}}
+		} else {
+			cur := gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(config.Body)), "model").String()
+			if prefixed(cur) {
+				remove = []string{"model"}
+			}
+		}
+		var plan sdk.AgentPlan
+		if len(set)+len(remove) != 0 {
+			body, err := edit.PatchJSON(config.Body, set, remove)
+			if err != nil {
+				return sdk.AgentPlan{}, edit.AtFile(config.Path, err)
+			}
+			if !bytes.Equal(config.Body, body) {
+				plan.Files = append(plan.Files, sdk.FileChange{Path: config.Path, Body: body, BeforeHash: config.BeforeHash})
+			}
+		}
+		if !withCatalog {
+			return plan, nil
+		}
+		catalogPlan, err := copilotPlanCatalog(snap.Files[1], gateway.URL()+"/v1", agentKey("copilot"), routed, false)
+		if err != nil {
+			return sdk.AgentPlan{}, err
+		}
+		if model == "" {
+			plan.Files = append(plan.Files, catalogPlan.Files...)
+			return plan, nil
+		}
+		catalogPlan.Files = append(catalogPlan.Files, plan.Files...)
+		return catalogPlan, nil
+	}, files...)
+}
+
+// copilotUnwrite takes magpie's provider and models out of providers.json,
+// leaving the rest; a file left with nothing in it that magpie made is not
+// deleted, as it may be the user's.
+func copilotUnwrite(path string) error {
+	return extension.ApplyLinkedAgentPlan(struct{}{}, func(_ struct{}, snap sdk.ActionSettings) (sdk.AgentPlan, error) {
+		if len(snap.Files) != 1 || snap.Files[0].Path != builtincopilot.CatalogFile {
+			return sdk.AgentPlan{}, errors.New("Copilot catalog unwrite needs providers.json")
+		}
+		return copilotPlanCatalog(snap.Files[0], "", "", false, false)
+	}, extension.LinkedActionFile{Name: builtincopilot.CatalogFile, Path: path})
 }
 
 func copilotSync(path, url, key string) error {
-	return extension.ApplyLinkedAgentPlan(copilotCatalogOptions(url, key), builtincopilot.PlanSync,
-		extension.LinkedActionFile{Name: builtincopilot.CatalogFile, Path: path})
+	return extension.ApplyLinkedAgentPlan(struct{}{}, func(_ struct{}, snap sdk.ActionSettings) (sdk.AgentPlan, error) {
+		if len(snap.Files) != 1 || snap.Files[0].Path != builtincopilot.CatalogFile {
+			return sdk.AgentPlan{}, errors.New("Copilot catalog sync needs providers.json")
+		}
+		return copilotPlanCatalog(snap.Files[0], url, key, true, true)
+	}, extension.LinkedActionFile{Name: builtincopilot.CatalogFile, Path: path})
 }

@@ -309,7 +309,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		}
 		if !ok {
 			if _, found := usage.GatewaySessionByID(q.Get("agent"), q.Get("id"), nil); found {
-				t, err := sessions.GatewayTranscript(q.Get("agent"), q.Get("id"))
+				t, err := sessions.GatewayTranscriptContext(r.Context(), q.Get("agent"), q.Get("id"))
 				if err != nil {
 					fail(rw, err)
 					return
@@ -322,17 +322,22 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		}
 		// sub: one of its subagents, found among those the session lists
 		// (#2261)
+		// find: the words a search found in it, so that the part they
+		// are in is among those read (a long session's is cut)
+		// after: the parts after the first n, the rest of one that was
+		// cut, which the sheet reads when asked (usrname1833 on Discord)
+		after, _ := strconv.Atoi(q.Get("after"))
 		read := func(s sessions.Session) (sessions.Transcript, error) {
-			return sessions.TranscriptOfContext(r.Context(), s)
+			return sessions.TranscriptAfterContext(r.Context(), s, after)
 		}
-		if find := sessions.NeedleOf(q.Get("find")); find != "" {
+		if find := sessions.NeedleOf(q.Get("find")); find != "" && after <= 0 {
 			read = func(s sessions.Session) (sessions.Transcript, error) {
 				return sessions.TranscriptAtContext(r.Context(), s, find)
 			}
 		}
 		if sub := q.Get("sub"); sub != "" {
 			read = func(s sessions.Session) (sessions.Transcript, error) {
-				return sessions.SubagentTranscriptContext(r.Context(), s, sub)
+				return sessions.SubagentTranscriptAfterContext(r.Context(), s, sub, after)
 			}
 		}
 		t, err := read(s)
@@ -340,15 +345,31 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
+		// the first read of a long session counts its turns in the whole
+		// file, for the sheet's "turn i / N" (usrname1833 on Discord); a
+		// count that fails leaves N to what was read
+		if after <= 0 {
+			if sub := q.Get("sub"); sub != "" {
+				t, _ = sessions.SubagentCountedContext(r.Context(), s, sub, t)
+			} else {
+				t, _ = sessions.CountedContext(r.Context(), s, t)
+			}
+			if err := r.Context().Err(); err != nil {
+				fail(rw, err)
+				return
+			}
+		}
 		writeJSON(rw, t)
 	})
 	// markdown is a session's whole conversation as a Markdown file (#1276),
 	// read from the agent's own file as transcript is: to the browser that
 	// asks (magpie web), which saves it itself, and, in the app, to
 	// Downloads.
+	// only=said keeps only what the user and the agent said, no thinking
+	// or tools (usrname1833 on Discord)
 	mux.HandleFunc("GET /api/sessions/markdown", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		stem, md, err := sessionMarkdownContext(r.Context(), q.Get("agent"), q.Get("id"))
+		stem, md, err := sessionMarkdownContext(r.Context(), q.Get("agent"), q.Get("id"), keptOf(q.Get("only")))
 		if err != nil {
 			fail(rw, err)
 			return
@@ -359,7 +380,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 	})
 	mux.HandleFunc("POST /api/sessions/export", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		stem, md, err := sessionMarkdownContext(r.Context(), q.Get("agent"), q.Get("id"))
+		stem, md, err := sessionMarkdownContext(r.Context(), q.Get("agent"), q.Get("id"), keptOf(q.Get("only")))
 		if err != nil {
 			fail(rw, err)
 			return
@@ -551,11 +572,20 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 // transcript reads it: the agent of one that reaches this magpie through a
 // remote magpie ran on another machine, so there is no file of it here, and
 // its download was a 400 "no such session" (akic404 on Discord).
-func sessionMarkdown(agentID, id string) (stem string, md []byte, err error) {
-	return sessionMarkdownContext(context.Background(), agentID, id)
+// keptOf is what an export's only= asks it to keep: "said", what the user
+// and the agent said; anything else, the whole conversation.
+func keptOf(only string) sessions.Kept {
+	if only == "said" {
+		return sessions.KeepSaid
+	}
+	return sessions.KeepAll
 }
 
-func sessionMarkdownContext(ctx context.Context, agentID, id string) (stem string, md []byte, err error) {
+func sessionMarkdown(agentID, id string, keep sessions.Kept) (stem string, md []byte, err error) {
+	return sessionMarkdownContext(context.Background(), agentID, id, keep)
+}
+
+func sessionMarkdownContext(ctx context.Context, agentID, id string, keep sessions.Kept) (stem string, md []byte, err error) {
 	s, ok := sessions.FindContext(ctx, agentID, id)
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
@@ -566,7 +596,7 @@ func sessionMarkdownContext(ctx context.Context, agentID, id string) (stem strin
 		if !found {
 			return "", nil, errors.New("no such session")
 		}
-		if t, err = sessions.GatewayTranscript(agentID, id); err != nil {
+		if t, err = sessions.GatewayTranscriptContext(ctx, agentID, id); err != nil {
 			return "", nil, err
 		}
 		s = gatewaySession(g)
@@ -579,9 +609,9 @@ func sessionMarkdownContext(ctx context.Context, agentID, id string) (stem strin
 	}
 	var b bytes.Buffer
 	if ok {
-		err = sessions.WriteMarkdownContext(ctx, &b, s, wslName(name, s))
+		err = sessions.WriteMarkdownKeptContext(ctx, &b, s, wslName(name, s), keep)
 	} else {
-		err = sessions.WriteGatewayMarkdown(&b, s, name, t)
+		err = sessions.WriteGatewayMarkdownKept(&b, s, name, t, keep)
 	}
 	if err != nil {
 		return "", nil, err
@@ -599,7 +629,11 @@ func sessionMarkdownContext(ctx context.Context, agentID, id string) (stem strin
 		}
 		return '-'
 	}, s.Agent+"-"+string(short))
-	return "magpie-session-" + safe, b.Bytes(), nil
+	stem = "magpie-session-" + safe
+	if keep == sessions.KeepSaid {
+		stem += "-messages"
+	}
+	return stem, b.Bytes(), nil
 }
 
 // wslName is an agent's name for a session it ran in a WSL distro, as the

@@ -89,8 +89,14 @@ func TestKeepLastUncacheableScopeSupersedesDisk(t *testing.T) {
 			exactScope("late older response", keepLast(legacy, ""))
 			keepLast(otherAccount, "")
 			saved := disk()
-			if _, ok := saved[key]; ok {
-				t.Error("obsolete or unserializable same-account reading remains on disk")
+			if scope == "named model" {
+				if _, ok := saved[key]; !ok {
+					t.Error("serializable named-model scope was not persisted to disk")
+				}
+			} else {
+				if _, ok := saved[key]; ok {
+					t.Error("obsolete or unserializable same-account reading remains on disk")
+				}
 			}
 			for _, kept := range []string{"ai-studio/" + strings.ToLower(otherAccount.User), "other-studio/" + strings.ToLower(user)} {
 				if _, ok := saved[kept]; !ok {
@@ -99,7 +105,9 @@ func TestKeepLastUncacheableScopeSupersedesDisk(t *testing.T) {
 			}
 			restart()
 			got := keepLast(failed, "")
-			if got.Error != failed.Error || got.AsOf != nil || len(got.Windows) != 0 {
+			if scope == "named model" {
+				exactScope("reload", got)
+			} else if got.Error != failed.Error || got.AsOf != nil || len(got.Windows) != 0 {
 				t.Errorf("reload resurrected obsolete account-wide fallback: error=%q windows=%d asOf=%v", got.Error, len(got.Windows), got.AsOf)
 			}
 			if got := keepLast(SubscriptionQuota{Provider: otherAccount.Provider, User: otherAccount.User, Error: "HTTP 429"}, ""); got.Error != "" || got.AsOf == nil || len(got.Windows) != 1 {

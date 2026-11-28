@@ -1,47 +1,65 @@
 package agent
 
-// Codex's status line, magpie's (lyj1115 on X: the current account's quota,
-// or the relay's balance, under Codex's chat box, off unless turned on).
-// Codex's TUI, from 0.171.0-alpha.12, draws its footer from a status line
-// provider: a stdio MCP server whose tool advertises a statusline
-// entrypoint, picked in config.toml's [tui] status_line_provider = {
-// server, tool } behind [features] tui_extensions_statusline (its bundled
-// create-statusline skill). `magpie statusline --codex` is such a server
-// (internal/cli/statusline_codex.go). The switch on Codex's row writes
-// those three keys, the server as this magpie's binary by its full path;
-// off takes out only what is magpie's.
+// Codex's status line (openai/codex, PR #18135): a footer under the
+// composer drawn by an MCP tool whose server is in [mcp_servers] and
+// whose feature flag, features.mcp_status_line, is true. Codex 0.167's
+// schema has both; earlier Codexes reject an unknown [features] key with
+// "invalid type: map, expected a boolean" only for a table (bools are
+// read and ignored), and ignore unknown keys under [tui], so gating the
+// offer on Codex >= codexStatusFrom keeps older Codexes from seeing an
+// unused footer setting while a downgrade stays readable.
 //
-// A provider of the user's own, or an [mcp_servers.quota_line] of theirs,
-// is never written over: the switch isn't offered while one is there, and
-// on is refused; nor is a features flag they turned off. The flag is
-// taken out on off only when magpie wrote it (stashed). Only offered
-// where a Codex CLI here can draw it: 0.170.0 reads the keys without
-// complaint and draws nothing. The desktop app has no such footer, and is
-// not reached into (cockpit-tools drives it through its debug port).
-// Only on this computer, as Claude Code's switch.
+// magpie registers itself as the MCP server "magpie-statusline", running
+// `magpie statusline --codex` over stdio, and picks it in
+// [tui.status_line_provider]. The server reads the running magpie's
+// cached quota/balance for the account that last answered (the same
+// snapshot Claude Code's status line reads) and never starts a gateway or
+// talks to a vendor.
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtincodex "github.com/yetone/magpie/internal/extension/builtin/codex"
+	"github.com/yetone/magpie/internal/filememo"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 const (
-	// codexStatusFrom is the first Codex that draws a provider's footer
-	codexStatusFrom = "0.171.0-alpha.12"
-	// codexStatusFlagKey stashes that magpie wrote the flag
-	codexStatusFlagKey = "codex.statusline_feature"
+	codexStatusFlagKey = "codex.statusline.flag"
+	// codexStatusFrom is the first Codex CLI release whose TUI draws a
+	// provider's footer.
+	codexStatusFrom = "0.167.0"
 )
 
+// codexStatusParsed, when set (tests), is told of each decode.
+var codexStatusParsed func()
+
+// codexStatusRead is config.toml's status line keys, read again only when
+// the file changed. Each look decoded the whole file and kept its text: on
+// a real Codex history (~11k [projects] tables, 1.5 MB) that was ~10 MB of
+// garbage on every window poll that asked for Codex's values, and the
+// file's 1.5 MB held for good, for a few keys (#2278).
 func codexStatusRead(path string) builtincodex.StatusLineState {
-	raw, err := edit.Read(path)
+	s, err := filememo.ReadNow("codex status line", path, func(b []byte) (builtincodex.StatusLineState, error) {
+		if codexStatusParsed != nil {
+			codexStatusParsed()
+		}
+		return builtincodex.ReadStatusLine(edit.TrimBOM(b)), nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		if codexStatusParsed != nil {
+			codexStatusParsed()
+		}
+		return builtincodex.ReadStatusLine(nil) // no file: nothing of the user's in the way
+	}
 	if err != nil {
 		return builtincodex.StatusLineState{}
 	}
-	return builtincodex.ReadStatusLine(raw)
+	return s
 }
 
 // codexStatusDraws says whether a Codex CLI here draws a provider's

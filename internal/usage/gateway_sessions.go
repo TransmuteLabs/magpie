@@ -514,7 +514,7 @@ func sortGatewaySessions(out []GatewaySession) {
 // not nil.
 func countGateway(blocks []*rowChunk, since time.Time, nativeKeys map[string]bool, loc *time.Location, alias func(string) string, agents *sessionAgents, priceOf func(Record) *catalog.Price, base map[gatewayKey]GatewaySession, own map[gatewayKey]*gatewayAcc, daily map[gatewayDayKey]*GatewayDayUsage, keep keptStrings) {
 	visitBlocks(blocks, since, func(r Record) {
-		if r.IsRejected() || r.IsReported() || r.Session == "" {
+		if r.IsRejected() || r.IsReported() || r.Session == "" || r.TriedOnly() {
 			return
 		}
 		a := keep.of(agents.reportedAs(r.Agent))

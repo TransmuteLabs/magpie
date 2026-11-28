@@ -180,6 +180,9 @@ var errLeftAlone = errors.New("not read yet: this subscription is switched off i
 // Kunlin03 on X: a Claude Pro account with the Claude Code switch off).
 // LoginUsage itself stays empty for it: warm-ups and switching read it and
 // must not take a kept reading for a fresh one.
+//
+// A ChatGPT API account that is the same ChatGPT account as a Codex one
+// shows that Codex account's reading (samePlanReadings, tmr11235 on X).
 func LoginUsageShown(ctx context.Context, agent string) map[string]SubscriptionQuota {
 	return loginUsageShown(ctx, agent, false)
 }
@@ -228,12 +231,18 @@ func LoginUsageEditor(parent context.Context, agent string) (map[string]Subscrip
 }
 
 func loginUsageShown(ctx context.Context, agent string, completedOnly bool) map[string]SubscriptionQuota {
+	var out map[string]SubscriptionQuota
 	if !settings.AccountDiscoveryOff() && leftAlone(agent) {
 		if logins, ok := usageLoginsContext(ctx, agent); ok {
-			return keptLoginUsage(ctx, logins, completedOnly)
+			out = keptLoginUsage(ctx, logins, completedOnly)
 		}
 	}
-	out, _, _ := loginUsageOf(ctx, agent, nil, completedOnly)
+	if out == nil {
+		out, _, _ = loginUsageOf(ctx, agent, nil, completedOnly)
+	}
+	if agent == ChatGPTAPIID {
+		return samePlanReadings(ctx, out, completedOnly)
+	}
 	return out
 }
 
@@ -313,6 +322,10 @@ func loginUsageOf(ctx context.Context, agent string, only map[string]bool, compl
 	if ctx.Err() != nil {
 		return nil, time.Time{}, nil
 	}
+	switching := isAgySwitchReading(ctx)
+	if pp, isPlugin := pluginOfAgentContext(ctx, agent); switching && isPlugin && pp.ID == agyCLIID {
+		logins, ok = pluginAskableLogins(ctx, pp), true
+	}
 	if !ok {
 		return out, asked, states
 	}
@@ -344,7 +357,8 @@ func loginUsageOf(ctx context.Context, agent string, only map[string]bool, compl
 		return out, oldest, states
 	}
 	usageRead(agent, out) // a window not started: the warm-up looks now
-	if len(out) > 0 {
+	// Switch automatically's reading is its own: no quota history shows it
+	if len(out) > 0 && !switching {
 		// the batch's readings are points of each account's quota history
 		// too, as a Usage-page reading is: a magpie only ever serving
 		// other magpies has nobody on its Usage page, and its quota
@@ -595,15 +609,16 @@ func loginQuota(ctx context.Context, l Login) SubscriptionQuota {
 	}
 	if l.Agent == ChatGPTAPIID {
 		// a ChatGPT plan through OpenAI's API (chatgpt_api.go): OpenAI
-		// tells its usage nowhere magpie can ask, only at SIWCUsageURL, so
-		// its row says so and what does show it, the account added as
-		// ChatGPT (danzi002 on Discord: accounts added through the API
-		// show no allowance, ones signed in as ChatGPT do). It used to be
-		// read below as a Codex account: a saved one said "chatgpt-api
-		// accounts can't be used side by side", the one in use read
-		// Codex's own sign-in ("Codex is signed out; run codex login", or
-		// another account's allowance under its name).
-		return SubscriptionQuota{Provider: l.Agent, Plan: l.Plan, Windows: []QuotaWindow{}, Error: siwcNoUsage, SeeAt: SIWCUsageURL}
+		// tells its usage nowhere for the account itself, only at
+		// SIWCUsageURL, so it is read with the Codex sign-in of the same
+		// ChatGPT account (siwcQuota, tmr11235 on X), or its row says
+		// where to look (danzi002 on Discord: accounts added through the
+		// API showed no allowance). It used to be read below as a Codex
+		// account: a saved one said "chatgpt-api accounts can't be used
+		// side by side", the one in use read Codex's own sign-in ("Codex
+		// is signed out; run codex login", or another account's
+		// allowance under its name).
+		return siwcQuota(ctx, l)
 	}
 	if l.Agent == "copilot" {
 		for _, c := range copilotLogins(copilotConfigDir()) {
@@ -630,6 +645,10 @@ func loginQuota(ctx context.Context, l Login) SubscriptionQuota {
 				if q.Error == "" {
 					copilotUnlapse(orig)
 					refreshCopilotEntitlement(c.app, q.Plan, q.AccessSKU)
+				} else if strings.HasSuffix(q.Error, CopilotToSHint) {
+					// turned away under GitHub's terms: signed in
+					// still (copilot_tos.go)
+					copilotUnlapse(orig)
 				}
 				return q
 			}
@@ -683,8 +702,12 @@ func loginQuota(ctx context.Context, l Login) SubscriptionQuota {
 			}
 		} else {
 			var plan string
-			if plan, q.Windows, q.Resets, q.Balance, q.Held, err = codexWindowsRenewing(ctx, tok, accountID, renew); plan != "" {
+			var left *float64
+			if plan, q.Windows, q.Resets, q.Balance, left, q.Held, err = codexWindowsLeftRenewing(ctx, tok, accountID, renew); plan != "" {
 				q.Plan = plan
+			}
+			if err == nil {
+				noteWeekCredits(l.User, q.Windows, q.Resets, left, time.Now())
 			}
 			q.Until = codexUntil(codexLoginAuth(l), time.Now())
 		}
@@ -852,8 +875,9 @@ func codexLoginAuth(l Login) []byte {
 	for _, x := range readLogins() {
 		if x.Agent == "codex" && strings.EqualFold(x.User, l.User) {
 			// as Codex keeps it in its other folder, when it is signed in there
+			// on this account's workspace (codexOtherWorkspace)
 			if home := codexHeldIn(x); home != "" {
-				if b, _, err := readCodexLogin(home, false); err == nil {
+				if b, _, err := readCodexLogin(home, false); err == nil && !codexOtherWorkspace(x, b) {
 					return b
 				}
 			}

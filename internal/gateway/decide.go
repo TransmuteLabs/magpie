@@ -276,26 +276,70 @@ func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before,
 	if err := decodeJSON(b, &out); err != nil {
 		return verdict{}, answerError{fmt.Errorf("not a System One answer")}
 	}
-	// Only questions used by the classifier count toward an answer.
-	intentQuestion := "intent"
+	if validate {
+		// Only questions used by the classifier count toward an answer.
+		intentQuestion := "intent"
+		if levels {
+			intentQuestion = "level"
+		}
+		intentAnswer, hasIntent := out.Answers[intentQuestion]
+		effortAnswer, hasEffort := out.Answers["effort"]
+		intentDeclined := len(intents) > 0 && intentAnswer.Type == "refusal"
+		effortDeclined := effort && effortAnswer.Type == "refusal"
+		intentAnswered := len(intents) > 0 && hasIntent && !intentDeclined
+		effortAnswered := effort && hasEffort && !effortDeclined
+		if len(intents) > 0 && !intentDeclined && (intentAnswer.Type != "choice" || intentAnswer.Choice == "") ||
+			effort && !effortDeclined && (effortAnswer.Type != "score" || effortAnswer.Score == nil) {
+			return verdict{}, answerError{errors.New("not a System One answer to the requested questions")}
+		}
+		if (intentDeclined || effortDeclined) && !intentAnswered && !effortAnswered {
+			return verdict{}, errDecisionDeclined
+		}
+	}
+	// a question the model declined (OpenAI's Decisions API answers it
+	// {"type":"refusal"}), or answered in no shape of the question's, is
+	// no answer: never "none of these" or the lowest effort, which its
+	// empty choice and zero score would read as
+	declined := map[string]string{}
+	for k, a := range out.Answers {
+		switch {
+		case a.Type == "refusal":
+			declined[k] = "declined to say"
+			delete(out.Answers, k)
+		case k != "effort" && (a.Type != "" && a.Type != "choice" || a.Choice == ""),
+			k == "effort" && (a.Type != "" && a.Type != "score" || a.Score == nil):
+			declined[k] = fmt.Sprintf("answered a %q, not saying", a.Type)
+			delete(out.Answers, k)
+		}
+	}
+	// what was asked and not answered is said, never read as an answer
+	// (zyh6036 on X: with gpt-6-luna on OpenAI's Decisions API, turns
+	// went to the group's first member, the route saying only that the
+	// classifier said none, while the effort it did answer came back)
+	why := func(k string) string {
+		if w, ok := declined[k]; ok {
+			return w
+		}
+		return "didn't say"
+	}
+	q := "intent"
 	if levels {
-		intentQuestion = "level"
+		q = "level"
 	}
-	intentAnswer, hasIntent := out.Answers[intentQuestion]
-	effortAnswer, hasEffort := out.Answers["effort"]
-	intentDeclined := len(intents) > 0 && intentAnswer.Type == "refusal"
-	effortDeclined := effort && effortAnswer.Type == "refusal"
-	intentAnswered := len(intents) > 0 && hasIntent && !intentDeclined
-	effortAnswered := effort && hasEffort && !effortDeclined
-	if validate && (len(intents) > 0 && !intentDeclined && (intentAnswer.Type != "choice" || intentAnswer.Choice == "") ||
-		effort && !effortDeclined && (effortAnswer.Type != "score" || effortAnswer.Score == nil)) {
-		return verdict{}, answerError{errors.New("not a System One answer to the requested questions")}
-	}
-	if (intentDeclined || effortDeclined) && !intentAnswered && !effortAnswered {
-		return verdict{}, errDecisionDeclined
+	_, said := out.Answers[q]
+	_, rated := out.Answers["effort"]
+	switch kinds := len(intents) > 0; {
+	case kinds && !said && (!effort || !rated):
+		e := fmt.Errorf("%s %s which kind the message is", modelOr(out.Model), why(q))
+		if effort {
+			e = fmt.Errorf("%s %s which kind the message is, or %s how hard the turn is", modelOr(out.Model), why(q), why("effort"))
+		}
+		return verdict{}, answerError{e}
+	case !kinds && effort && !rated:
+		return verdict{}, answerError{fmt.Errorf("%s %s how hard the turn is", modelOr(out.Model), why("effort"))}
 	}
 	var v verdict
-	if a := intentAnswer; intentAnswered && !levels {
+	if a := out.Answers[q]; said && len(intents) > 0 && !levels {
 		v.Sure = sureOf(a.Confidence, a.Probabilities)
 		v.Said = a.Choice // as it said it, no intent come of it or not (#4598)
 		v.Topic = true
@@ -303,7 +347,7 @@ func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before,
 			v.Intent = intentNamed(intents, a.Choice)
 		}
 	}
-	if a := intentAnswer; intentAnswered && levels {
+	if a := out.Answers[q]; said && len(intents) > 0 && levels {
 		// every message is at one of them, however unsure Jev is: when it
 		// is torn, the conversation stays at the level of the turn before
 		// (继续，再加一个基准测试 after a 复杂任务 came out 0.54 to 0.46),
@@ -315,7 +359,7 @@ func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before,
 			v.Intent = was
 		}
 	}
-	if hasEffort && effortAnswer.Type != "refusal" {
+	if effortAnswer := out.Answers["effort"]; effort && rated {
 		if effortAnswer.Score != nil {
 			v.Score = *effortAnswer.Score
 		}
@@ -323,7 +367,27 @@ func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before,
 		i = max(0, min(i, len(jevLevels)-1))
 		v.Effort = jevLevels[i].effort
 	}
+	if validate {
+		return v, nil
+	}
+	switch {
+	case len(intents) > 0 && !said:
+		// the effort it rated holds; no intent came of the turn, and why
+		return v, intentFailed{fmt.Errorf("%s %s which kind the message is", modelOr(out.Model), why(q))}
+	case effort && !rated:
+		// the intent holds; the turn reasons as the agent asked
+		return v, effortFailed{fmt.Errorf("%s %s how hard the turn is", modelOr(out.Model), why("effort"))}
+	}
 	return v, nil
+}
+
+// modelOr is the model an answer names, or "the decision model" when it
+// names none.
+func modelOr(m string) string {
+	if m == "" {
+		return "the decision model"
+	}
+	return m
 }
 
 // sureNeeded is how sure a group asks its classifier to be of an intent:
@@ -426,13 +490,24 @@ func (s *Server) jevLevelled(ctx context.Context, p provider.Provider, model str
 
 func readLevelling(b []byte, intents []string) (levelling, error) {
 	var out struct {
+		Model   string `json:"model"`
 		Answers map[string]struct {
+			Type  string   `json:"type"`
 			Noul  *float64 `json:"noul"`
 			Score *float64 `json:"score"`
 		} `json:"answers"`
 	}
-	if decodeJSON(b, &out) != nil || out.Answers["levels"].Noul == nil {
+	if decodeJSON(b, &out) != nil {
 		return levelling{}, answerError{fmt.Errorf("not a System One answer")}
+	}
+	if a := out.Answers["levels"]; a.Noul == nil {
+		// said as the turn's own questions are (readJev): the turn wasn't
+		// asked, as it is asked knowing whether its kinds are levels
+		why := "didn't say"
+		if a.Type == "refusal" {
+			why = "declined to say"
+		}
+		return levelling{}, answerError{fmt.Errorf("%s %s whether the group's kinds are levels of one scale, asked before the turn's own questions", modelOr(out.Model), why)}
 	}
 	var l levelling
 	l.levels = *out.Answers["levels"].Noul >= 0.5
@@ -529,9 +604,10 @@ func maskedState(ctx context.Context, text, user, reply string) (string, string,
 // and answers in its own way (decideAsk, decideAnswer). With the request
 // archive on it keeps the call as it keeps one a client sent (wangb on
 // Discord: 请求存档开启, 但是 systemone 的请求没有记录下来), its usage row
-// naming it.
+// naming it. Each call is on the Routing page and in Recent calls too
+// (keepDecide), as a chat classifier's call is.
 func (s *Server) systemOne(ctx context.Context, p provider.Provider, model string, body []byte) ([]byte, error) {
-	ctx, requestText := withRequestText(ctx)
+	ctx, _ = withRequestText(ctx)
 	start := time.Now()
 	selected := candidate{p: p, model: model}
 	ctx = requestpolicy.WithSelection(withRequestPolicy(ctx), selected.restID(), p.OwnModelID(model))
@@ -560,6 +636,9 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 		status = http.StatusTooManyRequests
 	} else if err != nil {
 		status = http.StatusBadGateway
+		if ctx.Err() != nil {
+			status = http.StatusGatewayTimeout
+		}
 	} else if status >= 300 {
 		err = decideRefused{fmt.Errorf("%s: %s", p.Name, provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status)))), status, header, b}
 	}
@@ -578,36 +657,18 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 		observation = usage.UpstreamFailure(refusal.Observation)
 		err = &decidePolicyRefused{refusal: *refusal}
 	}
-	archived := ""
-	if d.sent != nil {
-		c := Call{Time: start, From: provider.Chat, To: provider.Chat, Model: p.ID + "/" + model, Provider: p.ID,
-			Agent: usage.AgentOf(RouterAgent), Kind: "routing", Millis: time.Since(start).Milliseconds(), requestText: requestText}
-		c.Status, c.Usage = status, d.counted()
-		c.UpstreamFailure = observation
-		if err != nil {
-			c.Error = err.Error()
-		} else if status >= 300 {
-			c.Error = provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status)))
-		}
-		archived = archiveOwn(c, d.sent, d.body, status, header, b)
-		if p.IsExtension() {
-			c.Archive = archived
-			c.RequestBody, c.RequestTruncated = captureRequestBody(d.body)
-			c.ResponseBody, c.ResponseTruncated = captureRequestBody(b)
-			s.record(c)
-		}
-	}
 	used := d.counted()
-	if err == nil || d.usage != nil || terminalExtensionError(err) || policyRejected || refusal != nil {
-		record := decisionUsageRecord(start, p, model, model, used, status, archived)
-		record.Agent, record.Kind = usage.AgentOf(RouterAgent), "routing"
-		record.Rejected = policyRejected
-		record.UpstreamFailure = observation
-		if err != nil {
-			failedWith(&record, status, err.Error(), used.ErrType)
-		}
-		usage.Append(record)
+	record := decisionUsageRecord(start, p, model, model, used, status, "")
+	record.Agent, record.Kind = usage.AgentOf(RouterAgent), "routing"
+	record.Rejected = policyRejected
+	record.UpstreamFailure = observation
+	if err != nil {
+		failedWith(&record, status, err.Error(), used.ErrType)
 	}
+	if d.sent != nil {
+		s.keepDecide(ctx, p, &record, d)
+	}
+	usage.Append(record)
 	if err != nil {
 		if ctx.Err() != nil && !terminalExtensionError(err) {
 			return nil, errors.Join(errNoAnswer, err)
@@ -633,6 +694,45 @@ type decisionCalibrationKey struct{}
 
 type decisionSequence struct {
 	attempt *provider.ExtensionAttempt
+}
+
+// decideSeat carries the key or account askDecideTries asks a decision
+// model on to systemOne, for the Routing page to name it (keepDecide).
+type decideSeat struct{}
+
+// keepDecide puts a classifier's call to a decision model, rec its usage
+// row as systemOne made it, on the Routing page and in Recent calls, as
+// a chat classifier's call is (it goes through serve, Kind "routing"),
+// and with the request archive on keeps its exchange there; the row gets
+// the route and the archive's name. zyh6036 on X: with gpt-6-luna on
+// OpenAI's Decisions API, the tray's list and the Routing page never
+// showed the classifier's calls, which a chat model's showed every turn.
+func (s *Server) keepDecide(ctx context.Context, p provider.Provider, rec *usage.Record, d decided) {
+	c, ok := ctx.Value(decideSeat{}).(candidate)
+	if !ok {
+		c = candidate{p: p, model: rec.Model, rest: p.ID}
+	}
+	seat := weighed(c, p, weighing{}, false, provider.Chat)
+	model := p.ID + "/" + rec.Model
+	rt := Route{Time: rec.Time, Agent: rec.Agent, Kind: "routing", Model: model, Provider: p.ID, Order: []Weighed{seat},
+		Tries: []Try{{ID: seat.ID, Model: rec.Model, Start: rec.Time, Done: true, Status: rec.Status, Millis: rec.Millis, Error: rec.Error, Served: rec.Served, UpstreamFailure: rec.UpstreamFailure}}}
+	rt.CallerKey, rt.CallerKeyName = callerKeyOf(ctx)
+	tr := s.trace.begin(rt)
+	rec.RouteID = tr.ID
+	call := Call{Route: tr.ID, Time: rec.Time, From: provider.Chat, To: provider.Chat, Model: model, Provider: p.ID,
+		Agent: rec.Agent, Kind: "routing", Status: rec.Status, Millis: rec.Millis, Error: rec.Error,
+		Usage: d.counted(), UpstreamFailure: rec.UpstreamFailure, requestText: requestTextOf(ctx)}
+	if d.sent != nil {
+		rec.Archive = archiveOwn(call, d.sent, d.body, d.status, d.header, d.answer)
+		call.Archive = rec.Archive
+		call.RequestBody, call.RequestTruncated = captureRequestBody(d.body)
+		call.ResponseBody, call.ResponseTruncated = captureRequestBody(d.answer)
+	}
+	s.record(call)
+	s.trace.update(tr, func(r *Route) {
+		r.Done, r.Status, r.Error, r.Millis, r.Archive = true, rec.Status, rec.Error, rec.Millis, rec.Archive
+		r.Served, r.Tokens, r.Output = rec.Served, rec.Input+rec.Output, rec.Output
+	})
 }
 
 // decided is a decision call as it went and came back: the request magpie
@@ -686,6 +786,7 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 	}
 	via := p.DecideVia()
 	body = p.DecisionRequest(via, model, body)
+	body = p.VibeAttributed(ctx, u, body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return decided{}, err

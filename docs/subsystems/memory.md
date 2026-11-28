@@ -70,7 +70,7 @@ A memory is one short text (`MaxText` runes) with:
 | `kind` | profile, preference, rule, reference, fact, procedure, episode | how long it stays true and where it goes in the digest. A field of its own, not a tag. |
 | `tags` | free words (`CleanTags`) | the user's own grouping. |
 | `origin` | user, agent, imported, inferred | who wrote it. An agent's save never changes text the user wrote (`TestUsersMemoryNotChangedByAnAgentsSave`). |
-| `status` | active, candidate, archived, superseded | only active ones are searched by default and digested. Candidates wait under "To review". |
+| `status` | active, candidate, archived, superseded | only active ones are searched by default and digested. Candidates wait under "To review", whose list says agents don't use them until kept (`.lib-memreview`). |
 | `pinned` | bool | first in lists and digests. |
 
 Times (`created`, `updated`) are RFC3339 in the zone the memory was saved
@@ -181,18 +181,25 @@ existing owners.
 
 ### Other memory services
 
-EverMe and Nowledge Mem are not built in: both publish an MCP server, so the
-Library's market offers them as servers (`evermeServer`, `nowledgeServer` in
+EverMe, Nowledge Mem and Hindsight are not built in: each publishes an MCP
+server, so the Library's market offers them as servers (`evermeServer`,
+`nowledgeServer`, `hindsightServer` in
 [market.go](../../internal/library/market.go)), added in one step beside
 Magpie Memory and given to the agents like any server
-(`TestThirdPartyMemoryServers`). Their memories live in their own service;
+(`TestThirdPartyMemoryServers`, `TestHindsightServer`). Their memories live in their own service;
 magpie's digest, Memory tab, distillation and search don't read or write them.
 EverMe runs `npx -y @everme/memory-mcp` with the agent id and `evt_` token
 its console or `evercli auth login` gives (`EVERME_API_BASE` defaults to the
 managed backend, editable for a self-hosted one). Nowledge Mem is its
 Streamable HTTP endpoint on `127.0.0.1:14242/mcp`; a Mem reached through
 Access Anywhere takes its address and an `Authorization: Bearer` key, edited
-after adding.
+after adding. Hindsight (vectorize-io/hindsight) is its API's Streamable
+HTTP endpoint on `localhost:8888/mcp`, where the bank comes from the
+`X-Bank-Id` header (Hindsight's default bank without one) and a key, needed
+only when Hindsight's tenant extension asks for one, goes as
+`Authorization: Bearer`; both are asked for when it is added. Hindsight runs
+an LLM of its own, any OpenAI-compatible endpoint
+(`HINDSIGHT_API_LLM_BASE_URL`), which can be magpie's gateway.
 
 ### Digest in the instructions
 
@@ -211,6 +218,12 @@ vendor: it names neither magpie nor any vendor. Its header puts the project's ow
 them the agent follows the files and says which memory is out of date, and
 a project's rule or fact belongs in its files, memory keeping what holds
 across projects (flying_crp on X, `TestDigestDefersToTheProjectsFiles`).
+It says the digest is a summary, with more remembered than it holds, and
+has the agent search with `memory_search` when it starts a task and before
+asking again, the tool perhaps listed only through its tool search: Codex,
+Antigravity and agy list a server's tools only when searched for, and
+their agents never searched (af3g453f on X, `TestDigestSaysToSearchAtTheStart`).
+`memory_search` is also marked always loaded ([MCP router](mcp-router.md)).
 
 Memory publication and digest assembly call the linked Go
 [`MemoryDigestRenderer`](../../pkg/extension/memory_digest.go), registered
@@ -333,9 +346,16 @@ linked `MemoryOwner`.
   Cursor's editor's), and the sessions only the gateway recorded
   (`usage.ListedGateway`, as the page lists them), each read where it is
   kept (`transcriptOf`, `sessions.GatewayTranscriptContext` for a
-  gateway-only one). A gateway session with nothing recorded has no turns
-  and is passed over. Interrupted reads, including a delegated SDK
-  source's cancellation or deadline, leave the same conversation due.
+  gateway-only one). Before, only the files were read, and an agent seen only through
+  the gateway was never learnt from (bxgz233 on X: 1000+ WorkBuddy
+  sessions; `TestGatewayOnlySessionsRead`, `TestReadOnlySessionsRead`). A
+  gateway session with nothing recorded has no turns and is passed over.
+  Interrupted reads, including a delegated SDK source's cancellation or
+  deadline, leave the same conversation due. A session counts only when
+  its agent has a transcript reader (`sessions.HasTranscript`);
+  `noTranscriptYet` in sessions' tests names the agents listed without
+  one. Hermes Agent was one until its rows were read (`hermesTranscript`,
+  every profile's `state.db`; CFK on Discord, `TestHermesSessionsRead`).
 - A turn counts by what the user said, a user `text` part. WorkBuddy
   and its WorkBuddy AI and CodeBuddy Code variants write each turn as one
   block with a `<system-reminder data-role="user-context">` followed by

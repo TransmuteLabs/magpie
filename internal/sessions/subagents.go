@@ -18,8 +18,9 @@ import (
 // Subagent is a conversation a session's agent started inside it, which its
 // agent keeps beside the session's own and counts in it (#2261): a Claude
 // Code (or Qoder) subagent's agent-<id>.jsonl, an OpenCode child session, a
-// Kimi Code agents/agent-<n>/wire.jsonl. Codex's subagents are sessions of
-// their own, which name theirs in ParentSession instead.
+// Kimi Code agents/agent-<n>/wire.jsonl, an agy conversation it started.
+// Codex's subagents are sessions of their own, which name theirs in
+// ParentSession instead.
 type Subagent struct {
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`
@@ -100,6 +101,16 @@ func subagentsOf(s Session, fs []file) []Subagent {
 			if sa.Title = title(sp.Description); sa.Title == "" {
 				sa.Title = kimiWireOf(f.path).Prompt
 			}
+		case "agy":
+			// a conversation agy started as a subagent (agyFold)
+			sa.ID = f.m().sid
+			if f.m().parent != s.ID {
+				sa.Parent = f.m().parent
+			}
+			if a := f.m().agy; a != nil {
+				sa.Kind = a.Kind
+			}
+			sa.Title = cmp.Or(st.more().Named, st.Title)
 		default:
 			continue
 		}
@@ -325,18 +336,49 @@ func SubagentTranscript(s Session, sub string) (Transcript, error) {
 }
 
 func SubagentTranscriptContext(ctx context.Context, s Session, sub string) (Transcript, error) {
+	return SubagentTranscriptAfterContext(ctx, s, sub, 0)
+}
+
+// SubagentTranscriptAfter is SubagentTranscript from the part after the
+// first n (TranscriptAfter).
+func SubagentTranscriptAfter(s Session, sub string, n int) (Transcript, error) {
+	return SubagentTranscriptAfterContext(context.Background(), s, sub, n)
+}
+
+func SubagentTranscriptAfterContext(ctx context.Context, s Session, sub string, n int) (Transcript, error) {
 	if err := ctx.Err(); err != nil {
 		return Transcript{}, err
 	}
 	if !Reads(s.Agent) {
 		return Transcript{Parts: []Part{}}, ErrNotRead
 	}
-	for _, sa := range s.Subagents {
-		if sa.ID != sub {
-			continue
-		}
-		c := Session{Agent: s.Agent, ID: sa.ID, Path: sa.Path}
-		return TranscriptOfContext(ctx, c)
+	c, ok := subagentSession(s, sub)
+	if !ok {
+		return Transcript{Parts: []Part{}}, ErrNoSubagent
 	}
-	return Transcript{Parts: []Part{}}, ErrNoSubagent
+	return TranscriptAfterContext(ctx, c, n)
+}
+
+// SubagentCounted is Counted for the session's subagent sub.
+func SubagentCounted(s Session, sub string, t Transcript) (Transcript, error) {
+	return SubagentCountedContext(context.Background(), s, sub, t)
+}
+
+func SubagentCountedContext(ctx context.Context, s Session, sub string, t Transcript) (Transcript, error) {
+	c, ok := subagentSession(s, sub)
+	if !ok {
+		return t, ErrNoSubagent
+	}
+	return CountedContext(ctx, c, t)
+}
+
+// subagentSession is the session's subagent sub, read as a session of its
+// own.
+func subagentSession(s Session, sub string) (Session, bool) {
+	for _, sa := range s.Subagents {
+		if sa.ID == sub {
+			return Session{Agent: s.Agent, ID: sa.ID, Path: sa.Path}, true
+		}
+	}
+	return Session{}, false
 }

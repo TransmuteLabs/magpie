@@ -348,6 +348,9 @@ func pluginLoginList(ctx context.Context, pp plugin.Provider) []Login {
 }
 
 func switchPluginLogin(pp plugin.Provider, user string) error {
+	if pp.ID == agyCLIID && agySwitchesKeyring() { // agy's own sign-in moves (#1908)
+		return switchAgyLogin(pp, user)
+	}
 	return switchSideLogin(pluginAgent(pp), user, pluginSide(context.Background(), pp))
 }
 
