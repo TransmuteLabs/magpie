@@ -180,7 +180,17 @@ const settingsDrawn = (page) => page.waitForFunction(() => load.done && __settin
 async function openPart(page, id) {
   const folded = page.locator('#prefs[aria-current="page"][aria-expanded="false"]');
   if (await folded.count()) await folded.press("Enter");
-  await page.locator(`:is(#setTab-${id}, .nav-s[data-of=setTab-${id}]):visible`).press("Enter");
+  const tab = page.locator(`:is(#setTab-${id}, .nav-s[data-of=setTab-${id}]):visible`);
+  const menu = page.locator("#view-settings .sub-menu:visible");
+  await tab.or(menu).first().waitFor();
+  if (await menu.isVisible()) {
+    const name = (await page.locator(`#setTab-${id}`).textContent()).trim();
+    await menu.press("Enter");
+    await page.locator(".sub-menu-pop").getByRole("menuitemradio", { name, exact: true }).press("Enter");
+  } else {
+    await tab.press("Enter");
+  }
+  await page.locator(`#setPage-${id}`).waitFor();
 }
 
 // agentRow is a connected agent as /api/state lists it, opened by its
