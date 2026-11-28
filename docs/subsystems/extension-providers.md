@@ -894,7 +894,10 @@ reading can acknowledge it. The SDK validates the result and window `asOf`
 and window `resetsAt` as Unix milliseconds through
 `9999-12-31T23:59:59.999Z` before acknowledgment. Omission and zero denote
 an absent timestamp. Explicit `null` is invalid. Unknown, deferred or historical results cannot reopen the
-account. Store-backed proofs fence cached reads, late waiters,
+account. An SDK result marked `readDeferred` reaches the current waiters
+without replacing the last cached reading or extending its one-minute
+freshness. The next eligible refresh can ask the module again.
+Store-backed proofs fence cached reads, late waiters,
 routing and display across processes. Disk history alone restores no routing
 authority after restart. See [ADR 0013](../adr/0013-usage-revisions-and-business-cancel.md)
 for schema, durability and vendor mutation-ordering responsibilities.

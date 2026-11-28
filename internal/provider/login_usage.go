@@ -488,11 +488,12 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 }
 
 func finishLoginReading(ctx context.Context, login Login, key string, read *loginRead, asked uint64) {
-	valid := loginUsageValid(ctx, login, read.e.q)
+	deferredSDK := login.extension != nil && (read.e.read.ReadDeferred || read.e.q.ReadDeferred)
+	valid := !deferredSDK && loginUsageValid(ctx, login, read.e.q)
 	c := &loginUsageCache
 	c.Lock()
-	// A dropped read (StaleAllowance) or a Claude read superseded by
-	// AskClaudeUsage is no longer the reading to keep.
+	// A dropped read (StaleAllowance), an SDK ReadDeferred reading, or a
+	// Claude read superseded by AskClaudeUsage is no longer the reading to keep.
 	if c.pending[key] == read {
 		delete(c.pending, key)
 		if valid && (login.Agent != "claude" || claudeAskGeneration.Load() == asked) {
