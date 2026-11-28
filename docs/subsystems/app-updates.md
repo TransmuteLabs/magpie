@@ -168,6 +168,21 @@ snapshots. Installation verifies only; it does not use the private key.
 Enrollment, staging and installation share an interprocess lock and stop if it
 cannot be acquired.
 
+When an active policy still carries a one-time ad-hoc bootstrap snapshot,
+`Install` and `InstallAsAdmin` consume that bootstrap in `update-signing.json`
+under the signing lock before replacing the bundle or requesting elevation.
+Already-installed certificate pins carry no bootstrap snapshot and perform no
+policy write or post-swap policy read during installation. If consuming the
+bootstrap fails before the swap, installation stops immediately with the
+installed app, staged payload and policy untouched, without triggering admin
+elevation or marking the staged download stale. If the bundle swap fails or
+elevation is canceled after consumption, installation restores the bootstrap
+only after verifying that the bundle at the target path still matches the
+enrolled bootstrap snapshot and that the saved policy still matches the
+consumed state. When the bundle already changed, cannot be verified, or the
+policy cannot be restored, bootstrap stays consumed and installation returns
+`ErrSigningStale` so anti-downgrade remains enforced.
+
 ## Failure, recovery and compatibility
 
 An unavailable, expired or refused key, a Keychain timeout, a changed feed,

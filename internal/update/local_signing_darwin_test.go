@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -403,6 +404,243 @@ func TestLocalSigningConsumesBootstrapAfterInstall(t *testing.T) {
 	}
 	if err := authorizeInstalled(current, *c.Bootstrap); err == nil {
 		t.Fatal("bootstrap could be reused")
+	}
+}
+
+func TestLocalSigningBootstrapConsumeFailureAbortsBeforeSwap(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	for _, tc := range []struct {
+		name    string
+		install func(string, string) error
+	}{
+		{name: "install", install: Install},
+		{name: "admin", install: InstallAsAdmin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeSigning(t)
+			old, next := f.app("old", false), f.app("next", false)
+			c := f.enroll(old)
+			if err := prepareSigning(context.Background(), &Release{Version: "0.1.1", originFeed: c.Feed}, old, next, c); err != nil {
+				t.Fatal(err)
+			}
+			oldRun := run
+			t.Cleanup(func() { run = oldRun })
+			adminCalls := 0
+			run = func(string, ...string) ([]byte, error) {
+				adminCalls++
+				return nil, errors.New("unexpected admin prompt")
+			}
+			configDir := filepath.Dir(signingPath())
+			if err := os.Chmod(configDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(configDir, 0o700) })
+
+			err := tc.install(next, old)
+			if err == nil || NeedsAdmin(err) || errors.Is(err, ErrSigningStale) {
+				t.Fatalf("install error = %v, want non-admin non-stale pre-swap error", err)
+			}
+			if adminCalls != 0 {
+				t.Fatalf("admin called %d times before bootstrap consumption", adminCalls)
+			}
+			if _, err := os.Stat(old); err != nil {
+				t.Fatalf("installed app missing after aborted install: %v", err)
+			}
+			if _, err := os.Stat(next); err != nil {
+				t.Fatalf("staged app missing after aborted install: %v", err)
+			}
+			if _, err := os.Stat(receiptPath(next)); err != nil {
+				t.Fatalf("receipt missing after aborted install: %v", err)
+			}
+			current, err := Signing()
+			if err != nil || !reflect.DeepEqual(current, c) {
+				t.Fatalf("policy changed after aborted install: %+v, %v", current, err)
+			}
+
+			if err := os.Chmod(configDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run = func(string, ...string) ([]byte, error) {
+				if err := os.RemoveAll(old); err != nil {
+					return nil, err
+				}
+				return nil, os.Rename(next, old)
+			}
+			if err := tc.install(next, old); err != nil {
+				t.Fatalf("retry after restoring config permissions failed: %v", err)
+			}
+			current, err = Signing()
+			if err != nil || current == nil || current.Bootstrap != nil {
+				t.Fatalf("bootstrap not consumed after retry: %+v, %v", current, err)
+			}
+		})
+	}
+}
+
+func TestLocalSigningAdminFailureRestoresOrKeepsBootstrap(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) {
+		f := fakeSigning(t)
+		old, next := f.app("old", false), f.app("next", false)
+		c := f.enroll(old)
+		if err := prepareSigning(context.Background(), &Release{Version: "0.1.1", originFeed: c.Feed}, old, next, c); err != nil {
+			t.Fatal(err)
+		}
+		oldRun := run
+		t.Cleanup(func() { run = oldRun })
+		run = func(string, ...string) ([]byte, error) {
+			return []byte("execution error: User canceled. (-128)"), errors.New("exit status 1")
+		}
+		if err := InstallAsAdmin(next, old); !errors.Is(err, ErrCanceled) || errors.Is(err, ErrSigningStale) {
+			t.Fatalf("canceled admin error = %v, want ErrCanceled", err)
+		}
+		current, err := Signing()
+		if err != nil || !reflect.DeepEqual(current, c) {
+			t.Fatalf("bootstrap not restored after cancel: %+v, %v", current, err)
+		}
+		run = func(string, ...string) ([]byte, error) {
+			if err := os.RemoveAll(old); err != nil {
+				return nil, err
+			}
+			return nil, os.Rename(next, old)
+		}
+		if err := InstallAsAdmin(next, old); err != nil {
+			t.Fatalf("retry after cancel failed: %v", err)
+		}
+		current, err = Signing()
+		if err != nil || current == nil || current.Bootstrap != nil {
+			t.Fatalf("bootstrap survived completed admin install: %+v, %v", current, err)
+		}
+	})
+	t.Run("swapped_then_error", func(t *testing.T) {
+		f := fakeSigning(t)
+		old, next := f.app("old", false), f.app("next", false)
+		c := f.enroll(old)
+		if err := prepareSigning(context.Background(), &Release{Version: "0.1.1", originFeed: c.Feed}, old, next, c); err != nil {
+			t.Fatal(err)
+		}
+		oldRun := run
+		t.Cleanup(func() { run = oldRun })
+		run = func(string, ...string) ([]byte, error) {
+			if err := os.RemoveAll(old); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(next, old); err != nil {
+				return nil, err
+			}
+			f.states[old] = true
+			return []byte("post-swap error"), errors.New("exit status 1")
+		}
+		if err := InstallAsAdmin(next, old); !errors.Is(err, ErrSigningStale) {
+			t.Fatalf("post-swap admin error = %v, want ErrSigningStale", err)
+		}
+		current, err := Signing()
+		if err != nil || current == nil || current.Bootstrap != nil {
+			t.Fatalf("bootstrap restored after bundle swap: %+v, %v", current, err)
+		}
+		if err := authorizeInstalled(current, *c.Bootstrap); err == nil {
+			t.Fatal("old bootstrap app remained authorized after bundle swap")
+		}
+	})
+}
+
+func TestLocalSigningNeedsAdminRestoresBootstrapForFallback(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	f := fakeSigning(t)
+	old, next := f.app("old", false), f.app("next", false)
+	c := f.enroll(old)
+	if err := prepareSigning(context.Background(), &Release{Version: "0.1.1", originFeed: c.Feed}, old, next, c); err != nil {
+		t.Fatal(err)
+	}
+	apps := filepath.Dir(old)
+	if err := os.MkdirAll(filepath.Join(apps, ".magpie-old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(apps, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(apps, 0o755) })
+
+	if err := Install(next, old); !NeedsAdmin(err) || errors.Is(err, ErrSigningStale) {
+		t.Fatalf("Install error = %v, want NeedsAdmin", err)
+	}
+	current, err := Signing()
+	if err != nil || !reflect.DeepEqual(current, c) {
+		t.Fatalf("bootstrap not restored for admin fallback: %+v, %v", current, err)
+	}
+	oldRun := run
+	t.Cleanup(func() { run = oldRun })
+	run = func(string, ...string) ([]byte, error) {
+		if err := os.Chmod(apps, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.RemoveAll(old); err != nil {
+			return nil, err
+		}
+		return nil, os.Rename(next, old)
+	}
+	if err := InstallAsAdmin(next, old); err != nil {
+		t.Fatalf("InstallAsAdmin fallback failed: %v", err)
+	}
+	current, err = Signing()
+	if err != nil || current == nil || current.Bootstrap != nil {
+		t.Fatalf("bootstrap survived admin fallback: %+v, %v", current, err)
+	}
+}
+
+func TestLocalSigningInstalledPinSkipsBootstrapWrite(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	for _, tc := range []struct {
+		name    string
+		install func(string, string) error
+		corrupt bool
+	}{
+		{name: "install", install: Install},
+		{name: "admin", install: InstallAsAdmin, corrupt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeSigning(t)
+			old, next := f.app("old", true), f.app("next", false)
+			c := f.enroll(old)
+			if c.Bootstrap != nil {
+				t.Fatalf("signed bundle enrolled with bootstrap: %+v", c)
+			}
+			if err := prepareSigning(context.Background(), &Release{Version: "0.1.1", originFeed: c.Feed}, old, next, c); err != nil {
+				t.Fatal(err)
+			}
+			configDir := filepath.Dir(signingPath())
+			if err := os.Chmod(configDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(configDir, 0o700) })
+			oldRun := run
+			t.Cleanup(func() { run = oldRun })
+			run = func(string, ...string) ([]byte, error) {
+				if err := os.RemoveAll(old); err != nil {
+					return nil, err
+				}
+				if err := os.Rename(next, old); err != nil {
+					return nil, err
+				}
+				if tc.corrupt {
+					if err := os.WriteFile(signingPath(), []byte("{"), 0o600); err != nil {
+						return nil, err
+					}
+				}
+				return nil, nil
+			}
+			if err := tc.install(next, old); err != nil {
+				t.Fatalf("installed pin install failed: %v", err)
+			}
+			if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("staging not moved: %v", err)
+			}
+		})
 	}
 }
 

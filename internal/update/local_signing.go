@@ -304,53 +304,78 @@ func prepareSigning(ctx context.Context, rel *Release, bundle, app string, c *Si
 	return writeSigningJSON(receiptPath(app), signingReceipt{Version: signingReceiptVersion, Policy: policyDigest(c), Feed: c.Feed, Installed: installed, Payload: payload})
 }
 
-// finishSigningBootstrap consumes the one-time ad-hoc enrollment only after the
-// verified replacement succeeded. Failure is reported without retrying an
-// already completed swap through the administrator path.
-func finishSigningBootstrap() error {
-	if runtime.GOOS != "darwin" {
+// consumeSigningBootstrap clears the one-time ad-hoc enrollment before any
+// bundle swap or elevation prompt. Disabled signing and already-installed
+// certificate pins have no bootstrap to consume and do no policy I/O here.
+func consumeSigningBootstrap(policy *SigningConfig) error {
+	if runtime.GOOS != "darwin" || policy == nil || policy.Bootstrap == nil {
 		return nil
 	}
-	c, err := Signing()
+	consumed := *policy
+	consumed.Bootstrap = nil
+	if err := writeSigningJSON(signingPath(), &consumed); err != nil {
+		return fmt.Errorf("local update signing: bootstrap enrollment could not be consumed before install: %v", err)
+	}
+	return nil
+}
+
+// restoreSigningBootstrap restores a pre-consumed bootstrap enrollment after a
+// failed swap only when the installed bundle is verified to still match that
+// bootstrap snapshot and the saved policy still matches the consumed state.
+func restoreSigningBootstrap(policy *SigningConfig, bundle string) error {
+	if runtime.GOOS != "darwin" || policy == nil || policy.Bootstrap == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	installed, err := inspectSigningApp(ctx, bundle)
 	if err != nil {
-		return fmt.Errorf("%w: update installed, but signing policy could not be read: %v", ErrSigningStale, err)
+		return fmt.Errorf("bootstrap enrollment kept consumed because installed app could not be verified: %v", err)
 	}
-	if c == nil || c.Bootstrap == nil {
-		return nil
+	if !reflect.DeepEqual(installed, *policy.Bootstrap) {
+		return errors.New("bootstrap enrollment kept consumed because installed app changed")
 	}
-	c.Bootstrap = nil
-	if err := writeSigningJSON(signingPath(), c); err != nil {
-		return fmt.Errorf("%w: update installed, but bootstrap enrollment could not be consumed: %v", ErrSigningStale, err)
+	consumed := *policy
+	consumed.Bootstrap = nil
+	current, err := Signing()
+	if err != nil {
+		return fmt.Errorf("bootstrap enrollment could not be restored: %v", err)
+	}
+	if current == nil || policyDigest(current) != policyDigest(&consumed) {
+		return errors.New("signing policy changed before bootstrap enrollment could be restored")
+	}
+	if err := writeSigningJSON(signingPath(), policy); err != nil {
+		return fmt.Errorf("bootstrap enrollment could not be restored: %v", err)
 	}
 	return nil
 }
 
 // Called with signingLock held, before either installation entry point mutates
 // any bundle. It verifies only: private keys are never used during installation.
-func signingPreflight(staged, bundle string) error {
+func signingPreflight(staged, bundle string) (*SigningConfig, error) {
 	if runtime.GOOS != "darwin" {
-		return nil
+		return nil, nil
 	}
 	c, err := Signing()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var r signingReceipt
 	err = readSigningJSON(receiptPath(staged), &r)
 	if c == nil && errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil || c == nil || r.Version != signingReceiptVersion || r.Policy != policyDigest(c) || r.Feed != c.Feed || Feed() != c.Feed {
-		return ErrSigningStale
+		return nil, ErrSigningStale
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	installed, payload, err := verifyLocalPair(ctx, c, bundle, staged)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrSigningStale, err)
+		return nil, fmt.Errorf("%w: %v", ErrSigningStale, err)
 	}
 	if !reflect.DeepEqual(installed, r.Installed) || !reflect.DeepEqual(payload, r.Payload) {
-		return ErrSigningStale
+		return nil, ErrSigningStale
 	}
-	return nil
+	return c, nil
 }

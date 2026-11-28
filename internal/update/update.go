@@ -545,23 +545,37 @@ func Install(staged, bundle string) error {
 		return err
 	}
 	defer unlock()
-	if err := signingPreflight(staged, bundle); err != nil {
+	policy, err := signingPreflight(staged, bundle)
+	if err != nil {
 		return err
 	}
 	old := retiredPath(bundle)
 	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(bundle, old); err != nil {
+	if err := consumeSigningBootstrap(policy); err != nil {
 		os.Remove(filepath.Dir(old)) // only when empty
 		return err
 	}
-	if err := os.Rename(staged, bundle); err != nil {
-		os.Rename(old, bundle) // put it back
-		os.Remove(filepath.Dir(old))
+	if err := os.Rename(bundle, old); err != nil {
+		os.Remove(filepath.Dir(old)) // only when empty
+		if restoreErr := restoreSigningBootstrap(policy, bundle); restoreErr != nil {
+			return fmt.Errorf("%w: %v", ErrSigningStale, errors.Join(err, restoreErr))
+		}
 		return err
 	}
-	if err := finishSigningBootstrap(); err != nil {
+	if err := os.Rename(staged, bundle); err != nil {
+		restoreBundleErr := os.Rename(old, bundle) // put it back
+		os.Remove(filepath.Dir(old))
+		if restoreBundleErr != nil {
+			if policy != nil && policy.Bootstrap != nil {
+				return fmt.Errorf("%w: bootstrap enrollment kept consumed because installed app could not be restored: %v", ErrSigningStale, errors.Join(err, restoreBundleErr))
+			}
+			return err
+		}
+		if restoreErr := restoreSigningBootstrap(policy, bundle); restoreErr != nil {
+			return fmt.Errorf("%w: %v", ErrSigningStale, errors.Join(err, restoreErr))
+		}
 		return err
 	}
 	os.RemoveAll(filepath.Dir(staged)) // .magpie-update
@@ -579,7 +593,8 @@ func InstallAsAdmin(staged, bundle string) error {
 		return err
 	}
 	defer unlock()
-	if err := signingPreflight(staged, bundle); err != nil {
+	policy, err := signingPreflight(staged, bundle)
+	if err != nil {
 		return err
 	}
 	old := retiredPath(bundle)
@@ -591,14 +606,18 @@ func InstallAsAdmin(staged, bundle string) error {
 		}
 		script += " 2>/dev/null; exit 0"
 	}
-	err = asAdmin(script)
-	if err == nil {
-		if err := finishSigningBootstrap(); err != nil {
-			return err
-		}
-		os.RemoveAll(filepath.Dir(staged))
+	if err := consumeSigningBootstrap(policy); err != nil {
+		return err
 	}
-	return err
+	err = asAdmin(script)
+	if err != nil {
+		if restoreErr := restoreSigningBootstrap(policy, bundle); restoreErr != nil {
+			return fmt.Errorf("%w: %v", ErrSigningStale, errors.Join(err, restoreErr))
+		}
+		return err
+	}
+	os.RemoveAll(filepath.Dir(staged))
+	return nil
 }
 
 // Relaunch opens bundle again once this process (pid) has exited: with its
