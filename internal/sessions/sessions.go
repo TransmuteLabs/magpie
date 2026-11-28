@@ -3219,7 +3219,8 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	// a Grok id at an effort (grok-4.7-high) at its model's price, and a
 	// version spelled with a dot (Copilot's claude-opus-4.6) at its maker's
 	// claude-opus-4-6
-	for _, id := range []string{bare, dated.ReplaceAllString(bare, ""), provider.PricedName(bare)} {
+	undated := dated.ReplaceAllString(bare, "")
+	for _, id := range []string{bare, undated, provider.PricedName(bare)} {
 		if pr, ok := catalog.PricedBy(makers(id), id); ok {
 			// an Antigravity role id at what Antigravity counts it at
 			return provider.AgyScoped(m, pr), true
@@ -3233,12 +3234,14 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	// sessions were unpriced here while Usage priced their calls
 	// (shangyuan0818 on X). Only a Claude id: another maker's bare id is
 	// priced by the catalog above alone, as before.
-	for _, id := range []string{bare, dated.ReplaceAllString(bare, "")} {
-		if !strings.HasPrefix(id, "claude-") {
-			continue
-		}
-		if pr, ok := provider.MakerPrice(id); ok {
+	if strings.HasPrefix(bare, "claude-") {
+		if pr, ok := provider.MakerPrice(bare); ok {
 			return provider.AgyScoped(m, pr), true
+		}
+		if undated != bare {
+			if pr, ok := provider.MakerPrice(undated); ok {
+				return provider.AgyScoped(m, pr), true
+			}
 		}
 	}
 	// Grok Build's fast variant (grok-4.7-build-fast), which only the Grok
