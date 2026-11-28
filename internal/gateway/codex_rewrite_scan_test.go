@@ -123,6 +123,50 @@ func TestMarshalRawAllocatesOnce(t *testing.T) {
 	}
 }
 
+func TestMarshalRawUnescapedHTMLAllocations(t *testing.T) {
+	body := codexSession(60, func(int, map[string]any) {})
+	body = bytes.ReplaceAll(body, []byte(`\u003ca\u003e \u0026`), []byte("<a> &"))
+	if !bytes.Contains(body, []byte("<a> &")) {
+		t.Fatal("fixture has no literal HTML characters")
+	}
+	object, err := rawObject(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := rawArray(object["input"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		value any
+		alloc float64
+	}{
+		{"object", object, 2},
+		{"array", items, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := marshalJSON(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatal("encoded body differs from encoding/json")
+			}
+			allocs := testing.AllocsPerRun(5, func() { marshalJSON(tc.value) })
+			if allocs > tc.alloc || cap(got) > len(got)+1 {
+				t.Errorf("HTML escaping grew the buffer: allocations = %.0f, want <= %.0f; len/cap = %d/%d",
+					allocs, tc.alloc, len(got), cap(got))
+			}
+		})
+	}
+}
+
 // codexMarks are the items a rewrite has something to do with, and the
 // shapes it has to read as encoding/json read them.
 var codexMarks = []func(it map[string]any){

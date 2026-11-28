@@ -1458,9 +1458,15 @@ func marshalRaw(v any, escapeHTML bool) (_ []byte, ok bool) {
 			return []byte("null"), true
 		}
 		n := 2
+		noEscapes := escapeHTML
 		keys := make([]string, 0, len(v))
 		for k, raw := range v {
 			n += len(k) + len(raw) + 4
+			if escapeHTML {
+				extra := rawJSONEscapeExtra(raw)
+				n += extra
+				noEscapes = noEscapes && extra == 0
+			}
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
@@ -1474,7 +1480,7 @@ func marshalRaw(v any, escapeHTML bool) (_ []byte, ok bool) {
 				return nil, false
 			}
 			dst = append(dst, ':')
-			if dst, ok = appendRawJSON(dst, v[k], escapeHTML, 1); !ok {
+			if dst, ok = appendSizedRawJSON(dst, v[k], escapeHTML, noEscapes, 1); !ok {
 				return nil, false
 			}
 		}
@@ -1484,8 +1490,14 @@ func marshalRaw(v any, escapeHTML bool) (_ []byte, ok bool) {
 			return []byte("null"), true
 		}
 		n := 2
+		noEscapes := escapeHTML
 		for _, raw := range v {
 			n += len(raw) + 1
+			if escapeHTML {
+				extra := rawJSONEscapeExtra(raw)
+				n += extra
+				noEscapes = noEscapes && extra == 0
+			}
 		}
 		dst := make([]byte, 0, n)
 		dst = append(dst, '[')
@@ -1493,13 +1505,24 @@ func marshalRaw(v any, escapeHTML bool) (_ []byte, ok bool) {
 			if i > 0 {
 				dst = append(dst, ',')
 			}
-			if dst, ok = appendRawJSON(dst, raw, escapeHTML, 1); !ok {
+			if dst, ok = appendSizedRawJSON(dst, raw, escapeHTML, noEscapes, 1); !ok {
 				return nil, false
 			}
 		}
 		return append(dst, ']'), true
 	}
 	return nil, false
+}
+
+// rawJSONEscapeExtra counts the forward expansion of HTML bytes and
+// line separators in a raw value. For valid JSON these appear only in
+// strings. A zero count also lets the writer copy those strings whole.
+func rawJSONEscapeExtra(src []byte) int {
+	extra := escapedSize(src) - len(src)
+	if bytes.IndexByte(src, 0xe2) >= 0 {
+		extra += 3 * (bytes.Count(src, []byte("\u2028")) + bytes.Count(src, []byte("\u2029")))
+	}
+	return extra
 }
 
 // appendJSONKey is key quoted as encoding/json quotes a string: as it is
@@ -1526,11 +1549,18 @@ func appendJSONKey(dst []byte, key string, escapeHTML bool) ([]byte, bool) {
 // null for nil, and otherwise raw compacted (appendCompactJSON); false
 // when raw isn't valid JSON at the enclosing container's depth.
 func appendRawJSON(dst []byte, raw json.RawMessage, escapeHTML bool, depth int) ([]byte, bool) {
+	return appendSizedRawJSON(dst, raw, escapeHTML, false, depth)
+}
+
+func appendSizedRawJSON(dst []byte, raw json.RawMessage, escapeHTML, noEscapes bool, depth int) ([]byte, bool) {
 	if raw == nil {
 		return append(dst, "null"...), true
 	}
 	if !jsonCheck(raw) {
 		return dst, false
+	}
+	if noEscapes {
+		return appendCompactedJSON(dst, raw, false, depth)
 	}
 	return appendCompactJSON(dst, raw, escapeHTML, depth)
 }
@@ -1563,6 +1593,10 @@ func appendCompactJSON(dst, src []byte, escapeHTML bool, depth int) ([]byte, boo
 	if !escapeHTML && (bytes.Contains(src, []byte("\u2028")) || bytes.Contains(src, []byte("\u2029"))) {
 		return appendEncodedRawJSON(dst, src, escapeHTML, depth)
 	}
+	return appendCompactedJSON(dst, src, escapeHTML, depth)
+}
+
+func appendCompactedJSON(dst, src []byte, escapeHTML bool, depth int) ([]byte, bool) {
 	initialDepth, initialSize := depth, len(dst)
 	start := 0
 	for i := 0; i < len(src); {
