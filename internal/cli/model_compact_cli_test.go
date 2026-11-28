@@ -103,7 +103,9 @@ func TestModelAgentWindowCmd(t *testing.T) {
 // and changes nothing.
 func TestModelCompactPctCmd(t *testing.T) {
 	groupsHome(t)
-	catalog.Changed = nil
+	was := catalog.ChangedHook()
+	catalog.SetChanged(nil)
+	t.Cleanup(func() { catalog.SetChanged(was) })
 	if err := modelCmd([]string{"compact-pct", "claude", "65"}); err != nil {
 		t.Fatal(err)
 	}

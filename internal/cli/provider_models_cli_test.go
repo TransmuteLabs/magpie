@@ -246,7 +246,9 @@ func TestProviderModelsBest(t *testing.T) {
 // others are named as left out, and all, a pick or none turns it off.
 func TestProviderModelsFree(t *testing.T) {
 	groupsHome(t)
-	catalog.Changed = nil
+	was := catalog.ChangedHook()
+	catalog.SetChanged(nil)
+	t.Cleanup(func() { catalog.SetChanged(was) })
 	if err := provider.Save(provider.Provider{ID: "or", Name: "OR", Key: "k", Chat: "http://127.0.0.1:1/v1"}); err != nil {
 		t.Fatal(err)
 	}
