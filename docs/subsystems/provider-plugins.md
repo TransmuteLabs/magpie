@@ -28,6 +28,14 @@ Explicit `Move`/`Adopt` and `MoveRetiring` retain installation behavior, and
 This lets an SDK-enabled Magpie start with empty extension catalogs even when
 an earlier installation left retired accounts behind. It does not restore
 removed built-in provider code or make those accounts serve without a module.
+
+Active or pending SDK subscription ownership excludes the source from legacy
+migration candidates. Move, adopt and automatic upkeep check ownership before
+their legacy mutations. A completed rollback makes the source eligible
+again. A Providers row served by an SDK has no Community move badge.
+`TestSubscriptionOwnershipGuardsLegacyMigrationLifecycle` and
+`TestSDKAdoptedRetiredSubscriptionGUIAndMoveEndpoints` cover the provider and
+HTTP paths, including a transfer holding the source lock.
 The startup and installed-target regressions are in
 [`migrate_startup_test.go`](../../internal/provider/migrate_startup_test.go).
 

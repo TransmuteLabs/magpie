@@ -373,12 +373,21 @@ type MoveCandidate struct {
 // just removed (plugins#404: Grok, after the plugin, the provider and its
 // sign-ins were removed; #3542: ZCode).
 func MoveCandidates() []MoveCandidate {
+	return MoveCandidatesContext(context.Background())
+}
+
+// MoveCandidatesContext uses the caller's ownership snapshot for the whole list.
+func MoveCandidatesContext(ctx context.Context) []MoveCandidate {
 	if settings.AccountDiscoveryOff() {
+		return nil
+	}
+	owners := heldSubscriptionOwnersContext(ctx)
+	if owners.err != nil {
 		return nil
 	}
 	out := []MoveCandidate{}
 	for id, mv := range movers {
-		if Moved(id) {
+		if owners.frozen(id) || Moved(id) {
 			continue
 		}
 		if m, ok := MigrationOf(id); ok && m.State == MoveRemoved {
@@ -623,6 +632,11 @@ func Move(ctx context.Context, id string) error {
 	if mv == nil {
 		return fmt.Errorf("%s has no plugin to move to", id)
 	}
+	release, err := plugin.GuardCommunitySubscription(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	unlock, err := lockMoves()
 	if err != nil {
 		return err
@@ -658,11 +672,19 @@ func Adopt(ctx context.Context, id string) error {
 	if mv == nil {
 		return fmt.Errorf("%s has no plugin to move to", id)
 	}
+	if err := plugin.CheckCommunitySubscription(ctx, id); err != nil {
+		return err
+	}
 	if accts, err := mv.out(); err != nil {
 		return err
 	} else if len(accts) > 0 {
 		return Move(ctx, id)
 	}
+	release, err := plugin.GuardCommunitySubscription(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	unlock, err := lockMoves()
 	if err != nil {
 		return err
@@ -1055,8 +1077,12 @@ func moveRetiring(ctx context.Context, canInstall bool) map[string]error {
 	if settings.AccountDiscoveryOff() {
 		return nil
 	}
+	owners := currentSubscriptionOwners(ctx)
 	out := map[string]error{}
 	for _, id := range retiring() {
+		if owners.frozen(id) {
+			continue
+		}
 		m, ok := MigrationOf(id)
 		switch {
 		case ok && m.State == MovePlugin:
@@ -1096,17 +1122,26 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
 	if settings.AccountDiscoveryOff() {
 		return nil
 	}
+	owners := currentSubscriptionOwners(ctx)
 	out := map[string]error{}
 	var pps []plugin.Provider
 	asked := false
 	for _, id := range MovableIDs() {
+		if owners.frozen(id) {
+			continue
+		}
 		mv := movers[id]
 		m, ok := MigrationOf(id)
 		if ok && m.State == MoveRemoved {
 			if pluginReady(mv) {
+				release, err := plugin.GuardCommunitySubscription(ctx, id)
+				if err != nil {
+					continue
+				}
 				out[id] = setMigration(id, func(m *Migration) {
 					m.State, m.At, m.Installed = MovePlugin, time.Now().UTC().Truncate(time.Second), false
 				})
+				release()
 			}
 			continue
 		}
@@ -1155,14 +1190,23 @@ func pluginReady(mv *mover) bool {
 // magpie, and its plugin does too. One turned off or run from a folder is
 // left as it is.
 func keepMovedCurrent(ctx context.Context) {
+	owners := currentSubscriptionOwners(ctx)
 	for _, id := range OnPlugins() {
+		if owners.frozen(id) {
+			continue
+		}
 		mv := movers[id]
 		if mv.min == "" || !pluginListed(mv.pkg) {
+			continue
+		}
+		release, err := plugin.GuardCommunitySubscription(ctx, id)
+		if err != nil {
 			continue
 		}
 		if err := installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min); err != nil {
 			log.Printf("updating %s's plugin: %s", id, err)
 		}
+		release()
 	}
 }
 
@@ -1205,7 +1249,11 @@ func KeepRetiringMoved(ctx context.Context) {
 // sooner.
 func nextRetiringRun() time.Duration {
 	next := time.Hour
+	owners := currentSubscriptionOwners(context.Background())
 	for _, id := range MovableIDs() {
+		if owners.frozen(id) {
+			continue
+		}
 		if m, ok := MigrationOf(id); ok && m.State == MoveFailed && BuiltinRetired(id) {
 			next = min(next, max(time.Until(m.At.Add(retiredRetry)), time.Minute))
 		}

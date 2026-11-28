@@ -49,6 +49,12 @@ func (owners extensionSubscriptionOwners) replaces(providerID string) bool {
 	})
 }
 
+func (owners extensionSubscriptionOwners) frozen(providerID string) bool {
+	return owners.err != nil || slices.ContainsFunc(owners.rows, func(owner extensionhost.SubscriptionOwner) bool {
+		return (owner.Active || owner.Pending) && owner.CommunityProvider() == providerID
+	})
+}
+
 type extensionPublicIdentity struct {
 	provider, user, policyAgent, revision string
 	visible                               bool

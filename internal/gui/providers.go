@@ -1197,15 +1197,18 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 			out.Egress = &r
 		}
 	}
-	if provider.BuiltinRetired(p.ID) {
-		// only its plugin's row is listed now: built-in accounts not moved
-		// yet are providersJSON.Unmoved's
-		out.Move = &moveJSON{Package: provider.MovePackage(p.ID), State: provider.MovePlugin}
-	} else if provider.Movable(p.ID) {
-		m, _ := provider.MigrationOf(p.ID)
-		out.Move = &moveJSON{Package: provider.MovePackage(p.ID), State: m.State, Error: m.Err, Why: m.Why}
-		if m.State == provider.MoveMoving {
-			out.Move.State = ""
+	retired := provider.BuiltinRetired(p.ID)
+	if !p.IsExtension() && (retired || provider.Movable(p.ID)) && !provider.CommunitySubscriptionOwned(p.ID) {
+		if retired {
+			// only its plugin's row is listed now: built-in accounts not moved
+			// yet are providersJSON.Unmoved's
+			out.Move = &moveJSON{Package: provider.MovePackage(p.ID), State: provider.MovePlugin}
+		} else {
+			m, _ := provider.MigrationOf(p.ID)
+			out.Move = &moveJSON{Package: provider.MovePackage(p.ID), State: m.State, Error: m.Err, Why: m.Why}
+			if m.State == provider.MoveMoving {
+				out.Move.State = ""
+			}
 		}
 	}
 	if anon := p.AnonymousKey(); anon != "" && p.Account == nil && !p.HasKey(anon) {
@@ -1731,13 +1734,13 @@ func providersStateContext(ctx context.Context) providersJSON {
 		}
 	}
 	s.AgyMove = provider.AgyMoveUsers()
-	for _, c := range provider.MoveCandidates() {
+	for _, c := range provider.MoveCandidatesContext(ctx) {
 		// Antigravity's plugin is retired too: its accounts go to agy-cli,
 		// on AgyMove's line
 		if c.ID == "antigravity" && len(s.AgyMove) > 0 {
 			continue
 		}
-		if provider.BuiltinRetired(c.ID) && !provider.CommunitySubscriptionOwned(c.ID) {
+		if provider.BuiltinRetired(c.ID) {
 			s.Unmoved = append(s.Unmoved, c)
 		}
 	}
@@ -2519,15 +2522,32 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// editor's Try again is pressed with it unticked but not saved
 			// (noting_ever on X: deep-model unticked, and the move failed
 			// on it all the same)
+			ctx, cancel := moveContext(r)
+			defer cancel()
+			if err := plugin.CheckCommunitySubscription(ctx, in.ID); err != nil {
+				failMove(rw, err)
+				return
+			}
 			if in.Models != nil && !in.NoModels {
+				var release func()
+				if in.ID != "" && plugin.ProviderOf(in.ID) == in.ID {
+					var err error
+					release, err = plugin.GuardCommunitySubscription(ctx, in.ID)
+					if err != nil {
+						failMove(rw, err)
+						return
+					}
+				}
 				var err error
-				if moved, err = agent.Reseat(func() error { return provider.SetModels(in.ID, in.Models) }); err != nil {
+				moved, err = agent.Reseat(func() error { return provider.SetModels(in.ID, in.Models) })
+				if release != nil {
+					release()
+				}
+				if err != nil {
 					fail(rw, err)
 					return
 				}
 			}
-			ctx, cancel := moveContext(r)
-			defer cancel()
 			if err := moveProvider(ctx, in.ID); err != nil {
 				failMove(rw, err)
 				return
@@ -2537,6 +2557,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// first: the plugin installed, and its sign-in the plugin's
 			ctx, cancel := moveContext(r)
 			defer cancel()
+			if err := plugin.CheckCommunitySubscription(ctx, in.ID); err != nil {
+				failMove(rw, err)
+				return
+			}
 			if err := adoptProvider(ctx, in.ID); err != nil {
 				failMove(rw, err)
 				return
