@@ -101,18 +101,18 @@ func (vs *vecs) prune(keep map[[32]byte]bool) bool {
 // save writes them through a temp file renamed over the last.
 func (vs *vecs) save() error {
 	vs.mu.Lock()
-	var b bytes.Buffer
-	b.Write(magic)
-	b.Write(binary.LittleEndian.AppendUint32(nil, guard.EmbedDim))
+	b := make([]byte, 0, 8+len(vs.m)*(32+4*guard.EmbedDim))
+	b = append(b, magic...)
+	b = binary.LittleEndian.AppendUint32(b, guard.EmbedDim)
 	for k, v := range vs.m {
-		b.Write(k[:])
+		b = append(b, k[:]...)
 		for _, f := range v {
-			b.Write(binary.LittleEndian.AppendUint32(nil, math.Float32bits(f)))
+			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(f))
 		}
 	}
 	vs.mu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(vs.path), 0o755); err != nil {
 		return err
 	}
-	return edit.WriteAtomic(vs.path, b.Bytes())
+	return edit.WriteAtomic(vs.path, b)
 }
