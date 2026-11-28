@@ -333,16 +333,6 @@ const claudeContextEnv = builtinclaude.ContextEnv
 // model, which Anthropic runs to its whole window.
 const claudeCompactEnv = builtinclaude.CompactEnv
 
-// claudeCompactPctEnv is the percent of its auto-compact window at which
-// Claude Code compacts (2.1.327's autocompact threshold: floor(window ×
-// pct / 100), never past the window less 13K, its default; 1 to 100, any
-// other value ignored). magpie writes the percent the user picked for
-// Claude Code (settings.AgentCompactPcts; moooyo on Discord), and leaves
-// one the user set themselves. 2.1.332 reads it only while the window has a
-// source other than "auto": magpie's models ("unknown-model") or a window
-// set anywhere; an Anthropic model with none compacts at the API's limit.
-const claudeCompactPctEnv = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
-
 // claudeOutputEnv is the longest reply Claude Code asks a model for. One it
 // doesn't know (any but Claude's own names) it asks for 32000 at most
 // (claudeUnknownOutput), whatever the model can write, so a model that

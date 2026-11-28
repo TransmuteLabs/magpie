@@ -6,6 +6,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
+	builtinclaude "github.com/yetone/magpie/internal/extension/builtin/claude"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -32,7 +33,8 @@ func TestClaudeCompactPercent(t *testing.T) {
 	path := filepath.Join(home, ".claude", "settings.json")
 	writeFile(t, path, `{}`)
 	a := claude(home)
-	pct := func() string { v, _ := edit.GetJSON(path, "env."+claudeCompactPctEnv); return v }
+	pctPath := "env." + string(builtinclaude.CompactPctFlag)
+	pct := func() string { v, _ := edit.GetJSON(path, pctPath); return v }
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -74,7 +76,7 @@ func TestClaudeCompactPercent(t *testing.T) {
 	expect("off magpie", "")
 
 	// the user's own stays as they set it, picked or cleared, on magpie or off
-	must(edit.SetJSON(path, edit.KV{Path: "env." + claudeCompactPctEnv, Value: "50"}))
+	must(edit.SetJSON(path, edit.KV{Path: pctPath, Value: "50"}))
 	must(a.Field("model").Set("v/big[1m]"))
 	must(a.Sync())
 	expect("the user's own, 65 picked", "50")
