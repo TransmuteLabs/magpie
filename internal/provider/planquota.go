@@ -885,18 +885,21 @@ func PlanQuotas(ctx context.Context) []SubscriptionQuota {
 			got[i] = &q
 		}()
 	}
+	// The vendor readers share this request's inventory. Rediscovery after
+	// a Store write could otherwise wait past the refresh deadline.
+	views := planViews(providers)
 	stepfun := make(chan []SubscriptionQuota, 1)
-	go func() { stepfun <- stepPlanQuotas(ctx) }()
+	go func() { stepfun <- stepPlanQuotas(ctx, providers) }()
 	volc := make(chan []SubscriptionQuota, 1)
-	go func() { volc <- volcPlanQuotas(ctx) }()
+	go func() { volc <- volcPlanQuotas(ctx, views) }()
 	tencent := make(chan []SubscriptionQuota, 1)
-	go func() { tencent <- tencentPlanQuotas(ctx) }()
+	go func() { tencent <- tencentPlanQuotas(ctx, views) }()
 	ali := make(chan []SubscriptionQuota, 1)
-	go func() { ali <- aliPlanQuotas(ctx) }()
+	go func() { ali <- aliPlanQuotas(ctx, views) }()
 	qianwen := make(chan []SubscriptionQuota, 1)
-	go func() { qianwen <- qianwenPlanQuotas(ctx) }()
+	go func() { qianwen <- qianwenPlanQuotas(ctx, providers) }()
 	qianfan := make(chan []SubscriptionQuota, 1)
-	go func() { qianfan <- qianfanPlanQuotas(ctx) }()
+	go func() { qianfan <- qianfanPlanQuotas(ctx, providers) }()
 	wg.Wait()
 	out := []SubscriptionQuota{}
 	for i, q := range got {

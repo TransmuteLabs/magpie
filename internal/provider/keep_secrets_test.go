@@ -220,7 +220,8 @@ func TestPlanCardWithoutAccessKey(t *testing.T) {
 	}
 	forgetPlanQuotas()
 	var cards []string
-	for _, q := range volcPlanQuotas(context.Background()) {
+	ctx := context.Background()
+	for _, q := range volcPlanQuotas(ctx, planViews(AllContext(ctx))) {
 		cards = append(cards, q.Provider)
 		if q.NeedsAccessKey {
 			t.Errorf("a keyless card beside the keyed one: %+v", q)

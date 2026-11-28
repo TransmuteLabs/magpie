@@ -126,7 +126,7 @@ func tencentPlanRegion(p Provider) (string, bool) {
 // each account and region asked once, its cards named for the first such
 // provider. A region no provider on it has the access key for is a card
 // that says so (accessKeyCard, #1821), as Volcengine's.
-func tencentPlanQuotas(ctx context.Context) []SubscriptionQuota {
+func tencentPlanQuotas(ctx context.Context, providers []Provider) []SubscriptionQuota {
 	type job struct {
 		p      Provider
 		region string
@@ -135,7 +135,7 @@ func tencentPlanQuotas(ctx context.Context) []SubscriptionQuota {
 	var jobs []job
 	keyed := map[string]bool{}
 	var keyless []job
-	for _, p := range planViews(All()) {
+	for _, p := range providers {
 		if p.Hidden || p.Off {
 			continue
 		}

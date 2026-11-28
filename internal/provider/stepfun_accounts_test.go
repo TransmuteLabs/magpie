@@ -98,7 +98,7 @@ func TestStepFunTwoAccountsOneSite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cards := stepPlanQuotas(ctx)
+	cards := stepPlanQuotas(ctx, AllContext(ctx))
 	if len(cards) != 2 {
 		t.Fatalf("%d cards, want one per provider: %+v", len(cards), cards)
 	}
@@ -112,7 +112,7 @@ func TestStepFunTwoAccountsOneSite(t *testing.T) {
 	if StepFunSignedIn("stepfun") || !StepFunSignedIn("stepfun-work") {
 		t.Fatalf("after signing stepfun out: stepfun %v, stepfun-work %v", StepFunSignedIn("stepfun"), StepFunSignedIn("stepfun-work"))
 	}
-	if cards := stepPlanQuotas(ctx); len(cards) != 1 || fiveHoursUsed(cards, "stepfun-work") < 89.9 {
+	if cards := stepPlanQuotas(ctx, AllContext(ctx)); len(cards) != 1 || fiveHoursUsed(cards, "stepfun-work") < 89.9 {
 		t.Fatalf("after a sign-out: %+v", cards)
 	}
 
@@ -177,7 +177,7 @@ func TestStepFunOldSessionMoved(t *testing.T) {
 		if all, _ := stepfunFile(t); !slices.Equal(keysOf(all), []string{"stepfun", "stepfun-work"}) {
 			t.Fatalf("written back as %v", keysOf(all))
 		}
-		cards := stepPlanQuotas(ctx)
+		cards := stepPlanQuotas(ctx, AllContext(ctx))
 		if len(cards) != 2 || cards[0].Error != "" || cards[1].Error != "" {
 			t.Fatalf("cards: %+v", cards)
 		}
@@ -250,7 +250,7 @@ func TestStepFunUnparsedKept(t *testing.T) {
 	if StepFunSignedIn("stepfun") {
 		t.Fatal("signed in from a file that doesn't parse")
 	}
-	if cards := stepPlanQuotas(ctx); len(cards) != 0 {
+	if cards := stepPlanQuotas(ctx, AllContext(ctx)); len(cards) != 0 {
 		t.Fatalf("cards: %+v", cards)
 	}
 	if err := SignOutStepFun("stepfun"); err != nil {

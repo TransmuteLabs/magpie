@@ -728,9 +728,9 @@ func qianfanPacks(ctx context.Context, cookie string, now time.Time, aside bool)
 // qianfanPlanQuotas is a card for each Token Plan Personal provider in use
 // that magpie has a sign-in for: one per provider, as two can be two
 // accounts.
-func qianfanPlanQuotas(ctx context.Context) []SubscriptionQuota {
+func qianfanPlanQuotas(ctx context.Context, providers []Provider) []SubscriptionQuota {
 	var jobs []Provider
-	for _, p := range All() {
+	for _, p := range providers {
 		if p.Hidden || p.Off || !QianfanPlan(p) || !wantsCard(ctx, p.ID, "") || !QianfanSignedIn(p.ID) {
 			continue
 		}

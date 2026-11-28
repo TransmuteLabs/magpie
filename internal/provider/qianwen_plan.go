@@ -607,9 +607,9 @@ func qianwenPlanQuota(ctx context.Context, p Provider) SubscriptionQuota {
 // qianwenPlanQuotas is a card for each Qwen AI platform plan in use: one
 // per provider, as two can be two accounts. One magpie has no sign-in for
 // says so, with the way to its settings.
-func qianwenPlanQuotas(ctx context.Context) []SubscriptionQuota {
+func qianwenPlanQuotas(ctx context.Context, providers []Provider) []SubscriptionQuota {
 	var jobs []Provider
-	for _, p := range All() {
+	for _, p := range providers {
 		if p.Hidden || p.Off || !QianwenPlan(p) || !wantsCard(ctx, p.ID, "") {
 			continue
 		}

@@ -92,7 +92,7 @@ func volcRegion(host string) string {
 // access key and plan, named for the first such provider. A plan no
 // provider on it has the access key for is a card that says so
 // (accessKeyCard, #1821): it was left out with nothing said.
-func volcPlanQuotas(ctx context.Context) []SubscriptionQuota {
+func volcPlanQuotas(ctx context.Context, providers []Provider) []SubscriptionQuota {
 	type job struct {
 		p                    Provider
 		action, plan, region string
@@ -101,7 +101,7 @@ func volcPlanQuotas(ctx context.Context) []SubscriptionQuota {
 	var jobs []job
 	keyed := map[string]bool{} // the plans a provider has the access key for
 	var keyless []job
-	for _, p := range planViews(All()) {
+	for _, p := range providers {
 		if p.Hidden || p.Off {
 			continue
 		}

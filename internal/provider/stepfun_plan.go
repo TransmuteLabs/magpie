@@ -610,9 +610,9 @@ func stepPlanQuota(ctx context.Context, p Provider) SubscriptionQuota {
 // stepPlanQuotas is a card for each StepFun provider in use that magpie
 // has a sign-in for: one per provider, not per site, as two on one site
 // can be two accounts (#2384).
-func stepPlanQuotas(ctx context.Context) []SubscriptionQuota {
+func stepPlanQuotas(ctx context.Context, providers []Provider) []SubscriptionQuota {
 	var jobs []Provider
-	for _, p := range All() {
+	for _, p := range providers {
 		if p.Hidden || p.Off {
 			continue
 		}

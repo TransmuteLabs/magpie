@@ -122,7 +122,7 @@ func TakesAlibabaAccessKey(p Provider) bool {
 // access key and region, named for the first such provider; a region no
 // provider on it has the access key for is a card that says so
 // (accessKeyCard, #1821).
-func aliPlanQuotas(ctx context.Context) []SubscriptionQuota {
+func aliPlanQuotas(ctx context.Context, providers []Provider) []SubscriptionQuota {
 	type job struct {
 		p    Provider
 		site aliSite
@@ -130,7 +130,7 @@ func aliPlanQuotas(ctx context.Context) []SubscriptionQuota {
 	seen := map[string]bool{}
 	var jobs, keyless []job
 	keyed := map[string]bool{}
-	for _, p := range planViews(All()) {
+	for _, p := range providers {
 		if p.Hidden || p.Off {
 			continue
 		}
