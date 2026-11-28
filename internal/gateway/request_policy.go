@@ -19,6 +19,9 @@ import (
 )
 
 func withRequestPolicy(ctx context.Context) context.Context {
+	if requestpolicy.FromContext(ctx) != nil {
+		return ctx
+	}
 	current, err := settings.SharedChecked()
 	if err != nil {
 		zero := 0
@@ -114,7 +117,8 @@ func responseFacts(status int, headers http.Header, body []byte) requestpolicy.F
 	if trimmed[0] != '{' {
 		// Plain-text/HTML proxy errors remain legacy facts. A malformed JSON array
 		// or scalar cannot stand in for the expected machine error object.
-		facts.Complete = len(trimmed) <= 1024 && !bytes.ContainsAny(trimmed[:1], "[\"-0123456789") && !json.Valid(trimmed)
+		facts.Complete = (len(trimmed) <= 1024 || trimmed[0] == '<') &&
+			!bytes.ContainsAny(trimmed[:1], "[\"-0123456789") && !json.Valid(trimmed)
 		facts.Message = string(trimmed[:min(len(trimmed), 1024)])
 		return facts
 	}
@@ -126,12 +130,19 @@ func responseFacts(status int, headers http.Header, body []byte) requestpolicy.F
 	emptyEnvelope := len(fields) == 0
 	if nested, exists := fields["error"]; exists {
 		onlyError := len(fields) == 1
-		fields, err = errorEnvelope(nested)
-		if err != nil {
-			facts.Complete = false
-			return facts
+		if bytes.HasPrefix(bytes.TrimSpace(nested), []byte(`"`)) {
+			fields = map[string]json.RawMessage{"message": nested}
+		} else {
+			fields, err = errorEnvelope(nested)
+			if err != nil {
+				facts.Complete = false
+				return facts
+			}
 		}
 		emptyEnvelope = onlyError && len(fields) == 0
+	}
+	if _, exists := fields["message"]; !exists && fields["detail"] != nil {
+		fields["message"] = fields["detail"]
 	}
 	for name, destination := range map[string]*string{"code": &facts.Code, "type": &facts.Type, "message": &facts.Message} {
 		value, exists := fields[name]

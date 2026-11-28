@@ -34,6 +34,57 @@ func TestResponsesSocketPlanTraceEnvelopeCapacity(t *testing.T) {
 	testResponsesSocketPlanKeptDeltaNoFullPOST(t, false, 1<<20)
 }
 
+func TestCodexBackendSocketContinuationNormalizesTier(t *testing.T) {
+	for _, tc := range []struct{ asked, sent string }{
+		{"fast", "priority"},
+		{"flex", ""},
+	} {
+		t.Run(tc.asked, func(t *testing.T) {
+			fresh(t)
+			socketOn(t)
+			backend := &fakeSocketBackend{keep: true}
+			backend.frames = keptReply(backend)
+			up := httptest.NewServer(withoutAnonymousFixtureProbe(backend))
+			t.Cleanup(up.Close)
+			wasBase := provider.CodexBase
+			provider.CodexBase = up.URL + "/backend-api/codex"
+			t.Cleanup(func() { provider.CodexBase = wasBase })
+			_, front := sockServer(t)
+			client, _, err := dialSock(t, front, CodexPath+"/responses", http.Header{
+				"Authorization":      {"Bearer chatgpt-token"},
+				"Chatgpt-Account-Id": {"acct-tier"},
+				"OpenAI-Beta":        {"responses_websockets=2026-02-06"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := withServiceTier([]byte(keptTurn("tier-conv", "gpt-5.5", userPing)), tc.asked)
+			end := last(client.turn(string(codexCreate(first))))
+			if end.Get("type").String() != "response.completed" || end.Get("response.id").String() != "resp-1" {
+				t.Fatalf("first turn ended as %s", end.Raw)
+			}
+			next := withServiceTier([]byte(keptTurn("tier-conv", "gpt-5.5", userAgain)), tc.asked)
+			next = withField(next, "previous_response_id", []byte(`"resp-1"`))
+			if end := last(client.turn(string(codexCreate(next)))); end.Get("type").String() != "response.completed" {
+				t.Fatalf("continuation ended as %s", end.Raw)
+			}
+			if posts, turns := backend.counts(); posts != 0 || turns != 2 {
+				t.Fatalf("backend got %d HTTP POSTs and %d socket turns, want 0 and 2", posts, turns)
+			}
+			for i := range 2 {
+				wire := gjson.GetBytes(backend.turn(i).msg, tierField)
+				if wire.Exists() != (tc.sent != "") || wire.String() != tc.sent {
+					t.Errorf("turn %d sent service_tier %s, want %q", i+1, wire.Raw, tc.sent)
+				}
+			}
+			wire := gjson.ParseBytes(backend.turn(1).msg)
+			if backend.opened() != 1 || wire.Get("previous_response_id").String() != "resp-1" || wire.Get("input.#").Int() != 1 {
+				t.Fatalf("continuation did not reuse the socket with one fresh item: %s", wire.Raw)
+			}
+		})
+	}
+}
+
 func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool, padding int) {
 	t.Helper()
 	fresh(t)

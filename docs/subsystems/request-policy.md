@@ -34,6 +34,10 @@ rejects a positive wait. The options do not affect SDK callback retries
 or requests that already produced output or effects. The SDK configuration
 is a versioned JSON object; the agent's own TOML files do not control it.
 
+Image and video creation and retrieval initialize the request budget before
+routing. Policy-aware execution and final refusal disposition share that budget
+across accounts and group members, including creation delegated by MCP tools.
+
 `providers` maps canonical provider IDs to the same options. `models` and
 `windows` within defaults/provider options override limits for exact model and
 adapter window IDs. No new routing mode is introduced. Smart, order and other

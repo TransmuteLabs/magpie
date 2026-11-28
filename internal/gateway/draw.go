@@ -847,7 +847,7 @@ type drawn struct {
 
 func (s *Server) images(edit bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		extensionContext, extensionAttempt := provider.WithExtensionAttempt(r.Context())
+		extensionContext, extensionAttempt := provider.WithExtensionAttempt(withRequestPolicy(r.Context()))
 		r = r.WithContext(extensionContext)
 		inputBody, admitted := s.requestBody(w, r, provider.Chat)
 		if !admitted {

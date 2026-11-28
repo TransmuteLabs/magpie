@@ -80,11 +80,15 @@ func fastTier(body []byte) []byte {
 // /v1/responses, so the backend does not 400 every turn of the thread (#7793).
 var codexTierNative = map[string]bool{"priority": true, "ultrafast": true}
 
+func codexTierPasses(body []byte) bool {
+	t := topValue(body, tierField)
+	return !t.Exists() || t.Type == gjson.String && codexTierNative[t.Str]
+}
+
 // codexTierTakenOut removes a top-level service_tier that the ChatGPT
 // backend refuses, leaving every other byte unchanged.
 func codexTierTakenOut(body []byte) []byte {
-	t := topValue(body, tierField)
-	if !t.Exists() || t.Type == gjson.String && codexTierNative[t.Str] {
+	if codexTierPasses(body) {
 		return body
 	}
 	return withServiceTier(body, "")

@@ -143,7 +143,7 @@ func TestSharedPolicyGroupChargesEveryRepeatedProvider(t *testing.T) {
 
 func TestSharedPolicyMalformedEnvelopeNeverAuthorizesRetry(t *testing.T) {
 	fresh(t)
-	for _, body := range []string{` {"error":{"message":"busy"}`, `{"error":{"message":"busy"}} {}`, `{"error":{"code":{}}}`, `{"error":null}`, `{"error":{"code":null}}`, `{"request_id":"1303"}`, `{"error":{"code":"1303","code":"1308"}}`} {
+	for _, body := range []string{` {"error":{"message":"busy"}`, `{"error":{"message":"busy"}} {}`, `{"error":{"code":{}}}`, `{"error":null}`, `{"error":{"code":null}}`, `{"request_id":"1303"}`, `{"error":{"code":"1303","code":"1308"}}`, `[{"error":"busy"}]`, `{"detail":{"message":"busy"}}`} {
 		if facts := responseFacts(503, nil, []byte(body)); facts.Complete {
 			t.Errorf("malformed or unknown envelope trusted: %q", body)
 		}

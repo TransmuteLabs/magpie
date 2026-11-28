@@ -85,6 +85,7 @@ func main(){
   if said,ok:=reply["chatAnswer"].(string);ok{answer=said}
   content,_:=json.Marshal(map[string]any{"id":"fixture","model":request.Model,"choices":[]any{map[string]any{"index":0,"message":map[string]string{"role":"assistant","content":answer},"finish_reason":"stop"}}})
   var usage *sdk.Usage
+  if request.Operation==sdk.OperationEmbeddings {content=[]byte("{\"data\":[{\"index\":0,\"embedding\":[0.5]}]}")}
   if request.Operation=="systemone" {content=[]byte("{\"answers\":{\"safe\":{\"type\":\"noul\",\"noul\":0.93},\"intent\":{\"type\":\"choice\",\"choice\":\"safe\",\"confidence\":0.93},\"levels\":{\"noul\":0}},\"usage\":{\"input_tokens\":41,\"output_tokens\":3}}");usage=&sdk.Usage{InputTokens:41,OutputTokens:3}}
   if err:=stream.Emit(ctx,"headers",sdk.HeadersEvent{Status:200,Headers:http.Header{"Content-Type":{"application/json"}}});err!=nil{return nil,err}
   if err:=stream.Emit(ctx,"data",content);err!=nil{return nil,err}
@@ -630,6 +631,55 @@ func TestFinalRefusalGroupCanLeaveSpentProvider(t *testing.T) {
 	response := requestPolicyFront(t, `{"model":"budget-group","messages":[{"role":"user","content":"hello"}]}`)
 	if response.Code != 200 || first.Load() != 1 || second.n != 1 {
 		t.Fatalf("status=%d sends=(%d,%d) body=%s", response.Code, first.Load(), second.n, response.Body.String())
+	}
+}
+
+func TestEmbeddingsFinalRefusalUsesGroupBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		budget, status, sends int
+	}{
+		{"next member", 1, http.StatusOK, 2},
+		{"budget exhausted", 0, http.StatusForbidden, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends atomic.Int32
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				var call struct{ Model string }
+				if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+					t.Error(err)
+					return
+				}
+				sends.Add(1)
+				if call.Model == "first-vector" {
+					json.NewEncoder(w).Encode(policyFixtureRefusal("quota", "model", nil))
+					return
+				}
+				if call.Model != "next-vector" {
+					t.Errorf("unexpected model %q", call.Model)
+				}
+				json.NewEncoder(w).Encode(map[string]any{})
+			}, func(m *sdk.Manifest) {
+				p := &m.Providers[0]
+				p.Operations = []sdk.ProviderOperation{sdk.OperationEmbeddings}
+				p.Models = []sdk.Model{{ID: "first-vector", Kind: "embedding"}, {ID: "next-vector", Kind: "embedding"}}
+			})
+			if err := provider.SaveGroup(provider.Group{ID: "vector-policy", Name: "Vector policy", Routing: provider.Ordered,
+				Members: []string{id + "/first-vector", id + "/next-vector"}, Accounts: []string{id + "/alice"}}); err != nil {
+				t.Fatal(err)
+			}
+			current := settings.Load()
+			current.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &tc.budget}}
+			if err := settings.Save(current); err != nil {
+				t.Fatal(err)
+			}
+			server := New()
+			t.Cleanup(server.idle.stop)
+			response := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/embeddings", `{"model":"group/vector-policy","input":"hello"}`)
+			if response.Code != tc.status || int(sends.Load()) != tc.sends {
+				t.Fatalf("response %d with %d dispatches, want %d with %d: %s", response.Code, sends.Load(), tc.status, tc.sends, response.Body)
+			}
+		})
 	}
 }
 

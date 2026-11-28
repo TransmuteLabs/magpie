@@ -1387,6 +1387,9 @@ func (s *Server) tryCodexBackendPlan(w http.ResponseWriter, r *http.Request, res
 	if access.Caller(r.Context()).ServiceTier != "" {
 		return false
 	}
+	if !codexTierPasses(plan.envelope) {
+		return false
+	}
 	meta := requestSessionMetadata(r.Header, plan.envelope)
 	kind := requestCallKind(r.Header, meta)
 	if s.codexResumeTo(r, agentOf(r), kind, model, meta) != "" {
