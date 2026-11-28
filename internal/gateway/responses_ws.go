@@ -168,11 +168,13 @@ func (cs *clientSockets) drain(ctx context.Context) {
 // items[:canonCount] are canonical, comma-joined runs of one or more items
 // already encoded at input depth; items[canonCount:] are individual raw items.
 type heldTurn struct {
-	id         string
-	items      []json.RawMessage
-	canonCount int
-	itemCount  int
-	itemBytes  int
+	id             string
+	items          []json.RawMessage
+	canonCount     int
+	canonWireBytes int
+	itemCount      int
+	itemBytes      int
+	prefix         *heldTurnPrefix
 }
 
 func (t heldTurn) count() int {
@@ -544,11 +546,12 @@ func (rs *responsesSocket) keep(id string, prior heldTurn, fresh, reply []json.R
 
 func (rs *responsesSocket) keepOwned(id string, prior heldTurn, fresh, reply []json.RawMessage, freshBytes int) {
 	t := heldTurn{
-		id:         id,
-		items:      make([]json.RawMessage, 0, len(prior.items)+len(fresh)+len(reply)),
-		canonCount: prior.canonCount,
-		itemCount:  prior.count() + len(fresh) + len(reply),
-		itemBytes:  prior.itemBytes + freshBytes + compactTurnItemBytes(reply),
+		id:             id,
+		items:          make([]json.RawMessage, 0, len(prior.items)+len(fresh)+len(reply)),
+		canonCount:     prior.canonCount,
+		canonWireBytes: prior.canonWireBytes,
+		itemCount:      prior.count() + len(fresh) + len(reply),
+		itemBytes:      prior.itemBytes + freshBytes + compactTurnItemBytes(reply),
 	}
 	t.items = append(t.items, prior.items...)
 	t.items = append(t.items, fresh...)
@@ -560,14 +563,22 @@ func (rs *responsesSocket) keepOwned(id string, prior heldTurn, fresh, reply []j
 }
 
 func (rs *responsesSocket) keepBuilt(id string, prior heldTurn, built builtTurn, reply []json.RawMessage) {
+	rs.keepBuiltWithWitness(id, prior, built, reply, nil)
+}
+
+func (rs *responsesSocket) keepBuiltWithWitness(id string, prior heldTurn, built builtTurn, reply []json.RawMessage, witness *codexShapeWitness) {
 	if !built.canonical || built.fallback != nil {
 		rs.keep(id, prior, built.fallback, reply, built.freshBytes)
 		return
 	}
-	rs.keepCanonical(id, prior, built, reply)
+	rs.keepCanonicalWithWitness(id, prior, built, reply, witness)
 }
 
 func (rs *responsesSocket) keepCanonical(id string, prior heldTurn, built builtTurn, reply []json.RawMessage) {
+	rs.keepCanonicalWithWitness(id, prior, built, reply, nil)
+}
+
+func (rs *responsesSocket) keepCanonicalWithWitness(id string, prior heldTurn, built builtTurn, reply []json.RawMessage, witness *codexShapeWitness) {
 	freshSpan := built.freshRange.end - built.freshRange.start
 	freshEntries := 0
 	if freshSpan > 0 {
@@ -616,6 +627,78 @@ func (rs *responsesSocket) keepCanonical(id string, prior heldTurn, built builtT
 			t.items = append(t.items, reply...)
 			t.itemBytes += replyBytes
 		}
+	}
+	t.canonWireBytes = canonicalWireBytes(t.items[:t.canonCount])
+	if rs.path == CodexPath+"/responses" && t.canonical() && (prior.count() == 0 || prior.prefix != nil) {
+		var freshSlice []byte
+		if freshSpan > 0 {
+			freshSlice = t.items[len(prior.items)]
+		}
+		replyCanonItems := t.items[len(prior.items)+freshEntries:]
+		var freshSums, freshRawSums []itemSum
+		var haveSums bool
+		if witness != nil {
+			freshSums, freshRawSums, haveSums = witness.take()
+		}
+		t.prefix = extendHeldTurnPrefixWithSums(prior.prefix, freshSlice, built.freshCount, freshSums, freshRawSums, haveSums, replyCanonItems)
+	}
+	rs.turns = append(rs.turns, t)
+	if len(rs.turns) > socketKeep {
+		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
+	}
+}
+
+func (rs *responsesSocket) keepPlan(id string, prior heldTurn, plan *socketTurnPlan, reply []json.RawMessage) {
+	freshEntries := 0
+	if len(plan.freshRun) > 0 {
+		freshEntries = 1
+	}
+	replyBytes := compactTurnItemBytes(reply)
+	t := heldTurn{
+		id:         id,
+		items:      make([]json.RawMessage, 0, len(prior.items)+freshEntries+len(reply)),
+		canonCount: prior.canonCount,
+		itemCount:  prior.count() + plan.freshCount + len(reply),
+		itemBytes:  prior.itemBytes + plan.freshBytes,
+	}
+	t.items = append(t.items, prior.items...)
+	if len(plan.freshRun) > 0 {
+		t.items = append(t.items, plan.freshRun)
+	}
+	allPriorCanonical := prior.canonCount == len(prior.items)
+	if allPriorCanonical {
+		t.canonCount = len(t.items)
+	}
+	if len(reply) > 0 {
+		var buf []byte
+		if replyBytes > 0 {
+			buf = make([]byte, 0, replyBytes)
+		}
+		replyCanon := true
+		for _, item := range reply {
+			start := len(buf)
+			var ok bool
+			if buf, ok = appendRawJSON(buf, item, true, 2); !ok {
+				replyCanon = false
+				break
+			}
+			t.items = append(t.items, buf[start:len(buf):len(buf)])
+		}
+		if replyCanon {
+			t.itemBytes += len(buf)
+			if allPriorCanonical {
+				t.canonCount = len(t.items)
+			}
+		} else {
+			t.items = t.items[:len(prior.items)+freshEntries]
+			t.items = append(t.items, reply...)
+			t.itemBytes += replyBytes
+		}
+	}
+	t.canonWireBytes = canonicalWireBytes(t.items[:t.canonCount])
+	if rs.path == CodexPath+"/responses" && t.canonical() && prior.prefix != nil {
+		replyCanonItems := t.items[len(prior.items)+freshEntries:]
+		t.prefix = extendHeldTurnPrefixPrepared(prior.prefix, plan, replyCanonItems)
 	}
 	rs.turns = append(rs.turns, t)
 	if len(rs.turns) > socketKeep {
@@ -752,6 +835,37 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 	delete(q, "generate")
 	// WebSocket mode is always streamed; clients omit the HTTP stream field.
 	q["stream"] = json.RawMessage("true")
+	_, hasClientMetadata := q["client_metadata"]
+	if rs.path == CodexPath+"/responses" && held.canonical() && held.prefix != nil && held.count() > 0 && socketTurnBody == nil {
+		if plan, ok := buildTurnPlan(q, held, fresh, hasClientMetadata); ok {
+			rs.sent += int64(plan.preStripLen)
+			if socketTurnPlanObserver != nil {
+				socketTurnPlanObserver(plan)
+			}
+			req, turnID := rs.requestPlan(ctx, plan)
+			if req.Header.Get("X-Codex-Turn-State") == "" && turnID != "" && turnID == rs.stateTurn {
+				req.Header.Set("X-Codex-Turn-State", rs.turnState)
+			}
+			out := &socketTurnWriter{rs: rs, ctx: ctx, run: t, h: http.Header{},
+				codex: fromCodex(req.Header) || agentOf(req) == "codex"}
+			rs.o.via.ServeHTTP(out, req)
+			out.finish()
+			if ctx.Err() != nil {
+				return
+			}
+			if !out.ended {
+				t.cut = true
+				return
+			}
+			if v := out.h.Get("X-Codex-Turn-State"); v != "" && turnID != "" {
+				rs.stateTurn, rs.turnState = turnID, v
+			}
+			if out.id != "" && out.completed {
+				rs.keepPlan(out.id, held, plan, out.items)
+			}
+			return
+		}
+	}
 	built, err := buildTurnBody(q, held, fresh, true)
 	if err != nil {
 		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error(), "")
@@ -761,11 +875,19 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 	if socketTurnBody != nil {
 		socketTurnBody(built.body)
 	}
-	_, hasClientMetadata := q["client_metadata"]
 	req, turnID := rs.request(ctx, built.body, hasClientMetadata)
 	if hasClientMetadata {
 		if buffered, ok := req.Body.(*socketRequestBody); ok {
 			built.rebindBody(buffered.data)
+		}
+	}
+	var witness *codexShapeWitness
+	if rs.path == CodexPath+"/responses" && built.canonical && built.fallback == nil &&
+		built.freshCount > 0 && (held.count() == 0 || held.prefix != nil) {
+		witness = newCodexShapeWitness(built, held.count())
+		if witness != nil {
+			defer witness.clear()
+			req = req.WithContext(withCodexShapeWitness(req.Context(), witness))
 		}
 	}
 	if req.Header.Get("X-Codex-Turn-State") == "" && turnID != "" && turnID == rs.stateTurn {
@@ -786,7 +908,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		rs.stateTurn, rs.turnState = turnID, v
 	}
 	if out.id != "" && out.completed {
-		rs.keepBuilt(out.id, held, built, out.items)
+		rs.keepBuiltWithWitness(out.id, held, built, out.items, witness)
 	}
 }
 
@@ -1088,6 +1210,49 @@ func (rs *responsesSocket) request(ctx context.Context, body []byte, hasClientMe
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	req.RequestURI = ""
 	return req, turnID
+}
+
+func (rs *responsesSocket) requestPlan(ctx context.Context, plan *socketTurnPlan) (*http.Request, string) {
+	o := rs.o.req
+	req := o.Clone(withSocketTurnPlan(ctx, plan))
+	req.Method = http.MethodPost
+	req.Header = http.Header{}
+	for k, vs := range o.Header {
+		ck := http.CanonicalHeaderKey(k)
+		if hopHeader(ck) || strings.HasPrefix(ck, "Sec-Websocket-") {
+			continue
+		}
+		switch ck {
+		case "Content-Type", "Content-Encoding", "Accept", "Accept-Encoding":
+			continue
+		case "Openai-Beta":
+			var keep []string
+			for _, v := range vs {
+				if !strings.Contains(v, "responses_websockets") {
+					keep = append(keep, v)
+				}
+			}
+			if len(keep) > 0 {
+				req.Header[ck] = keep
+			}
+			continue
+		}
+		req.Header[ck] = append([]string(nil), vs...)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if plan.turnState != "" {
+		req.Header.Set("X-Codex-Turn-State", plan.turnState)
+	}
+	if plan.responsesLite {
+		req.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
+	}
+	req.Body = &socketPlanReader{plan: plan}
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(plan.materialize())), nil }
+	req.ContentLength = int64(plan.logicalLen)
+	req.Header.Set("Content-Length", strconv.Itoa(plan.logicalLen))
+	req.RequestURI = ""
+	return req, plan.turnID
 }
 
 // socketTurnWriter takes the HTTP reply a turn is given and sends it on

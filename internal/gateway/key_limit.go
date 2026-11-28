@@ -78,24 +78,28 @@ func keyLimited(next http.Handler) http.Handler {
 			// no body: the model is named in the query
 			size, model = 0, strings.TrimSpace(r.URL.Query().Get("model"))
 		} else if enc := r.Header.Get("Content-Encoding"); costCap || scoped || size < 0 || (enc != "" && !strings.EqualFold(enc, "identity")) {
-			// a turn on Codex's own path reads to its own limit (codexBackend)
-			var most int64
-			if strings.HasPrefix(r.URL.Path, CodexPath+"/") {
-				most = codexBodyLimit()
-			}
-			b, status, err := readBoundedRequestBody(w, r, requestLimits{body: most})
-			if err != nil {
-				writeError(w, protoOfPath(r.URL.Path), status, err.Error())
-				return
-			}
-			if buffered, ok := r.Body.(*socketRequestBody); ok && cap(b) == len(b) {
-				buffered.Reset(b)
-				buffered.data = b
+			if plan := socketTurnPlanOf(r); plan != nil && (enc == "" || strings.EqualFold(enc, "identity")) && int64(plan.logicalLen) <= codexBodyLimit() {
+				size, model = int64(plan.logicalLen), budget.ModelOf(plan.envelope)
 			} else {
-				r.Body = io.NopCloser(bytes.NewReader(b))
+				// a turn on Codex's own path reads to its own limit (codexBackend)
+				var most int64
+				if strings.HasPrefix(r.URL.Path, CodexPath+"/") {
+					most = codexBodyLimit()
+				}
+				b, status, err := readBoundedRequestBody(w, r, requestLimits{body: most})
+				if err != nil {
+					writeError(w, protoOfPath(r.URL.Path), status, err.Error())
+					return
+				}
+				if buffered, ok := r.Body.(*socketRequestBody); ok && cap(b) == len(b) {
+					buffered.Reset(b)
+					buffered.data = b
+				} else {
+					r.Body = io.NopCloser(bytes.NewReader(b))
+				}
+				r.ContentLength = int64(len(b))
+				size, model = int64(len(b)), budget.ModelOf(b)
 			}
-			r.ContentLength = int64(len(b))
-			size, model = int64(len(b)), budget.ModelOf(b)
 		}
 		now := limitClock()
 		if scoped {

@@ -236,9 +236,49 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 		overHTTP = true
 		return t.roundTripHTTP(req)
 	}
-	body, ok := codexSocketMessage(req)
 	copilot := provider.CopilotSocketTurn(req)
+	var taken *codexKept
+	returnTaken := func() {
+		if taken != nil {
+			k := taken
+			taken = nil
+			codexKeepPut(k)
+		}
+	}
+	defer returnTaken()
+	keptAttempted := false
+	if wire := codexWireOf(req); wire != nil && wire.plan != nil && !copilot {
+		plan := wire.plan
+		if plan.logicalLen <= defaultBodyLimit && gjson.GetBytes(plan.envelope, "stream").Bool() &&
+			!gjson.GetBytes(plan.envelope, "type").Exists() && !(relay && codexDeltaLapsed(req.URL.Host)) {
+			if key := codexKeepKeyPlan(req, plan); key != "" {
+				if shape, ok := plan.codexShapeFor(key); ok && shape.fields != nil {
+					if k := codexKeepTake(key); k != nil {
+						if send, ok := plan.deltaFrame(k, req, shape); ok {
+							keptAttempted = true
+							if codexMessageTooBig(req.URL.Host, len(send)) {
+								k.close()
+							} else {
+								after := ""
+								if relay {
+									after = k.replyID
+								}
+								res, err := t.turn(req, k, send, shape, true, after)
+								if !errors.Is(err, errCodexSocketAgain) {
+									return res, err
+								}
+							}
+						} else {
+							taken = k
+						}
+					}
+				}
+			}
+		}
+	}
+	body, ok := codexSocketMessage(req)
 	if !ok || (copilot && !provider.CopilotSocketModel(gjson.GetBytes(body, "model").String())) {
+		returnTaken()
 		return viaHTTP()
 	}
 	create := codexCreate
@@ -266,31 +306,46 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 	if key != "" {
 		if s, ok := codexShape(body, key); ok {
 			shape = s
+			recordCodexShapeWitness(req.Context(), s)
 		} else {
 			key = ""
 		}
 	}
-	if k := codexKeepTake(key); k != nil {
-		var send []byte
-		after := ""
-		if relay && codexDeltaLapsed(req.URL.Host) {
-			// it answered a delta not as one lately: whole on its socket
-		} else if d, ok := k.delta(body, shape); ok {
-			send = create(d)
-			if relay {
-				after = k.replyID
+	if !keptAttempted {
+		var k *codexKept
+		if taken != nil {
+			if shape != nil && key != "" && taken.key == key {
+				k = taken
+				taken = nil
+			} else {
+				returnTaken()
 			}
 		}
-		if send == nil {
-			send = full()
+		if k == nil && key != "" && shape != nil {
+			k = codexKeepTake(key)
 		}
-		shape.input = nil
-		if codexMessageTooBig(req.URL.Host, len(send)) {
-			k.close()
-		} else {
-			res, err := t.turn(req, k, send, shape, true, after)
-			if !errors.Is(err, errCodexSocketAgain) {
-				return res, err
+		if k != nil {
+			var send []byte
+			after := ""
+			if relay && codexDeltaLapsed(req.URL.Host) {
+				// it answered a delta not as one lately: whole on its socket
+			} else if d, ok := k.delta(body, shape); ok {
+				send = create(d)
+				if relay {
+					after = k.replyID
+				}
+			}
+			if send == nil {
+				send = full()
+			}
+			shape.input = nil
+			if codexMessageTooBig(req.URL.Host, len(send)) {
+				k.close()
+			} else {
+				res, err := t.turn(req, k, send, shape, true, after)
+				if !errors.Is(err, errCodexSocketAgain) {
+					return res, err
+				}
 			}
 		}
 	}
@@ -334,9 +389,12 @@ var (
 // turn.
 func codexSocketMessage(req *http.Request) ([]byte, bool) {
 	var body []byte
-	if wire := codexWireOf(req); wire != nil && wire.plain != nil {
-		body = wire.plain
-	} else {
+	if wire := codexWireOf(req); wire != nil {
+		if plain := wire.plainBody(); plain != nil {
+			body = plain
+		}
+	}
+	if body == nil {
 		rc, err := req.GetBody()
 		if err != nil {
 			return nil, false

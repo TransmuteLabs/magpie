@@ -42,8 +42,36 @@ type keptBody struct {
 	id   int64
 	from provider.Protocol
 	body []byte
+	plan *keptTurnPlan
 	// plain: body went unmasked, and is masked when its text is read
 	plain bool
+}
+
+func (b keptBody) retainedCap() int {
+	if b.plan != nil {
+		return b.plan.logicalLen
+	}
+	return cap(b.body)
+}
+
+func (t *trace) keepPromptBodyPlan(policy settings.RequestTextPolicy, id int64, from provider.Protocol, plan *socketTurnPlan, plain bool) {
+	if policy.Hidden || plan == nil || plan.logicalLen == 0 {
+		return
+	}
+	if plan.logicalLen > promptBodyMax {
+		if !plan.hasDataImage {
+			return
+		}
+		t.keepPromptBody(policy, id, from, plan.materialize(), plain)
+		return
+	}
+	snap := plan.promptSnapshot()
+	policy.Use(func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.bodies = append(t.bodies, keptBody{id: id, from: from, plan: snap, plain: plain})
+		t.trimPromptBodies()
+	})
 }
 
 // keepPromptBody keeps a request's masked body for its prompt's text, dropping
@@ -81,10 +109,10 @@ func retainedPromptBody(body []byte) []byte {
 func (t *trace) trimPromptBodies() {
 	total := 0
 	for _, b := range t.bodies {
-		total += cap(b.body)
+		total += b.retainedCap()
 	}
 	for len(t.bodies) > promptBodies || total > promptBodiesMax {
-		total -= cap(t.bodies[0].body)
+		total -= t.bodies[0].retainedCap()
 		t.bodies[0] = keptBody{}
 		t.bodies = t.bodies[1:]
 	}
@@ -101,7 +129,7 @@ func (t *trace) maskedBody(id int64, body []byte) {
 				t.bodies = slices.Delete(t.bodies, i, i+1)
 				return
 			}
-			t.bodies[i].body, t.bodies[i].plain = body, false
+			t.bodies[i].body, t.bodies[i].plan, t.bodies[i].plain = body, nil, false
 			t.trimPromptBodies()
 			return
 		}
@@ -164,6 +192,12 @@ func (s *Server) PromptTextWithPolicy(policy settings.RequestTextPolicy, id int6
 	kb, ok := s.trace.keptBodyOf(id)
 	if !ok || !slices.Contains(partOrder, kind) {
 		return PromptText{}, false
+	}
+	if kb.body == nil && kb.plan != nil {
+		kb.body = retainedPromptBody(leanImages(kb.plan.build(), true))
+		if kb.body == nil {
+			return PromptText{}, false
+		}
 	}
 	if kb.plain {
 		// masked here, not on the request's way (#3973); kept masked for

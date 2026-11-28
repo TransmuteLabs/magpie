@@ -3634,6 +3634,13 @@ serves it on `/v1/responses`, `/responses` and the Codex backend's
   answered `previous_response_not_found`, on which Codex opens a new socket
   and sends everything. `prevResponses` isn't used: Codex says `store:
   false`.
+  On `/backend-api/codex/responses`, an eligible continuation can carry
+  the canonical held history and new items separately
+  ([`responses_ws_plan.go`](../../internal/gateway/responses_ws_plan.go)).
+  When the selected upstream socket's turn shape matches, the gateway
+  sends the delta without constructing the full POST. A changed request,
+  an unavailable kept socket or an HTTP fallback uses the full body. The
+  public `/v1/responses` route keeps its existing reconstruction path.
 - `generate: false` (Codex's warmup) is answered locally with a
   `response.created` and `response.completed` of its own id; nothing is
   sent upstream. The socket refuses a warmup with `413 request_too_large`

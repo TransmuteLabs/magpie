@@ -82,6 +82,11 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 	// newer: the backend serves a model only to a client that knows it
 	provider.SawCodexClient(r.Header)
 	rest := strings.TrimPrefix(r.URL.Path, CodexPath)
+	if r.Method == http.MethodPost && rest == "/responses" {
+		if plan := socketTurnPlanOf(r); plan != nil && s.tryCodexBackendPlan(w, r, rest, plan) {
+			return
+		}
+	}
 	// a turn of Codex's own is read to codexBodyLimit, one for a magpie
 	// model held to the limit of every other route once it is named
 	body, ok := s.readRequestBody(w, r, provider.Responses, s.codexLimitOf())
@@ -1047,12 +1052,46 @@ func relayOnCredits(on *provider.Provider) bool {
 }
 
 func (s *Server) codexUpstream(w http.ResponseWriter, r *http.Request, rest string, body []byte) {
-	s.codexUpstreamOn(w, r, rest, body, nil)
+	s.codexUpstreamWithPlan(w, r, rest, body, nil, nil)
 }
 
 // codexUpstreamOn is codexUpstream signed by the account on instead of
 // Codex's own sign-in, when on isn't nil (compactOn).
 func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest string, body []byte, on *provider.Provider) {
+	s.codexUpstreamWithPlan(w, r, rest, body, on, nil)
+}
+
+func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, rest string, body []byte, on *provider.Provider, plan *socketTurnPlan) {
+	materializeBody := func() []byte {
+		if body == nil && plan != nil {
+			body = plan.materialize()
+		}
+		return body
+	}
+	bodyModel := func() string {
+		if body == nil && plan != nil {
+			return plan.model
+		}
+		return modelOf(body)
+	}
+	bodyLen := func() int {
+		if body == nil && plan != nil {
+			return plan.logicalLen
+		}
+		return len(body)
+	}
+	bodyStream := func() bool {
+		if body == nil && plan != nil {
+			return streamOf(plan.envelope)
+		}
+		return streamOf(body)
+	}
+	bodyServiceTier := func() string {
+		if body == nil && plan != nil {
+			return bodyTier(provider.Responses, plan.envelope)
+		}
+		return bodyTier(provider.Responses, body)
+	}
 	ctx, requestText := withRequestText(r.Context())
 	r = r.WithContext(withRequestPolicy(ctx))
 	policyProvider := "codex"
@@ -1064,7 +1103,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		if on != nil {
 			selected = *on
 		}
-		model := selected.OwnModelID(modelOf(body))
+		model := selected.OwnModelID(bodyModel())
 		r = r.WithContext(requestpolicy.WithSelection(r.Context(), candidateOf(selected, model).restID(), model))
 	}
 	// a gateway key's turn on Codex's own sign-in waits for its key's slot
@@ -1078,9 +1117,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	// row written below sums this call's tries in its own context (#4456)
 	r = r.WithContext(s.countBytes(r.Context()))
 	w0, body0 := w, body // as they came, for the fallbacks (codexFallBack)
+	fallbackBody := func() []byte {
+		if body0 == nil && plan != nil {
+			body0 = plan.materialize()
+		}
+		return body0
+	}
 	// Claude's blocks magpie gave Codex (claudeseal) are Claude's alone:
 	// to OpenAI each item is its summary, as before magpie carried them
-	body = withoutClaudeSeals(body)
+	if plan == nil {
+		body = withoutClaudeSeals(body)
+	}
 	base := provider.CodexBase
 	if apiKey(r.Header) && rest != "/models" {
 		base = codexAPIBase
@@ -1091,16 +1138,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	if r.Method == http.MethodPost && (rest == "/responses" || rest == "/responses/compact") {
 		holdKey = codexHoldKey(base, on)
 		if h, ok := codexHeld(holdKey, start); ok {
-			if rest == "/responses" && base == provider.CodexBase && on == nil && s.codexFallsBack(r, body0) {
+			if rest == "/responses" && base == provider.CodexBase && on == nil && s.codexFallsBack(r, fallbackBody()) {
 				// Codex's own sign-in held, and somewhere for the turn to
 				// go on to: the fallbacks answer, as they did the refusal
 				// that held it, not Codex handed that refusal again while
 				// it lasts (riverleaf88 on X: the turn after went on to
 				// the group no more, nor did the auto-review)
-				s.codexFallBack(w0, r, body0, &keptAlive{proto: provider.Responses, told: start, streams: streamOf(body0)})
+				fb := fallbackBody()
+				s.codexFallBack(w0, r, fb, &keptAlive{proto: provider.Responses, told: start, streams: streamOf(fb)})
 				return
 			}
-			s.writeCodexHeld(w, r, h, base, on, modelOf(body), start)
+			s.writeCodexHeld(w, r, h, base, on, bodyModel(), start)
 			return
 		}
 	}
@@ -1116,19 +1164,30 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		if on != nil {
 			to = *on
 		}
-		w, body, unmask, maskedHits, err = redactedHits(maskedFor(r.Context(), to, "", false, nil), w, body)
-		defer unmask()
-		if err != nil {
-			writeError(w, provider.Responses, maskStatus(err), err.Error())
-			return
+		maskCtx := maskedFor(r.Context(), to, "", false, nil)
+		if plan != nil && body == nil {
+			checkCtx, m, checkErr := maskingFor(maskCtx)
+			if m != nil || checkErr != nil || checkExtensionMasking(checkCtx) != nil {
+				body = plan.materialize()
+				body0 = body
+				plan = nil
+			}
+		}
+		if plan == nil {
+			w, body, unmask, maskedHits, err = redactedHits(maskCtx, w, body)
+			defer unmask()
+			if err != nil {
+				writeError(w, provider.Responses, maskStatus(err), err.Error())
+				return
+			}
 		}
 	}
-	if r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase {
+	if plan == nil && r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase {
 		// a replayed web search the request doesn't declare the tool for
 		// is refused by the ChatGPT backend (#1270), as on an account's
 		body = provider.DeclareSearch(body, strings.EqualFold(r.Header.Get("X-OpenAI-Internal-Codex-Responses-Lite"), "true"))
 	}
-	if r.Method == http.MethodPost && base == provider.CodexBase {
+	if plan == nil && r.Method == http.MethodPost && base == provider.CodexBase {
 		// a call in the history by a name the backend refuses (another
 		// provider's model wrote it) turned every turn and compaction
 		// away, as on an account's (provider.CodexToolNames, wing3556)
@@ -1151,7 +1210,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	// bytes with the same sign-in, and then of the subscription's
 	// fallbacks; nobody rests for it (夜松云 on Discord)
 	overload := r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
-	streams := streamOf(body)
+	streams := bodyStream()
 	kept := &keptAlive{proto: provider.Responses, told: start, streams: streams}
 	busyAgain := 0     // times the turn was asked again for an overload
 	var tried []string // what each of those said, for the request log
@@ -1165,7 +1224,12 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	first := firstToken{start: start} // the reply's first tokens (#196), counted as ms are
 	served := ""                      // the model the reply says answered
 	var uu Usage
-	metadata := requestSessionMetadata(r.Header, body)
+	var metadata sessionMetadata
+	if plan != nil && body == nil {
+		metadata = requestSessionMetadata(r.Header, plan.envelope)
+	} else {
+		metadata = requestSessionMetadata(r.Header, body)
+	}
 	kind := requestCallKind(r.Header, metadata)
 	var titleReply capturedBody // bounded; ordinary streams incur no copy
 	captureTitle := false
@@ -1187,15 +1251,24 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		if base == codexAPIBase {
 			who = "Codex's API key"
 		}
-		model := modelOf(body)
+		model := bodyModel()
 		kept.model = model // only a turn is kept alive (overload)
-		effort = requestEffort(provider.Responses, body)
+		if plan != nil && body == nil {
+			effort = plan.requestEffort()
+		} else {
+			effort = requestEffort(provider.Responses, body)
+		}
 		// the service tier the body goes out at, on the route and on each
 		// of its tries as the accounts loop's tries say it, so the Routing
 		// page's row tells a /fast turn (priority) apart (Anotiaww on X)
-		tier := bodyTier(provider.Responses, body)
+		tier := bodyServiceTier()
 		seat := Weighed{ID: "codex", Provider: "openai", Name: "OpenAI", Icon: "openai", Who: who, Kind: "account", Agent: "codex", Model: model}
-		link := s.titlePrompts.observe(r, body, metadata, kind, start)
+		var link *TitleLink
+		if plan != nil && body == nil {
+			link = s.titlePrompts.observePlan(r, plan, metadata, kind, start)
+		} else {
+			link = s.titlePrompts.observe(r, body, metadata, kind, start)
+		}
 		captureTitle = link != nil && isTitleKind(kind)
 		turn, scan := agentTurnOf(r, kind)
 		tools = scan
@@ -1208,7 +1281,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			user = on.Account.User
 		}
 		window := cmp.Or(provider.CodexWindow(user, model), catalog.ContextOf(model))
-		tr = s.trace.beginFor(r, Route{turn: turn, window: window, dirOf: dirOf(provider.Responses, body), tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, callerOf(r).agent), imageProvider: imageProvider, TitleLink: link, Time: start, Agent: callerOf(r).agent, Session: sessionOf(r.Header), Conv: convOf(r.Header, body), ParentSession: titleParentSession(r.Header, metadata, kind), Kind: kind, Model: model, Effort: effort, Tier: tier, Provider: "openai", Subagent: subagentPickOf(r),
+		var routeDir func() string
+		var conv string
+		if plan != nil && body == nil {
+			workDir := plan.workDir()
+			routeDir = func() string { return workDir }
+			conv = plan.convOf(r.Header)
+		} else {
+			routeDir = dirOf(provider.Responses, body)
+			conv = convOf(r.Header, body)
+		}
+		tr = s.trace.beginFor(r, Route{turn: turn, window: window, dirOf: routeDir, tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, callerOf(r).agent), imageProvider: imageProvider, TitleLink: link, Time: start, Agent: callerOf(r).agent, Session: sessionOf(r.Header), Conv: conv, ParentSession: titleParentSession(r.Header, metadata, kind), Kind: kind, Model: model, Effort: effort, Tier: tier, Provider: "openai", Subagent: subagentPickOf(r),
 			Order: []Weighed{seat}, Tries: []Try{{ID: seat.ID, Model: model, Effort: effort, Tier: tier, Start: start}}})
 		noteChecked(r, sentWhole, maskedHits)
 		if m := noteMasked(r, "chat", maskedHits, sentOf(maskedHits, body), tr.ID, "openai", model); m != nil {
@@ -1217,7 +1300,12 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		first.onFirst = s.trace.firstContent(tr)
 		live = liveBegin(inflightOf(r.Context()), model, provider.Responses)
 		live.routed("openai", model)
-		promptRead := s.inspectPrompt(*requestText, tr, provider.Responses, body, body, sentWhole)
+		var promptRead func() *Prompt
+		if plan != nil && body == nil {
+			promptRead = s.inspectPromptPlan(*requestText, tr, plan, sentWhole)
+		} else {
+			promptRead = s.inspectPrompt(*requestText, tr, provider.Responses, body, body, sentWhole)
+		}
 		end = func(status int, msg string, tokens, out int) {
 			ms := time.Since(start).Milliseconds()
 			ttft, text := first.ms()
@@ -1276,7 +1364,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	creditsAsked := false // asked again onto the account's credits, once (relayOnCredits)
 	resetNote := ""       // what spending it did, for the request log
 	resets := 0           // times a large request ChatGPT closed on was asked again (#1628)
-	sent := len(body)     // the bytes that went, compressed on a ChatGPT turn
+	sent := bodyLen()     // the bytes that went, compressed on a ChatGPT turn
 	began := start        // when the try now going began
 	// failWith tells Codex of a failure before any reply: as the stream's
 	// error once it was sent the stream's headers while it waited
@@ -1299,10 +1387,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		})
 		servedProvider, servedAccount := codexServed(base, r.Header, on)
 		rec := usage.Record{RouteID: tr.ID, Time: began, Agent: callerOf(r).agent, Provider: servedProvider, Host: provider.HostOf(base),
-			ProviderAccount: servedAccount, Model: modelOf(body), Requested: modelOf(body), Effort: effort,
+			ProviderAccount: servedAccount, Model: bodyModel(), Requested: bodyModel(), Effort: effort,
 			Millis: time.Since(began).Milliseconds(), Status: status, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header),
 			Kind: kind, Endpoint: r.URL.Path, HandedOn: true,
-			TierAsked: bodyTier(provider.Responses, body), TierSent: bodyTier(provider.Responses, body)}
+			TierAsked: bodyServiceTier(), TierSent: bodyServiceTier()}
 		failedWith(&rec, status, msg, "")
 		appendUsage(r, rec)
 		tried = append(tried, fmt.Sprintf("openai: %d %s", status, msg))
@@ -1368,11 +1456,21 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			if on != nil {
 				ctx = on.Via(traced)
 			}
-			req, err := http.NewRequestWithContext(ctx, r.Method, u, bytes.NewReader(body))
+			var reqBody io.Reader
+			if plan != nil && body == nil {
+				reqBody = &socketPlanReader{plan: plan}
+			} else {
+				reqBody = bytes.NewReader(body)
+			}
+			req, err := http.NewRequestWithContext(ctx, r.Method, u, reqBody)
 			if err != nil {
 				failWith(502, err.Error())
 				end(502, err.Error(), 0, 0)
 				return
+			}
+			if plan != nil && body == nil {
+				req.ContentLength = int64(plan.logicalLen)
+				req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(plan.materialize())), nil }
 			}
 			copyHeaders(req.Header, r.Header)
 			if on != nil {
@@ -1399,7 +1497,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// left to the transport, the reply comes back plain for the usage in it
 			req.Header.Del("Accept-Encoding")
 			var policyErr error
-			res, sent, err = sendCodexRelay(s.client, req, body, func(req *http.Request, wire int) (*http.Response, error) {
+			sendAttempt := func(req *http.Request, wire int) (*http.Response, error) {
 				policy, err := requestPolicy(req.Context(), policyProvider)
 				if err == nil && !requestpolicy.ConsumeRoutePermit(req.Context()) {
 					err = requestpolicy.FromContext(req.Context()).Dispatch(req.Context(), policy)
@@ -1408,10 +1506,15 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					policyErr = err
 					return nil, err
 				}
-				sentUp(r.Context(), wire, len(body))
+				sentUp(r.Context(), wire, bodyLen())
 				response, err := s.client.Do(req)
 				return gotDown(r.Context(), response), err
-			})
+			}
+			if plan != nil && body == nil {
+				res, sent, err = sendCodexRelayPlan(s.client, req, plan, sendAttempt)
+			} else {
+				res, sent, err = sendCodexRelay(s.client, req, body, sendAttempt)
+			}
 			if policyErr != nil {
 				failWith(429, "Request retry budget exhausted")
 				end(429, "Request retry budget exhausted", 0, 0)
@@ -1433,7 +1536,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					continue
 				}
 				if rest == "/responses" {
-					msg = codexUnreached(modelOf(body), err)
+					msg = codexUnreached(bodyModel(), err)
 				}
 				failWith(502, msg)
 				end(502, msg, 0, 0)
@@ -1524,7 +1627,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			msg, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 			res.Body.Close()
 			res.Body = io.NopCloser(bytes.NewReader(msg))
-			b, ok := withoutUnreadable(body, msg)
+			b, ok := withoutUnreadable(materializeBody(), msg)
 			if !ok {
 				break
 			}
@@ -1565,7 +1668,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// models was picked, which goes out with Codex's own sign-in
 			msg, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 			writeError(w, provider.Responses, res.StatusCode, codexKeyRefused(msg))
-			s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: modelOf(body),
+			s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
 				Provider: "openai", Agent: callerOf(r).agent, Status: res.StatusCode,
 				Millis: time.Since(start).Milliseconds(), Error: res.Status, headers: headerLogOf(r.Context()), requestText: requestText})
 			end(res.StatusCode, res.Status, 0, 0)
@@ -1577,15 +1680,15 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// its credits and resets looked at above, a 429 that names
 			// when the account is back holds it till then (codexHolds)
 			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on))
-			if overload && codexBusy(res.StatusCode, msg) && s.codexFallsBack(r, body) {
+			if overload && codexBusy(res.StatusCode, msg) && s.codexFallsBack(r, materializeBody()) {
 				// still too busy once asked again: the fallbacks answer
 				said := provider.APIError(msg, res.Status)
 				handOn(res.StatusCode, said, 0)
 				end(res.StatusCode, said, 0, 0)
-				s.codexFallBack(w0, r, body0, kept)
+				s.codexFallBack(w0, r, fallbackBody(), kept)
 				return
 			}
-			if overload && codexAccountOut(res.StatusCode, msg) && s.codexFallsBack(r, body) {
+			if overload && codexAccountOut(res.StatusCode, msg) && s.codexFallsBack(r, materializeBody()) {
 				// the account out of its allowance (its credits and resets
 				// looked at above): the fallbacks answer, as they do for a
 				// turn through magpie's accounts, rather than Codex handed
@@ -1593,16 +1696,16 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				said := provider.APIError(msg, res.Status)
 				handOut(res.StatusCode, said, msg)
 				end(res.StatusCode, said, 0, 0)
-				s.codexFallBack(w0, r, body0, kept)
+				s.codexFallBack(w0, r, fallbackBody(), kept)
 				return
 			}
-			if said, ok := codexSaidNothing(rest, modelOf(body), codexWho(base, on), res, msg); ok {
+			if said, ok := codexSaidNothing(rest, bodyModel(), codexWho(base, on), res, msg); ok {
 				// a failure with nothing said of it, which Codex shows as
 				// "Unknown error" alone (#409), or a web page Codex shows
 				// as its markup: said where the turn, or the compaction
 				// (outrageous_piglet on Discord), went
 				failWith(res.StatusCode, said)
-				s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: modelOf(body),
+				s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
 					Provider: "openai", Agent: callerOf(r).agent, Kind: callKind(r.Header), Status: res.StatusCode,
 					Millis: time.Since(start).Milliseconds(), Error: said, headers: headerLogOf(r.Context()), requestText: requestText})
 				end(res.StatusCode, said, 0, 0)
@@ -1615,7 +1718,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// come, an error before them held for the turn to be asked again
 		out := w
 		var hw *holdWriter
-		if overload && streams && (busyAgain < lastRetries || kept.sent || s.codexFallsBack(r, body)) {
+		if overload && streams && (busyAgain < lastRetries || kept.sent || s.codexFallsBack(r, materializeBody())) {
 			hw = newHoldWriter(w, true)
 			hw.alive, hw.streams, hw.ctx, hw.stop = kept, true, r.Context(), cancel
 			hw.name = "OpenAI"
@@ -1702,22 +1805,22 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				}
 				continue
 			}
-			if s.codexFallsBack(r, body) {
+			if s.codexFallsBack(r, materializeBody()) {
 				res.Body.Close()
 				handOn(hw.failure, said, 0)
 				end(hw.failure, said, 0, 0)
-				s.codexFallBack(w0, r, body0, kept)
+				s.codexFallBack(w0, r, fallbackBody(), kept)
 				return
 			}
 		}
-		if hw.mayAskAgain() && hw.failure != 0 && !hw.refused && codexAccountOut(hw.failure, hw.errBody()) && r.Context().Err() == nil && s.codexFallsBack(r, body) {
+		if hw.mayAskAgain() && hw.failure != 0 && !hw.refused && codexAccountOut(hw.failure, hw.errBody()) && r.Context().Err() == nil && s.codexFallsBack(r, materializeBody()) {
 			// the account out of its allowance, said on its stream before
 			// any of the reply: the fallbacks answer
 			said := "OpenAI: " + string(hw.errBody())
 			res.Body.Close()
 			handOut(hw.failure, said, hw.errBody())
 			end(hw.failure, said, 0, 0)
-			s.codexFallBack(w0, r, body0, kept)
+			s.codexFallBack(w0, r, fallbackBody(), kept)
 			return
 		}
 		hw.release()
@@ -1726,7 +1829,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	if sniff == nil {
 		return
 	}
-	call := Call{Time: start, From: provider.Responses, To: provider.Responses, Model: modelOf(body),
+	call := Call{Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
 		Provider: "openai", Agent: callerOf(r).agent, Kind: kind, Status: res.StatusCode,
 		Millis: time.Since(start).Milliseconds(), Fallback: resetNote, headers: headerLogOf(r.Context()), requestText: requestText}
 	if len(tried) > 0 {
@@ -1791,7 +1894,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		Input: uu.Input, Output: uu.Output, CacheRead: uu.CacheRead, CacheWrite: uu.CacheWrite,
 		Reasoning: uu.Reasoning, Effort: effort, Millis: call.Millis, Masking: maskingMs(r.Context(), 0),
 		// Codex's own sign-in: the request goes as Codex sent it
-		TierAsked: bodyTier(provider.Responses, body), TierSent: bodyTier(provider.Responses, body), TierServed: uu.Tier, TTFT: call.TTFT, FirstText: call.FirstText, FirstReasoning: call.FirstReasoning, ReasoningHidden: call.ReasoningHidden, Flow: call.Flow, Status: call.Status, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header), Kind: call.Kind,
+		TierAsked: bodyServiceTier(), TierSent: bodyServiceTier(), TierServed: uu.Tier, TTFT: call.TTFT, FirstText: call.FirstText, FirstReasoning: call.FirstReasoning, ReasoningHidden: call.ReasoningHidden, Flow: call.Flow, Status: call.Status, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header), Kind: call.Kind,
 		RequestID: requestID(res.Header), ResponseID: uu.ResponseID, Endpoint: r.URL.Path}
 	failedWith(&rec, call.Status, call.Error, errType)
 	if up := upBytesOf(r.Context()); up != nil {
