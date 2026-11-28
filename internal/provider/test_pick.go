@@ -34,6 +34,15 @@ func testOnRef(ctx context.Context) string {
 	return r
 }
 
+// WithPinnedPluginAccount carries an already admitted off-account route
+// into the Community fetch policy. The permission is bound to this account.
+func (p Provider) WithPinnedPluginAccount(ctx context.Context) context.Context {
+	if !p.IsPlugin() {
+		return ctx
+	}
+	return withPinnedTestAccount(ctx, p.Account)
+}
+
 func withPinnedTestAccount(ctx context.Context, acct *Account) context.Context {
 	if acct == nil {
 		return ctx

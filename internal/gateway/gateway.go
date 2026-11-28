@@ -5092,6 +5092,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// a stream that fails before anything is said is let go at
 			// once (hw.stop), not read on until the vendor hangs up
 			ctx, stop := context.WithCancel(withWireAt(r.Context(), at))
+			if c.off {
+				ctx = c.p.WithPinnedPluginAccount(ctx)
+			}
 			if isGroup {
 				ctx = groupTry(ctx)
 			}
