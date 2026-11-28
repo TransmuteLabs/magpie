@@ -89,10 +89,12 @@ never replayed.
 
 The state declarations cover `set`, agent rescan and lifecycle actions, `sync`,
 profile actions and the two desktop-isolation settings. Enriched settings
-routes include the upstream `settings/codex-suggestions` writer. Its held
-response regression preserves both the selected model and a later theme
-change with one POST for each. These share one publisher with the existing
-typed optimistic owners and visibility fences.
+routes include the suggestion, compaction percent, reset days, reset wait and
+alert channel writers. The archive and session-read mutations keep their
+own responses while invalidating older Settings projections. The held response
+regressions preserve earlier field edits and acknowledge each POST once.
+These share one publisher with the existing optimistic owners and visibility
+checks.
 
 About keeps the update source and local signing controls together. Download
 source and Community render through the existing lazy `updatesource.js`;

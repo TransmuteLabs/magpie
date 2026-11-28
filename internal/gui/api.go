@@ -2314,7 +2314,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the windows one agent is told, apart from every other's
 	// (settings.AgentContexts): Contexts replaces them, none takes them away
@@ -2687,7 +2687,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// how many hours before a used-up week renews no Codex reset is spent
 	// by itself for it, 0 for never (the default; Steve055s on X)
@@ -2701,7 +2701,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether a Codex account spends its credits once its allowance is
 	// used up, the Usage card's toggle, set on its own, and with Last
@@ -3341,7 +3341,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// a message to the saved Telegram chat or Discord webhook, to see that
 	// it arrives

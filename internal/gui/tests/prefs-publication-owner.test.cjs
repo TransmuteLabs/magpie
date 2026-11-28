@@ -57,6 +57,17 @@ function fixture() {
         else if (endpoint === "settings/codex-auto-reset") {
           settings.codexAutoReset = body.on ? [body.user.toLowerCase()] : [];
           settings.codexAutoResetOnly = body.on && body.when ? { [body.user.toLowerCase()]: body.when } : {};
+        } else if (endpoint === "settings/agent-compact-pct") {
+          const next = { ...(settings.agentCompactPcts || {}) };
+          if (body.pct) next[body.agent] = body.pct;
+          else delete next[body.agent];
+          settings.agentCompactPcts = next;
+        } else if (endpoint === "settings/codex-reset-days") {
+          settings.codexResetDaysLeast = body.least;
+          settings.codexResetDaysMost = body.most;
+        } else if (endpoint === "settings/codex-reset-wait") settings.codexResetWait = body.hours;
+        else if (endpoint === "settings/alert-channels") {
+          if ("discordWebhook" in body) settings.discordSet = Boolean(body.discordWebhook);
         } else if (endpoint === "settings") settings = { ...settings, ...body };
         else if (endpoint === "agents/arrange") {
           settings.agentOrder = body.order;
@@ -65,6 +76,8 @@ function fixture() {
         } else if (endpoint === "agents/here") settings.agentsHere = body.on ? [body.agent] : [];
         else if (endpoint === "usage/arrange") settings.usageOrder = body.order;
         else if (endpoint === "plugin-pages/arrange") settings.pluginPageOrder = body.order;
+        else if (endpoint === "settings/archive") settings.requestArchiveLocal = Boolean(body.on);
+        else if (endpoint === "sessions/reads") settings.sessionReads = { all: Boolean(body.all), agents: body.agents || {} };
         value = plain(settings);
         if (endpoint === "settings/agent-telemetry") value.refused = "fixture agent refused";
         if (endpoint === "settings/mtls/issue") value.mtlsSaved = "~/Downloads/fixture";
@@ -73,6 +86,7 @@ function fixture() {
         if (endpoint === "settings/search-keys") value = { settings: value, added: 2, had: 1 };
         if (endpoint === "settings/https") value = { on: false, saved: "fixture cert" };
         if (endpoint === "web-page") value = { on: false, port: 45678 };
+        if (endpoint === "settings/archive") value = { on: Boolean(body.on), local: true, maxMB: 20 };
         if (endpoint === "sessions/reads") value = { conversations: false };
         if (acknowledgments.has(endpoint)) value = { saved: true };
       } else {
@@ -464,3 +478,59 @@ test("a typed POST failure retains its original error and does not read authorit
   assert.equal(f.posts.length, 1);
   assert.equal(f.evaluate("prefsBusy"), 0);
 });
+
+for (const [endpoint, body, check] of [
+  ["settings/agent-compact-pct", { agent: "codex", pct: 85 }, (got) => assert.equal(got.agentCompactPcts?.codex, 85)],
+  ["settings/codex-reset-days", { least: 2, most: 10 }, (got) => {
+    assert.equal(got.codexResetDaysLeast, 2);
+    assert.equal(got.codexResetDaysMost, 10);
+  }],
+  ["settings/codex-reset-wait", { hours: 12 }, (got) => assert.equal(got.codexResetWait, 12)],
+  ["settings/alert-channels", { discordWebhook: "https://discord.com/api/webhooks/1/fixture" }, (got) => assert.equal(got.discordSet, true)],
+]) {
+  test(`late ${endpoint} reconciles overlapping Settings writes`, async () => {
+    const f = fixture(), held = f.hold(endpoint);
+    const first = f.write(endpoint, body);
+    await held.requested;
+    await f.write("settings/context-cap", { at: 0 });
+    held.release();
+    const result = await first;
+    assert.equal(result.contextCap, undefined, "late specialized snapshot must not restore cleared contextCap");
+    assert.equal(f.sandbox.prefs.contextCap, undefined);
+    check(result);
+    assert.equal(f.posts.length, 2);
+  });
+
+  test(`${endpoint} save acknowledgment reloads authoritative Settings`, async () => {
+    const f = fixture();
+    f.acknowledgments.add(endpoint);
+    const result = await f.write(endpoint, body);
+    assert.equal(result.saved, undefined, "acknowledgment must reload full Settings instead of publishing {saved:true}");
+    assert.equal(result.contextCap, initial.contextCap);
+    check(result);
+    assert.equal(f.posts.length, 1);
+    assert.equal(f.reads.length, 1);
+  });
+}
+
+for (const [endpoint, body, expectedReply, checkField] of [
+  ["settings/archive", { on: true }, { on: true, local: true, maxMB: 20 }, (got) => assert.equal(got.requestArchiveLocal, true)],
+  ["sessions/reads", { all: true, agents: { codex: true } }, { conversations: false }, (got) => assert.deepEqual(plain(got.sessionReads), { all: true, agents: { codex: true } })],
+]) {
+  test(`owned ${endpoint} keeps its nonsettings reply and invalidates an overlapping full Settings write`, async () => {
+    const f = fixture(), held = f.hold("settings/busy-load");
+    const pending = f.write("settings/busy-load", { at: 50 });
+    await held.requested;
+    f.errors.set("settings", "owned route must not issue an authority GET");
+    const reply = await f.evaluate(`writingPrefs(api(${JSON.stringify(endpoint)}, ${JSON.stringify(body)}))`);
+    assert.deepEqual(plain(reply), expectedReply);
+    assert.equal(f.reads.length, 0);
+    f.errors.delete("settings");
+    held.release();
+    const full = await pending;
+    checkField(full);
+    checkField(f.sandbox.prefs);
+    assert.equal(f.reads.length, 1);
+    assert.equal(f.posts.length, 2);
+  });
+}

@@ -127,7 +127,7 @@ const readTags = new WeakMap();
 
 // heads, when given, is shown the answer's headers (loadQuotas' X-Magpie-Reading);
 // signal, when given, cancels the request (a read the reader moved on from)
-const prefSettingsRoutes = new Set(("quota-left quota-reads search-all search-count agent-telemetry account-discovery update-skip plain-names bare-ids busy-load codex-agents-v1 guide desktop-longest full-context context-cap context-cap-mode agent-compact agent-contexts agent-suffix codex-compact-held/drop codex-async-compact codex-descriptions codex-predictions codex-suggestions disabled-models codex-titles redact-route codex-auto-review codex-service-tier codex-client codex-open codex-warm-at codex-auto-reset codex-reset-lead codex-credits workbuddy-checkin trae-checkin minimax-checkin qoder-checkin plugin-checkin plugin-option checkin-account text-size panel-shortcut login lan cors allowips redact-rules redact-rule redact-actions redact-allow github-token bark update-mirror search-api gateway-mode join mtls mtls/issue mtls/revoke claude-cache claude-attribution").split(" "));
+const prefSettingsRoutes = new Set(("quota-left quota-reads search-all search-count agent-telemetry account-discovery update-skip plain-names bare-ids busy-load codex-agents-v1 guide desktop-longest full-context context-cap context-cap-mode agent-compact agent-compact-pct agent-contexts agent-suffix codex-compact-held/drop codex-async-compact codex-descriptions codex-predictions codex-suggestions disabled-models codex-titles redact-route codex-auto-review codex-service-tier codex-client codex-open codex-warm-at codex-auto-reset codex-reset-lead codex-reset-days codex-reset-wait codex-credits workbuddy-checkin trae-checkin minimax-checkin qoder-checkin plugin-checkin plugin-option checkin-account text-size panel-shortcut login lan cors allowips redact-rules redact-rule redact-actions redact-allow github-token bark alert-channels update-mirror search-api gateway-mode join mtls mtls/issue mtls/revoke claude-cache claude-attribution").split(" "));
 const prefRequests = new Set(), prefResults = new WeakMap(), prefWaiters = new Set();
 let prefVersion = 0, prefRead = 0, prefReadAt = 0, prefSnapshot = null, prefAt = 0;
 let prefNeedsRead = false;
@@ -137,7 +137,7 @@ function prefState(path) {
     /^(agents\/(connect|restart|disconnect|disconnect-offline|keep|reapply|stage|telemetry)\/[^/]+|profile\/(save|use|delete|rename))$/.test(path);
 }
 function prefShape(path) {
-  if (["agents/arrange", "agents/here", "usage/arrange", "plugin-pages/arrange", "tune/apply", "tune/undo", "tune/takeover"].includes(path)) return "owned";
+  if (["agents/arrange", "agents/here", "usage/arrange", "plugin-pages/arrange", "tune/apply", "tune/undo", "tune/takeover", "settings/archive", "sessions/reads"].includes(path)) return "owned";
   if (prefState(path)) return "state";
   if (path === "settings/port" || path === "settings/search-keys") return "settings";
   return path === "settings" || path.startsWith("settings/") && prefSettingsRoutes.has(path.slice(9)) ||

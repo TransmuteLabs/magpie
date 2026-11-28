@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,9 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/agentenv"
+	"github.com/yetone/magpie/internal/autostart"
 	"github.com/yetone/magpie/internal/extension"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/settings"
@@ -417,5 +420,172 @@ func TestGPURenderingSettingsAreDesktopOnly(t *testing.T) {
 	call(desktop, "POST", "/api/settings", `{"theme":"light","gpuRendering":null}`)
 	if settings.Load().GPURendering != nil {
 		t.Fatal("desktop reset did not clear the choice")
+	}
+}
+
+func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		body  string
+		saved func(settings.Settings) bool
+		shown func(settingsJSON) bool
+	}{
+		{
+			name:  "agent-compact-pct",
+			path:  "/api/settings/agent-compact-pct",
+			body:  `{"agent":"codex","pct":85}`,
+			saved: func(s settings.Settings) bool { return s.AgentCompactPcts["codex"] == 85 },
+			shown: func(s settingsJSON) bool { return s.AgentCompactPcts["codex"] == 85 },
+		},
+		{
+			name:  "codex-reset-days",
+			path:  "/api/settings/codex-reset-days",
+			body:  `{"least":2,"most":10}`,
+			saved: func(s settings.Settings) bool { return s.CodexResetDaysLeast == 2 && s.CodexResetDaysMost == 10 },
+			shown: func(s settingsJSON) bool { return s.CodexResetDaysLeast == 2 && s.CodexResetDaysMost == 10 },
+		},
+		{
+			name:  "codex-reset-wait",
+			path:  "/api/settings/codex-reset-wait",
+			body:  `{"hours":12}`,
+			saved: func(s settings.Settings) bool { return s.CodexResetWait == 12 },
+			shown: func(s settingsJSON) bool { return s.CodexResetWait == 12 },
+		},
+		{
+			name: "alert-channels",
+			path: "/api/settings/alert-channels",
+			body: `{"discordWebhook":"https://discord.com/api/webhooks/1/fixture"}`,
+			saved: func(s settings.Settings) bool {
+				return s.DiscordWebhook == "https://discord.com/api/webhooks/1/fixture"
+			},
+			shown: func(s settingsJSON) bool { return s.DiscordSet && s.DiscordWebhook == "" },
+		},
+	}
+
+	const env = "WEBKIT_DISABLE_COMPOSITING_MODE=0"
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := sandboxHome(t)
+			t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+			t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+			t.Setenv("MAGPIE_NO_ACCOUNTS", "1")
+			t.Setenv("MAGPIE_PLUGIN_MARKET", "off")
+			t.Setenv("MAGPIE_ADDR", "")
+
+			if err := provider.Save(provider.Provider{
+				ID:        "fixture-search",
+				Name:      "Settings search fixture",
+				Responses: "https://api.openai.com/v1",
+				Key:       "fixture",
+				Models:    []string{"gpt-5-mini"},
+				ListOff:   true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			picksPath := filepath.Join(filepath.Dir(provider.Path()), "auto-picks.json")
+			if err := os.WriteFile(picksPath, []byte(`{"seeded":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			provider.Changed()
+			t.Cleanup(provider.Changed)
+
+			previousServer := served.Swap(nil)
+			t.Cleanup(func() { served.Store(previousServer) })
+			previousLogin := loginState
+			t.Cleanup(func() { loginState = previousLogin })
+			oldRun := webkitRun
+			webkitRun = &webkitRunInfo{Auto: false, GPU: true, User: []string{env}}
+			t.Cleanup(func() { webkitRun = oldRun })
+
+			desktop := Handler(nil, nil)
+			browser := Handler(appWebHost{webHost{}, nil}, nil)
+
+			// 1. Canceled request skips response body and auto-picks settlement while keeping saved state.
+			reqCtx, cancel := context.WithCancel(t.Context())
+			loginState = func() autostart.State {
+				loginState = previousLogin
+				cancel()
+				return autostart.Off
+			}
+			canceled := do(desktop, httptest.NewRequestWithContext(reqCtx, http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			if canceled.Body.Len() != 0 {
+				t.Fatalf("canceled POST %s wrote body %q", tc.path, canceled.Body.String())
+			}
+			if !tc.saved(settings.Load()) {
+				t.Fatalf("canceled POST %s did not persist setting", tc.path)
+			}
+			picksRaw, err := os.ReadFile(picksPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var picks struct {
+				Search string `json:"searcher"`
+			}
+			if err := json.Unmarshal(picksRaw, &picks); err != nil {
+				t.Fatal(err)
+			}
+			if picks.Search != "" {
+				t.Fatalf("canceled POST %s settled auto-picks: %+v", tc.path, picks)
+			}
+
+			// 2. Unavailable account authority acknowledges persistence without publishing an unchecked snapshot.
+			catalog := extension.CatalogPath()
+			if err := os.MkdirAll(filepath.Dir(catalog), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(catalog, []byte(`[]`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			private := filepath.Join(filepath.Dir(catalog), "private")
+			if err := os.WriteFile(private, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ackReply := do(desktop, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			var ack map[string]bool
+			if ackReply.Code != http.StatusOK || json.Unmarshal(ackReply.Body.Bytes(), &ack) != nil || len(ack) != 1 || !ack["saved"] {
+				t.Fatalf("POST %s without account authority = %d %s, want saved acknowledgment", tc.path, ackReply.Code, ackReply.Body)
+			}
+			picksRaw, err = os.ReadFile(picksPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(picksRaw, &picks); err != nil {
+				t.Fatal(err)
+			}
+			if picks.Search != "" {
+				t.Fatalf("unavailable-authority POST %s settled auto-picks: %+v", tc.path, picks)
+			}
+			if err := os.Remove(private); err != nil {
+				t.Fatal(err)
+			}
+
+			// 3. Browser requests omit desktop GPU settings while desktop requests keep them.
+			gpuOn := true
+			cur := settings.Load()
+			cur.GPURendering = &gpuOn
+			if err := settings.Save(cur); err != nil {
+				t.Fatal(err)
+			}
+			webReply := do(browser, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			var webGot settingsJSON
+			if webReply.Code != http.StatusOK || json.Unmarshal(webReply.Body.Bytes(), &webGot) != nil {
+				t.Fatalf("browser POST %s: %d %s", tc.path, webReply.Code, webReply.Body)
+			}
+			if !tc.shown(webGot) {
+				t.Fatalf("browser POST %s did not return saved state: %s", tc.path, webReply.Body)
+			}
+			if strings.Contains(webReply.Body.String(), env) || strings.Contains(webReply.Body.String(), `"gpuRendering"`) {
+				t.Fatalf("browser POST %s exposed desktop GPU settings: %s", tc.path, webReply.Body)
+			}
+			deskReply := do(desktop, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			var deskGot settingsJSON
+			if deskReply.Code != http.StatusOK || json.Unmarshal(deskReply.Body.Bytes(), &deskGot) != nil {
+				t.Fatalf("desktop POST %s: %d %s", tc.path, deskReply.Code, deskReply.Body)
+			}
+			if !tc.shown(deskGot) || !strings.Contains(deskReply.Body.String(), env) || !strings.Contains(deskReply.Body.String(), `"gpuRendering":true`) {
+				t.Fatalf("desktop POST %s omitted desktop GPU settings: %s", tc.path, deskReply.Body)
+			}
+		})
 	}
 }
