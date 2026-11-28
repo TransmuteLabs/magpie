@@ -892,26 +892,30 @@ const secretName = ".secret"
 var (
 	secretMu sync.Mutex
 	secret   []byte
+	// secretAt is the file secret was read from: the key is kept for the
+	// folder it belongs to, not for whatever Dir names next
+	secretAt string
 )
 
 // pageSecret is that key.
 func pageSecret() ([]byte, error) {
 	secretMu.Lock()
 	defer secretMu.Unlock()
-	if secret != nil {
+	p := filepath.Join(Dir(), secretName)
+	if secret != nil && secretAt == p {
 		return secret, nil
 	}
-	p := filepath.Join(Dir(), secretName)
+	secret = nil
 	if b, err := os.ReadFile(p); err == nil {
 		if k, err := hex.DecodeString(strings.TrimSpace(string(b))); err == nil && len(k) == 32 {
-			secret = k
+			secret, secretAt = k, p
 			return k, nil
 		}
 	}
 	defer lock()()
 	if b, err := os.ReadFile(p); err == nil {
 		if k, err := hex.DecodeString(strings.TrimSpace(string(b))); err == nil && len(k) == 32 {
-			secret = k
+			secret, secretAt = k, p
 			return k, nil
 		}
 	}
@@ -931,7 +935,7 @@ func pageSecret() ([]byte, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	secret = k
+	secret, secretAt = k, p
 	return k, nil
 }
 
