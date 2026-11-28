@@ -290,7 +290,7 @@ func pinnedBy(ts []pinTarget, w Weighed, c *candidate) bool {
 // group's effort, fast), and nothing is written of it: routing still
 // leaves it out, and its failure rests nothing (candidate.off). Asked
 // only once no account planned is named: it reads logins.json.
-func pinOff(raw, want string, targets []pinTarget, cands []candidate, pl planned, from provider.Protocol) (candidate, Weighed, bool) {
+func (s *Server) pinOff(raw, want string, targets []pinTarget, cands []candidate, pl planned, from provider.Protocol) (candidate, Weighed, bool) {
 	seen := map[string]bool{}
 	for _, w := range append(slices.Clone(pl.order), pl.left...) {
 		k := strings.ToLower(w.Provider) + "/" + w.Model
@@ -331,7 +331,7 @@ func pinOff(raw, want string, targets []pinTarget, cands []candidate, pl planned
 			if o.KeyID == "" {
 				served = o.Account.User
 			}
-			row := weighed(c, *p, weighing{}, w.Fallback, from)
+			row := s.weighed(c, *p, weighing{}, w.Fallback, from)
 			row.Via = w.Via
 			row.Unlisted = !p.AccountServes(served, w.Model)
 			return c, row, true

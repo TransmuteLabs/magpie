@@ -712,7 +712,7 @@ func (s *Server) keepDecide(ctx context.Context, p provider.Provider, rec *usage
 	if !ok {
 		c = candidate{p: p, model: rec.Model, rest: p.ID}
 	}
-	seat := weighed(c, p, weighing{}, false, provider.Chat)
+	seat := s.weighed(c, p, weighing{}, false, provider.Chat)
 	model := p.ID + "/" + rec.Model
 	rt := Route{Time: rec.Time, Agent: rec.Agent, Kind: "routing", Model: model, Provider: p.ID, Order: []Weighed{seat},
 		Tries: []Try{{ID: seat.ID, Model: rec.Model, Start: rec.Time, Done: true, Status: rec.Status, Millis: rec.Millis, Error: rec.Error, Served: rec.Served, UpstreamFailure: rec.UpstreamFailure}}}

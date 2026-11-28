@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -53,7 +54,7 @@ func mgmtFixture(t *testing.T, now time.Time) {
 		{Provider: "codex", Name: "Codex key", Kind: "balance", Balance: "$3"},
 	}
 	old := mgmtCards
-	mgmtCards = func(time.Time) []provider.SubscriptionQuota { return slices.Clone(cards) }
+	mgmtCards = func(context.Context, time.Time) []provider.SubscriptionQuota { return slices.Clone(cards) }
 	t.Cleanup(func() { mgmtCards = old })
 }
 

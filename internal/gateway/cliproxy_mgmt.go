@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -51,7 +52,7 @@ const (
 )
 
 // mgmtCards are the cards an account is read from; a test sets them.
-var mgmtCards = provider.CachedCards
+var mgmtCards = provider.CachedCardsContext
 
 // mgmtKinds are the providers told, by magpie's id, as CLIProxyAPI names
 // them in an auth file's provider.
@@ -89,13 +90,13 @@ func mgmtAdmit(w http.ResponseWriter, r *http.Request) (*quotaScope, bool) {
 		mgmtError(w, http.StatusUnauthorized, "missing management key")
 		return nil, false
 	}
-	return scopeQuotas(w, r)
+	return scopeQuotas(r.Context(), w, r)
 }
 
-func mgmtAccounts(scope *quotaScope, now time.Time) []mgmtAccount {
+func mgmtAccounts(ctx context.Context, scope *quotaScope, now time.Time) []mgmtAccount {
 	out := []mgmtAccount{}
 	seen := map[string]bool{}
-	for _, q := range scope.cards(mgmtCards(now)) {
+	for _, q := range scope.cards(ctx, mgmtCards(ctx, now)) {
 		kind, ok := mgmtKinds[q.Provider]
 		if !ok || q.Kind == "plan" || q.Kind == "balance" {
 			continue
@@ -120,7 +121,7 @@ func (s *Server) mgmtAuthFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	files := []map[string]any{}
-	for _, a := range mgmtAccounts(scope, now) {
+	for _, a := range mgmtAccounts(r.Context(), scope, now) {
 		q := a.card
 		label := q.Alias
 		if label == "" {
@@ -140,7 +141,9 @@ func (s *Server) mgmtAuthFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		files = append(files, f)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"observed_at": now.UTC(), "files": files})
+	if !quotaRequestDone(r.Context(), w, r) {
+		writeJSON(w, http.StatusOK, map[string]any{"observed_at": now.UTC(), "files": files})
+	}
 }
 
 // mgmtCall is CLIProxyAPI's api-call request, its three spellings of
@@ -194,12 +197,15 @@ func (s *Server) mgmtAPICall(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	var acct *mgmtAccount
 	if idx := c.index(); idx != "" {
-		for _, a := range mgmtAccounts(scope, now) {
+		for _, a := range mgmtAccounts(r.Context(), scope, now) {
 			if a.index == idx {
 				acct = &a
 				break
 			}
 		}
+	}
+	if quotaRequestDone(r.Context(), w, r) {
+		return
 	}
 	if acct == nil {
 		mgmtError(w, http.StatusBadRequest, "auth credential not found for auth_index")

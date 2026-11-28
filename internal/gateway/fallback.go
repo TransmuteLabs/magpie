@@ -5319,7 +5319,7 @@ func streamStatus(msg string) int {
 // sends one a test (tmr11235 on X: a plugin testing an account before it
 // is turned on). offOK is false for a caller held to limits (keyHolds,
 // accountHolds), which is told no rather than reaching it.
-func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, offOK bool) ([]candidate, planned, int, string) {
+func (s *Server) pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, offOK bool) ([]candidate, planned, int, string) {
 	want := pinnedName(raw)
 	// by its stable id too, as AccountsPath lists it: "<provider>/<id>",
 	// or the id alone; a key so, whatever it is named
@@ -5359,7 +5359,7 @@ func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, of
 			return nil, pl, http.StatusBadRequest, fmt.Sprintf("%s: %s's plan doesn't list %s", AccountHeader, w.Who, w.Model)
 		}
 	}
-	if c, w, found := pinOff(raw, want, targets, cands, pl, from); found {
+	if c, w, found := s.pinOff(raw, want, targets, cands, pl, from); found {
 		switch {
 		case !offOK:
 			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: %s is turned off in magpie, and a gateway key held to limits doesn't send to an account that is off", AccountHeader, w.Who)
