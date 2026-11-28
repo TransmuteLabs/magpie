@@ -29,9 +29,10 @@ const (
 )
 
 type Catalog struct {
-	URL, Key string
-	Models   []catalog.Model
-	Working  func(int) int
+	URL, Key       string
+	Models         []catalog.Model
+	Working        func(int) int
+	CompactPercent int
 }
 
 type Options struct {

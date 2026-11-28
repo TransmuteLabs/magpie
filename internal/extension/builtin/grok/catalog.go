@@ -88,9 +88,19 @@ func compactPercent(visible Catalog, model catalog.Model, window int) int {
 	}
 	tokens := min(model.Context, model.Compact)
 	if tokens <= 0 {
-		tokens = visible.Working(model.Context)
+		if visible.Working != nil {
+			tokens = visible.Working(model.Context)
+		} else {
+			tokens = model.Context
+		}
 	}
-	if tokens <= 0 || tokens >= window {
+	if tokens <= 0 {
+		return 0
+	}
+	if pct := visible.CompactPercent; pct > 0 && pct < 100 {
+		return max(1, min(tokens, window)*pct/window)
+	}
+	if tokens >= window {
 		return 0
 	}
 	return max(1, tokens*100/window)
