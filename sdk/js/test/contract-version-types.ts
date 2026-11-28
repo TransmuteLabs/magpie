@@ -1,6 +1,6 @@
-import { type AccountCheckinResult, type Compatibility, type Contract, type ExecuteRequest, type Manifest, type Model } from "../index.js";
+import { type AccountCheckinResult, type Compatibility, type Contract, type ExecuteRequest, type Manifest, type Model, type UsageResult } from "../index.js";
 
-for (const minor of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] as const) {
+for (const minor of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22] as const) {
   const contract: Contract = { version: { major: 1, minor }, capabilities: ["module-rpc"] };
   const manifest: Manifest = {
     schema: 1, id: "typed-contract", version: "1.0.0", runtime: "bun", entry: "worker.js", contract,
@@ -9,9 +9,18 @@ for (const minor of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1
 }
 
 type AssertFalse<Value extends false> = Value;
-type UnsupportedMinorRejected = AssertFalse<21 extends Contract["version"]["minor"] ? true : false>;
+type UnsupportedMinorRejected = AssertFalse<23 extends Contract["version"]["minor"] ? true : false>;
 type UnsupportedMajorRejected = AssertFalse<2 extends Contract["version"]["major"] ? true : false>;
-type UnsupportedHostAPIRejected = AssertFalse<"^1.21" extends Compatibility["hostAPI"] ? true : false>;
+type UnsupportedHostAPIRejected = AssertFalse<"^1.23" extends Compatibility["hostAPI"] ? true : false>;
+const usageCAS: Compatibility = { hostAPI: "^1.21" };
+const usageCheck: Compatibility = { hostAPI: "^1.22" };
+const stateBackedUsage: UsageResult[] = [
+  { usage: {}, stateCas: { key: "quota", version: "0", value: { used: 10 } } },
+  { usage: {}, stateCheck: { key: "quota", version: "1" } },
+];
+void usageCAS;
+void usageCheck;
+void stateBackedUsage;
 const compatibility: Compatibility = { hostAPI: "^1.8", nativeABI: 1 };
 void compatibility;
 const decisionCompatibility: Compatibility = { hostAPI: "^1.7", nativeABI: 1 };
@@ -26,8 +35,8 @@ const legacyContracts: Contract[] = [
   { version: { major: 1, minor: 5 }, capabilities: ["module-rpc"] },
 ];
 const future: Contract = {
-  // @ts-expect-error SDK API 1.21 is outside the negotiated range.
-  version: { major: 1, minor: 21 },
+  // @ts-expect-error SDK API 1.23 is outside the negotiated range.
+  version: { major: 1, minor: 23 },
   capabilities: ["session-source"],
 };
 void sourcePreview;

@@ -17,7 +17,7 @@ It requires Node 22+ and npm. Untagged Git descriptions such as a bare commit or
 with the application built from the same checkout and version; this target
 does not publish or run as part of ordinary Go builds.
 
-Package release versions are separate from the wire contract revision API 1.20
+Package release versions are separate from the wire contract revision API 1.22
 and native ABI 1. Module manifest contract minima and capability gates keep
 those protocol numbers, irrespective of the package release version.
 Declare the minimum contract and capabilities your module needs. `CONTRACT` describes available
@@ -44,6 +44,7 @@ minor 0. No external module is required for Magpie startup.
 | Bounded response recovery through existing host retry owners | [API1.12 request policy](../../docs/subsystems/request-policy.md) |
 | Selected budget policy | [API1.13 budget policy](../../docs/subsystems/plugin-runtime.md#executable-budget-policy) |
 | Scoped search of built-in Memory from local tools | [API1.14 tool recall](../../docs/subsystems/memory.md#sdk-tool-recall) |
+| Publish Usage against private state | [API1.21 state CAS and API1.22 state checks](../../docs/subsystems/extension-providers.md) |
 
 The [manifest validator](manifest.js) and capability-specific validators own
 author admission. Ordinary host adapters own selected accounts, permissions,

@@ -56,7 +56,7 @@ const capabilities = {
 };
 
 export const CONTRACT = Object.freeze({
-  version: Object.freeze({ major: 1, minor: 20 }),
+  version: Object.freeze({ major: 1, minor: 22 }),
   capabilities: Object.freeze(Object.keys(capabilities)),
 });
 

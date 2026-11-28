@@ -32,7 +32,7 @@ const configure = (id = "configure", extra = {}) => ({
 });
 
 test("current SDK preserves API 1.1 primary and service authority projections", () => {
-  assert.deepEqual(SDK.CONTRACT.version, { major: 1, minor: 20 });
+  assert.deepEqual(SDK.CONTRACT.version, { major: 1, minor: 22 });
   assert.equal(new Set(SDK.CONTRACT.capabilities).size, SDK.CONTRACT.capabilities.length);
   assert.equal(SDK.CONTRACT.capabilities.includes("module-rpc"), true);
   assert.equal(SDK.CONTRACT.capabilities.includes("session-storage-source"), true);
@@ -48,6 +48,20 @@ test("current SDK preserves API 1.1 primary and service authority projections", 
   assert.deepEqual(SDK.publicManifest(service).actions, service.actions);
   assert.throws(() => SDK.serviceManifest(root, "missing"), SDK.SDKError);
   assert.throws(() => { service.actions[0].inputSchema.bad = true; }, TypeError);
+});
+
+test("API 1.21 and 1.22 compatibility follows the declared contract", () => {
+  for (const minor of [21, 22]) {
+    const manifest = compositeManifest();
+    manifest.contract.version.minor = minor;
+    manifest.compatibility.hostAPI = `^1.${minor}`;
+    assert.equal(SDK.validateManifest(manifest).compatibility.hostAPI, `^1.${minor}`);
+    manifest.contract.version.minor--;
+    assert.throws(() => SDK.validateManifest(manifest), SDK.SDKError);
+  }
+  const future = compositeManifest();
+  future.contract.version.minor = 23;
+  assert.throws(() => SDK.validateManifest(future), SDK.SDKError);
 });
 
 test("module actions require configure, auto-dispatch input/action and reject streaming even if caught", async () => {

@@ -1,4 +1,6 @@
+import { Buffer } from "node:buffer";
 import { SDKError } from "./bytes.js";
+import { stringifyJSON } from "./manifest.js";
 import { validateRichQuotaWindow } from "./rich-quota.js";
 
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -16,6 +18,13 @@ export function validateUsageResult(manifest, value) {
   if (Object.hasOwn(value, "revision")) {
     if (manifest.contract.version.minor < 4) invalid();
     parseUsageRevision(value.revision);
+  }
+  const hasCAS = Object.hasOwn(value, "stateCas");
+  if (Object.hasOwn(value, "stateCheck")) {
+    const check = value.stateCheck;
+    if (manifest.contract.version.minor < 22 || !object(check) ||
+        typeof check.key !== "string" || !check.key || hasCAS || value.readDeferred || value.error) invalid();
+    parseUsageRevision(check.version);
   }
   let fresh = !value.error && !value.asOf && !value.readDeferred, ordinary = false;
   for (const window of value.windows ?? []) {
@@ -38,5 +47,15 @@ export function validateUsageResult(manifest, value) {
       fresh = fresh && !unknown && !window.asOf;
     }
   }
-  return Boolean(fresh && ordinary);
+  const authoritative = Boolean(fresh && ordinary);
+  if (hasCAS) {
+    const cas = value.stateCas;
+    if (manifest.contract.version.minor < 21 || !authoritative ||
+        !object(cas) || typeof cas.key !== "string" || !cas.key) invalid();
+    if (cas.version != null && cas.version !== "") parseUsageRevision(cas.version);
+    let encoded;
+    try { encoded = stringifyJSON(cas.value); } catch { invalid(); }
+    if (encoded === undefined || Buffer.byteLength(encoded) > (1 << 20)) invalid();
+  }
+  return authoritative;
 }
