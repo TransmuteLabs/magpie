@@ -224,7 +224,7 @@ func TestToolLoopRecognizesAlternateResultSpellings(t *testing.T) {
 				vendor := &countingVendor{}
 				url := toolLoopOn(t, vendor) + ask.path
 				body := func(turn exchangeOfTurn) string {
-					return strings.Replace(toolTurns(ask.from, toolLoopRepeats, turn, ask.stream),
+					return strings.Replace(toolTurns(ask.from, toolLoopStops, turn, ask.stream),
 						spelling.literal, spelling.alternate, spelling.count)
 				}
 				got := askAgent(t, url, body(codexRead))
