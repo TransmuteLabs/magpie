@@ -808,6 +808,21 @@ func TestSocketOutputItemOwnsOnlyTheDecodedItem(t *testing.T) {
 	}
 }
 
+func heldSocketReplyProbe(t *testing.T, socket *responsesSocket, id, want string) weak.Pointer[byte] {
+	t.Helper()
+	socket.mu.Lock()
+	defer socket.mu.Unlock()
+	turn, found := socket.held(id)
+	if !found || len(turn.items) == 0 {
+		t.Fatalf("held turn %q has no reply", id)
+	}
+	reply := turn.items[len(turn.items)-1]
+	if string(reply) != want {
+		t.Fatalf("held turn %q reply = %s, want %s", id, reply, want)
+	}
+	return weak.Make(&reply[0])
+}
+
 func TestResponsesSocketReleasesOutputEnvelopesAfterInterrupt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const keptItem = `{"type":"message","id":"msg_kept","role":"assistant","status":"completed","content":[{"type":"output_text","text":"kept"}]}`
@@ -910,6 +925,8 @@ func TestResponsesSocketReleasesOutputEnvelopesAfterInterrupt(t *testing.T) {
 		}
 		synctest.Wait()
 		kept := readProbe()
+		// Completed turns may repack the writer's reply into canonical history.
+		kept.item = heldSocketReplyProbe(t, &socket, "resp_kept", keptItem)
 		runtime.GC()
 		check("completed turn", kept, true)
 
@@ -980,7 +997,6 @@ func TestResponsesSocketEvictsIdleHeldTurns(t *testing.T) {
 			return `{"type":"response.create","model":"gpt-5.5",` + extra + `"input":[` + input + `]}`
 		}
 
-		probes := make(chan weak.Pointer[byte], 4)
 		sendItem := func(writer *socketTurnWriter, item string) error {
 			event := []byte(`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`)
 			if err := writer.event(event); err != nil {
@@ -989,18 +1005,7 @@ func TestResponsesSocketEvictsIdleHeldTurns(t *testing.T) {
 			if len(writer.items) != 1 || string(writer.items[0]) != item {
 				return errors.New("output item was not decoded")
 			}
-			probes <- weak.Make(&writer.items[0][0])
 			return nil
-		}
-		readProbe := func() weak.Pointer[byte] {
-			t.Helper()
-			select {
-			case probe := <-probes:
-				return probe
-			default:
-				t.Fatal("missing output item probe")
-				return weak.Pointer[byte]{}
-			}
 		}
 
 		var (
@@ -1076,7 +1081,7 @@ func TestResponsesSocketEvictsIdleHeldTurns(t *testing.T) {
 			t.Fatalf("turn 1 did not complete: %s", end.Raw)
 		}
 		synctest.Wait()
-		probe1 := readProbe()
+		probe1 := heldSocketReplyProbe(t, &socket, "resp_1", item1)
 		runtime.GC()
 		if probe1.Value() == nil {
 			t.Fatal("turn 1 item was collected before idle timeout")
@@ -1104,13 +1109,13 @@ func TestResponsesSocketEvictsIdleHeldTurns(t *testing.T) {
 			t.Fatalf("turn 2 did not complete: %v, %v", events, err)
 		}
 		synctest.Wait()
-		probe2 := readProbe()
+		probe2 := heldSocketReplyProbe(t, &socket, "resp_2", item2)
 
 		if end := last(client.turn(frameWithMeta("resp_2", userMore, "turn-1"))); end.Get("type").String() != "response.completed" || end.Get("response.id").String() != "resp_3" {
 			t.Fatalf("turn 3 did not complete: %s", end.Raw)
 		}
 		synctest.Wait()
-		probe3 := readProbe()
+		probe3 := heldSocketReplyProbe(t, &socket, "resp_3", item3)
 		runtime.GC()
 		if probe1.Value() == nil || probe2.Value() == nil || probe3.Value() == nil {
 			t.Fatal("active held turns were collected before idle eviction")
