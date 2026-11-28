@@ -441,7 +441,7 @@ func indexOnce(ctx context.Context, source sdk.MemorySemanticIndexSource) (int, 
 		}
 		vs.put(key(record.Text, record.Why), e.Embed(passage(record.Text, record.Why)))
 		n++
-		if n%50 == 0 {
+		if n%50 == 0 && n < len(todo) {
 			if err := run.publish(); err != nil {
 				return n, err
 			}

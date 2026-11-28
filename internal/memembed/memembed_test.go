@@ -5,12 +5,15 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/memembed"
 	"github.com/yetone/magpie/internal/memory"
 	"github.com/yetone/magpie/internal/pii/guard"
@@ -173,6 +176,47 @@ func TestIndexReadsOnce(t *testing.T) {
 	}
 	if got := memembed.VectorCountForTest(path); got != 0 {
 		t.Fatalf("cut short: %d", got)
+	}
+}
+
+func TestIndexPublishesFullFinalBatchOnce(t *testing.T) {
+	sandbox(t, true)
+	const count = 100
+	const headerSize = 8
+	const recordSize = 32 + 4*guard.EmbedDim
+	records := make([]sdk.MemorySemanticRecord, count)
+	for i := range records {
+		records[i].Text = "Checkpoint passage " + strconv.Itoa(i)
+	}
+	cacheDir := memembed.CacheDirForTest()
+	resolvedDir, err := filepath.EvalSymlinks(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cacheDir, "vectors.bin")
+	resolvedPath := filepath.Join(resolvedDir, "vectors.bin")
+	var sizes []int
+	err = edit.Filtered(func(target string, data []byte) []byte {
+		if target == path || target == resolvedPath {
+			sizes = append(sizes, len(data))
+		}
+		return data
+	}, func() error {
+		n, err := memembed.IndexForTest(t.Context(), func() ([]sdk.MemorySemanticRecord, error) { return records, nil })
+		if err != nil || n != count {
+			t.Errorf("index returned %d, %v, want %d", n, err, count)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{headerSize + 50*recordSize, headerSize + count*recordSize}
+	if !slices.Equal(sizes, want) {
+		t.Errorf("vector checkpoint sizes = %v, want %v", sizes, want)
+	}
+	if persisted := memembed.VectorCountForTest(path); persisted != count {
+		t.Errorf("persisted %d vectors, want %d", persisted, count)
 	}
 }
 
