@@ -17,6 +17,7 @@ import (
 
 	"github.com/yetone/magpie/internal/claudetui"
 	"github.com/yetone/magpie/internal/provider"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // listClaudeRuns asks srv for its Claude Code runs as `magpie claude-code
@@ -215,6 +216,9 @@ func TestClaudeRunsShowTheScreen(t *testing.T) {
 		input, stdin := io.Pipe()
 		stdout, output := io.Pipe()
 		run := &subscriptionRun{bridge: b, token: token, stdin: stdin, tui: true, model: "claude-opus-5-5", started: started}
+		run.control = linkedClaudeRunControl(sdk.AgentRunControlIO{
+			Send: run.tellWithin, NewID: randomToken, Ended: run.endedBefore,
+		})
 		b.mu.Lock()
 		b.runs[token] = run
 		b.mu.Unlock()
