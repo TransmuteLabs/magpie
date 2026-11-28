@@ -32,7 +32,7 @@ const (
 	codexStatusFlagKey = "codex.statusline.flag"
 	// codexStatusFrom is the first Codex CLI release whose TUI draws a
 	// provider's footer.
-	codexStatusFrom = "0.167.0"
+	codexStatusFrom = "0.171.0-alpha.12"
 )
 
 // codexStatusParsed, when set (tests), is told of each decode.

@@ -491,7 +491,7 @@ func (s *shim) ready() error {
 			ends = errUntrusted
 		case optionDialog(words, bypassAsk, bypassRow) && os.Getenv(BypassEnv) != "1":
 			ends = fmt.Errorf("Claude Code's interactive mode runs in Bypass Permissions mode and asks to accept it, which only its user answers: %s", s.LastScreen())
-		case signIn.MatchString(p) && tuidrive.LastMatchNear(signIn, words, dialogBody):
+		case tuidrive.LastMatchNear(signIn, p, dialogBody):
 			ends = fmt.Errorf("Claude Code's interactive mode asks to sign in: %s", s.LastScreen())
 		}
 		if ends == nil {

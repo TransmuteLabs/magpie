@@ -10,6 +10,7 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/gateway"
 )
 
 func TestT3CodeSyncKeepsFreshSettings(t *testing.T) {
@@ -45,12 +46,21 @@ func TestT3CodeSyncKeepsFreshSettings(t *testing.T) {
 	for key, want := range map[string]string{
 		"displayName":       "latest",
 		"enabled":           "false",
-		"config.launchArgs": "--latest",
 		"config.binaryPath": "/opt/user/claude",
 	} {
 		if got, _ := edit.GetJSON(agent.Path, t3Instance+"."+key); got != want {
 			t.Errorf("Sync lost the current %s: got %q, want %q", key, got, want)
 		}
+	}
+	args, _ := edit.GetJSON(agent.Path, t3Instance+".config.launchArgs")
+	flags := t3Split(args)
+	if len(flags) != 3 || flags[0].v != "--latest" || flags[1].v != "--settings" {
+		t.Fatal("Sync did not preserve the current launch flag before its inline settings")
+	}
+	inline := t3SettingsOf(args).inline
+	env, _ := inline["env"].(map[string]any)
+	if gw := gateway.URL(); env["ANTHROPIC_BASE_URL"] != gw || env["ANTHROPIC_AUTH_TOKEN"] != keyAt(gw) {
+		t.Fatal("Sync did not configure the gateway in the Claude launch settings")
 	}
 }
 
