@@ -120,6 +120,55 @@ func TestForgetParsesLetsGoAtOnce(t *testing.T) {
 	}
 }
 
+func TestForgetParsesReleasesClaudeUUIDWriters(t *testing.T) {
+	claude, _ := setup(t)
+	ccForkFixture(t, claude,
+		[2]string{"original.jsonl", ccOriginal},
+		[2]string{"fork-on.jsonl", ccForkOn})
+	listed := func() Session {
+		t.Helper()
+		var rows []Session
+		for _, row := range List(0) {
+			if row.Agent == "claude" && row.Cwd == "/w/proj" {
+				rows = append(rows, row)
+			}
+		}
+		if len(rows) != 1 || len(rows[0].Copies) != 1 {
+			t.Fatalf("expected one Claude session with its copy, got %+v", rows)
+		}
+		return rows[0]
+	}
+	before := listed()
+	Saved()
+	keeper := filepath.Join(claude, "projects", "-w-proj", ccForkOn+".jsonl")
+	kept := ccUUIDFile(ccUUIDDir(), keeper)
+	data, err := os.ReadFile(kept)
+	if err != nil || len(data) == 0 {
+		t.Fatalf("expected a saved UUID index for the keeper: %v", err)
+	}
+	hasWriter := func() bool {
+		ccUUIDWrites.Lock()
+		defer ccUUIDWrites.Unlock()
+		return ccUUIDWrites.m[kept] != nil
+	}
+	if !hasWriter() {
+		t.Fatal("expected a writer for the keeper before ForgetParses")
+	}
+	if !ForgetParses() {
+		t.Fatal("ForgetParses did not release the loaded session cache")
+	}
+	if hasWriter() {
+		t.Error("completed Claude UUID writer remained in memory after ForgetParses")
+	}
+	after := listed()
+	if after.ID != before.ID || after.Tokens != before.Tokens || !reflect.DeepEqual(after.Copies, before.Copies) {
+		t.Fatalf("session changed after reopening: before %+v, after %+v", before, after)
+	}
+	if saved, err := os.ReadFile(kept); err != nil || !reflect.DeepEqual(data, saved) {
+		t.Fatalf("saved UUID index changed after reopening: %v", err)
+	}
+}
+
 func TestForgetParsesClearsCallCacheAndContinuations(t *testing.T) {
 	dirs := setupCalls(t)
 	now := time.Now().UTC().Truncate(time.Second)

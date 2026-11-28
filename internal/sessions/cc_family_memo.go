@@ -188,7 +188,7 @@ func ccFamiliesForget() {
 	ccFamilies.path, ccFamilies.groups, ccFamilies.dirty = "", nil, false
 	ccRestKept.path, ccRestKept.dirty = "", false
 	ccRestMemo = map[string]*ccRestOf{}
-	ccUUIDWait()
+	ccUUIDForgetWriters()
 	ccRestIDWrites.Wait()
 	ccUUIDMemo = map[string]*ccUUIDs{}
 	clear(ccUUIDDirty)
@@ -202,7 +202,7 @@ func ccFamiliesIdleForget() {
 	ccRestSave()
 	ccFamilyWrites.Wait()
 	ccRestWrites.Wait()
-	ccUUIDWait()
+	ccUUIDForgetWriters()
 	ccRestIDWrites.Wait()
 	ccFamilies.path, ccFamilies.groups, ccFamilies.dirty = "", nil, false
 	ccRestKept.path, ccRestKept.dirty = "", false

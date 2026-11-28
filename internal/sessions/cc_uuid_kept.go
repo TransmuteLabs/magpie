@@ -45,7 +45,7 @@ var ccUUIDDirty = map[string]bool{}
 var ccUUIDWrites = struct {
 	sync.Mutex
 	m map[string]*keptWriter
-}{m: map[string]*keptWriter{}}
+}{}
 
 func ccUUIDWriter(fp string) *keptWriter {
 	ccUUIDWrites.Lock()
@@ -53,9 +53,23 @@ func ccUUIDWriter(fp string) *keptWriter {
 	w := ccUUIDWrites.m[fp]
 	if w == nil {
 		w = &keptWriter{}
+		if ccUUIDWrites.m == nil {
+			ccUUIDWrites.m = map[string]*keptWriter{}
+		}
 		ccUUIDWrites.m[fp] = w
 	}
 	return w
+}
+
+// ccUUIDForgetWriters releases the per-file writers once their writes are
+// complete. The caller holds mu, so no new UUID writes can be queued.
+func ccUUIDForgetWriters() {
+	ccUUIDWrites.Lock()
+	defer ccUUIDWrites.Unlock()
+	for _, w := range ccUUIDWrites.m {
+		w.Wait()
+	}
+	ccUUIDWrites.m = nil
 }
 
 // ccUUIDWait waits for the uuid files being written.
@@ -197,8 +211,18 @@ func ccUUIDSave() {
 func ccUUIDDrop(path string) {
 	delete(ccUUIDMemo, path)
 	delete(ccUUIDDirty, path)
-	fp := ccUUIDFile(ccUUIDDir(), path)
-	ccUUIDWriter(fp).Wait()
+	ccUUIDRemove(ccUUIDFile(ccUUIDDir(), path))
+}
+
+// ccUUIDRemove waits for an existing writer before removing its file.
+// The caller holds mu, as when queuing a UUID write.
+func ccUUIDRemove(fp string) {
+	ccUUIDWrites.Lock()
+	if w := ccUUIDWrites.m[fp]; w != nil {
+		w.Wait()
+		delete(ccUUIDWrites.m, fp)
+	}
+	ccUUIDWrites.Unlock()
 	os.Remove(fp)
 }
 
@@ -234,8 +258,7 @@ func ccUUIDPrune() {
 		} else if path == "?" {
 			continue // not read: unknown, not gone
 		}
-		ccUUIDWriter(fp).Wait()
-		os.Remove(fp)
+		ccUUIDRemove(fp)
 	}
 }
 
