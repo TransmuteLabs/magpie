@@ -101,6 +101,9 @@ The Settings response changes do not create another scheduler.
 The session transcript route passes its request context to
 `TranscriptAtContext` for a `find=` hit, retaining the same history-owner
 checks as ordinary and subagent transcript reads.
+The conversation sheet owns its pending read and search highlights. Closing
+or replacing the sheet cancels that read and releases its highlight ranges.
+Opening the conversation again reads the current transcript.
 
 ### Provider editor preview ownership
 

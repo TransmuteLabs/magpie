@@ -139,8 +139,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         });
         assert(where.scrolled > 0 && where.top >= 0 && where.top < 40, `the sheet starts at the words: ${JSON.stringify(where)}`);
         assert.equal(await page.evaluate(() => scrollY), y0, "the page never scrolled");
+        assert.equal(await page.evaluate(() => CSS.highlights?.has("sess-found") ?? true), true);
         await page.keyboard.press("Escape");
         await sheet.waitFor({ state: "detached" });
+        assert.equal(await page.evaluate(() => CSS.highlights?.has("sess-found") ?? false), false, "the closed sheet releases its DOM ranges");
 
         // the agent's own hit opens there too
         await view.locator('.row.sm-sess[data-id="p-1"] .sm-hit').click();

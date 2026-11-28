@@ -183,7 +183,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator(".sess-sheet").waitFor({ state: "detached" });
         await a1.click();
         await talk.locator(".cx-part").first().waitFor();
-        assert.equal(calls.length, 1, "read once");
+        assert.deepEqual(calls, [
+          { agent: "claude", id: "c-1", sub: "ac1d8e7a80d42178d" },
+          { agent: "claude", id: "c-1", sub: "ac1d8e7a80d42178d" },
+        ]);
         await page.locator(".sess-sheet .bar .primary").click();
         await page.locator(".sess-sheet").waitFor({ state: "detached" });
 
@@ -191,7 +194,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await row("c-1").locator(".who").click();
         await view.locator(".sess-detail .sess-talk-btn").click();
         await page.locator(".sess-sheet .sess-talk .cx-part").first().waitFor();
-        assert.deepEqual(calls[1], { agent: "claude", id: "c-1" });
+        assert.deepEqual(calls[2], { agent: "claude", id: "c-1" });
         await page.locator(".sess-sheet .bar .primary").click();
         await page.locator(".sess-sheet").waitFor({ state: "detached" });
         // folded again, it stays folded when the row is drawn again

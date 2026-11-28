@@ -28,7 +28,7 @@ const labels = {
   de: ["Nach oben", "Vorherige Runde", "Nächste Runde", "Nach unten"],
 };
 
-function serve(lang) {
+function serve(lang, readTranscript) {
   const sessions = [{ agent: "pi", id: "p-1", cwd: "/work/pi", title: "Rename foo", start: at(10), last: at(5), models: [], resume: "pi --session p-1", path: "~/p-1.jsonl", size: 4096, messages: 6, files: 1, deletable: true, transcript: true }];
   return async (route) => {
     const url = new URL(route.request().url());
@@ -40,7 +40,9 @@ function serve(lang) {
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true } });
     if (url.pathname === "/api/sessions/manage") return json({ agents: [{ agent: "pi", count: 1, deletable: true, name: "Pi", icon: "pi" }], agent: "pi", sessions, terminal: true, trash: [], trashDir: "~/trash" });
-    if (url.pathname === "/api/sessions/transcript") return json({ parts: PARTS });
+    if (url.pathname === "/api/sessions/transcript") {
+      return readTranscript(route) ?? json({ parts: PARTS });
+    }
     if (url.pathname.startsWith("/api/")) return json({});
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
@@ -49,6 +51,37 @@ function serve(lang) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: closing a conversation cancels its pending read`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    const held = Promise.withResolvers();
+    t.after(async () => { held.resolve(); await browser.close(); });
+    const page = await browser.newPage({ viewport: { width: 1000, height: 700 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(5000);
+    const firstRead = Promise.withResolvers();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    let reads = 0;
+    await page.route("**/*", serve("en", (route) => {
+      if (++reads !== 1) return;
+      firstRead.resolve();
+      return held.promise.then(() => route.abort().catch(() => {}));
+    }));
+    await page.goto("http://magpie.test/?view=providers");
+    await page.locator("#nav").getByRole("button", { name: "Sessions", exact: true }).click();
+    await page.locator('.row.sm-sess[data-id="p-1"] .who').click();
+    await page.locator(".sess-talk-btn").click();
+    await firstRead.promise;
+    const aborted = page.waitForEvent("requestfailed", (request) => new URL(request.url()).pathname === "/api/sessions/transcript");
+    await page.keyboard.press("Escape");
+    await aborted;
+    const sheet = page.locator(".sess-sheet");
+    await sheet.waitFor({ state: "detached" });
+    await page.locator(".sess-talk-btn").click();
+    await sheet.locator(".cx-part").first().waitFor();
+    assert.equal(reads, 2);
+    assert.deepEqual(errors, []);
+  });
+
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     test(`${engine} ${lang}: a long conversation opens in a sheet with turn navigation`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
@@ -58,7 +91,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       page.setDefaultNavigationTimeout(60000);
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
-      await page.route("**/*", serve(lang));
+      let transcriptReads = 0;
+      await page.route("**/*", serve(lang, () => { transcriptReads++; }));
       await page.goto("http://magpie.test/?view=providers");
       await page.locator("#nav").getByRole("button", { name: nav[lang], exact: true }).click();
       const row = page.locator('.row.sm-sess[data-id="p-1"]');
@@ -109,11 +143,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const mn = await metrics();
       assert(Math.abs(mn.top - mn.max) < 2);
 
-      // Escape ends it, and it opens again from what was read
+      // Escape ends it. Opening again reads the transcript for the new sheet.
       await page.keyboard.press("Escape");
       await sheet.waitFor({ state: "detached" });
+      assert.equal(transcriptReads, 1);
       await page.locator(".sess-talk-btn").click();
       await sheet.locator(".cx-part").first().waitFor();
+      assert.equal(transcriptReads, 2, "the closed sheet no longer owns a transcript");
       await sheet.locator(".bar .primary").click();
       await sheet.waitFor({ state: "detached" });
       assert.deepEqual(errors, []);

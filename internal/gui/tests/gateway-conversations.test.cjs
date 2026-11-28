@@ -47,12 +47,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     test(`${engine} ${lang}: gateway recording consent, content, clear and narrow layout`, async (t) => {
       const browser = await (engine === "webkit" ? webkit : chromium).launch();
-      t.after(() => browser.close());
+      const listRefresh = Promise.withResolvers();
       const page = await browser.newPage({ viewport: { width: 1000, height: 850 }, reducedMotion: "reduce" });
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
       let recording = false, cleared = false, recorded = false;
       let holdNextTranscript = false, releaseTranscript;
+      t.after(async () => { listRefresh.resolve(); releaseTranscript?.(); await browser.close(); });
       const writes = [], errors = [];
       page.on("pageerror", (e) => errors.push(e.stack || e.message));
       await page.route("**/*", async (route) => {
@@ -63,11 +64,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         if (u.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true } });
         if (u.pathname === "/api/plugins") return json({ plugins: [] });
         if (u.pathname === "/api/groups") return json({ groups: [], models: [] });
-        if (u.pathname === "/api/sessions/manage") return json({
-          agents: [{ agent: "claude", name: "Claude Code", icon: "claudecode", count: 1, deletable: false }],
-          agent: "claude", terminal: false, trash: [], recording, recorded,
-          sessions: [{ agent: "claude", id: "gateway-session", title: "Gateway conversation", start: new Date().toISOString(), last: new Date().toISOString(), input: 1200, output: 180, cache_read: 800, cache_write: 0, size: 0, models: [], read_only: true, transcript: true, gateway: true }],
-        });
+        if (u.pathname === "/api/sessions/manage") {
+          if (cleared) await listRefresh.promise;
+          return json({
+            agents: [{ agent: "claude", name: "Claude Code", icon: "claudecode", count: 1, deletable: false }],
+            agent: "claude", terminal: false, trash: [], recording, recorded,
+            sessions: [{ agent: "claude", id: "gateway-session", title: "Gateway conversation", start: new Date().toISOString(), last: new Date().toISOString(), input: 1200, output: 180, cache_read: 800, cache_write: 0, size: 0, models: [], read_only: true, transcript: true, gateway: true }],
+          });
+        }
         if (u.pathname === "/api/sessions/transcript") {
           const transcript = { source: "gateway", cut: !cleared, parts: cleared ? [] : [
           { role: "system", kind: "context", name: "System prompt", text: "Project rules" },
@@ -145,16 +149,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       holdNextTranscript = true;
       const readStarted = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/sessions/transcript");
       await page.locator(".sess-talk-btn").click();
-      await readStarted;
+      const beforeClear = await readStarted;
+      const canceled = page.waitForEvent("requestfailed", (request) => request === beforeClear);
       await assertRecordCard(page);
       assert.equal(await page.locator(".sm-record .sm-record-clear").count(), 1, "kept text can be deleted from the card");
       await page.locator(".sm-record-clear").evaluate((b) => b.click());
       await page.locator("dialog.action-confirm .primary").click();
-      await page.waitForFunction(() => document.querySelector(".sm-record-switch")?.getAttribute("aria-checked") === "false");
-      await page.waitForFunction(() => document.querySelector(".sess-talk .cx-none") && !document.querySelector(".sess-talk .cx-part"));
-      const lateResponse = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/sessions/transcript");
+      await canceled;
+      await page.locator(".sess-talk .cx-src").waitFor();
       releaseTranscript();
-      await lateResponse;
+      listRefresh.resolve();
+      await page.waitForFunction(() => document.querySelector(".sm-record-switch")?.getAttribute("aria-checked") === "false");
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await page.locator(".sess-talk .cx-part").count(), 0, "late transcript cannot restore cleared content");
       assert.deepEqual(writes, [{ on: true }, { clear: true }]);

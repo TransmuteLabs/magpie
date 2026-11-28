@@ -67,8 +67,6 @@ magpie.plugin("sessions", (ctx) => {
   const folderBoxes = new Map(); // each folder's box as drawn, by cwd
   let openedFor = "";         // the agent the folders were first unfolded for
   let detail = "";            // the session opened to its details
-  const talkOpen = new Set(); // conversations whose sheet was opened, by agent/id
-  const talks = new Map();    // what was said in them, as read, by agent/id
   // A session's subagents sit under it, folded (#2261): the conversations
   // its agent started inside it (Claude Code, Qoder, OpenCode, Kimi Code:
   // s.subagents, each opened to what was said in it), and the Codex
@@ -209,7 +207,6 @@ magpie.plugin("sessions", (ctx) => {
       // models may be null for a session that spent nothing
       data = { ...d, agents: d?.agents || [], sessions: (d?.sessions || []).map((s) => ({ ...s, models: s.models || [] })), trash: d?.trash || [], agent: d?.agent || "" };
       failed = "";
-      talks.clear(); // read again when shown: a session may have gone on
       if (agent !== d.agent) { agent = d.agent; picked.clear(); }
       if (query) searchSoon(); // the same words, in this agent's sessions
     } catch (e) {
@@ -527,7 +524,11 @@ magpie.plugin("sessions", (ctx) => {
         if (!await confirmAction(t("Stop recording and clear saved conversations"), t("Delete all locally recorded gateway conversation content? Usage totals and native session files are kept."), t("Delete"))) return;
         recordingBusy = true;
         clear.disabled = true;
-        try { await api("sessions/recording", { clear: true }); talks.clear(); await load(); for (const b of document.querySelectorAll(".sess-sheet .sess-talk")) b.again?.(); }
+        try {
+          await api("sessions/recording", { clear: true });
+          document.querySelector(".sess-sheet .sess-talk")?.again();
+          await load();
+        }
         catch (err) { status(err.message, "err"); }
         finally { recordingBusy = false; draw(); }
       };
@@ -1611,35 +1612,12 @@ magpie.plugin("sessions", (ctx) => {
     }, (err) => status(err.message, "err"));
   }
 
-  // drawTalk fills box with what was said in a session, read from the
-  // agent's own file when it is first shown (only read, never written)
-  function drawTalk(box, s, sub = "", find = "") {
-    const k = s.agent + "/" + s.id + (sub ? "/" + sub : "") + (find ? "?" + find : "");
-    const got = talks.get(k);
-    if (!got) {
-      box.replaceChildren(el("p", "cx-none", t("Reading…")));
-      const pending = { busy: true };
-      talks.set(k, pending);
-      const finish = (value) => {
-        // A refresh or clear invalidates older responses, even for the same ID.
-        if (talks.get(k) !== pending) return;
-        talks.set(k, value);
-        if (!talkOpen.has(k)) return;
-        for (const currentBox of document.querySelectorAll(".sess-talk")) {
-          if (currentBox.dataset.talk === k) drawTalk(currentBox, s, sub, find);
-        }
-      };
-      api("sessions/transcript?agent=" + encodeURIComponent(s.agent) + "&id=" + encodeURIComponent(s.id) + (sub ? "&sub=" + encodeURIComponent(sub) : "") + (find ? "&find=" + encodeURIComponent(find) : ""))
-        .then((tr) => finish({ tr }), (err) => finish({ err: err.message }));
-      return;
-    }
-    if (got.busy) { box.replaceChildren(el("p", "cx-none", t("Reading…"))); return; }
-    if (got.err) { box.replaceChildren(el("p", "cx-none", got.err)); talks.delete(k); return; }
-    const parts = got.tr?.parts || [];
+  function drawTalk(box, transcript, find) {
+    const parts = transcript?.parts || [];
     const out = [];
     // read from where the words were said, the start left out
-    if (got.tr?.from > 0) out.push(el("p", "cx-none sess-from", t(got.tr.from === 1 ? "{n} earlier message not shown" : "{n} earlier messages not shown", { n: got.tr.from })));
-    if (!parts.length) out.push(el("p", "cx-none", t(got.tr?.source === "gateway" ? "No saved gateway content for this session" : "Nothing was said here")));
+    if (transcript?.from > 0) out.push(el("p", "cx-none sess-from", t(transcript.from === 1 ? "{n} earlier message not shown" : "{n} earlier messages not shown", { n: transcript.from })));
+    if (!parts.length) out.push(el("p", "cx-none", t(transcript?.source === "gateway" ? "No saved gateway content for this session" : "Nothing was said here")));
     // each reply names its model once, at its first part, and again
     // only where the model changes inside it (#2253): the model its own
     // line in the agent's file names, so none where the file names none
@@ -1656,8 +1634,8 @@ magpie.plugin("sessions", (ctx) => {
       if (find && !foundOne && (!p.kind || p.kind === "text" || p.kind === "context") && needleOf(p.text || "").includes(find)) { said1.classList.add("sess-found"); foundOne = true; }
       out.push(said1);
     }
-    if (got.tr?.cut) out.push(el("p", "cx-none", t("There was more than is shown here")));
-    out.push(el("p", "cx-src", t(got.tr?.source === "gateway" ? "Recorded gateway traffic only; earlier, expired or uncaptured content may be missing" : "Read from the agent's session file; magpie keeps no copy")));
+    if (transcript?.cut) out.push(el("p", "cx-none", t("There was more than is shown here")));
+    out.push(el("p", "cx-src", t(transcript?.source === "gateway" ? "Recorded gateway traffic only; earlier, expired or uncaptured content may be missing" : "Read from the agent's session file; magpie keeps no copy")));
     box.replaceChildren(...out);
     box.dispatchEvent(new Event("talkdrawn"));
   }
@@ -1669,9 +1647,6 @@ magpie.plugin("sessions", (ctx) => {
   // to it, with no animation, as a key pressed many times would.
   const NAV = { top: "M4 3.5h8M8 13V6.5M5 9 8 6l3 3", prev: "M4.5 10 8 6.5l3.5 3.5", next: "M4.5 6 8 9.5 11.5 6", bottom: "M4 12.5h8M8 3v6.5M5 7 8 10l3-3" };
   function talkSheet(s, sa, find = "") {
-    const k = s.agent + "/" + s.id + (sa ? "/" + sa.id : "") + (find ? "?" + find : "");
-    talkOpen.add(k);
-    if (globalThis.CSS?.highlights) CSS.highlights.delete("sess-found");
     const ed = el("div", "editor sess-sheet wide");
     const head = el("div", "ehead");
     const nav = (name, label) => {
@@ -1687,7 +1662,6 @@ magpie.plugin("sessions", (ctx) => {
     const count = el("span", "sess-turns");
     head.append(icon(agentOf(s.agent).icon), el("b", "", (sa ? sa.title || sa.kind || sa.id : s.title || s.id)), el("span", "grow"), count, top, prev, next, bottom);
     const box = el("div", "sess-talk");
-    box.dataset.talk = k;
     const bar = el("div", "bar");
     const close = el("button", "text primary", t("Close"));
     close.type = "button";
@@ -1696,7 +1670,8 @@ magpie.plugin("sessions", (ctx) => {
     ed.append(head, box, bar);
     confirmAsk = ed;
     openModal(ed);
-    $("#modal").classList.add("lib");
+    const modal = $("#modal");
+    modal.classList.add("lib");
     const body = ed.querySelector(":scope > .ebody");
     const turns = () => [...box.querySelectorAll("[data-turn]")];
     const at = (n) => n.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
@@ -1721,17 +1696,51 @@ magpie.plugin("sessions", (ctx) => {
     let queued = 0;
     body.addEventListener("scroll", () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; sync(); }); });
     box.addEventListener("talkdrawn", sync);
+    let read = null;
+    let highlight = null;
+    const clearHighlight = () => {
+      if (highlight && CSS.highlights.get("sess-found") === highlight) CSS.highlights.delete("sess-found");
+      highlight = null;
+    };
+    const active = () => ed.isConnected && !modal.classList.contains("out");
+    const watch = new MutationObserver(() => {
+      if (active()) return;
+      watch.disconnect();
+      read?.abort();
+      clearHighlight();
+      if (queued) cancelAnimationFrame(queued);
+    });
+    watch.observe(modal, { attributes: true, attributeFilter: ["class"] });
+    watch.observe(ed.parentElement, { childList: true });
     // opened at a search's words: the sheet starts at the message that
     // said them, once, as it is first drawn
     let toFound = !!find;
     box.addEventListener("talkdrawn", () => {
-      const at1 = toFound && box.querySelector(".sess-found");
+      const at1 = find && box.querySelector(".sess-found");
       if (!at1) return;
+      highlight = markFound(at1, find);
+      if (!toFound) return;
       toFound = false;
-      markFound(at1, find);
       go(Math.max(0, at(at1) - SLACK));
     });
-    box.again = () => drawTalk(box, s, sa ? sa.id : "", find);
+    const query = new URLSearchParams({ agent: s.agent, id: s.id });
+    if (sa?.id) query.set("sub", sa.id);
+    if (find) query.set("find", find);
+    box.again = async () => {
+      if (!active()) return;
+      read?.abort();
+      clearHighlight();
+      const request = read = new AbortController();
+      box.replaceChildren(el("p", "cx-none", t("Reading…")));
+      try {
+        const transcript = await api("sessions/transcript?" + query, undefined, undefined, request.signal);
+        if (active() && !request.signal.aborted) drawTalk(box, transcript, find);
+      } catch (err) {
+        if (active() && !request.signal.aborted) box.replaceChildren(el("p", "cx-none", err.message));
+      } finally {
+        if (read === request) read = null;
+      }
+    };
     box.again();
     sync();
     body.focus({ preventScroll: true });
@@ -1754,7 +1763,10 @@ magpie.plugin("sessions", (ctx) => {
         }
       }
     }
-    if (ranges.length) CSS.highlights.set("sess-found", new Highlight(...ranges));
+    if (!ranges.length) return;
+    const highlight = new Highlight(...ranges);
+    CSS.highlights.set("sess-found", highlight);
+    return highlight;
   }
 
   function askRelocate(from, wsl) {

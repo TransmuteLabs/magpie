@@ -165,12 +165,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(await talk.locator(".cx-name").allTextContents(), ["bash", "bash"]);
       assert.equal(await talk.locator("details.cx-part").getAttribute("open"), null, "thinking is folded");
       assert((await talk.locator(".cx-t").first().textContent()).includes("Rename foo to bar"));
-      // closed, and shown again from what was read
+      // Reopening reads fresh content for the new sheet.
       await page.locator(".sess-sheet .bar .primary").click();
       await page.locator(".sess-sheet").waitFor({ state: "detached" });
       await show.click();
       await talk.locator(".cx-part").first().waitFor();
-      assert.equal(calls.filter((c) => c.path === "transcript").length, 1, "read once");
+      assert.deepEqual(calls.filter((c) => c.path === "transcript"), [
+        { path: "transcript", agent: "pi", id: "p-1" },
+        { path: "transcript", agent: "pi", id: "p-1" },
+      ]);
       await page.locator(".sess-sheet .bar .primary").click();
       await page.locator(".sess-sheet").waitFor({ state: "detached" });
 
