@@ -276,25 +276,21 @@ func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before,
 	if err := decodeJSON(b, &out); err != nil {
 		return verdict{}, answerError{fmt.Errorf("not a System One answer")}
 	}
-	if validate {
-		// Only questions used by the classifier count toward an answer.
-		intentQuestion := "intent"
-		if levels {
-			intentQuestion = "level"
-		}
-		intentAnswer, hasIntent := out.Answers[intentQuestion]
-		effortAnswer, hasEffort := out.Answers["effort"]
-		intentDeclined := len(intents) > 0 && intentAnswer.Type == "refusal"
-		effortDeclined := effort && effortAnswer.Type == "refusal"
-		intentAnswered := len(intents) > 0 && hasIntent && !intentDeclined
-		effortAnswered := effort && hasEffort && !effortDeclined
-		if len(intents) > 0 && !intentDeclined && (intentAnswer.Type != "choice" || intentAnswer.Choice == "") ||
-			effort && !effortDeclined && (effortAnswer.Type != "score" || effortAnswer.Score == nil) {
-			return verdict{}, answerError{errors.New("not a System One answer to the requested questions")}
-		}
-		if (intentDeclined || effortDeclined) && !intentAnswered && !effortAnswered {
-			return verdict{}, errDecisionDeclined
-		}
+	q := "intent"
+	if levels {
+		q = "level"
+	}
+	intentAnswer, effortAnswer := out.Answers[q], out.Answers["effort"]
+	intentDeclined := len(intents) > 0 && intentAnswer.Type == "refusal"
+	effortDeclined := effort && effortAnswer.Type == "refusal"
+	if validate && (len(intents) > 0 && !intentDeclined && (intentAnswer.Type != "choice" || intentAnswer.Choice == "") ||
+		effort && !effortDeclined && (effortAnswer.Type != "score" || effortAnswer.Score == nil)) {
+		return verdict{}, answerError{errors.New("not a System One answer to the requested questions")}
+	}
+	// An explicit refusal of every requested question lets the next classifier
+	// answer. Missing or malformed answers retain their own disposition.
+	if (intentDeclined || effortDeclined) && (len(intents) == 0 || intentDeclined) && (!effort || effortDeclined) {
+		return verdict{}, errDecisionDeclined
 	}
 	// a question the model declined (OpenAI's Decisions API answers it
 	// {"type":"refusal"}), or answered in no shape of the question's, is
@@ -321,10 +317,6 @@ func readJevAnswer(b []byte, intents []string, levels, effort bool, prev before,
 			return w
 		}
 		return "didn't say"
-	}
-	q := "intent"
-	if levels {
-		q = "level"
 	}
 	_, said := out.Answers[q]
 	_, rated := out.Answers["effort"]

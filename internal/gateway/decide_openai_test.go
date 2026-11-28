@@ -349,8 +349,7 @@ func TestOpenAIDecisionsRefusal(t *testing.T) {
 		t.Fatalf("%+v %+v", r.Rule, c)
 	}
 	v, err := readJev([]byte(`{"answers":{"effort":{"type":"refusal"},"intent":{"type":"refusal"}}}`), []string{"a", "b"}, false, true, before{})
-	if !errors.As(err, new(answerError)) || v.Effort != "" || v.Said != "" || v.Intent != "" ||
-		err.Error() != "the decision model declined to say which kind the message is, or declined to say how hard the turn is" {
+	if !errors.Is(err, errDecisionDeclined) || v.Effort != "" || v.Said != "" || v.Intent != "" {
 		t.Fatalf("refusals read as %+v %v", v, err)
 	}
 }
@@ -507,7 +506,7 @@ func TestDecisionAnswersWithRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, answers              string
 		levels, effort, effortOnly bool
-		refused                    bool
+		refused, invalid           bool
 		partial                    string
 		want                       verdict
 	}{
@@ -517,7 +516,7 @@ func TestDecisionAnswersWithRefusals(t *testing.T) {
 		{name: "effort kept", partial: "intent", answers: `{"intent":{"type":"refusal"},"effort":{"type":"score","score":1}}`, effort: true, want: verdict{Effort: "medium", Score: 1}},
 		{name: "intent kept", partial: "effort", answers: `{"intent":{"type":"choice","choice":"debugging"},"effort":{"type":"refusal"}}`, effort: true, want: verdict{Topic: true, Intent: "debugging", Said: "debugging"}},
 		{name: "no match kept", partial: "effort", answers: `{"intent":{"type":"choice","choice":"none of these"},"effort":{"type":"refusal"}}`, effort: true, want: verdict{Topic: true, Said: noIntent}},
-		{name: "missing intent", answers: `{}`, refused: true},
+		{name: "missing intent", answers: `{}`, invalid: true},
 		{name: "unknown choice kept", answers: `{"intent":{"type":"choice","choice":"something else"}}`, want: verdict{Topic: true, Said: "something else"}},
 		{name: "unused refusal ignored", answers: `{"effort":{"type":"refusal"}}`, effortOnly: true},
 	} {
@@ -527,10 +526,11 @@ func TestDecisionAnswersWithRefusals(t *testing.T) {
 				requested = nil
 			}
 			got, err := readJev([]byte(`{"answers":`+tc.answers+`}`), requested, tc.levels, tc.effort, before{})
-			if got != tc.want || tc.refused && !errors.As(err, new(answerError)) ||
+			if got != tc.want || tc.refused && !errors.Is(err, errDecisionDeclined) ||
+				tc.invalid && !errors.As(err, new(answerError)) ||
 				tc.partial == "intent" && !errors.As(err, new(intentFailed)) ||
 				tc.partial == "effort" && !errors.As(err, new(effortFailed)) ||
-				!tc.refused && tc.partial == "" && err != nil {
+				!tc.refused && !tc.invalid && tc.partial == "" && err != nil {
 				t.Fatalf("verdict=%+v err=%v, want %+v refused=%t", got, err, tc.want, tc.refused)
 			}
 		})
