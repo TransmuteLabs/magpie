@@ -19,7 +19,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+	"weak"
 
 	"github.com/tidwall/gjson"
 
@@ -278,7 +280,13 @@ func freshFitted(t *testing.T, budget int) func() int64 {
 	t.Helper()
 	was, wasBudget := fitted, fittedBudget
 	fitted, fittedBudget = &fitCache{m: map[[32]byte]*list.Element{}}, budget
-	t.Cleanup(func() { fitted, fittedBudget = was, wasBudget })
+	cache := fitted
+	t.Cleanup(func() {
+		cache.Lock()
+		cache.sweep.stop()
+		cache.Unlock()
+		fitted, fittedBudget = was, wasBudget
+	})
 	from := refits.Load()
 	return func() int64 { return refits.Load() - from }
 }
@@ -629,6 +637,47 @@ func TestCodexFittedImagesLetGoWhenIdle(t *testing.T) {
 	if want := len(fitKeyEntry(t, shots[1]).data); held != want {
 		t.Errorf("%d bytes held, want %d", held, want)
 	}
+}
+
+func TestFitCacheReleasesImagesWithoutAnotherRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &fitCache{m: map[[32]byte]*list.Element{}}
+		positive, negative := [32]byte{1}, [32]byte{2}
+		put := func() weak.Pointer[byte] {
+			buf := make([]byte, 64<<10)
+			ref := weak.Make(&buf[0])
+			cache.put(positive, fitEntry{mime: "image/png", data: buf})
+			return ref
+		}
+		ref := put()
+		cache.put(negative, fitEntry{})
+		time.Sleep(fittedIdle / 2)
+		if _, ok := cache.get(positive); !ok {
+			t.Fatal("image missing before its idle deadline")
+		}
+
+		time.Sleep(fittedIdle/2 + 2*time.Millisecond)
+		synctest.Wait()
+		cache.Lock()
+		_, old := cache.m[negative]
+		_, recent := cache.m[positive]
+		cache.Unlock()
+		if old || !recent {
+			t.Errorf("after first idle deadline: old negative=%t, recently used image=%t", old, recent)
+		}
+
+		time.Sleep(fittedIdle / 2)
+		synctest.Wait()
+		cache.Lock()
+		entries, nodes, held := len(cache.m), cache.order.Len(), cache.bytes
+		cache.Unlock()
+		if entries != 0 || nodes != 0 || held != 0 {
+			t.Fatalf("after both idle deadlines without a request: %d entries, %d nodes, %d bytes", entries, nodes, held)
+		}
+		if !awaitWeakCleared(ref) {
+			t.Fatal("expired image still owns its output buffer")
+		}
+	})
 }
 
 // A JPEG's frame header can sit behind an EXIF segment of up to 64 KB, and

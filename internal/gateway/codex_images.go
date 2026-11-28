@@ -402,6 +402,7 @@ type fitCache struct {
 	m     map[[32]byte]*list.Element
 	order list.List // of *fitItem, the most recently used first
 	bytes int
+	sweep expirySweep
 }
 
 type fitItem struct {
@@ -414,9 +415,28 @@ type fitItem struct {
 func (c *fitCache) letGo() {
 	c.Lock()
 	defer c.Unlock()
-	now := time.Now()
+	c.pruneIdle(time.Now())
+	if c.order.Len() == 0 {
+		c.sweep.stop()
+	}
+}
+
+func (c *fitCache) pruneIdle(now time.Time) {
 	for back := c.order.Back(); back != nil && now.Sub(back.Value.(*fitItem).used) > fittedIdle; back = c.order.Back() {
 		c.drop(back)
+	}
+}
+
+func (c *fitCache) sweepIdle(gen uint64) {
+	c.Lock()
+	defer c.Unlock()
+	if !c.sweep.fire(gen) {
+		return
+	}
+	now := time.Now()
+	c.pruneIdle(now)
+	if back := c.order.Back(); back != nil {
+		c.sweep.arm(fittedIdle-now.Sub(back.Value.(*fitItem).used), c.sweepIdle)
 	}
 }
 
@@ -444,6 +464,10 @@ func (c *fitCache) put(k [32]byte, e fitEntry) {
 	}
 	c.m[k] = c.order.PushFront(&fitItem{key: k, e: e, used: time.Now()})
 	c.bytes += len(e.data)
+	// New and reused entries are newer than the entry already due.
+	if c.sweep.timer == nil {
+		c.sweep.arm(fittedIdle, c.sweepIdle)
+	}
 }
 
 func (c *fitCache) drop(el *list.Element) {
