@@ -139,6 +139,9 @@ func startRunChecked(s agent.Starting, args []string, check func() error) error 
 		}
 		args = append(slices.Clone(s.Args), args...)
 	}
+	if err := startPrepareExec(); err != nil {
+		return err
+	}
 	if check != nil {
 		if err := check(); err != nil {
 			return err

@@ -93,6 +93,17 @@ full state/compatibility contract is in
 [SDK agents and sessions](extension-agents-sessions.md#sdk-15-launch-profile-and-library-metadata)
 and [ADR 0016](../adr/0016-sdk-agent-profiles.md).
 
+After magpie loads a native SDK library on macOS, a CLI agent launch runs
+the agent as a foreground child. Replacing magpie in place could stall in
+Go's preemption handling before the agent started. Magpie stops its helpers
+before the final launch-authority checks, then starts and waits for the child
+with the selected arguments and environment. Failure to stop the helpers or
+a changed authority check refuses the launch. This also covers Claude Code
+profiles and session resume. The ordinary direct launch path still replaces
+magpie in place on Unix when no macOS native library has loaded.
+See [`start_exec_unix.go`](../../internal/cli/start_exec_unix.go) and
+`TestStartExecOSAfterNativeDlopenDarwin`.
+
 `TestExtensionAgentOrdinaryLifecycle` installs a real executable fixture and
 exercises ordinary discovery, connect, apply, rediscovery, preview, stale-file
 refusal, disconnect and disable. Sibling tests protect manual wiring and

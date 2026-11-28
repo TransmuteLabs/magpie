@@ -101,6 +101,7 @@ import (
 )
 
 func loadNativeLibrary(filename string) (*nativeLibrary, error) {
+	nativeLibraryLoaded.Store(true)
 	name := C.CString(filename)
 	defer C.free(unsafe.Pointer(name))
 	var image C.magpie_native_image

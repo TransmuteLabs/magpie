@@ -24,3 +24,7 @@ func startExecOS(path, _ string, args, env []string) error {
 	}
 	return err
 }
+
+func startPrepareExec() error {
+	return nil
+}
