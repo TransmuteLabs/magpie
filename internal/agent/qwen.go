@@ -23,10 +23,7 @@ package agent
 // steps out.
 
 import (
-	"bytes"
-	"encoding/json"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -43,7 +40,7 @@ import (
 // at, a fraction over 0 and at most 1 (0.21.9's computeThresholds:
 // the smaller of it times contextWindowSize and the window less what
 // a summary needs; 0.85 when unset). One setting for every model.
-const qwenCompactPct = "context.autoCompactThreshold"
+const qwenCompactPct = builtinqwen.CompactPct
 
 // qwenEntriesAt are magpie's entries for a qwen reaching the gateway at
 // v1.
@@ -80,42 +77,6 @@ func qwenModelOf(path string) (name, base string) {
 	return name, base
 }
 
-func qwenApplyCompactPct(path string, body []byte, with bool, prevPct string) ([]byte, string, error) {
-	curVal := gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(body)), qwenCompactPct)
-	has := curVal.Exists()
-	cur := curVal.String()
-	if has && (cur == "" || cur != prevPct) {
-		return body, "", nil
-	}
-	p := settings.Load().CompactPercent("qwen")
-	if !with || p == 0 || p == 100 {
-		if !has {
-			return body, "", nil
-		}
-		var err error
-		body, err = edit.PatchJSON(body, nil, []string{qwenCompactPct})
-		if err != nil {
-			return nil, "", edit.AtFile(path, err)
-		}
-		if strings.TrimSpace(gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(body)), "context").Raw) == "{}" {
-			body, err = edit.PatchJSON(body, nil, []string{"context"})
-			if err != nil {
-				return nil, "", edit.AtFile(path, err)
-			}
-		}
-		return body, "", nil
-	}
-	v := strconv.FormatFloat(float64(p)/100, 'f', -1, 64)
-	if cur != v {
-		var err error
-		body, err = edit.PatchJSON(body, []edit.KV{{Path: qwenCompactPct, Value: json.RawMessage(v)}}, nil)
-		if err != nil {
-			return nil, "", edit.AtFile(path, err)
-		}
-	}
-	return body, v, nil
-}
-
 func qwen(home string) *Agent { return qwenIn(here(home)) }
 
 // qwenIn is Qwen Code at a place: this machine's home, or a WSL distro's
@@ -128,48 +89,20 @@ func qwenIn(at place) *Agent {
 	}
 	path := filepath.Join(dir, "settings.json")
 	stashPrefix := "qwen:" + path + ":"
-	keyPct := stashPrefix + qwenCompactPct
 	apply := func(options builtinqwen.Options) error {
 		options.Key, options.Gateway = at.gwKey(), at.v1()
+		options.CompactPercent = settings.Load().CompactPercent("qwen")
 		options.Catalog = func() []builtinqwen.Entry { return qwenEntriesAt(options.Gateway) }
 		options.Previous = map[string]string{}
 		saved := stashShared()
-		for _, key := range []string{builtinqwen.Model, builtinqwen.ModelBase, builtinqwen.Env, builtinqwen.Auth, builtinqwen.AuthSeen} {
+		for _, key := range []string{builtinqwen.Model, builtinqwen.ModelBase, builtinqwen.Env, builtinqwen.Auth, builtinqwen.AuthSeen, builtinqwen.CompactPct} {
 			options.Previous[key] = saved[stashPrefix+key]
 		}
-		prevPct := saved[keyPct]
-		nextPct := prevPct
 		var recovery builtinqwen.Recovery
 		err := extension.ApplyLinkedAgentPlan(options, func(options builtinqwen.Options, snapshot sdk.ActionSettings) (sdk.AgentPlan, error) {
 			plan, changes, err := builtinqwen.Plan(options, snapshot)
-			if err != nil {
-				return sdk.AgentPlan{}, err
-			}
 			recovery = changes
-			file := snapshot.Files[0]
-			hadOwned := false
-			for _, entry := range builtinqwen.Customs(jsonc.ToJSON(edit.TrimBOM(file.Body))) {
-				if entry.Owned {
-					hadOwned = true
-					break
-				}
-			}
-			if !(options.Sync && !hadOwned) {
-				body := file.Body
-				if len(plan.Files) > 0 {
-					body = plan.Files[0].Body
-				}
-				body, nextPct, err = qwenApplyCompactPct(file.Path, body, options.Through || options.Sync, prevPct)
-				if err != nil {
-					return sdk.AgentPlan{}, err
-				}
-				if bytes.Equal(file.Body, body) {
-					plan.Files = nil
-				} else {
-					plan.Files = []sdk.FileChange{{Path: file.Path, BeforeHash: file.BeforeHash, Body: body}}
-				}
-			}
-			return plan, nil
+			return plan, err
 		}, extension.LinkedActionFile{Name: builtinqwen.SettingsFile, Path: path})
 		if err != nil {
 			return err
@@ -189,13 +122,6 @@ func qwenIn(at place) *Agent {
 				}
 			}
 			forgetValues(values)
-		}
-		if nextPct != prevPct {
-			if nextPct != "" {
-				stash(map[string]string{keyPct: nextPct})
-			} else if prevPct != "" {
-				forgetValues(map[string]string{keyPct: prevPct})
-			}
 		}
 		return nil
 	}

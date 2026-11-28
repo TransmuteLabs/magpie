@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -21,6 +22,7 @@ const (
 	AuthSeen     = Auth + ".seen"
 	EnvKey       = "MAGPIE_QWEN_API_KEY"
 	Env          = "env." + EnvKey
+	CompactPct   = "context.autoCompactThreshold"
 	models       = "modelProviders.openai"
 )
 
@@ -69,13 +71,14 @@ func Find(entries []Custom, name, base string) *Custom {
 }
 
 type Options struct {
-	Sync     bool
-	Through  bool
-	Choice   string
-	Gateway  string
-	Key      string
-	Catalog  func() []Entry
-	Previous map[string]string
+	Sync           bool
+	Through        bool
+	Choice         string
+	Gateway        string
+	Key            string
+	CompactPercent int
+	Catalog        func() []Entry
+	Previous       map[string]string
 }
 
 type Recovery struct {
@@ -191,6 +194,32 @@ func Plan(options Options, settings sdk.ActionSettings) (sdk.AgentPlan, Recovery
 		} else {
 			remove = append(remove, ModelBase, Model)
 			prune = append(prune, "model")
+		}
+	}
+	compact := gjson.GetBytes(clean, CompactPct)
+	hasCompact := compact.Exists()
+	curCompact := compact.String()
+	prevCompact := options.Previous[CompactPct]
+	switch {
+	case hasCompact && (curCompact == "" || curCompact != prevCompact):
+		if prevCompact != "" {
+			recovery.Forget = append(recovery.Forget, CompactPct)
+		}
+	case !(options.Through || options.Sync) || options.CompactPercent <= 0 || options.CompactPercent >= 100:
+		if prevCompact != "" {
+			recovery.Forget = append(recovery.Forget, CompactPct)
+		}
+		if hasCompact {
+			remove = append(remove, CompactPct)
+			prune = append(prune, "context")
+		}
+	default:
+		want := strconv.FormatFloat(float64(options.CompactPercent)/100, 'f', -1, 64)
+		if curCompact != want {
+			setValue(CompactPct, json.RawMessage(want))
+		}
+		if want != prevCompact {
+			recovery.Save[CompactPct] = want
 		}
 	}
 	if len(bytes.TrimSpace(raw)) == 0 && len(set) == 0 {
