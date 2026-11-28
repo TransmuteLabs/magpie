@@ -325,6 +325,11 @@ func TestExtensionUsageAuthMalformedMarkKeepsKnownRefusal(t *testing.T) {
 
 func keepAliveUsageFixture(t *testing.T, token string) *keepAliveFixture {
 	t.Helper()
+	return keepAliveUsageFixtureAt(t, token, 12)
+}
+
+func keepAliveUsageFixtureAt(t *testing.T, token string, minor int) *keepAliveFixture {
+	t.Helper()
 	fixture := keepAliveOwnerFixture(t, nil)
 	path := filepath.Join(fixture.directory, sdk.ManifestFile)
 	raw, err := os.ReadFile(path)
@@ -335,7 +340,7 @@ func keepAliveUsageFixture(t *testing.T, token string) *keepAliveFixture {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	manifest.Contract.Version.Minor = 12
+	manifest.Contract.Version.Minor = minor
 	manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.UsageReporter)
 	raw, err = json.Marshal(manifest)
 	if err != nil {

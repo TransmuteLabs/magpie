@@ -918,6 +918,12 @@ still does not exist. The host compares the version during publication and
 returns `usage_stale` on disagreement. The check never writes that state
 record and is mutually exclusive with `stateCas`.
 
+Cached readings that carry either field keep the verified private state
+version, using the committed version for `stateCas`. A later change to that
+account's named state withdraws the reading from Usage and allowance routing
+even if its Usage revision is unchanged. The next requested reading can
+refresh it. Proofs without a private state field read no private state key.
+
 The Usage page and quota exports both check the current subscription owner
 before showing cached local readings. A legacy card kept under a public ID
 that has transferred to SDK ownership is deferred until that owner produces

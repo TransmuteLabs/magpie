@@ -38,30 +38,40 @@ type loginUsageEntry struct {
 // whether the last try failed or was held back (a careful provider holds
 // such an account: unknown is not spent, Provider.CapCareful).
 type readState struct {
-	at     time.Time
-	failed bool
-	seq    uint64
+	at             time.Time
+	failed         bool
+	seq            uint64
+	stateProof     *extensionUsageProof
+	stateWithdrawn chan struct{} // refresh that must not publish this proof
+	stateRejected  bool          // sequence fence for a discarded reading
 }
 
 // state is what e says of the account's reading: a reading kept from
 // before (AsOf) or one that failed counts as failed, as of the good one.
 func (e loginUsageEntry) state() readState {
+	state := readState{seq: e.read.readSeq}
+	if proof := e.q.extensionUsage; proof != nil && proof.stateCheck != nil {
+		state.stateProof = proof
+	}
 	at := e.at
 	if !e.readAt.IsZero() {
 		at = e.readAt
 	}
 	for _, window := range e.read.Windows {
 		if window.Unknown || window.AsOf != nil {
-			return readState{failed: true, seq: e.read.readSeq}
+			state.failed = true
+			return state
 		}
 	}
 	switch {
 	case e.read.AsOf != nil:
-		return readState{at: *e.read.AsOf, failed: true, seq: e.read.readSeq}
+		state.at, state.failed = *e.read.AsOf, true
 	case e.read.Error != "" || e.read.ReadDeferred || len(e.read.Windows) == 0:
-		return readState{failed: true, seq: e.read.readSeq}
+		state.failed = true
+	default:
+		state.at = at
 	}
-	return readState{at: at, seq: e.read.readSeq}
+	return state
 }
 
 // asOf is e as it stands at now: a hold whose used-up window has started

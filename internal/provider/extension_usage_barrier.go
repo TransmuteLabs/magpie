@@ -3,8 +3,12 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	extensionhost "github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/plugin"
@@ -14,6 +18,7 @@ import (
 type extensionUsageProof struct {
 	host             extensionProviderHost
 	stamp            extensionhost.UsageStamp
+	stateCheck       *sdk.StateVersionCheck
 	ownerRevision    string
 	modelKey         string
 	enableGeneration string
@@ -42,8 +47,7 @@ func (proof *extensionUsageProof) currentSelection(ctx context.Context) bool {
 	if !login.Visible || login.Revision != proof.ownerRevision {
 		return false
 	}
-	current, err := store.UsageStampContext(ctx, scope)
-	if err != nil || current.Dirty || current.Revision != proof.stamp.Revision {
+	if err := store.CheckUsageStamp(ctx, proof.stamp, proof.stateCheck); err != nil {
 		return false
 	}
 	_, err = selectedExtensionModule(ctx, proof.host, scope.Plugin, proof.modelKey, proof.enableGeneration, proof.configurable)
@@ -89,10 +93,98 @@ func currentExtensionQuotaContext(ctx context.Context, quota SubscriptionQuota) 
 	return quota
 }
 
+// checkedAllowances returns the same routing projection whose state proofs it
+// checked, even if another refresh publishes between the check and return.
+func checkedAllowances(ctx context.Context, agent string) (map[string]Allowance, bool, bool) {
+	c := &usedCache
+	c.Lock()
+	allowances, known := c.m[agent]
+	var quotas []SubscriptionQuota
+	for user := range c.extensions[agent] {
+		if proof := c.read[agent+"/"+strings.ToLower(user)].stateProof; proof != nil {
+			quotas = append(quotas, SubscriptionQuota{User: user, extensionUsage: proof})
+		}
+	}
+	c.Unlock()
+	if len(quotas) == 0 {
+		return allowances, known, false
+	}
+	current := subscriptionQuotaCheck(ctx, quotas...)
+	var filtered map[string]Allowance
+	stale := false
+	for _, quota := range quotas {
+		if current(quota) {
+			continue
+		}
+		if allowances[quota.User] != nil {
+			if filtered == nil {
+				filtered = maps.Clone(allowances)
+			}
+			delete(filtered, quota.User)
+		}
+		if ctx.Err() == nil && staleAllowanceState(agent, agent+"/"+strings.ToLower(quota.User), quota.extensionUsage) {
+			stale = true
+		}
+	}
+	if filtered != nil {
+		return filtered, known, stale
+	}
+	return allowances, known, stale
+}
+
+func staleAllowanceState(agent, key string, proof *extensionUsageProof) bool {
+	c := &usedCache
+	c.Lock()
+	defer c.Unlock()
+	state := c.read[key]
+	if state.stateProof != proof {
+		return false
+	}
+	c.at[agent] = time.Time{}
+	if pending := c.loading[agent]; pending != nil {
+		state.stateWithdrawn = pending
+		c.read[key] = state
+		if c.stale == nil {
+			c.stale = map[string]bool{}
+		}
+		c.stale[agent] = true
+	}
+	return true
+}
+
+// afterAllowanceStateProofs is set by tests to pause before publication.
+var afterAllowanceStateProofs func(agent string)
+
+func currentAllowanceStateProofs(ctx context.Context, agent string, states map[string]readState) map[*extensionUsageProof]bool {
+	var quotas []SubscriptionQuota
+	for _, state := range states {
+		if proof := state.stateProof; proof != nil {
+			quotas = append(quotas, SubscriptionQuota{extensionUsage: proof})
+		}
+	}
+	usedCache.Lock()
+	for _, refresh := range usedCache.refreshed[agent] {
+		if proof := refresh.stateProof; proof != nil {
+			quotas = append(quotas, SubscriptionQuota{extensionUsage: proof})
+		}
+	}
+	usedCache.Unlock()
+	if len(quotas) == 0 {
+		return nil
+	}
+	current := subscriptionQuotaCheck(ctx, quotas...)
+	valid := make(map[*extensionUsageProof]bool, len(quotas))
+	for _, q := range quotas {
+		valid[q.extensionUsage] = current(q)
+	}
+	return valid
+}
+
 type quotaUsageSnapshots map[*extensionhost.Manager]*extensionhost.UsageSnapshot
 
 func readQuotaUsageSnapshots(ctx context.Context, quotas []SubscriptionQuota, subscriptionsOnly bool) quotaUsageSnapshots {
 	var selections map[*extensionhost.Manager][]sdk.Scope
+	var states map[*extensionhost.Manager][]extensionhost.UsageStateKey
 	for _, quota := range quotas {
 		if subscriptionsOnly && !localSubscription(quota) {
 			continue
@@ -103,6 +195,12 @@ func readQuotaUsageSnapshots(ctx context.Context, quotas []SubscriptionQuota, su
 					selections = map[*extensionhost.Manager][]sdk.Scope{}
 				}
 				selections[manager] = append(selections[manager], proof.stamp.Scope)
+				if check := proof.stateCheck; check != nil {
+					if states == nil {
+						states = map[*extensionhost.Manager][]extensionhost.UsageStateKey{}
+					}
+					states[manager] = append(states[manager], extensionhost.UsageStateKey{Scope: proof.stamp.Scope, Key: check.Key})
+				}
 			}
 		}
 	}
@@ -111,7 +209,7 @@ func readQuotaUsageSnapshots(ctx context.Context, quotas []SubscriptionQuota, su
 	}
 	snapshots := make(quotaUsageSnapshots, len(selections))
 	for manager, scopes := range selections {
-		snapshot, err := manager.UsageSnapshot(ctx, scopes)
+		snapshot, err := manager.UsageSnapshot(ctx, scopes, states[manager]...)
 		if err != nil {
 			snapshots[manager] = nil
 		} else {
@@ -134,6 +232,12 @@ func (snapshots quotaUsageSnapshots) current(ctx context.Context, proof *extensi
 	stamp, found := snapshot.Accounts[scope]
 	if !found || stamp.Dirty || stamp.Revision != proof.stamp.Revision {
 		return false
+	}
+	if check := proof.stateCheck; check != nil {
+		version, found := snapshot.StateVersions[extensionhost.UsageStateKey{Scope: scope, Key: check.Key}]
+		if !found || strconv.FormatUint(version, 10) != check.Version {
+			return false
+		}
 	}
 	login := extensionhost.ResolveSubscriptionLogin(snapshot.Owners, scope)
 	module := snapshot.Modules[scope.Plugin]

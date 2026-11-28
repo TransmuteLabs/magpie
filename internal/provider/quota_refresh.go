@@ -258,7 +258,7 @@ func publishRefreshedExtensionAllowance(ctx context.Context, quota SubscriptionQ
 		if c.refreshed[agent] == nil {
 			c.refreshed[agent] = map[string]refreshedAllowance{}
 		}
-		c.refreshed[agent][key] = refreshedAllowance{user: user, binding: binding, seq: state.seq, allowance: allowance}
+		c.refreshed[agent][key] = refreshedAllowance{user: user, binding: binding, seq: state.seq, allowance: allowance, stateProof: state.stateProof}
 	}
 	if c.read == nil {
 		c.read = map[string]readState{}

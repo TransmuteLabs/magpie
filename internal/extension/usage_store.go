@@ -71,6 +71,25 @@ func (s *Store) UsageStampContext(ctx context.Context, scope sdk.Scope) (UsageSt
 	return s.usageStampContext(ctx, scope, storeSync)
 }
 
+// CheckUsageStamp confirms the revision and its optional private state check
+// under one Store read lock.
+func (s *Store) CheckUsageStamp(ctx context.Context, expected UsageStamp, check *sdk.StateVersionCheck) error {
+	scope := expected.Scope
+	if !storeValidScope(scope) || scope.Account == "" {
+		return storeInvalid()
+	}
+	return s.withReadAccountsSnapshot(ctx, scope.Plugin, func(root *os.Root, snapshot *storeReadSnapshot[storeAccounts]) error {
+		_, current, err := s.usageAccountFromSnapshot(ctx, root, snapshot, scope, storeSync)
+		if err != nil {
+			return err
+		}
+		if current.Dirty || current.Revision != expected.Revision {
+			return storeError("usage_stale", "Account usage revision changed before reuse.")
+		}
+		return checkUsageStateVersion(root, scope, check)
+	})
+}
+
 // UsageStampsContext selects revisions keyed by account scope from one module snapshot.
 // Missing generations and unconfirmed clean revisions are omitted. Dirty revisions
 // are included so they select their own cache keys.

@@ -155,21 +155,26 @@ func checkUsageStateVersion(root *os.Root, scope sdk.Scope, check *sdk.StateVers
 	if check == nil {
 		return nil
 	}
-	if scope.Account == "" || scope.Generation == 0 || !storeToken(check.Key) || check.Key == moduleConfigKey {
-		return storeError("invalid_state", "Usage state check key or scope is not permitted.")
-	}
 	expected, err := sdk.ParseUsageRevision(check.Version)
 	if err != nil {
 		return err
 	}
-	record, err := storeReadState(root, scope, check.Key)
+	version, err := usageStateVersion(root, scope, check.Key)
 	if err != nil {
 		return err
 	}
-	if record.Version != expected {
+	if version != expected {
 		return storeError("usage_stale", "Usage state version changed during read.")
 	}
 	return nil
+}
+
+func usageStateVersion(root *os.Root, scope sdk.Scope, key string) (uint64, error) {
+	if scope.Account == "" || scope.Generation == 0 || !storeToken(key) || key == moduleConfigKey {
+		return 0, storeError("invalid_state", "Usage state check key or scope is not permitted.")
+	}
+	record, err := storeReadState(root, scope, key)
+	return record.Version, err
 }
 
 func (m *Manager) invalidateUsage(ctx context.Context, scope sdk.Scope, raw json.RawMessage, authority hostAuthority) (any, error) {

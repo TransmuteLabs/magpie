@@ -979,6 +979,12 @@ func extensionQuota(ctx context.Context, login Login) SubscriptionQuota {
 	}
 	if proof != nil {
 		proof.fresh = fresh
+		proof.stateCheck = result.StateCheck
+		if cas := result.StateCAS; cas != nil {
+			// The successful host call committed the next version before returning.
+			version, _ := strconv.ParseUint(cas.Version, 10, 64)
+			proof.stateCheck = &sdk.StateVersionCheck{Key: cas.Key, Version: strconv.FormatUint(version+1, 10)}
+		}
 		if binding.manifest.Contract.Version.Minor >= 4 && result.Revision != proof.stamp.Version() {
 			quota.Error, quota.ReadDeferred = "usage result revision did not match its read", true
 			return quota

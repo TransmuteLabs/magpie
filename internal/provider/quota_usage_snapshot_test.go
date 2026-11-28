@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,5 +114,217 @@ func TestQuotaSnapshotDefersAtStoreDeadline(t *testing.T) {
 	}
 	if kept[0].ReadDeferred || len(kept[0].Windows) != 1 || checked[1].ReadDeferred || checked[2].ReadDeferred {
 		t.Fatal("validation modified the kept reading or deferred a key/remote card")
+	}
+}
+
+func TestCachedExtensionUsageTracksPrivateStateVersion(t *testing.T) {
+	for _, test := range []struct {
+		name, token string
+		version     uint64
+		statusFirst bool
+	}{
+		{name: "initially absent", token: "synthetic-versioned-usage"},
+		{name: "committed by usage", token: "synthetic-cas-usage", version: 1, statusFirst: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := keepAliveUsageFixtureAt(t, test.token, sdk.UsageStateCheckAPIMinor)
+			id := ExtensionProviderID(fixture.scope.Plugin, fixture.scope.Provider)
+			user := fixture.scope.Account
+			startWithNoAllowancesRead(t)
+			defer endReadsOut(t, "after cached private-state checks")
+			known := usageTestRead(t, id, user, 12)
+			if limits := readAllowancesAgain(t, id)[user]; len(limits) != 1 || limits[0].Used != 12 {
+				t.Fatalf("initial routing allowance = %+v, want 12%%", limits)
+			}
+			initialAt, failed, ok := UsageRead(id, user)
+			if !ok || failed || initialAt.IsZero() {
+				t.Fatalf("initial routing read = %v, %v, %v", initialAt, failed, ok)
+			}
+			scope := known.extensionUsage.stamp.Scope
+			peer := extensionhost.NewStore(fixture.manager.Namespace())
+			const key = "fixture.quota"
+			if state, err := peer.StateGet(scope, key); err != nil || state.Version != test.version {
+				t.Fatalf("initial state version = %d, want %d: %v", state.Version, test.version, err)
+			}
+			if _, err := peer.StateCAS(scope, "fixture.unrelated", 0, json.RawMessage(`80`)); err != nil {
+				t.Fatal(err)
+			}
+			warmSubscriptionUsageForTest(t, known)
+			if card := cardOf(CachedCardsContext(t.Context(), time.Now()), id, user); card == nil || card.ReadDeferred || len(card.Windows) != 1 {
+				t.Fatalf("unrelated state write withdrew the reading: %+v", card)
+			}
+			if limits := Allowances(id)[user]; len(limits) != 1 || limits[0].Used != 12 {
+				t.Fatalf("unrelated state write withdrew the routing allowance: %+v", limits)
+			}
+			if _, err := peer.StateCAS(scope, key, test.version, json.RawMessage(`80`)); err != nil {
+				t.Fatal(err)
+			}
+			if stamp, err := peer.UsageStamp(scope); err != nil || stamp != known.extensionUsage.stamp {
+				t.Fatalf("state-only write changed Usage revision: %+v, %v", stamp, err)
+			}
+			if card := cardOf(CachedCardsContext(t.Context(), time.Now()), id, user); card == nil || !card.ReadDeferred || len(card.Windows) != 0 {
+				t.Errorf("Usage kept a superseded private state version: %+v", card)
+			}
+			if _, ok := routedAllowance(id, user, known, time.Now()); ok {
+				t.Error("routing kept a superseded private state version")
+			}
+			checkStatus := func() {
+				if at, _, ok := UsageRead(id, user); ok && !at.After(initialAt) {
+					t.Error("UsageRead kept a superseded private state version")
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			awaitCurrent := func() {
+				if !AwaitAllowance(ctx, id, user) {
+					t.Error("AwaitAllowance did not refresh a stale private state version")
+				} else if limits := Allowances(id)[user]; len(limits) != 1 || limits[0].Used != 80 {
+					t.Errorf("AwaitAllowance returned without the current quota: %+v", limits)
+				}
+			}
+			if test.statusFirst {
+				checkStatus()
+			} else {
+				awaitCurrent()
+			}
+			if limits := Allowances(id)[user]; len(limits) != 0 && limits[0].Used != 80 {
+				t.Errorf("Allowances kept a superseded private state version: %+v", limits)
+			}
+			if test.statusFirst {
+				awaitCurrent()
+			} else {
+				checkStatus()
+			}
+			usageTestRead(t, id, user, 80)
+			if limits := readAllowancesAgain(t, id)[user]; len(limits) != 1 || limits[0].Used != 80 {
+				t.Errorf("routing allowance failed to refresh: %+v", limits)
+			}
+		})
+	}
+}
+
+func TestExtensionAllowanceDiscardsSupersededBackgroundRead(t *testing.T) {
+	fixture := keepAliveUsageFixtureAt(t, "synthetic-versioned-usage", sdk.UsageStateCheckAPIMinor)
+	id := ExtensionProviderID(fixture.scope.Plugin, fixture.scope.Provider)
+	user := fixture.scope.Account
+	startWithNoAllowancesRead(t)
+
+	captured, release := make(chan SubscriptionQuota, 1), make(chan struct{})
+	before := noteHistoryWrite
+	noteHistoryWrite = func(ctx context.Context, qs []SubscriptionQuota, now time.Time) {
+		if q := cardOf(qs, id, user); q != nil {
+			captured <- *q
+			<-release
+		}
+		before(ctx, qs, now)
+	}
+	finish := sync.OnceFunc(func() {
+		close(release)
+		endReadsOut(t, "after private state changed during the routing read")
+		noteHistoryWrite = before
+	})
+	defer finish()
+	stopWaiting := Unwaited()
+	Allowances(id)
+	stopWaiting()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var rejectedSeq uint64
+	select {
+	case q := <-captured:
+		if q.extensionUsage == nil || len(q.Windows) != 1 || q.Windows[0].Used != 12 {
+			t.Fatalf("background read did not capture initial quota: %+v", q)
+		}
+		peer := extensionhost.NewStore(fixture.manager.Namespace())
+		if _, err := peer.StateCAS(q.extensionUsage.stamp.Scope, "fixture.quota", 0, json.RawMessage(`80`)); err != nil {
+			t.Fatal(err)
+		}
+		rejectedSeq = q.readSeq
+	case <-ctx.Done():
+		t.Fatal("routing did not reach the held history write")
+	}
+	finish()
+	usedCache.Lock()
+	at, retained := usedCache.at[id], usedCache.m[id][user]
+	state := usedCache.read[id+"/"+strings.ToLower(user)]
+	usedCache.Unlock()
+	if !at.IsZero() || len(retained) != 0 {
+		t.Errorf("superseded background read published a fresh routing cache: %v, %+v", at, retained)
+	}
+	if rejectedSeq == 0 || state.seq != rejectedSeq {
+		t.Errorf("discarded quota lost its publication fence: got %d, want %d", state.seq, rejectedSeq)
+	}
+	if _, _, ok := UsageRead(id, user); ok {
+		t.Error("UsageRead presented the discarded quota as current")
+	}
+	if !AwaitAllowance(ctx, id, user) {
+		t.Fatal("routing did not recover after discarding the stale batch")
+	}
+	if limits := Allowances(id)[user]; len(limits) != 1 || limits[0].Used != 80 {
+		t.Errorf("routing recovered the wrong quota: %+v", limits)
+	}
+}
+
+func TestExtensionAllowanceKeepsCardRefreshedDuringValidation(t *testing.T) {
+	fixture := keepAliveUsageFixtureAt(t, "synthetic-versioned-usage", sdk.UsageStateCheckAPIMinor)
+	id := ExtensionProviderID(fixture.scope.Plugin, fixture.scope.Provider)
+	user := fixture.scope.Account
+	startWithNoAllowancesRead(t)
+	defer endReadsOut(t, "after the concurrent card refresh")
+	initial := usageTestRead(t, id, user, 12)
+	if initial.extensionUsage == nil {
+		t.Fatal("initial quota is missing its selected-account proof")
+	}
+	if limits := readAllowancesAgain(t, id)[user]; len(limits) != 1 || limits[0].Used != 12 {
+		t.Fatalf("initial routing allowance = %+v, want 12%%", limits)
+	}
+	checked, release := make(chan struct{}), make(chan struct{})
+	block := sync.OnceFunc(func() { close(checked); <-release })
+	afterAllowanceStateProofs = func(agent string) {
+		if agent == id {
+			block()
+		}
+	}
+	finish := sync.OnceFunc(func() {
+		close(release)
+		endReadsOut(t, "after the held allowance snapshot")
+		afterAllowanceStateProofs = nil
+	})
+	defer finish()
+	usedCache.Lock()
+	usedCache.at[id] = time.Time{}
+	usedCache.Unlock()
+	Allowances(id)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal("routing did not reach publication")
+	}
+	peer := extensionhost.NewStore(fixture.manager.Namespace())
+	if _, err := peer.StateCAS(initial.extensionUsage.stamp.Scope, "fixture.quota", 0, json.RawMessage(`80`)); err != nil {
+		t.Fatal(err)
+	}
+	subs, _, _ := refreshCards(ctx, id, user)
+	if q := cardOf(subs, id, user); q == nil || len(q.Windows) != 1 || q.Windows[0].Used != 80 {
+		t.Fatalf("point refresh did not return 80%%: %+v", q)
+	}
+	key := id + "/" + strings.ToLower(user)
+	usedCache.Lock()
+	refreshed := usedCache.refreshed[id][key]
+	usedCache.Unlock()
+	if refreshed.stateProof == nil || len(refreshed.allowance) != 1 || refreshed.allowance[0].Used != 80 {
+		t.Fatalf("point refresh did not publish during validation: %+v", refreshed.allowance)
+	}
+	finish()
+	usedCache.Lock()
+	retained := usedCache.m[id][user]
+	usedCache.Unlock()
+	if len(retained) != 1 || retained[0].Used != 80 {
+		t.Errorf("allowance publication dropped the current card refresh: %+v", retained)
+	}
+	if at, failed, ok := UsageRead(id, user); !ok || failed || at.IsZero() {
+		t.Errorf("allowance publication lost the current card read status: %v, %v, %v", at, failed, ok)
 	}
 }

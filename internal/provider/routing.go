@@ -329,6 +329,7 @@ type refreshedAllowance struct {
 	user, binding string
 	seq           uint64
 	allowance     Allowance
+	stateProof    *extensionUsageProof
 }
 
 // firstWait is how long a request waits for an agent's allowances the
@@ -1040,6 +1041,10 @@ func syncAllowanceBindings[Binding comparable](cache *map[string]map[string]Bind
 
 // readAllowances is Allowances as agent's own readings tell it.
 func readAllowances(agent string) map[string]Allowance {
+	return readAllowancesContext(context.Background(), agent, true)
+}
+
+func readAllowancesContext(ctx context.Context, agent string, retryStale bool) map[string]Allowance {
 	owners := pruneCommunityAllowanceBindings(agent)
 	bindings, external := extensionUsageBindings(agent, owners)
 	c := &usedCache
@@ -1051,7 +1056,7 @@ func readAllowances(agent string) map[string]Allowance {
 		syncExtensionAllowanceBindings(agent, bindings)
 	}
 	done := c.loading[agent]
-	if done == nil && time.Since(c.at[agent]) > time.Minute {
+	if done == nil && ctx.Err() == nil && time.Since(c.at[agent]) > time.Minute {
 		done = make(chan struct{})
 		c.loading[agent] = done
 		began := c.generation
@@ -1073,7 +1078,11 @@ func readAllowances(agent string) map[string]Allowance {
 				if q.Error != "" || len(q.Windows) == 0 {
 					continue
 				}
-				if a, ok := routedAllowance(agent, user, q, time.Now()); ok {
+				project := routedAllowance
+				if states[user].stateProof != nil {
+					project = projectRoutedAllowance // checked in the publication snapshot below
+				}
+				if a, ok := project(agent, user, q, time.Now()); ok {
 					all[user] = a
 				}
 			}
@@ -1088,10 +1097,31 @@ func readAllowances(agent string) map[string]Allowance {
 				}
 				readAt = time.Time{}
 			}
+			var validStates map[*extensionUsageProof]bool
 			c.Lock()
+			for external && ctx.Err() == nil {
+				c.Unlock()
+				validStates = currentAllowanceStateProofs(ctx, agent, states)
+				if afterAllowanceStateProofs != nil {
+					afterAllowanceStateProofs(agent)
+				}
+				c.Lock()
+				// A card may have published while the Store snapshot was read.
+				// Include it in the check before merging the two readings.
+				complete := true
+				for _, refresh := range c.refreshed[agent] {
+					if _, checked := validStates[refresh.stateProof]; refresh.stateProof != nil && !checked {
+						complete = false
+						break
+					}
+				}
+				if complete {
+					break
+				}
+			}
 			refreshed := c.refreshed[agent]
 			delete(c.refreshed, agent)
-			if external && (!maps.Equal(captured, current) || !maps.Equal(c.extensions[agent], captured)) ||
+			if external && (ctx.Err() != nil || !maps.Equal(captured, current) || !maps.Equal(c.extensions[agent], captured)) ||
 				(community != nil || len(c.community[agent]) != 0) && ctx.Err() != nil {
 				c.at[agent] = time.Time{}
 				delete(c.loading, agent)
@@ -1112,17 +1142,38 @@ func readAllowances(agent string) map[string]Allowance {
 			if c.read == nil {
 				c.read = map[string]readState{}
 			}
+			withdrawn := func(key string, proof *extensionUsageProof) bool {
+				if proof == nil {
+					return false
+				}
+				before := c.read[key]
+				return !validStates[proof] || before.stateProof == proof && before.stateWithdrawn == done
+			}
 			for key, refresh := range refreshed {
 				if current[refresh.user] == refresh.binding && c.read[key].seq == refresh.seq &&
 					states[refresh.user].seq <= refresh.seq && c.renewed[key] <= began {
-					all[refresh.user] = refresh.allowance
+					if withdrawn(key, refresh.stateProof) {
+						delete(all, refresh.user)
+						c.read[key] = readState{seq: refresh.seq, stateRejected: true}
+						at = time.Time{}
+					} else {
+						all[refresh.user] = refresh.allowance
+					}
 					delete(states, refresh.user)
 				}
 			}
 			for user, st := range states {
 				key := agent + "/" + strings.ToLower(user)
 				before := c.read[key]
-				if st.failed && before.at.After(st.at) {
+				if withdrawn(key, st.stateProof) {
+					delete(all, user)
+					if before.seq <= st.seq {
+						c.read[key] = readState{seq: st.seq, stateRejected: true}
+					}
+					at = time.Time{}
+					continue
+				}
+				if st.failed && before.stateWithdrawn != done && before.at.After(st.at) {
 					st.at = before.at // the last good one's time stands
 				}
 				c.read[key] = st
@@ -1201,6 +1252,7 @@ func readAllowances(agent string) map[string]Allowance {
 	if !known && done != nil && unwaited.Load() == 0 {
 		select {
 		case <-done:
+		case <-ctx.Done():
 		case <-time.After(firstWait):
 		}
 		pruneCommunityAllowanceBindings(agent)
@@ -1215,9 +1267,10 @@ func readAllowances(agent string) map[string]Allowance {
 		syncExtensionAllowanceBindings(agent, current)
 		c.Unlock()
 	}
-	c.Lock()
-	m, known := c.m[agent]
-	c.Unlock()
+	m, known, stale := checkedAllowances(ctx, agent)
+	if stale && retryStale {
+		return readAllowancesContext(ctx, agent, false)
+	}
 	if !known {
 		// the first reading is still out: what each account said last
 		return lastAllowances(agent)
@@ -1232,12 +1285,20 @@ func readAllowances(agent string) map[string]Allowance {
 func UsageRead(agent, user string) (at time.Time, failed, ok bool) {
 	c := &usedCache
 	bindings, external := extensionUsageBindings(agent, pruneCommunityAllowanceBindings(agent))
+	key := agent + "/" + strings.ToLower(user)
 	c.Lock()
-	defer c.Unlock()
 	if external {
 		syncExtensionAllowanceBindings(agent, bindings)
 	}
-	st, ok := c.read[agent+"/"+strings.ToLower(user)]
+	st, ok := c.read[key]
+	c.Unlock()
+	if st.stateRejected {
+		return time.Time{}, false, false
+	}
+	if proof := st.stateProof; proof != nil && !proof.current() {
+		staleAllowanceState(agent, key, proof)
+		return time.Time{}, false, false
+	}
 	return st.at, st.failed, ok
 }
 
@@ -1372,9 +1433,8 @@ func tellAllowanceRenewal(agent, user string, started bool, applies func(string)
 func AwaitAllowance(ctx context.Context, agent, user string) bool {
 	c := &usedCache
 	knows := func() bool {
-		c.Lock()
-		defer c.Unlock()
-		for u := range c.m[agent] {
+		allowances, _, _ := checkedAllowances(ctx, agent)
+		for u := range allowances {
 			if strings.EqualFold(u, user) {
 				return true
 			}
@@ -1382,7 +1442,7 @@ func AwaitAllowance(ctx context.Context, agent, user string) bool {
 		return false
 	}
 	for range 3 {
-		readAllowances(agent)
+		readAllowancesContext(ctx, agent, true)
 		c.Lock()
 		done := c.loading[agent]
 		c.Unlock()

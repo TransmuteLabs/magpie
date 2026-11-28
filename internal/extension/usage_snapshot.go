@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/yetone/magpie/internal/filelock"
@@ -17,12 +18,18 @@ type UsageModuleStamp struct {
 }
 
 type UsageSnapshot struct {
-	Owners   []SubscriptionOwner
-	Modules  map[string]UsageModuleStamp
-	Accounts map[sdk.Scope]UsageStamp
+	Owners        []SubscriptionOwner
+	Modules       map[string]UsageModuleStamp
+	Accounts      map[sdk.Scope]UsageStamp
+	StateVersions map[UsageStateKey]uint64
 }
 
-func (m *Manager) UsageSnapshot(ctx context.Context, scopes []sdk.Scope) (UsageSnapshot, error) {
+type UsageStateKey struct {
+	Scope sdk.Scope
+	Key   string
+}
+
+func (m *Manager) UsageSnapshot(ctx context.Context, scopes []sdk.Scope, stateKeys ...UsageStateKey) (UsageSnapshot, error) {
 	if m == nil || m.catalog == nil || m.store == nil || m.isClosed() {
 		return UsageSnapshot{}, ErrActionChanged
 	}
@@ -39,11 +46,23 @@ func (m *Manager) UsageSnapshot(ctx context.Context, scopes []sdk.Scope) (UsageS
 		}
 		selected[scope.Plugin][scope] = true
 	}
+	var keys map[sdk.Scope][]string
+	if len(stateKeys) != 0 {
+		keys = make(map[sdk.Scope][]string, len(stateKeys))
+		for _, state := range stateKeys {
+			if selected[state.Scope.Plugin][state.Scope] && !slices.Contains(keys[state.Scope], state.Key) {
+				keys[state.Scope] = append(keys[state.Scope], state.Key)
+			}
+		}
+	}
 	var result UsageSnapshot
 	err := m.withCatalogStoreRead(ctx, func(ctx context.Context, view catalogView, private *os.Root) error {
 		snapshot := UsageSnapshot{
 			Modules:  make(map[string]UsageModuleStamp, len(selected)),
 			Accounts: make(map[sdk.Scope]UsageStamp, len(scopes)),
+		}
+		if len(keys) != 0 {
+			snapshot.StateVersions = make(map[UsageStateKey]uint64, len(stateKeys))
 		}
 		err := readStoreNamespace(ctx, private, savedSignInsDir, func(root *os.Root) error {
 			var err error
@@ -63,7 +82,7 @@ func (m *Manager) UsageSnapshot(ctx context.Context, scopes []sdk.Scope) (UsageS
 			}
 			entry = view.enabledEntry(entry)
 			if activeRoot(entry) {
-				m.store.readUsageModule(ctx, private, entry, accounts, &snapshot)
+				m.store.readUsageModule(ctx, private, entry, accounts, keys, &snapshot)
 			}
 		}
 		result = snapshot
@@ -117,7 +136,7 @@ func (m *Manager) withCatalogStore(ctx context.Context, requireStoreLock bool, r
 	return err
 }
 
-func (s *Store) readUsageModule(ctx context.Context, private *os.Root, entry Installed, selected map[sdk.Scope]bool, out *UsageSnapshot) {
+func (s *Store) readUsageModule(ctx context.Context, private *os.Root, entry Installed, selected map[sdk.Scope]bool, keys map[sdk.Scope][]string, out *UsageSnapshot) {
 	module := entry.Manifest.ID
 	_ = readStoreNamespace(ctx, private, module, func(root *os.Root) error {
 		accounts, err := storeLoadAccountSnapshot(root, module, s)
@@ -146,6 +165,11 @@ func (s *Store) readUsageModule(ctx context.Context, private *os.Root, entry Ins
 			stamp := usageStamp(account)
 			if !account.Deleted && !stamp.Dirty && selected[stamp.Scope] && confirmed() {
 				out.Accounts[stamp.Scope] = stamp
+				for _, key := range keys[stamp.Scope] {
+					if version, err := usageStateVersion(root, stamp.Scope, key); err == nil {
+						out.StateVersions[UsageStateKey{Scope: stamp.Scope, Key: key}] = version
+					}
+				}
 			}
 		}
 		out.Modules[module] = UsageModuleStamp{

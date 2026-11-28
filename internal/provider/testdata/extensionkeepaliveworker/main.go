@@ -80,7 +80,7 @@ func main() {
 		},
 	}
 	if manifest.Contract.Has(sdk.UsageReporter) {
-		module.Handlers[sdk.MethodProviderUsage] = func(_ context.Context, call sdk.Call, _ *sdk.Stream) (any, error) {
+		module.Handlers[sdk.MethodProviderUsage] = func(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error) {
 			var auth struct {
 				Token string `json:"token"`
 			}
@@ -94,7 +94,25 @@ func main() {
 			if err := json.Unmarshal(call.Params, &request); err != nil {
 				return nil, err
 			}
-			return sdk.UsageResult{Revision: request.Revision, Windows: []sdk.UsageWindow{{Name: "Plan", Used: 12}}}, nil
+			result := sdk.UsageResult{Revision: request.Revision, Windows: []sdk.UsageWindow{{Name: "Plan", Used: 12}}}
+			if auth.Token != "synthetic-versioned-usage" && auth.Token != "synthetic-cas-usage" {
+				return result, nil
+			}
+			const key = "fixture.quota"
+			var state sdk.StateValue
+			if err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: key}, &state); err != nil {
+				return nil, err
+			}
+			if state.Found {
+				if err := json.Unmarshal(state.Value, &result.Windows[0].Used); err != nil {
+					return nil, err
+				}
+			} else if auth.Token == "synthetic-cas-usage" {
+				result.StateCAS = &sdk.StateCASRequest{Key: key, Value: json.RawMessage(`12`)}
+				return result, nil
+			}
+			result.StateCheck = &sdk.StateVersionCheck{Key: key, Version: state.Version}
+			return result, nil
 		}
 	}
 	if err := sdk.Serve(context.Background(), os.Stdin, os.Stdout, module); err != nil {
