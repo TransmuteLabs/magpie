@@ -115,7 +115,11 @@ func transcriptOfContext(ctx context.Context, s Session, whole bool) (out Transc
 		}
 	}()
 	if owner.mode == historyDelegated {
-		return extensionSourceTranscript(ctx, owner.session.source)
+		parts, cut, err := readExtensionSourceParts(ctx, owner.session.source)
+		if err != nil {
+			return Transcript{}, err
+		}
+		return delegatedTranscript(parts, cut, 0, whole), nil
 	}
 	out = Transcript{Parts: []Part{}, whole: whole}
 	if !HasTranscript(s.Agent) || s.Path == "" {
@@ -164,7 +168,11 @@ func transcriptAtContext(ctx context.Context, session Session, needle string, wh
 		}
 	}()
 	if owner.mode == historyDelegated {
-		return extensionSourceTranscript(ctx, owner.session.source)
+		parts, cut, err := readExtensionSourceParts(ctx, owner.session.source)
+		if err != nil {
+			return Transcript{Parts: []Part{}}, err
+		}
+		return delegatedTranscriptAt(parts, cut, needle, whole), nil
 	}
 	if !HasTranscript(session.Agent) || session.Path == "" {
 		return Transcript{Parts: []Part{}}, ErrNoTranscript
@@ -256,7 +264,14 @@ func transcriptAfterContext(ctx context.Context, s Session, n int, whole bool) (
 			out, err = Transcript{}, changed
 		}
 	}()
-	if owner.mode != historyDelegated && (!HasTranscript(s.Agent) || s.Path == "") {
+	if owner.mode == historyDelegated {
+		parts, cut, err := readExtensionSourceParts(ctx, owner.session.source)
+		if err != nil {
+			return Transcript{Parts: []Part{}}, err
+		}
+		return delegatedTranscript(parts, cut, n, whole), nil
+	}
+	if !HasTranscript(s.Agent) || s.Path == "" {
 		return Transcript{Parts: []Part{}}, ErrNoTranscript
 	}
 	out = Transcript{Parts: []Part{}, From: n, whole: whole}
@@ -346,12 +361,66 @@ func readHistoryParts(ctx context.Context, owner sessionHistoryOwner, keep func(
 	return owner.readParts(ctx, historyRead{keep: keep, spokenOnly: spokenOnly}, add)
 }
 
+func delegatedTranscript(parts []Part, sourceCut bool, from int, whole bool) Transcript {
+	out := Transcript{Parts: []Part{}, From: from, whole: whole}
+	i := 0
+	for _, p := range parts {
+		if _, ok := keepAs(p, true); !ok {
+			continue
+		}
+		i++
+		if i <= from {
+			continue
+		}
+		if !out.add(false, p) {
+			return out
+		}
+	}
+	if sourceCut && (from == 0 || len(out.Parts) > 0) {
+		out.Cut = true
+	}
+	return out
+}
+
+func delegatedTranscriptAt(parts []Part, sourceCut bool, needle string, whole bool) Transcript {
+	at, saidAt, n, size, sizeAt, saidSize := -1, -1, 0, 0, 0, 0
+	for _, p := range parts {
+		p, ok := keepAs(p, whole)
+		if !ok {
+			continue
+		}
+		if searched(p) {
+			if _, hit := hitIn(p, needle); hit {
+				if at < 0 {
+					at, sizeAt = n, size
+				}
+				if said(p) && saidAt < 0 {
+					saidAt, saidSize = n, size
+				}
+			}
+		}
+		n++
+		size += len(p.Text)
+		if saidAt >= 0 {
+			break
+		}
+	}
+	if saidAt >= 0 {
+		at, sizeAt = saidAt, saidSize
+	}
+	from := 0
+	if at >= 0 && sizeAt >= transcriptMax {
+		from = max(0, at-transcriptLead)
+	}
+	return delegatedTranscript(parts, sourceCut, from, whole)
+}
+
 func readDelegatedHistoryParts(ctx context.Context, session Session, read historyRead, add func(bool, Part) bool) error {
-	transcript, err := extensionSourceTranscript(ctx, session.source)
+	parts, _, err := readExtensionSourceParts(ctx, session.source)
 	if err != nil {
 		return err
 	}
-	for _, part := range transcript.Parts {
+	for _, part := range parts {
 		if read.spokenOnly && !said(part) {
 			continue
 		}

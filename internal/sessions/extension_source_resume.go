@@ -104,62 +104,61 @@ func sourceResume(record *sessionSourceRecord) string {
 	return resumeFor("", record.grant.descriptor.Agent, sourceRecordID(record), record.summary.Cwd, sourceRecordPath(record))
 }
 
-func extensionSourceTranscript(ctx context.Context, record *sessionSourceRecord) (Transcript, error) {
+var readExtensionSourceParts = extensionSourceParts
+
+func extensionSourceParts(ctx context.Context, record *sessionSourceRecord) ([]Part, bool, error) {
+	if record == nil {
+		return nil, false, ErrNotRead
+	}
 	if record.storage != nil {
-		return storageSourceTranscript(ctx, record)
+		return storageSourceParts(ctx, record)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ctx = withSessionSourceAdmission(ctx, func() error { return checkSelectedSource(ctx, record) })
 	if err := checkSelectedSource(ctx, record); err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	if !record.grant.descriptor.Transcript {
-		return Transcript{}, ErrNoTranscript
+		return nil, false, ErrNoTranscript
 	}
 	manager := sourceManager()
 	selected, err := sessionMigrationSelection(ctx, manager, record.grant.plugin)
 	if err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	if !record.grant.matches(selected) {
-		return Transcript{}, extension.ErrActionChanged
+		return nil, false, extension.ErrActionChanged
 	}
 	lease, err := manager.AcquireOutsideCalls(ctx, selected.entry, selected.configVersion)
 	if err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	defer lease.Close()
 	request, snapshot, err := captureSourceRequest(ctx, record.grant, record.request.Locator.Path, "transcript")
 	if err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	if _, err := collectSourceDocuments(ctx, manager, lease, record.grant, &request, snapshot); err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	if !sameSourceSelection(request, record.request) {
-		return Transcript{}, extension.ErrActionChanged
+		return nil, false, extension.ErrActionChanged
 	}
 	if err := checkSessionSourceAdmission(ctx); err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	raw, err := lease.Call(ctx, sdk.MethodSessionSourceRead,
 		sdk.Scope{Session: request.Locator.SessionID, Operation: sdk.MethodSessionSourceRead}, request, nil)
 	if err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	result, err := sdk.DecodeSessionSourceResult(request, raw)
 	if err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
 	if err := checkSelectedSource(ctx, record); err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
-	transcript := Transcript{Parts: []Part{}, Cut: result.Cut}
-	for _, part := range result.Parts {
-		if !transcript.add(false, part) {
-			break
-		}
-	}
-	return transcript, nil
+	return result.Parts, result.Cut, nil
 }

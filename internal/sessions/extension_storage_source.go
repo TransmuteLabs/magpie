@@ -527,21 +527,21 @@ func storageSourceReadChecked(ctx context.Context, record *sessionSourceRecord, 
 	return result, nil
 }
 
-func storageSourceTranscript(ctx context.Context, record *sessionSourceRecord) (Transcript, error) {
+func storageSourceParts(ctx context.Context, record *sessionSourceRecord) ([]Part, bool, error) {
+	if err := checkSelectedSource(ctx, record); err != nil {
+		return nil, false, err
+	}
+	if record.storage == nil || !record.storage.descriptor.Transcript {
+		return nil, false, ErrNoTranscript
+	}
 	result, err := storageSourceRead(ctx, record)
 	if err != nil {
-		return Transcript{}, err
-	}
-	transcript := Transcript{Parts: []Part{}, Cut: result.Cut}
-	for _, part := range result.Parts {
-		if !transcript.add(false, Part{Role: part.Role, Kind: part.Kind, Name: part.Name, Text: part.Text, Model: part.Model, Cut: part.Cut}) {
-			break
-		}
+		return nil, false, err
 	}
 	if err := checkSelectedSource(ctx, record); err != nil {
-		return Transcript{}, err
+		return nil, false, err
 	}
-	return transcript, nil
+	return result.Parts, result.Cut, nil
 }
 
 func StorageSourceMedia(ctx context.Context, agent, session, mediaID string) (sdk.StorageMedia, error) {
