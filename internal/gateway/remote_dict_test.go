@@ -317,6 +317,17 @@ func TestRemoteMagpieBodyGoesAgainstTheOneBefore(t *testing.T) {
 			t.Fatalf("vendor sent Content-Encoding %q", ce)
 		}
 	}
+	heldDicts.mu.Lock()
+	capacity := 0
+	for el := heldDicts.lru.Front(); el != nil; el = el.Next() {
+		capacity += cap(el.Value.(*heldDict).body)
+	}
+	accounted := heldDicts.size
+	heldDicts.mu.Unlock()
+	if accounted != capacity {
+		t.Errorf("peer dictionaries charge %d bytes, retain capacity %d", accounted, capacity)
+	}
+
 	sentDicts.mu.Lock()
 	defer sentDicts.mu.Unlock()
 	if len(sentDicts.routes) != 1 || sentDicts.size != keptBytes {
@@ -336,6 +347,47 @@ func TestRemoteMagpieBodyGoesAgainstTheOneBefore(t *testing.T) {
 				t.Fatal("per-route eviction retained an outbound dictionary beyond the visible slice")
 			}
 		}
+	}
+}
+
+// The receiver's byte limits apply to the full retained allocation.
+func TestKeptBodiesEvictsByCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		entries, budget int
+	}{
+		{"scope", 2, dictScopeBytes},
+		{"all-scopes", 6, dictServerBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKeptBodies()
+			k.ttl = 0
+			entries, budget := tc.entries, tc.budget
+			size := budget/entries + 1
+			firstScope := "scope"
+			var first, last bodySum
+			lastScope := firstScope
+			for i := range entries {
+				if tc.name == "all-scopes" && i != 0 {
+					lastScope = fmt.Sprintf("scope-%d", i)
+				}
+				body := make([]byte, dictMin, size)
+				body[0] = byte(i)
+				last = k.put(lastScope, body)
+				if i == 0 {
+					first = last
+				}
+			}
+			if k.get(firstScope, first) != nil {
+				t.Error("oldest dictionary was retained past the capacity budget")
+			}
+			if got := k.get(lastScope, last); len(got) != dictMin || sha256.Sum256(got) != last {
+				t.Fatal("newest dictionary or its acknowledged bytes vanished")
+			}
+			if want := (entries - 1) * size; k.size != want || k.lru.Len() != entries-1 {
+				t.Errorf("after eviction kept %d entries and charged %d bytes, want %d entries and %d bytes", k.lru.Len(), k.size, entries-1, want)
+			}
+		})
 	}
 }
 

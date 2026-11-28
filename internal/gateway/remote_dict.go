@@ -516,13 +516,14 @@ func (k *keptBodies) put(scope string, body []byte) bodySum {
 		k.scopes[scope] = map[bodySum]*list.Element{}
 	}
 	k.scopes[scope][sum] = k.lru.PushFront(&heldDict{scope: scope, sum: sum, body: body, when: now})
-	k.size += len(body)
+	// Charge the allocation the cache holds, including spare capacity.
+	k.size += cap(body)
 	// the scope's own bounds, then every scope's
 	n, held := 0, 0
 	for el := k.lru.Front(); el != nil; {
 		next := el.Next()
 		if b := el.Value.(*heldDict); b.scope == scope {
-			n, held = n+1, held+len(b.body)
+			n, held = n+1, held+cap(b.body)
 			if n > dictPerScope || held > dictScopeBytes || (k.ttl > 0 && now.Sub(b.when) > k.ttl) {
 				k.drop(el)
 			}
@@ -540,7 +541,7 @@ func (k *keptBodies) put(scope string, body []byte) bodySum {
 
 func (k *keptBodies) drop(el *list.Element) {
 	b := k.lru.Remove(el).(*heldDict)
-	k.size -= len(b.body)
+	k.size -= cap(b.body)
 	delete(k.scopes[b.scope], b.sum)
 	if len(k.scopes[b.scope]) == 0 {
 		delete(k.scopes, b.scope)
