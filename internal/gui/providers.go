@@ -673,6 +673,10 @@ type accountJSON struct {
 	OwnerRevision string `json:"ownerRevision,omitempty"`
 	// WSL is the distro Claude Code runs in, for a Windows with none of its own
 	WSL string `json:"wsl,omitempty"`
+	// NoUsage: magpie reads none of these accounts' usage
+	// (provider.UsageWithheld), so each row says why, not "No allowance
+	// reported" (KorwinTeo on X)
+	NoUsage bool `json:"noUsage,omitempty"`
 }
 
 // agentNamed is agent.Find among the agents built once for the request
@@ -1312,6 +1316,7 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 		if pp, ok := provider.PluginOf(p.ID); ok && p.IsPlugin() {
 			// a plugin's sign-in: the page follows it by the provider's id
 			out.Account.Agent, out.Account.Builtin = p.ID, pp.ID
+			out.Account.NoUsage = provider.UsageWithheld(pp.ID)
 			out.Account.Logins = provider.Logins(p.ID)
 			if out.Icon == "" || out.Icon == "generic" {
 				out.Icon = out.Account.Icon
@@ -3785,11 +3790,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if q, err := provider.Find(p.ID); err == nil {
 				p = q
 			}
-			if p.IsRemoteMagpie() {
+			if p.IsRemoteMagpie() || p.IsPlugin() {
 				// and those set aside before it: another magpie's list
 				// is followed in the background, so an editor opened
 				// before still holds a pick that list dropped, and its
-				// Save put it back (CryptoSarom on X)
+				// Save put it back (CryptoSarom on X); so is a plugin's,
+				// whose listing after a sign-out sets aside the models
+				// only the removed account listed
 				for _, m := range p.Delisted {
 					if !slices.Contains(dropped, m) {
 						dropped = append(dropped, m)

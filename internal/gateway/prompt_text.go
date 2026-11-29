@@ -62,7 +62,7 @@ func (t *trace) keepPromptBodyPlan(policy settings.RequestTextPolicy, id int64, 
 		if !plan.hasDataImage {
 			return
 		}
-		t.keepPromptBody(policy, id, from, plan.materialize(), plain)
+		t.keepPromptBody(policy, id, from, plan.materialize(), plain, false)
 		return
 	}
 	snap := plan.promptSnapshot()
@@ -76,20 +76,25 @@ func (t *trace) keepPromptBodyPlan(policy settings.RequestTextPolicy, id int64, 
 
 // keepPromptBody keeps a request's masked body for its prompt's text, dropping
 // the oldest past promptBodies or promptBodiesMax.
-func (t *trace) keepPromptBody(policy settings.RequestTextPolicy, id int64, from provider.Protocol, body []byte, plain bool) {
+func (t *trace) keepPromptBody(policy settings.RequestTextPolicy, id int64, from provider.Protocol, body []byte, plain, socketBody bool) {
 	if policy.Hidden {
 		return
 	}
 	// its pictures kept apart, so a conversation of pictures keeps its
 	// text (leanImages)
-	body = retainedPromptBody(leanImages(body, true))
-	if body == nil {
+	kept := retainedPromptBody(leanImages(body, true))
+	if kept == nil {
 		return
+	}
+	if socketBody && &kept[0] == &body[0] {
+		// The card can outlive the socket. It owns a separate copy of the
+		// text whenever image stripping or capacity trimming didn't copy it.
+		kept = append(make([]byte, 0, len(kept)), kept...)
 	}
 	policy.Use(func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		t.bodies = append(t.bodies, keptBody{id: id, from: from, body: body, plain: plain})
+		t.bodies = append(t.bodies, keptBody{id: id, from: from, body: kept, plain: plain})
 		t.trimPromptBodies()
 	})
 }

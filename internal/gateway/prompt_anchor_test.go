@@ -174,7 +174,7 @@ func TestInspectPromptAnchorsLive(t *testing.T) {
 	s.trace.update(prev, func(r *Route) { r.Done, r.Prompt = true, prevEst.calibrated(80_000, 272_000) })
 
 	cur := s.trace.begin(Route{Agent: "alma", Session: "chat-1", Model: "auto/gpt-6.2-astra"})
-	p := s.inspectPrompt(settings.ReadRequestTextPolicy(), cur, provider.Responses, curBody, curBody, true)()
+	p := s.inspectPrompt(settings.ReadRequestTextPolicy(), cur, provider.Responses, curBody, curBody, true, false)()
 	want := 80_000 + promptOf(provider.Responses, curBody).est - prevEst.est
 	if p.Tokens != want {
 		t.Fatalf("handed %d, want %d", p.Tokens, want)

@@ -1328,7 +1328,8 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		if plan != nil && body == nil {
 			promptRead = s.inspectPromptPlan(*requestText, tr, plan, sentWhole)
 		} else {
-			promptRead = s.inspectPrompt(*requestText, tr, provider.Responses, body, body, sentWhole)
+			_, socketBody := r.Body.(*socketRequestBody)
+			promptRead = s.inspectPrompt(*requestText, tr, provider.Responses, body, body, sentWhole, socketBody)
 		}
 		end = func(status int, msg string, tokens, out int) {
 			ms := time.Since(start).Milliseconds()

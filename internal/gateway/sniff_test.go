@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -122,6 +123,32 @@ func TestSniffResponsesLineCompleteness(t *testing.T) {
 			t.Fatalf("the marker must end the stream on drain: %+v", s)
 		}
 	})
+}
+
+func TestSniffProbeKeepsOnlyCompleteEvents(t *testing.T) {
+	s := newSniffer(provider.Responses, "text/event-stream")
+	s.probe = &probeTail{proto: provider.Responses}
+	first := `{"type":"response.created",`
+	last := `"response":{"id":"probe","output":[]}}`
+	s.write([]byte("data: " + first + "\n"))
+	if s.probe.invalid || s.probe.kept != 0 {
+		t.Fatal("partial JSON reached the probe")
+	}
+	s.write([]byte("data: " + last + "\n\n"))
+	if s.probe.invalid || s.probe.kept != len(first)+len(last)+1 {
+		t.Fatal("the probe did not consume the joined event once")
+	}
+
+	s.write([]byte(":"))
+	s.write(bytes.Repeat([]byte("x"), 1<<20))
+	s.write([]byte("data: {\"type\":\"response.completed\"}\n"))
+	if !s.probe.invalid || s.ended {
+		t.Fatal("the end of an oversized line was taken for an event")
+	}
+	s.write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
+	if !s.ended {
+		t.Fatal("the next complete event was skipped")
+	}
 }
 
 // Some relays separate complete events with a single newline, not a blank line.

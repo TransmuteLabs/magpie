@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -262,8 +263,8 @@ func readBoundedRequestBody(w http.ResponseWriter, r *http.Request, limits reque
 	}
 	if buffered, ok := r.Body.(*socketRequestBody); ok &&
 		declared == int64(len(buffered.data)) && buffered.Len() == len(buffered.data) &&
-		cap(buffered.data) == len(buffered.data) {
-		body := buffered.data
+		(cap(buffered.data) == len(buffered.data) || len(buffered.data) > promptBodyMax) {
+		body := slices.Clip(buffered.data)
 		buffered.Reset(nil)
 		buffered.data = nil
 		r.Header.Del("Content-Encoding")

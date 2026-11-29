@@ -636,6 +636,9 @@ func (s *Server) watchUnrouted(w http.ResponseWriter, r *http.Request, f *inflig
 	_, buffered := r.Body.(*socketRequestBody)
 	_, planned := r.Body.(*socketPlanReader)
 	if buffered || planned {
+		// The socket frame arrived before this synthetic POST was assembled.
+		u.bodyRead.Store(r.ContentLength)
+		u.bodyLast.Store(time.Now().UnixNano())
 		u.bodyEnded.Store(true)
 	} else if r.Body != nil && r.Body != http.NoBody {
 		r.Body = waitedBody{r.Body, u}

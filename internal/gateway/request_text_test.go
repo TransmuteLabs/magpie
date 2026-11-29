@@ -13,7 +13,7 @@ import (
 )
 
 func (t *trace) keepBody(id int64, from provider.Protocol, body []byte, plain bool) {
-	t.keepPromptBody(settings.ReadRequestTextPolicy(), id, from, body, plain)
+	t.keepPromptBody(settings.ReadRequestTextPolicy(), id, from, body, plain, false)
 }
 
 // llxth1 on X: the Routing page showed what the last requests said, with no
@@ -119,7 +119,7 @@ func TestHiddenRequestTextIsNotKept(t *testing.T) {
 	if err := settings.Save(settings.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	s.trace.keepPromptBody(before, third, provider.Anthropic, []byte(`{"messages":[{"role":"user","content":"old body"}]}`), false)
+	s.trace.keepPromptBody(before, third, provider.Anthropic, []byte(`{"messages":[{"role":"user","content":"old body"}]}`), false, false)
 	s.record(Call{Route: third, Status: 200, RequestBody: "old preview", ResponseBody: "old reply", requestText: &before})
 	if n, ring := kept(); n != 0 || ring {
 		t.Fatalf("off and on: old operations repopulated the caches: %d bodies, ring %v", n, ring)

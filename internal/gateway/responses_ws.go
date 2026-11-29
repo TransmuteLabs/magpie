@@ -1197,6 +1197,7 @@ func escapedSize(raw []byte) int {
 	return len(raw) + 5*(bytes.Count(raw, []byte("<"))+bytes.Count(raw, []byte(">"))+bytes.Count(raw, []byte("&")))
 }
 
+// socketRequestBody reads immutable turn bytes. GetBody has its own cursor.
 type socketRequestBody struct {
 	bytes.Reader
 	data []byte

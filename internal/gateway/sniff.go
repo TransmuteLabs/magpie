@@ -12,12 +12,13 @@ import (
 // copied to the client untouched. Streams are read line by line as they
 // pass; a plain JSON body is kept and parsed at the end.
 type usageSniffer struct {
-	proto provider.Protocol
-	sse   bool
-	buf   []byte
-	data  []byte // SSE data lines of the event in progress
-	over  bool   // the JSON body outgrew the cap; give up on it
-	u     Usage
+	proto    provider.Protocol
+	sse      bool
+	buf      []byte
+	data     []byte // SSE data lines of the event in progress
+	over     bool   // the JSON body outgrew the cap; give up on it
+	skipLine bool   // an oversized SSE line has not reached its newline
+	u        Usage
 	// served: the model the reply says answered it, the last it named
 	served string
 	// ended: the stream's last event went by (message_stop, [DONE],
@@ -36,6 +37,8 @@ type usageSniffer struct {
 	// resp: the Responses stream's own response, as far as it went: what
 	// a response.failed magpie ends it with carries (streamFailure)
 	resp respTail
+	// probe: the native tail of a reply asked for a short probe's worth
+	probe *probeTail
 	// prompt: the reply's prompt as one count, on a wire that counts it
 	// on more than one chunk (promptCount)
 	prompt promptCount
@@ -66,12 +69,22 @@ func (s *usageSniffer) write(b []byte) {
 	}
 	for len(b) > 0 {
 		line, rest, ended := bytes.Cut(b, []byte{'\n'})
-		if !ended {
-			if len(s.buf)+len(line) > 1<<20 {
-				s.buf, s.data = nil, nil
-			} else {
-				s.buf = append(s.buf, line...)
+		if s.skipLine {
+			s.skipLine = !ended
+			b = rest
+			continue
+		}
+		if len(s.buf)+len(line) > 1<<20 {
+			if s.probe != nil {
+				s.probe.invalid = true
 			}
+			s.buf, s.data = nil, nil
+			s.skipLine = !ended
+			b = rest
+			continue
+		}
+		if !ended {
+			s.buf = append(s.buf, line...)
 			return
 		}
 		if len(s.buf) > 0 {
@@ -89,6 +102,9 @@ func (s *usageSniffer) line(line []byte) {
 		s.flushEvent()
 		return
 	}
+	if s.probe != nil && bytes.HasPrefix(line, []byte("event:")) {
+		s.probe.named = true
+	}
 	if rest, ok := bytes.CutPrefix(line, []byte("event:")); ok && lastEvent(string(bytes.TrimSpace(rest))) {
 		s.ended = true // the name says so even when the data is too big to read
 		switch string(bytes.TrimSpace(rest)) {
@@ -99,6 +115,9 @@ func (s *usageSniffer) line(line []byte) {
 	if rest, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 		rest = bytes.TrimPrefix(rest, []byte{' '})
 		if len(s.data)+len(rest)+1 > 1<<20 {
+			if s.probe != nil {
+				s.probe.invalid = true
+			}
 			s.data = nil // never let an unbounded event accumulate
 			return
 		}
@@ -156,6 +175,9 @@ func (s *usageSniffer) parseEvent(b []byte, completeJSONOnly bool) bool {
 		if _, invalid := statusErr.(*json.SyntaxError); completeJSONOnly && invalid {
 			return false
 		}
+	}
+	if s.probe != nil {
+		s.probe.see(b)
 	}
 	if s.sse && statusErr == nil {
 		switch {
