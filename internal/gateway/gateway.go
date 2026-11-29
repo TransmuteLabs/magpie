@@ -4355,8 +4355,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		if outcome := extensionAttempt.Outcome(true); outcome != nil {
 			terminalOutcome = decisionFailure(outcome, extensionAttempt)
-			call.Status, call.Error = extensionOperationFailure(w, kept, from, askedFor, false, outcome, extensionAttempt)
-			call.Usage.ErrType = "extension_operation_terminal"
+			if clientCanceledExtensionOutcome(r.Context(), outcome) {
+				call.Status, call.Error = canceled(r.Context())
+				call.Usage = Usage{ErrType: usage.CanceledErrType}
+			} else {
+				call.Status, call.Error = extensionOperationFailure(w, kept, from, askedFor, false, outcome, extensionAttempt)
+				call.Usage.ErrType = "extension_operation_terminal"
+			}
 			break
 		}
 		c := cands[i]
@@ -5093,7 +5098,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		} else {
 			// a stream that fails before anything is said is let go at
 			// once (hw.stop), not read on until the vendor hangs up
-			ctx, stop := context.WithCancel(withWireAt(r.Context(), at))
+			ctx, cancelAttempt := context.WithCancelCause(withWireAt(r.Context(), at))
+			stop := func() { cancelAttempt(errGatewayAttemptStopped) }
 			if c.off {
 				ctx = c.p.WithPinnedPluginAccount(ctx)
 			}
@@ -5269,18 +5275,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		hw.settle()
 		call.Usage = normalizedExtensionUsage(c.p, extensionAttempt, call.Usage)
-		if outcome := extensionAttempt.Outcome(call.Status >= 400 || hw.failure != 0 || hw.refused || hw.looped != "" || hw.slow || hw.stuck != ""); outcome != nil {
+		if outcome := extensionAttempt.Outcome(call.Status >= 400 || hw.failure != 0 || hw.refused || hw.looped != "" || hw.relooped || hw.slow || hw.stuck != "" || hw.handedOver); outcome != nil {
 			terminalOutcome = decisionFailure(outcome, extensionAttempt)
 			call.UpstreamFailure = hw.upstreamFailure.snapshot()
-			if hw.stuck != "" && hw.passing && streams {
-				hw.separateStreamError()
+			fail := failOther
+			if clientCanceledExtensionTry(r.Context(), outcome, &call, hw) {
+				call.Status, call.Error = canceled(r.Context())
+				call.Usage = Usage{ErrType: usage.CanceledErrType}
+				fail = failCanceled
+			} else {
+				if hw.stuck != "" && hw.passing && streams {
+					hw.separateStreamError()
+				}
+				call.Status, call.Error = extensionOperationFailure(w, kept, from, askedFor, hw.passing && streams, outcome, extensionAttempt)
+				call.Usage.ErrType = "extension_operation_terminal"
 			}
-			call.Status, call.Error = extensionOperationFailure(w, kept, from, askedFor, hw.passing && streams, outcome, extensionAttempt)
-			call.Usage.ErrType = "extension_operation_terminal"
 			watched.attempt(call, Try{Start: began, Model: c.model, Status: call.Status, Error: call.Error}, c.p.ID, sent, hw, capture)
 			s.trace.update(tr, func(t *Route) {
 				tt := &t.Tries[len(t.Tries)-1]
-				tt.Done, tt.Status, tt.Error, tt.Fail, tt.Millis = true, call.Status, call.Error, failOther, time.Since(began).Milliseconds()
+				tt.Done, tt.Status, tt.Error, tt.Fail, tt.Millis = true, call.Status, call.Error, fail, time.Since(began).Milliseconds()
 				tt.UpstreamFailure = call.UpstreamFailure
 			})
 			break
@@ -5525,7 +5538,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			sentMs = min(max(time.Unix(0, at).Sub(start).Milliseconds(), 1), call.TTFT)
 			ownMs, retriedMs, queuedMs = splitSent(sentMs, start, firstBegan, began, asked.Load(), queued)
 		}
-		if r.Context().Err() != nil && !hw.ended {
+		if r.Context().Err() != nil && !hw.ended &&
+			!(call.Status >= 200 && call.Status < 400 && call.Error == "" && extensionAttempt.CompletedFor(c.p)) {
 			// the agent went away: nobody failed, and nobody else is asked
 			call.Status, call.Error = canceled(r.Context())
 			try.Status, try.Error, try.Fail = call.Status, call.Error, failCanceled

@@ -83,20 +83,48 @@ func TestLeaseDispatchWaitRespectsDeadline(t *testing.T) {
 }
 
 func TestLeaseAcceptedDispatchRecordsCancellation(t *testing.T) {
+	for _, scenario := range []struct {
+		name         string
+		internalStop error
+		eventFailure error
+	}{
+		{name: "request"},
+		{name: "internal-stop", internalStop: errors.New("fixture stopped the attempt")},
+		{name: "independent-error", eventFailure: context.Canceled},
+		{name: "internal-stop-before-client-pipe-close", internalStop: errors.New("fixture stopped the attempt"), eventFailure: ErrProviderRequestCanceled},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			checkLeaseAcceptedCancellation(t, scenario.internalStop, scenario.eventFailure)
+		})
+	}
+}
+
+func checkLeaseAcceptedCancellation(t *testing.T, internalStop, eventFailure error) {
+	t.Helper()
 	manager, scope := usageManager(t)
 	scope.Operation, scope.Attempt = "canceled-after-acceptance", 1
 	request := sdk.ExecuteRequest{Protocol: "chat", Model: "model", Body: json.RawMessage(`{}`)}
-	ctx, cancel := context.WithCancel(t.Context())
+	requestCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	ctx, stop := context.WithCancelCause(requestCtx)
+	defer stop(nil)
 	_, err := manager.Call(ctx, scope.Plugin, sdk.MethodProviderExecute, scope, request, func(event Event) error {
 		if event.Name == "accepted" {
+			if internalStop != nil {
+				stop(internalStop)
+			}
 			cancel()
+			return eventFailure
 		}
 		return nil
 	})
 	var outcome *OutcomeError
 	if !errors.Is(err, context.Canceled) || !errors.As(err, &outcome) || outcome.Outcome != "uncertain" {
 		t.Fatalf("cancel after acceptance returned %v, want uncertain cancellation", err)
+	}
+	wantRequestCancel := internalStop == nil && eventFailure == nil
+	if errors.Is(err, ErrProviderRequestCanceled) != wantRequestCancel {
+		t.Fatalf("request cancellation marker = %t, want %t", !wantRequestCancel, wantRequestCancel)
 	}
 	store := NewStore(manager.Namespace())
 	if entry, err := store.Operation(scope.Plugin, scope.Operation); err != nil || entry.Scope != scope || entry.State != "uncertain" {

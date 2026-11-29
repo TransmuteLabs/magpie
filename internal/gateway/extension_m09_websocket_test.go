@@ -171,10 +171,10 @@ func testM09WebSocketInterrupt(t *testing.T, kind string) {
 	if operations[0] == operations[1] {
 		t.Fatal("both WebSocket turns reused the same operation")
 	}
-	canceledRows := checkM09WebSocketUsage(t, id, account.ID, keys[0].ID)
+	canceledRows := checkM09WebSocketUsage(t, server, id, account.ID, keys[0].ID)
 	if !t.Failed() {
 		t.Logf("M09 WS %s host=%d parent=%d workers=%d,%d vendor=2 interrupted=1 completed=1 successful_rows=1 canceled_rows=%d canceled_status=%d canceled_billing=0",
-			kind, os.Getpid(), os.Getppid(), workers[0], workers[1], canceledRows, canceledRows*http.StatusConflict)
+			kind, os.Getpid(), os.Getppid(), workers[0], workers[1], canceledRows, canceledRows*usage.StatusCanceled)
 	}
 }
 
@@ -213,8 +213,9 @@ func serveM09WebSocketTurn(t *testing.T, writer http.ResponseWriter, request *ht
 	}
 }
 
-func checkM09WebSocketUsage(t *testing.T, id, accountID, callerID string) int {
+func checkM09WebSocketUsage(t *testing.T, server *Server, id, accountID, callerID string) int {
 	t.Helper()
+	routes := server.Trace(t.Context(), 0, 0).Routes
 	var completed, canceled int
 	usage.Visit(time.Time{}, func(row usage.Record) {
 		if row.Provider != id && row.CallerKeyID != callerID {
@@ -230,19 +231,30 @@ func checkM09WebSocketUsage(t *testing.T, id, accountID, callerID string) int {
 			if row.ResponseID != m09ResponseID(1) || row.Input != 16 || row.Output != 32 || row.Error != "" {
 				t.Errorf("completed WebSocket Usage: response %q, tokens %d/%d, error %q", row.ResponseID, row.Input, row.Output, row.Error)
 			}
-		case http.StatusConflict:
+		case usage.StatusCanceled:
 			canceled++
-			if row.ErrType != "extension_operation_terminal" || row.Error == "" ||
+			if !row.Canceled() || row.Failed() || row.ErrType != usage.CanceledErrType || row.Error != usage.AgentCanceled ||
 				row.ResponseID == m09ResponseID(1) || row.Input != 0 || row.Output != 0 || row.CacheRead != 0 || row.CacheWrite != 0 ||
-				row.CacheWrite1h != 0 || row.Reasoning != 0 || row.Credits != nil {
+				row.CacheWrite1h != 0 || row.Reasoning != 0 || row.Credits != nil || row.OwnCost != nil || row.ReportedCost != nil {
 				t.Errorf("interrupted WebSocket Usage recorded completion or billing: %+v", row)
+			}
+			match := false
+			for _, route := range routes {
+				if route.ID == row.RouteID && route.Done && route.Status == usage.StatusCanceled &&
+					len(route.Tries) == 1 && route.Tries[0].Done && route.Tries[0].Fail == failCanceled {
+					match = true
+					break
+				}
+			}
+			if !match {
+				t.Errorf("interrupted WebSocket Usage has no matching canceled route: %d", row.RouteID)
 			}
 		default:
 			t.Errorf("unexpected WebSocket Usage status %d", row.Status)
 		}
 	})
-	if completed != 1 || canceled > 1 {
-		t.Fatalf("WebSocket Usage rows completed=%d interrupted=%d, want one completed and at most one interrupted", completed, canceled)
+	if completed != 1 || canceled != 1 {
+		t.Fatalf("WebSocket Usage rows completed=%d interrupted=%d, want one of each", completed, canceled)
 	}
 	return canceled
 }

@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
 	extensionhost "github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/usage"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -31,6 +33,18 @@ func terminalExtensionError(err error) bool {
 
 func terminalExtensionOutcome(outcome string) bool {
 	return outcome == "accepted" || outcome == "uncertain" || outcome == "completed"
+}
+
+var errGatewayAttemptStopped = errors.New("gateway stopped its upstream attempt")
+
+func clientCanceledExtensionOutcome(ctx context.Context, outcome error) bool {
+	return context.Cause(ctx) == context.Canceled && errors.Is(outcome, extensionhost.ErrProviderRequestCanceled)
+}
+
+func clientCanceledExtensionTry(ctx context.Context, outcome error, call *Call, hw *holdWriter) bool {
+	return clientCanceledExtensionOutcome(ctx, outcome) && (call.Status >= 400 || call.Error == "") &&
+		!hw.ended && hw.stuck == "" && hw.failure == 0 && !hw.refused && hw.looped == "" && !hw.relooped && !hw.slow && !hw.handedOver &&
+		hw.upstreamFailure.snapshot() == (usage.UpstreamFailure{})
 }
 
 func bindProjectRefusal(writer *holdWriter, attempt *provider.ExtensionAttempt, selected provider.Provider) {

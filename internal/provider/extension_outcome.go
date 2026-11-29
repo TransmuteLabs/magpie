@@ -25,7 +25,8 @@ type ExtensionAttempt struct {
 	native    extensionNativeDispatch
 	retrying  bool
 
-	projectRefusal *sdk.Error
+	projectRefusal    *sdk.Error
+	dispatchCompleted bool
 }
 
 type extensionNativeDispatch struct {
@@ -73,6 +74,22 @@ func (attempt *ExtensionAttempt) Usage() *sdk.Usage {
 	return attempt.usage.Clone()
 }
 
+// CompletedFor reports a durable successful result for the current dispatch.
+func (attempt *ExtensionAttempt) CompletedFor(p Provider) bool {
+	if attempt == nil {
+		return false
+	}
+	scope, ok := p.ExtensionScope()
+	if !ok {
+		return false
+	}
+	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
+	return attempt.dispatchCompleted && attempt.err == nil && attempt.scope.Plugin == scope.Plugin &&
+		attempt.scope.Provider == scope.Provider && attempt.scope.Account == scope.Account &&
+		attempt.scope.Generation == scope.Generation
+}
+
 func (attempt *ExtensionAttempt) UsageFor(p Provider) *sdk.Usage {
 	if attempt == nil {
 		return nil
@@ -114,6 +131,7 @@ func extensionBeginDispatch(ctx context.Context, scope sdk.Scope, native extensi
 		attempt.native = native
 		attempt.retrying = false
 		attempt.usage = nil
+		attempt.dispatchCompleted = false
 		attempt.refusal = nil
 		attempt.projectRefusal = nil
 		attempt.mu.Unlock()
@@ -174,6 +192,7 @@ func extensionCompleted(ctx context.Context) {
 	if attempt := extensionAttemptOf(ctx); attempt != nil {
 		attempt.mu.Lock()
 		attempt.completed = true
+		attempt.dispatchCompleted = true
 		attempt.mu.Unlock()
 	}
 }

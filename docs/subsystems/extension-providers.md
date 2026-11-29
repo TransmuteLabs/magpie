@@ -387,6 +387,16 @@ the host checks that the request and its worker lease are both still live.
 The subscription admission still reads and checks the current account
 generation without copying the credentials already prepared for the worker.
 
+When the client interrupts an unfinished outbound provider call, the gateway
+records a canceled request in Usage and keeps the durable uncertain operation.
+That receipt still prevents automatic replay. The provider transport
+distinguishes request cancellation from closing its own response body.
+An independent transport failure keeps its original outcome when the client
+disconnects later. A decoded terminal response still waits for its durable
+receipt. A completed execution with a successful response keeps its Usage.
+A failed downstream write that precedes request cancellation remains a
+transport failure unless the provider call has observed a client stop.
+
 `StartExtensionAuth`, `FinishExtensionAuth`, `RefreshExtensionAuth` and
 `LogoutExtensionAuth` use the installed authentication contract. Completed
 sign-ins save credentials and expiry through generation CAS; returned

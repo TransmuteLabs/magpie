@@ -1108,15 +1108,17 @@ func (l *Lease) call(ctx context.Context, method string, scope sdk.Scope, params
 	return l.callSelected(ctx, method, scope, params, consume, prepareResult, false)
 }
 
+var errLeaseStopped = errors.New("extension request lease stopped")
+
 func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope, params any,
 	consume func(Event) error, prepareResult func(json.RawMessage), validated bool,
 ) (json.RawMessage, error) {
 	if l.closed.Load() {
 		return nil, errors.New("extension request lease is closed")
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(l.ctx, cancel)
-	defer func() { stop(); cancel() }()
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(l.ctx, func() { cancel(errLeaseStopped) })
+	defer func() { stop(); cancel(errLeaseStopped) }()
 	m, manifest, client := l.manager, l.worker.entry.Manifest, l.client
 	id := manifest.ID
 	if scope.Plugin == "" {

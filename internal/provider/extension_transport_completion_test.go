@@ -62,11 +62,14 @@ func checkExtensionTerminalClose(test *testing.T, protocol, mode string) {
 		release()
 	}
 	var calls atomic.Int32
-	host.call = func(ctx context.Context, method string, scope sdk.Scope, params any, consume func(extensionhost.Event) error) (json.RawMessage, error) {
+	host.call = func(ctx context.Context, method string, scope sdk.Scope, params any, consume func(extensionhost.Event) error) (_ json.RawMessage, callErr error) {
 		calls.Add(1)
 		completed := false
 		defer func() {
 			if !completed {
+				if mode == "caller-canceled" && ctx.Err() != nil {
+					callErr = &extensionhost.OutcomeError{Outcome: "uncertain", Cause: extensionhost.ErrProviderRequestCanceled}
+				}
 				if _, err := host.store.Journal(scope, "uncertain"); err != nil {
 					test.Error(err)
 				}
@@ -264,13 +267,16 @@ func checkExtensionTerminalClose(test *testing.T, protocol, mode string) {
 	if mode == "completed" || promptReceipt {
 		totals := attempt.UsageFor(selected)
 		if attempt.Outcome(false) != nil || attempt.Outcome(true) == nil || err != nil || journal.State != "completed" ||
-			totals == nil || totals.InputTokens != 13 || totals.OutputTokens != 6 || totals.CachedTokens != 4 {
+			!attempt.CompletedFor(selected) || totals == nil || totals.InputTokens != 13 || totals.OutputTokens != 6 || totals.CachedTokens != 4 {
 			test.Fatalf("terminal close lost authoritative completion or usage: state=%s usage=%+v outcome=%v error=%v",
 				journal.State, totals, attempt.Outcome(false), err)
 		}
 	} else if attempt.Outcome(false) == nil || err != nil ||
-		!lateReceipt && journal.State == "completed" {
+		!lateReceipt && journal.State == "completed" || attempt.CompletedFor(selected) {
 		test.Fatalf("terminal close fabricated completion: mode=%s state=%s outcome=%v error=%v", mode, journal.State, attempt.Outcome(false), err)
+	}
+	if mode == "caller-canceled" && errors.Is(attempt.Outcome(false), extensionhost.ErrProviderRequestCanceled) {
+		test.Fatal("a caller disconnect hid the missing durable receipt after a protocol terminal")
 	}
 	retry, err := http.NewRequestWithContext(ctx, http.MethodPost, selected.Chat+"/chat/completions", strings.NewReader(`{"model":"m1"}`))
 	if err != nil {

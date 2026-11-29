@@ -73,7 +73,7 @@ func (binding *extensionAccount) requestSelection(ctx context.Context) (extensio
 
 type extensionResponseBody struct {
 	*io.PipeReader
-	cancel           context.CancelFunc
+	cancel           context.CancelCauseFunc
 	ctx              context.Context
 	done             chan struct{}
 	finished         atomic.Bool
@@ -88,6 +88,15 @@ type extensionResponseBody struct {
 }
 
 const extensionReceiptGrace = 2 * time.Second
+
+var errExtensionResponseClosed = errors.New("extension response was closed by the host")
+
+func (body *extensionResponseBody) closeError() error {
+	if !body.protocolComplete.Load() && context.Cause(body.ctx) == context.Canceled {
+		return extensionhost.ErrProviderRequestCanceled
+	}
+	return nil
+}
 
 func (p Provider) ExtensionBindingIdentity() string {
 	if p.IsExtension() {
@@ -147,7 +156,7 @@ func (body *extensionResponseBody) Close() error {
 			grace, cancelGrace := context.WithTimeout(body.ctx, extensionReceiptGrace)
 			canceled := make(chan struct{})
 			stopCancel := context.AfterFunc(grace, func() {
-				body.cancel()
+				body.cancel(errExtensionResponseClosed)
 				_ = body.PipeReader.CloseWithError(grace.Err())
 				close(canceled)
 			})
@@ -158,11 +167,15 @@ func (body *extensionResponseBody) Close() error {
 			uncertain = err == nil || grace.Err() != nil
 			cancelGrace()
 		}
-		body.cancel()
-		body.closeErr = body.PipeReader.Close()
+		body.cancel(errExtensionResponseClosed)
+		body.closeErr = body.PipeReader.CloseWithError(body.closeError())
 		<-body.done
 		attempt := extensionAttemptOf(body.ctx)
-		if (uncertain || !body.completedReceipt.Load()) && attempt.Outcome(true) != nil && attempt.Outcome(false) == nil {
+		if body.protocolComplete.Load() && errors.Is(attempt.Outcome(false), extensionhost.ErrProviderRequestCanceled) {
+			// The reply reached its terminal frame, but its durable receipt
+			// is still missing. Closing the client cannot settle that gap.
+			extensionOutcome(body.ctx, &extensionhost.OutcomeError{Outcome: "uncertain", Cause: context.Canceled})
+		} else if (uncertain || !body.completedReceipt.Load()) && attempt.Outcome(true) != nil && attempt.Outcome(false) == nil {
 			extensionOutcome(body.ctx, &extensionhost.OutcomeError{Outcome: "uncertain"})
 		}
 	})
@@ -326,7 +339,7 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 	}
 	params := sdk.ExecuteRequest{Protocol: protocol, Operation: operation, Model: model, Body: body, Headers: headers,
 		OperationID: scope.Operation, Options: options}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	reader, writer := io.Pipe()
 	responseBody := &extensionResponseBody{
 		PipeReader: reader, cancel: cancel, ctx: ctx, done: make(chan struct{}),
