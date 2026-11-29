@@ -1222,8 +1222,8 @@ func (u *updater) restartStaged(web, window bool, view string, bySelf bool) bool
 	}
 	// on a Mac or Linux the new version takes the gateway over while this
 	// one finishes its requests (handover.go)
-	if bundle != "" && beginHandover(bundle, "", window || !bySelf, "", bySelf) ||
-		bundle == "" && beginHandover("", exe, window, view, bySelf) {
+	if bundle != "" && u.beginHandover(bundle, "", window || !bySelf, "", bySelf) ||
+		bundle == "" && u.beginHandover("", exe, window, view, bySelf) {
 		return true
 	}
 	var err error

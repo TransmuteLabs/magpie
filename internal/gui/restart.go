@@ -37,7 +37,7 @@ func restartSelfNow(web, window bool, view string) bool {
 		if owner.json().State == "ready" {
 			return owner.restartStaged(web, window, view, false)
 		}
-		return restartCurrent(web, window, view)
+		return owner.restartCurrent(web, window, view)
 	})
 }
 
@@ -53,7 +53,7 @@ func (u *updater) restartOnce(restart func() bool) (started bool) {
 	return restart()
 }
 
-func restartCurrent(web, window bool, view string) bool {
+func (u *updater) restartCurrent(web, window bool, view string) bool {
 	unmarkQuietRestart() // one asked for comes to the front
 	if web {
 		webReexec.Store(true)
@@ -72,7 +72,7 @@ func restartCurrent(web, window bool, view string) bool {
 	if bundle != "" {
 		window = true
 	}
-	if beginHandover(bundle, exe, window, view, false) {
+	if u.beginHandover(bundle, exe, window, view, false) {
 		return true
 	}
 	var err error

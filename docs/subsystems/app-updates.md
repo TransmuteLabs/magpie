@@ -63,6 +63,11 @@ changes the case of the installed path, the offer still matches when both
 paths name the same file. A differently capitalized path to another file
 does not take the listener.
 
+When the handoff and the fallback relaunch both fail, the running app
+keeps serving. It consumes the outstanding quit callback before releasing
+the restart claim, so a fast failure cannot quit the only server and a
+later request can retry.
+
 ## Fork release publishing
 
 The [fork workflow](../../.github/workflows/fork-release.yml) publishes from

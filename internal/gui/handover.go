@@ -82,6 +82,7 @@ var onHandedOver func()
 
 // handover is a restart handing the gateway to the new version.
 type handover struct {
+	owner    *updater
 	offer    *handoff.Offer
 	gw       *gateway.Server
 	fallback func() error // relaunch once this one has exited, as before
@@ -106,11 +107,11 @@ var (
 // in the background, the caller quitting (leave) once that is done. False
 // when this restart can't hand over: the caller restarts as before. quiet,
 // a restart by itself: the Mac's new one opens in the background.
-func beginHandover(bundle, exe string, window bool, view string, quiet bool) bool {
+func (u *updater) beginHandover(bundle, exe string, window bool, view string, quiet bool) bool {
 	if !handsOver() {
 		return false
 	}
-	ho := &handover{gw: served.Load(), quit: make(chan func(), 1)}
+	ho := &handover{owner: u, gw: served.Load(), quit: make(chan func(), 1)}
 	if bundle != "" {
 		ho.fallback = func() error { return update.Relaunch(bundle, window, quiet) }
 	} else {
@@ -149,14 +150,13 @@ func (ho *handover) failed(err error) {
 }
 
 // stay lets this magpie run on: the restart's new version couldn't be
-// started either, so quitting would leave nothing running. A later
-// restart is let through again.
+// started either, so quitting would leave nothing running. Consume the
+// initiating leave callback before releasing the claim and pending state so
+// an early failure cannot let leave see pending == nil and quit anyway.
 func (ho *handover) stay() {
-	pending.Store(nil)
-	select {
-	case <-ho.quit: // the caller's quit, not made
-	default:
-	}
+	<-ho.quit // the caller's quit, not made
+	ho.owner.restartClaimed.Store(false)
+	pending.CompareAndSwap(ho, nil)
 }
 
 // leave quits once a handover under way is done, else at once.

@@ -4,10 +4,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // quitSays is a window that says when it quits.
@@ -181,5 +185,103 @@ func TestRestartRejectsConcurrentRelaunch(t *testing.T) {
 	case <-app.quit:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the accepted restart did not request exit")
+	}
+}
+
+func TestRestartHandoverFailureStaysAndAllowsRetry(t *testing.T) {
+	sandboxHome(t)
+	if err := os.MkdirAll(settings.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldBundle, oldExe, oldRelaunch, oldHands := bundleOf, executable, relaunchBinary, handsOver
+	oldStart, oldBusy, oldStartExe, oldUpdates := startBeside, gatewayBusy, startExe, updates
+	t.Cleanup(func() {
+		if ho := pending.Load(); ho != nil {
+			select {
+			case ho.quit <- func() {}:
+			default:
+			}
+		}
+		pending.Store(nil)
+		restartArranged.Store(false)
+		bundleOf, executable, relaunchBinary, handsOver = oldBundle, oldExe, oldRelaunch, oldHands
+		startBeside, gatewayBusy, startExe, updates = oldStart, oldBusy, oldStartExe, oldUpdates
+	})
+
+	updates = &updater{}
+	bundleOf = func() string { return "" }
+	executable = func() (string, error) { return "/opt/magpie/magpie", nil }
+	startExe = "/opt/magpie/magpie"
+	handsOver = func() bool { return true }
+	gatewayBusy = func() gateway.Busy { return gateway.Busy{} }
+	startBeside = func(string, bool, string) error { return errors.New("start beside failed") }
+
+	var relaunches atomic.Int32
+	fallbackFailed := make(chan struct{})
+	relaunchBinary = func(string, string, bool, string) error {
+		if relaunches.Add(1) == 1 {
+			close(fallbackFailed)
+			return errors.New("fallback relaunch failed")
+		}
+		return nil
+	}
+
+	if !restartSelfNow(false, true, "settings") {
+		t.Fatal("first restart did not start handover")
+	}
+
+	select {
+	case <-fallbackFailed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handover fallback did not run")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for updates.json().Error == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if updates.json().Error == "" {
+		t.Fatal("failed handover did not record its error")
+	}
+	// Even when ho.fail completes before leave arrives, stay must hold pending
+	// and restartClaimed until the initiating leave callback is consumed.
+	time.Sleep(30 * time.Millisecond)
+	if pending.Load() == nil || !updates.restartClaimed.Load() {
+		t.Fatalf("handover cleared before leave: pending=%v claimed=%v", pending.Load() != nil, updates.restartClaimed.Load())
+	}
+	if restartSelfNow(false, true, "settings") {
+		t.Fatal("concurrent restart succeeded while stay waited for leave")
+	}
+
+	firstQuit := make(chan struct{})
+	leave(func() { close(firstQuit) })
+
+	deadline = time.Now().Add(2 * time.Second)
+	for pending.Load() != nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if pending.Load() != nil {
+		t.Fatal("handover did not clear pending after consuming leave")
+	}
+	if updates.restartClaimed.Load() {
+		t.Fatal("handover stay left restartClaimed set")
+	}
+	select {
+	case <-firstQuit:
+		t.Fatal("early stay before leave allowed the initiating leave to quit")
+	default:
+	}
+
+	if !restartSelfNow(false, true, "settings") {
+		t.Fatal("retry after failed handover was rejected")
+	}
+	secondQuit := make(chan struct{})
+	leave(func() { close(secondQuit) })
+	select {
+	case <-secondQuit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry restart did not quit after fallback relaunch succeeded")
+	}
+	if relaunches.Load() != 2 {
+		t.Fatalf("relaunches=%d, want 2", relaunches.Load())
 	}
 }
