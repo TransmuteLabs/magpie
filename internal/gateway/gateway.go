@@ -9593,14 +9593,23 @@ func eventStream(res *http.Response) (io.Reader, bool) {
 	// an error the upstream wrote as a JSON line of its own goes on as
 	// the data event it means (bareErrors): to a decoder, a sniffer and
 	// a client the stream is relayed to alike
+	r, sse := detectEventStream(res)
+	if sse {
+		r = bareErrors(r)
+	}
+	return r, sse
+}
+
+// detectEventStream identifies the framing without rewriting the stream.
+func detectEventStream(res *http.Response) (io.Reader, bool) {
 	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		return bareErrors(res.Body), true
+		return res.Body, true
 	}
 	br := bufio.NewReaderSize(res.Body, 4<<10)
 	head, _ := br.Peek(16)
 	if eventsStart(bytes.TrimLeft(head, " \t\r\n")) {
 		res.Header.Set("Content-Type", "text/event-stream")
-		return bareErrors(br), true
+		return br, true
 	}
 	return br, false
 }

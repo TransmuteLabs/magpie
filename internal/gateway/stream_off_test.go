@@ -245,3 +245,26 @@ func TestStreamedWholeLeavesTheRest(t *testing.T) {
 		t.Errorf("countTokens: %v %s", whole, path)
 	}
 }
+
+func TestStreamedWholeLeavesMislabeledStreamOpen(t *testing.T) {
+	const first = "data: {\"text\":\"first\"}\n\n"
+	body := &failureTestBody{reader: strings.NewReader(first)}
+	res := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       body,
+	}
+
+	got := streamedWhole(provider.Gemini, res)
+	defer got.Body.Close()
+	if body.reads != 1 || body.closes != 0 {
+		t.Fatalf("converter drained the stream before returning: reads=%d closes=%d", body.reads, body.closes)
+	}
+	if typ := got.Header.Get("Content-Type"); typ != "text/event-stream" {
+		t.Fatalf("content type = %q, want text/event-stream", typ)
+	}
+	buf := make([]byte, len(first))
+	if _, err := io.ReadFull(got.Body, buf); err != nil || string(buf) != first {
+		t.Fatalf("first event = %q, err = %v", buf, err)
+	}
+}

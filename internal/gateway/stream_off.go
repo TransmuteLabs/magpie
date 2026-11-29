@@ -71,7 +71,12 @@ func streamedWhole(to provider.Protocol, res *http.Response) *http.Response {
 	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
 		return res
 	}
-	b, err := io.ReadAll(res.Body)
+	reader, sse := detectEventStream(res)
+	if sse {
+		res.Body = readCloser{reader, res.Body}
+		return res
+	}
+	b, err := io.ReadAll(reader)
 	res.Body.Close()
 	if err != nil {
 		// what was read, and the failure, as the reader would have met it
