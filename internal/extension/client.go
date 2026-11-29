@@ -327,6 +327,9 @@ func (c *workerClient) send(ctx context.Context, frame sdk.Frame) error {
 	select {
 	case c.writes <- work:
 	case <-ctx.Done():
+		if c.lifetime.Err() != nil {
+			return &OutcomeError{Outcome: "not-started", Cause: errors.New("extension worker stopped")}
+		}
 		if frame.Kind == "ack" {
 			return errWorkerAckCanceled
 		}
@@ -402,6 +405,14 @@ func (c *workerClient) awaitWrite(ctx context.Context, work workerWrite) error {
 	case err := <-work.done:
 		return err
 	case <-ctx.Done():
+		select {
+		case err := <-work.done:
+			return err
+		default:
+		}
+		if c.lifetime.Err() != nil {
+			return c.stoppedWrite(work)
+		}
 		if work.writeClaimed != nil && work.writeClaimed.CompareAndSwap(false, true) {
 			return &OutcomeError{Outcome: "not-started", Cause: ctx.Err()}
 		}
@@ -415,12 +426,21 @@ func (c *workerClient) awaitWrite(ctx context.Context, work workerWrite) error {
 		}
 		return errWorkerAckCanceled
 	case <-c.lifetime.Done():
-		err := errors.New("extension worker stopped")
-		if work.writeClaimed != nil && work.writeClaimed.CompareAndSwap(false, true) {
-			return &OutcomeError{Outcome: "not-started", Cause: err}
-		}
-		return err
+		return c.stoppedWrite(work)
 	}
+}
+
+func (c *workerClient) stoppedWrite(work workerWrite) error {
+	select {
+	case err := <-work.done:
+		return err
+	default:
+	}
+	err := errors.New("extension worker stopped")
+	if work.writeClaimed != nil && work.writeClaimed.CompareAndSwap(false, true) {
+		return &OutcomeError{Outcome: "not-started", Cause: err}
+	}
+	return err
 }
 
 func (c *workerClient) writeLoop() {
@@ -827,16 +847,12 @@ func (c *workerClient) callWithAdmission(ctx context.Context, method string, sco
 		if method == sdk.MethodProviderExecute && ctx.Err() != nil && reply.Kind != "result" {
 			// A result already read from the worker keeps its own outcome,
 			// even when cancellation also made this call ready to return.
-			select {
-			case reply = <-pending.frames:
-			default:
+			var outcome error
+			reply, outcome = c.providerReplyOnCancel(pending, reply.Kind == "event")
+			if outcome != nil {
+				return nil, outcome
 			}
-			if reply.Kind != "result" {
-				select {
-				case <-c.readDone:
-					return nil, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension worker exited")}
-				default:
-				}
+			if reply.Kind == "" {
 				retained = c.cancelPending(id, pending, release)
 				return nil, workerCallCanceled(ctx, method)
 			}
@@ -844,10 +860,13 @@ func (c *workerClient) callWithAdmission(ctx context.Context, method string, sco
 		if reply.Kind == "event" {
 			if consume != nil {
 				if err := consume(Event{Name: reply.Event, Data: reply.Data}); err != nil {
-					retained = c.cancelPending(id, pending, release)
-					if err == ErrProviderRequestCanceled && context.Cause(ctx) != context.Canceled {
-						return nil, context.Canceled
+					if err == ErrProviderRequestCanceled {
+						if context.Cause(ctx) == context.Canceled && method == sdk.MethodProviderExecute {
+							continue
+						}
+						err = context.Canceled
 					}
+					retained = c.cancelPending(id, pending, release)
 					return nil, err
 				}
 			}
@@ -860,8 +879,11 @@ func (c *workerClient) callWithAdmission(ctx context.Context, method string, sco
 			}
 			if err := c.send(ctx, sdk.Frame{Kind: "ack", ID: id, Seq: reply.Seq}); err != nil {
 				if err == errWorkerAckCanceled {
+					if method == sdk.MethodProviderExecute {
+						continue
+					}
 					retained = c.cancelPending(id, pending, release)
-					return nil, workerCallCanceled(ctx, method)
+					return nil, ctx.Err()
 				}
 				return nil, &OutcomeError{Outcome: "uncertain", Cause: err}
 			}
@@ -876,6 +898,45 @@ func (c *workerClient) callWithAdmission(ctx context.Context, method string, sco
 		successfulProcessResult = processParent(ctx) != nil
 		return reply.Result, nil
 	}
+}
+
+func (pending *pendingCall) bufferedResult() (reply sdk.Frame, skippedEvent bool) {
+	// There is at most one unacknowledged event ahead of a result.
+	for range cap(pending.frames) {
+		select {
+		case frame := <-pending.frames:
+			if frame.Kind == "result" {
+				return frame, skippedEvent
+			}
+			skippedEvent = skippedEvent || frame.Kind == "event"
+		default:
+			return sdk.Frame{}, skippedEvent
+		}
+	}
+	return sdk.Frame{}, skippedEvent
+}
+
+func (c *workerClient) providerReplyOnCancel(pending *pendingCall, skippedEvent bool) (sdk.Frame, error) {
+	reply, skipped := pending.bufferedResult()
+	if reply.Kind == "" {
+		select {
+		case <-c.readDone:
+		case <-c.lifetime.Done():
+		default:
+			return sdk.Frame{}, nil
+		}
+		var moreSkipped bool
+		reply, moreSkipped = pending.bufferedResult()
+		skipped = skipped || moreSkipped
+		if reply.Kind == "" {
+			return sdk.Frame{}, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension worker exited")}
+		}
+	}
+	if reply.Error != nil && reply.Error.Outcome == "not-started" && (skipped || skippedEvent) {
+		// An unread event may have accepted the operation already.
+		return sdk.Frame{}, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension result followed unread provider output")}
+	}
+	return reply, nil
 }
 
 func (c *workerClient) finishAdmission(pending *pendingCall, release func(bool), dispatched bool) {

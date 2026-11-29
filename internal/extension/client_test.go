@@ -625,6 +625,63 @@ func TestWorkerInstalledAndMultiplexed(t *testing.T) {
 	}
 }
 
+func TestProviderCancellationPreservesQueuedWorkerResult(t *testing.T) {
+	worker := &workerClient{lifetime: t.Context(), readDone: make(chan struct{})}
+	for _, outcome := range []string{"uncertain", "not-started"} {
+		t.Run(outcome, func(t *testing.T) {
+			independent := &sdk.Error{Code: "fixture", Outcome: outcome}
+			for _, eventAlreadyRead := range []bool{false, true} {
+				pending := &pendingCall{frames: make(chan sdk.Frame, 2)}
+				if !eventAlreadyRead {
+					pending.frames <- sdk.Frame{Kind: "event", Event: "accepted"}
+				}
+				pending.frames <- sdk.Frame{Kind: "result", Error: independent}
+				reply, err := worker.providerReplyOnCancel(pending, eventAlreadyRead)
+				if outcome == "not-started" {
+					var fence *OutcomeError
+					if !errors.As(err, &fence) || fence.Outcome != "uncertain" {
+						t.Fatalf("unread event allowed replay: reply=%+v error=%v", reply, err)
+					}
+				} else if err != nil || reply.Error != independent {
+					t.Fatalf("worker outcome was lost: reply=%+v error=%v", reply, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerWriteCancellationKeepsPublishedResult(t *testing.T) {
+	request, cancel := context.WithCancel(t.Context())
+	cancel()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	writeFailure := errors.New("fixture writer failed")
+	for _, test := range []struct {
+		name     string
+		lifetime context.Context
+		kind     string
+		result   error
+	}{
+		{"failed call", t.Context(), "call", writeFailure},
+		{"completed call", t.Context(), "call", nil},
+		{"failed acknowledgment after worker exit", stopped, "ack", writeFailure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			worker := &workerClient{lifetime: test.lifetime}
+			for range 32 {
+				work := newWorkerWrite(request, sdk.Frame{Kind: test.kind, Method: sdk.MethodProviderExecute})
+				if work.writeClaimed != nil {
+					work.writeClaimed.Store(true)
+				}
+				work.done <- test.result
+				if err := worker.awaitWrite(request, work); err != test.result {
+					t.Fatalf("write outcome = %v, want %v", err, test.result)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkerCancellationKeepsNextIndependentCall(t *testing.T) {
 	manager, _ := fixtureManager(t)
 	first := toolCall(t, manager, sdk.Scope{}, "pid", nil)
