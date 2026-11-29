@@ -116,8 +116,15 @@ func setAside(pkg string, ids []string) error {
 // takeBackLeft puts the records set aside for the plugin spec back among the
 // providers, each one whose id has no record now; one that has (the user
 // gave the id to a provider since) stays aside.
-func takeBackLeft(spec string) error {
+func takeBackLeft(ctx context.Context, spec string) error {
 	pkg := plugin.PackageName(spec)
+	if !loginsMu.LockCheckedContext(ctx) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errSubscriptionLoginsLocked
+	}
+	defer loginsMu.Unlock()
 	f, err := read()
 	if err != nil {
 		return err
@@ -125,10 +132,20 @@ func takeBackLeft(spec string) error {
 	if !slices.ContainsFunc(f.PluginLeft, func(l LeftRecord) bool { return l.Package == pkg }) {
 		return nil
 	}
+	owners := currentSubscriptionOwners(ctx)
+	if owners.err != nil {
+		return owners.err
+	}
+	protected := make(map[string]bool, len(owners.rows))
+	for _, owner := range owners.rows {
+		if owner.Active || owner.Pending {
+			protected[owner.PublicID] = true
+		}
+	}
 	left := f.PluginLeft[:0]
 	changed := false
 	for _, l := range f.PluginLeft {
-		if l.Package == pkg && !slices.ContainsFunc(f.Providers, func(p Provider) bool { return p.ID == l.Provider.ID }) {
+		if l.Package == pkg && !protected[l.Provider.ID] && !slices.ContainsFunc(f.Providers, func(p Provider) bool { return p.ID == l.Provider.ID }) {
 			f.Providers = append(f.Providers, l.Provider)
 			changed = true
 			continue
@@ -162,7 +179,7 @@ func addPluginWith(ctx context.Context, spec string, add func(context.Context, s
 	if err != nil {
 		return e, err
 	}
-	if err := takeBackLeft(e.Spec); err != nil {
+	if err := takeBackLeft(ctx, e.Spec); err != nil {
 		return e, fmt.Errorf("%s is added; its model picks from before weren't put back: %w", e.Spec, err)
 	}
 	return e, nil

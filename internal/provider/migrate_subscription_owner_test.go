@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -310,6 +311,255 @@ func TestSubscriptionOwnershipGuardsLegacyMigrationLifecycle(t *testing.T) {
 		}
 		if d := nextRetiringRun(); d > retiredRetry || d < retiredRetry-time.Minute {
 			t.Fatalf("nextRetiringRun() after rollback = %s, want near %s", d, retiredRetry)
+		}
+	})
+}
+
+func TestMultiProviderSiblingPackageLifecycle(t *testing.T) {
+	type sharedCounts struct {
+		installs   int
+		providers  int
+		removes    int
+		agentGoing int
+	}
+	setupShared := func(t *testing.T, installPackage bool) (string, *sharedCounts) {
+		t.Helper()
+		claudeHome(t)
+		counts := &sharedCounts{}
+		register := func(id string) {
+			movers[id] = &mover{
+				pkg:    "fake-shared",
+				min:    "0.2.0",
+				agents: []string{id},
+				out: func() ([]Moving, error) {
+					var out []Moving
+					for _, l := range sideLogins(id, "", func(l savedLogin) bool { return fakeToken(l) != "" }) {
+						out = append(out, Moving{User: l.User, First: l.Active, On: l.On, Auth: map[string]any{
+							"type": "oauth", "refresh": fakeToken(l.saved), "accountId": l.User,
+						}})
+					}
+					return out, nil
+				},
+				back: func(ls []savedLogin, user string, auth map[string]any) ([]savedLogin, string, error) {
+					i := backInto(&ls, id, user)
+					ls[i].Auth = json.RawMessage(jsonText(map[string]string{"token": str(auth["refresh"])}))
+					return ls, ls[i].User, nil
+				},
+			}
+			retiredBuiltins[id] = true
+		}
+		register("fake-a")
+		register("fake-b")
+		oldRetiring := retiring
+		oldInstall := installPlugin
+		oldProviders := pluginProviders
+		oldRemove := removePlugin
+		oldAgentGoing := PluginAgentGoing
+		retiring = func() []string { return []string{"fake-a", "fake-b"} }
+		t.Cleanup(func() {
+			delete(movers, "fake-a")
+			delete(movers, "fake-b")
+			delete(retiredBuiltins, "fake-a")
+			delete(retiredBuiltins, "fake-b")
+			retiring = oldRetiring
+			installPlugin = oldInstall
+			pluginProviders = oldProviders
+			removePlugin = oldRemove
+			PluginAgentGoing = oldAgentGoing
+			plugin.UseCached(nil)
+		})
+		authPath := plugin.AuthPath()
+		if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		authRaw, err := json.Marshal(map[string]any{
+			"fake-a": map[string]any{"type": "oauth", "refresh": "r-a", "accountId": "alice"},
+			"fake-b": map[string]any{"type": "oauth", "refresh": "r-b", "accountId": "bob"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(authPath, authRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var spec string
+		if installPackage {
+			spec = writeMigrateTestPluginList(t, "fake-shared", "0.2.0")
+			plugin.UseCached([]plugin.Provider{
+				{ID: "fake-a", Spec: spec, Name: "Fake A", Checkin: true, Accounts: []plugin.Account{{Key: "fake-a", Type: "oauth", AccountID: "alice"}}},
+				{ID: "fake-b", Spec: spec, Name: "Fake B", Checkin: true, Accounts: []plugin.Account{{Key: "fake-b", Type: "oauth", AccountID: "bob"}}},
+			})
+		}
+		installPlugin = func(context.Context, string, string) error {
+			counts.installs++
+			return nil
+		}
+		removePlugin = func(context.Context, string) error {
+			counts.removes++
+			return nil
+		}
+		PluginAgentGoing = func(string) error {
+			counts.agentGoing++
+			return nil
+		}
+		pluginProviders = func(context.Context) ([]plugin.Provider, error) {
+			counts.providers++
+			return []plugin.Provider{{ID: "fake-a", Spec: spec}, {ID: "fake-b", Spec: spec}}, nil
+		}
+		return spec, counts
+	}
+
+	t.Run("pending_sibling_blocks_shared_package_lifecycle", func(t *testing.T) {
+		ctx := t.Context()
+		spec, counts := setupShared(t, true)
+		writeMigrateSubscriptionOwners(t, marshalMigrateSubscriptionOwner(
+			t, "sdk-fake", "fake-a", "fake-a", "rev-a-pending", false, true,
+		))
+
+		checkins := pluginCheckinProviders(ctx)
+		if len(checkins) != 1 || checkins[0].ID != "fake-b" {
+			t.Fatalf("pluginCheckinProviders during pending fake-a = %+v, want only fake-b", checkins)
+		}
+		if err := Adopt(ctx, "fake-b"); err == nil {
+			t.Fatal("Adopt succeeded for sibling while fake-a was pending")
+		}
+		loginsMu.Lock()
+		err := writeLogins([]savedLogin{{Agent: "fake-b", User: "b@fake", First: true, On: true, Auth: json.RawMessage(jsonText(map[string]string{"token": "r-b"}))}})
+		loginsMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Move(ctx, "fake-b"); err == nil {
+			t.Fatal("Move succeeded for sibling while fake-a was pending")
+		}
+		if err := setMigration("fake-b", func(m *Migration) {
+			*m = Migration{State: MovePlugin, Package: "fake-shared", At: time.Now().UTC()}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		keepMovedCurrent(ctx)
+		if err := SetPluginOff(ctx, spec, true); err == nil {
+			t.Fatal("SetPluginOff succeeded while sibling fake-a was pending")
+		}
+		if err := RemovePlugin(ctx, spec); err == nil {
+			t.Fatal("RemovePlugin succeeded while sibling fake-a was pending")
+		}
+		if counts.installs != 0 || counts.providers != 0 || counts.removes != 0 || counts.agentGoing != 0 {
+			t.Fatalf("shared package side effects occurred during pending sibling: %+v", counts)
+		}
+		if entries := plugin.Load().Plugins; len(entries) != 1 || entries[0].Off {
+			t.Fatalf("shared package state mutated during pending sibling: %+v", entries)
+		}
+	})
+
+	t.Run("inflight_sibling_lock_blocks_shared_package_and_tidy", func(t *testing.T) {
+		ctx := t.Context()
+		spec, counts := setupShared(t, true)
+		for _, id := range []string{"fake-a", "fake-b"} {
+			if err := setMigration(id, func(m *Migration) {
+				*m = Migration{State: MovePlugin, Package: "fake-shared", At: time.Now().UTC()}
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		loginsMu.Lock()
+		err := writeLogins([]savedLogin{{Agent: "fake-a", User: "a@fake", First: true, On: true, Auth: json.RawMessage(jsonText(map[string]string{"token": "r-a"}))}})
+		loginsMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := plugin.WithSavedAuths(ctx, "fake-a", func(map[string]extensionhost.SavedSignInRecord) error {
+			moveRetiring(ctx, false)
+			if !slices.ContainsFunc(readLogins(), func(l savedLogin) bool { return l.Agent == "fake-a" }) {
+				t.Fatal("moveRetiring tidied fake-a logins during exclusive transfer lock")
+			}
+			keepMovedCurrent(ctx)
+			if err := SetPluginOff(ctx, spec, true); err == nil || !strings.Contains(err.Error(), "busy") {
+				t.Fatalf("SetPluginOff during exclusive sibling lock = %v, want busy", err)
+			}
+			if err := RemovePlugin(ctx, spec); err == nil || !strings.Contains(err.Error(), "busy") {
+				t.Fatalf("RemovePlugin during exclusive sibling lock = %v, want busy", err)
+			}
+			if err := setMigration("fake-b", func(m *Migration) {
+				*m = Migration{State: MoveFailed, Package: "fake-shared", At: time.Now().UTC()}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := Adopt(ctx, "fake-b"); err == nil || !strings.Contains(err.Error(), "busy") {
+				t.Fatalf("Adopt during exclusive sibling lock = %v, want busy", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if counts.installs != 0 || counts.providers != 0 || counts.removes != 0 || counts.agentGoing != 0 {
+			t.Fatalf("shared package side effects occurred under exclusive sibling lock: %+v", counts)
+		}
+	})
+
+	t.Run("idle_active_sibling_permits_package_ops_and_preserves_sdk_migration", func(t *testing.T) {
+		ctx := t.Context()
+		spec, counts := setupShared(t, true)
+		writeMigrateSubscriptionOwners(t, marshalMigrateSubscriptionOwner(
+			t, "sdk-fake", "fake-a", "fake-a", "rev-a-active", true, false,
+		))
+		for _, id := range []string{"fake-a", "fake-b"} {
+			if err := setMigration(id, func(m *Migration) {
+				*m = Migration{State: MovePlugin, Package: "fake-shared", At: time.Now().UTC()}
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		keepMovedCurrent(ctx)
+		if counts.installs != 1 {
+			t.Fatalf("keepMovedCurrent installs = %d, want 1 for unaffected sibling", counts.installs)
+		}
+		if err := SetPluginOff(ctx, spec, true); err != nil {
+			t.Fatalf("SetPluginOff(true) with idle active sibling: %v", err)
+		}
+		if err := SetPluginOff(ctx, spec, false); err != nil {
+			t.Fatalf("SetPluginOff(false) with idle active sibling: %v", err)
+		}
+		if err := RemovePlugin(ctx, spec); err != nil {
+			t.Fatalf("RemovePlugin with idle active sibling: %v", err)
+		}
+		if counts.agentGoing != 2 {
+			t.Fatalf("agentGoing calls = %d, want 2", counts.agentGoing)
+		}
+		if m, ok := MigrationOf("fake-a"); !ok || m.State != MovePlugin {
+			t.Fatalf("SDK-owned fake-a migration changed on Community removal: %+v (%v)", m, ok)
+		}
+		if m, ok := MigrationOf("fake-b"); !ok || m.State != MoveRemoved {
+			t.Fatalf("Community fake-b migration = %+v (%v), want MoveRemoved", m, ok)
+		}
+	})
+
+	t.Run("failed_adopt_keeps_package_when_sibling_is_moved", func(t *testing.T) {
+		ctx := t.Context()
+		spec, counts := setupShared(t, false)
+		pluginProviders = func(context.Context) ([]plugin.Provider, error) {
+			counts.providers++
+			return []plugin.Provider{{ID: "fake-a", Spec: spec}}, nil
+		}
+		if err := setMigration("fake-a", func(m *Migration) {
+			*m = Migration{State: MovePlugin, Package: "fake-shared", At: time.Now().UTC()}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Adopt(ctx, "fake-b"); err == nil {
+			t.Fatal("Adopt succeeded when pluginProviders omitted fake-b")
+		}
+		if counts.installs != 1 || counts.removes != 0 {
+			t.Fatalf("failed Adopt with moved sibling removed shared package: installs=%d removes=%d", counts.installs, counts.removes)
+		}
+		_ = os.Remove(migrationsPath())
+		if err := Adopt(ctx, "fake-b"); err == nil {
+			t.Fatal("Adopt control succeeded when pluginProviders omitted fake-b")
+		}
+		if counts.installs != 2 || counts.removes != 1 {
+			t.Fatalf("failed Adopt without protected sibling did not clean up: installs=%d removes=%d", counts.installs, counts.removes)
 		}
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/yetone/magpie/internal/filelock"
 )
@@ -27,6 +28,53 @@ func guardCommunitySubscription(ctx context.Context, path, provider string) (fun
 		return nil, err
 	}
 	return release, nil
+}
+
+func GuardCommunitySubscriptionPackage(ctx context.Context, providers []string) (func(), error) {
+	return guardCommunitySubscriptionPackage(ctx, AuthPath(), providers)
+}
+
+func guardCommunitySubscriptionPackage(ctx context.Context, path string, providers []string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	selected := make([]string, 0, len(providers))
+	for _, provider := range providers {
+		if provider != "" && ProviderOf(provider) == provider {
+			selected = append(selected, provider)
+		}
+	}
+	slices.Sort(selected)
+	selected = slices.Compact(selected)
+	if len(selected) == 0 {
+		return func() {}, nil
+	}
+	releases := make([]func(), 0, len(selected))
+	releaseAll := func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}
+	for _, provider := range selected {
+		release, err := lockCommunitySubscription(ctx, path, provider, true)
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+		releases = append(releases, release)
+	}
+	pending, err := pendingCommunitySubscriptions(ctx, path)
+	if err != nil {
+		releaseAll()
+		return nil, err
+	}
+	for _, provider := range selected {
+		if pending[provider] {
+			releaseAll()
+			return nil, errCommunitySubscriptionOwned
+		}
+	}
+	return releaseAll, nil
 }
 
 func lockCommunitySubscription(ctx context.Context, path, provider string, shared bool) (func(), error) {

@@ -205,7 +205,7 @@ var communityOwners struct {
 	store *extension.Store
 }
 
-func frozenCommunitySubscriptions(ctx context.Context, path string) (map[string]bool, error) {
+func communitySubscriptionOwners(ctx context.Context, path string) ([]extension.SubscriptionOwner, error) {
 	root := filepath.Join(filepath.Dir(path), "extensions")
 	communityOwners.Lock()
 	if communityOwners.root != root {
@@ -213,7 +213,11 @@ func frozenCommunitySubscriptions(ctx context.Context, path string) (map[string]
 	}
 	store := communityOwners.store
 	communityOwners.Unlock()
-	rows, err := store.SubscriptionOwners(ctx)
+	return store.SubscriptionOwners(ctx)
+}
+
+func frozenCommunitySubscriptions(ctx context.Context, path string) (map[string]bool, error) {
+	rows, err := communitySubscriptionOwners(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -227,6 +231,23 @@ func frozenCommunitySubscriptions(ctx context.Context, path string) (map[string]
 		}
 	}
 	return frozen, nil
+}
+
+func pendingCommunitySubscriptions(ctx context.Context, path string) (map[string]bool, error) {
+	rows, err := communitySubscriptionOwners(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	var pending map[string]bool
+	for _, owner := range rows {
+		if owner.Pending {
+			if pending == nil {
+				pending = map[string]bool{}
+			}
+			pending[owner.CommunityProvider()] = true
+		}
+	}
+	return pending, nil
 }
 
 func preserveFrozenAuth(before, raw []byte, frozen map[string]bool) ([]byte, error) {

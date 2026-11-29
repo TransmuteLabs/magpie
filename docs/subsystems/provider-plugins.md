@@ -33,8 +33,13 @@ Active or pending SDK subscription ownership excludes the source from legacy
 migration candidates. Move, adopt and automatic upkeep check ownership before
 their legacy mutations. A completed rollback makes the source eligible
 again. A Providers row served by an SDK has no Community move badge.
-While a transfer is pending, Community dispatch and cached quota publication
-are held as well. One ownership snapshot supplies an SDK login lookup and its
+While a transfer is pending, Community dispatch, automatic check-in and
+cached quota publication are held. Package removal, disabling, and legacy
+migration check all known providers in a shared package before making a
+change that could affect the pending transfer. Removing an idle Community
+package leaves an active SDK subscription's migration record intact.
+Reinstalling the package restores saved model picks only for unowned
+providers. One ownership snapshot supplies an SDK login lookup and its
 account labels.
 `TestSubscriptionOwnershipGuardsLegacyMigrationLifecycle` and
 `TestSDKAdoptedRetiredSubscriptionGUIAndMoveEndpoints` cover the provider and

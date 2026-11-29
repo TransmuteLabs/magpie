@@ -206,7 +206,10 @@ revision is written. A missing file is an empty list. An unreadable
 current file stops the transition even when a readable backup exists.
 A transfer interrupted after it records a pending owner returns that
 revision for recovery. Pending and rolled-back records suppress the SDK
-subscription projection. A prepared ticket alone leaves both the community
+subscription projection. A pending rollback keeps the recorded generation
+for each activated account and retains the prior generation for a saved
+account whose activation did not complete. A subsequent transfer can
+prepare both accounts again. A prepared ticket alone leaves both the community
 subscription and the existing SDK provider ID unchanged.
 
 `ListedAPIs` uses declared model protocols. The provider exposes the union

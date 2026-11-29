@@ -211,3 +211,69 @@ func TestRemovePluginKeepsTheUsersEndpoints(t *testing.T) {
 		t.Fatalf("providers.json: %v", got)
 	}
 }
+
+func TestTakeBackLeftSkipsSDKOwnedSubscription(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		record   []byte
+		wantErr  bool
+		wantIDs  []string
+		wantLeft []string
+	}{
+		{
+			name:     "active",
+			record:   marshalMigrateSubscriptionOwner(t, "sdk-foo", "foo", "foo", "rev-foo-active", true, false),
+			wantIDs:  []string{"zap", "zap-plugin"},
+			wantLeft: []string{"foo"},
+		},
+		{
+			name:     "pending",
+			record:   marshalMigrateSubscriptionOwner(t, "sdk-foo", "foo", "foo", "rev-foo-pending", false, true),
+			wantIDs:  []string{"zap", "zap-plugin"},
+			wantLeft: []string{"foo"},
+		},
+		{
+			name:     "corrupt",
+			record:   []byte("{corrupt"),
+			wantErr:  true,
+			wantIDs:  []string{"zap"},
+			wantLeft: []string{"foo", "zap-plugin"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claudeHome(t)
+			foo, _ := leftPlugins(t)
+			writeProviders(t, []Provider{
+				{ID: "zap", Name: "My zap", Chat: "https://zap.example/v1", Key: "sk-mine", Models: []string{"z-1"}},
+				{ID: "foo", Models: []string{"foo-1"}},
+				{ID: "zap-plugin", Models: []string{"zap-big"}},
+			})
+			if err := RemovePlugin(context.Background(), foo); err != nil {
+				t.Fatal(err)
+			}
+			writeMigrateSubscriptionOwners(t, tc.record)
+			oldAdd := addPlugin
+			t.Cleanup(func() { addPlugin = oldAdd })
+			addPlugin = func(_ context.Context, spec string) (plugin.Entry, error) { return plugin.Entry{Spec: spec}, nil }
+			_, err := AddPlugin(context.Background(), foo)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("AddPlugin error = %v, wantErr=%v", err, tc.wantErr)
+			}
+			if got := storedIDs(t); !slices.Equal(got, tc.wantIDs) {
+				t.Fatalf("providers.json = %v, want %v", got, tc.wantIDs)
+			}
+			f, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var left []string
+			for _, l := range f.PluginLeft {
+				left = append(left, l.Provider.ID)
+			}
+			slices.Sort(left)
+			if !slices.Equal(left, tc.wantLeft) {
+				t.Fatalf("PluginLeft = %v, want %v", left, tc.wantLeft)
+			}
+		})
+	}
+}

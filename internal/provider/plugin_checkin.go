@@ -80,7 +80,7 @@ func pluginCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if !pp.Checkin || movingNow(pp.ID) || owners().replaces(pp.ID) {
+		if !pp.Checkin || movingNow(pp.ID) || owners().frozen(pp.ID) {
 			continue
 		}
 		p := pluginCheckinProvider{ID: pp.ID, Name: pp.Name}

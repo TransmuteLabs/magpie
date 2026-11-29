@@ -622,6 +622,110 @@ var (
 	importAuth = plugin.Import
 )
 
+func packageSubscriptionProviders(pkg, spec, exclude string) ([]string, bool) {
+	var out []string
+	add := func(id string) {
+		if id != "" && id != exclude && plugin.ProviderOf(id) == id {
+			out = append(out, id)
+		}
+	}
+	if pkg != "" {
+		for id, mv := range movers {
+			if mv != nil && mv.pkg == pkg {
+				add(id)
+			}
+		}
+	}
+	listed, known := plugin.Listed()
+	if known {
+		for _, pp := range listed {
+			if spec != "" && pp.Spec == spec || pkg != "" && plugin.PackageName(pp.Spec) == pkg {
+				add(pp.ID)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), known
+}
+
+func guardPackageSiblings(ctx context.Context, pkg, spec, exclude string) (func(), error) {
+	providers, _ := packageSubscriptionProviders(pkg, spec, exclude)
+	return plugin.GuardCommunitySubscriptionPackage(ctx, providers)
+}
+
+func guardInstalledPackage(ctx context.Context, pkg, spec string) (func(), error) {
+	providers, known := packageSubscriptionProviders(pkg, spec, "")
+	if spec != "" && !known {
+		owners := currentSubscriptionOwners(ctx)
+		if owners.err != nil {
+			return nil, owners.err
+		}
+		for _, owner := range owners.rows {
+			if owner.Pending {
+				providers = append(providers, owner.CommunityProvider())
+			}
+		}
+	}
+	return plugin.GuardCommunitySubscriptionPackage(ctx, providers)
+}
+
+func lockInstalledPackage(ctx context.Context, name string) (string, func(), error) {
+	for range 2 {
+		spec := installedSpec(name)
+		release, err := guardInstalledPackage(ctx, plugin.PackageName(spec), spec)
+		if err != nil {
+			return "", nil, err
+		}
+		unlock, err := lockMoves()
+		if err != nil {
+			release()
+			return "", nil, err
+		}
+		if installedSpec(name) == spec {
+			return spec, func() {
+				unlock()
+				release()
+			}, nil
+		}
+		unlock()
+		release()
+	}
+	return "", nil, errors.New("the installed plugin list changed; try again")
+}
+
+func hasProtectedPackageSibling(ctx context.Context, pkg, exclude string) bool {
+	siblings, _ := packageSubscriptionProviders(pkg, "", exclude)
+	if len(siblings) == 0 {
+		return false
+	}
+	owners := currentSubscriptionOwners(ctx)
+	if owners.err != nil {
+		return true
+	}
+	return slices.ContainsFunc(siblings, func(other string) bool {
+		return Moved(other) || movingNow(other) || owners.pending(other)
+	})
+}
+
+func moveLocked(ctx context.Context, id string, mv *mover) error {
+	if Moved(id) {
+		return nil
+	}
+	if movingNow(id) {
+		putBack(ctx, id, mv, "")
+	}
+	err := move(ctx, id, mv)
+	if err != nil {
+		_ = setMigration(id, func(m *Migration) {
+			*m = Migration{State: MoveFailed, Package: mv.pkg, At: time.Now().UTC().Truncate(time.Second), Err: err.Error(), Why: WhyOf(err)}
+		})
+		if me := (*moveError)(nil); errors.As(err, &me) && me.err != nil {
+			log.Printf("moving %s to its plugin: %s (%s)", id, me.msg, me.err)
+		}
+	}
+	return err
+}
+
 // Move puts the built-in id's accounts onto its plugin (see above). An
 // error leaves the built-in as it was.
 func Move(ctx context.Context, id string) error {
@@ -637,27 +741,17 @@ func Move(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
+	releaseSiblings, err := guardPackageSiblings(ctx, mv.pkg, "", id)
+	if err != nil {
+		return err
+	}
+	defer releaseSiblings()
 	unlock, err := lockMoves()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if Moved(id) {
-		return nil
-	}
-	if movingNow(id) {
-		putBack(ctx, id, mv, "")
-	}
-	err = move(ctx, id, mv)
-	if err != nil {
-		_ = setMigration(id, func(m *Migration) {
-			*m = Migration{State: MoveFailed, Package: mv.pkg, At: time.Now().UTC().Truncate(time.Second), Err: err.Error(), Why: WhyOf(err)}
-		})
-		if me := (*moveError)(nil); errors.As(err, &me) && me.err != nil {
-			log.Printf("moving %s to its plugin: %s (%s)", id, me.msg, me.err)
-		}
-	}
-	return err
+	return moveLocked(ctx, id, mv)
 }
 
 // Adopt puts the built-in id onto its plugin before any account of it is
@@ -672,19 +766,16 @@ func Adopt(ctx context.Context, id string) error {
 	if mv == nil {
 		return fmt.Errorf("%s has no plugin to move to", id)
 	}
-	if err := plugin.CheckCommunitySubscription(ctx, id); err != nil {
-		return err
-	}
-	if accts, err := mv.out(); err != nil {
-		return err
-	} else if len(accts) > 0 {
-		return Move(ctx, id)
-	}
 	release, err := plugin.GuardCommunitySubscription(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
+	releaseSiblings, err := guardPackageSiblings(ctx, mv.pkg, "", id)
+	if err != nil {
+		return err
+	}
+	defer releaseSiblings()
 	unlock, err := lockMoves()
 	if err != nil {
 		return err
@@ -692,6 +783,11 @@ func Adopt(ctx context.Context, id string) error {
 	defer unlock()
 	if Moved(id) {
 		return nil
+	}
+	if accts, err := mv.out(); err != nil {
+		return err
+	} else if len(accts) > 0 {
+		return moveLocked(ctx, id, mv)
 	}
 	had := pluginListed(mv.pkg)
 	if err := installPlugin(ctx, mv.pkg, mv.min); err != nil {
@@ -713,7 +809,7 @@ func Adopt(ctx context.Context, id string) error {
 			*m = Migration{State: MovePlugin, Package: mv.pkg, At: at, Installed: !had}
 		})
 	}
-	if err != nil && !had {
+	if err != nil && !had && !hasProtectedPackageSibling(context.WithoutCancel(ctx), mv.pkg, id) {
 		if rerr := removePlugin(context.WithoutCancel(ctx), mv.pkg); rerr != nil {
 			log.Printf("removing %s after %s failed to go onto it: %s", mv.pkg, id, rerr)
 		}
@@ -743,7 +839,7 @@ func move(ctx context.Context, id string, mv *mover) (err error) {
 	// a plugin the move installed goes with a move that failed, which
 	// leaves nothing of it behind: no provider saying it's signed out
 	defer func() {
-		if err != nil && installed {
+		if err != nil && installed && !hasProtectedPackageSibling(context.WithoutCancel(ctx), mv.pkg, id) {
 			if rerr := removePlugin(context.WithoutCancel(ctx), mv.pkg); rerr != nil {
 				log.Printf("removing %s after a failed move: %s", mv.pkg, rerr)
 			}
@@ -1086,7 +1182,15 @@ func moveRetiring(ctx context.Context, canInstall bool) map[string]error {
 		m, ok := MigrationOf(id)
 		switch {
 		case ok && m.State == MovePlugin:
-			tidyMoved(id)
+			if release, err := plugin.GuardCommunitySubscription(ctx, id); err == nil {
+				if unlock, uerr := lockMoves(); uerr == nil {
+					if Moved(id) {
+						tidyMoved(id)
+					}
+					unlock()
+				}
+				release()
+			}
 			continue
 		case ok && m.State == MoveRemoved:
 			continue
@@ -1138,9 +1242,17 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
 				if err != nil {
 					continue
 				}
-				out[id] = setMigration(id, func(m *Migration) {
-					m.State, m.At, m.Installed = MovePlugin, time.Now().UTC().Truncate(time.Second), false
-				})
+				unlock, err := lockMoves()
+				if err != nil {
+					release()
+					continue
+				}
+				if cur, curOK := MigrationOf(id); curOK && cur.State == MoveRemoved && pluginReady(mv) {
+					out[id] = setMigration(id, func(m *Migration) {
+						m.State, m.At, m.Installed = MovePlugin, time.Now().UTC().Truncate(time.Second), false
+					})
+				}
+				unlock()
 				release()
 			}
 			continue
@@ -1203,9 +1315,24 @@ func keepMovedCurrent(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if err := installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min); err != nil {
-			log.Printf("updating %s's plugin: %s", id, err)
+		releaseSiblings, err := guardPackageSiblings(ctx, mv.pkg, "", id)
+		if err != nil {
+			release()
+			continue
 		}
+		unlock, err := lockMoves()
+		if err != nil {
+			releaseSiblings()
+			release()
+			continue
+		}
+		if Moved(id) && pluginListed(mv.pkg) {
+			if err := installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min); err != nil {
+				log.Printf("updating %s's plugin: %s", id, err)
+			}
+		}
+		unlock()
+		releaseSiblings()
 		release()
 	}
 }
@@ -1288,8 +1415,7 @@ var PluginAgentGoing func(spec string) error
 
 // agentGoing runs PluginAgentGoing for the installed plugin named; an
 // error keeps the plugin as it is.
-func agentGoing(name, left string) error {
-	spec := installedSpec(name)
+func agentGoing(name, spec, left string) error {
 	if spec == "" || PluginAgentGoing == nil {
 		return nil
 	}
@@ -1306,18 +1432,32 @@ func agentGoing(name, left string) error {
 // plugin is installed again. The agent it adds is taken off magpie first
 // (PluginAgentGoing).
 func RemovePlugin(ctx context.Context, name string) error {
-	if err := agentGoing(name, "installed"); err != nil {
+	spec, release, err := lockInstalledPackage(ctx, name)
+	if err != nil {
 		return err
 	}
+	defer release()
 	// what it served is read while it is still on the list
-	moved := MovedOnto(name)
-	spec := installedSpec(name)
+	moved := MovedOnto(spec)
 	ids, known := pluginRecordIDs(spec)
 	pkg := plugin.PackageName(spec)
-	if err := plugin.Remove(ctx, name); err != nil {
+	owners := currentSubscriptionOwners(ctx)
+	if len(moved) > 0 && owners.err != nil {
+		return owners.err
+	}
+	if spec == "" {
+		return fmt.Errorf("no plugin %q", name)
+	}
+	if err := agentGoing(name, spec, "installed"); err != nil {
+		return err
+	}
+	if err := plugin.Remove(ctx, spec); err != nil {
 		return err
 	}
 	for _, id := range moved {
+		if owners.frozen(id) {
+			continue
+		}
 		if err := setMigration(id, func(m *Migration) {
 			m.State, m.At = MoveRemoved, time.Now().UTC().Truncate(time.Second)
 		}); err != nil {
@@ -1338,11 +1478,20 @@ func RemovePlugin(ctx context.Context, name string) error {
 // is going. The agent it adds is taken off magpie before it is off
 // (PluginAgentGoing), and stays off when it is on again: the agent's
 // switch puts back the model it was on.
-func SetPluginOff(_ context.Context, name string, off bool) error {
-	if off {
-		if err := agentGoing(name, "on"); err != nil {
-			return err
-		}
+func SetPluginOff(ctx context.Context, name string, off bool) error {
+	if !off {
+		return plugin.SetOff(name, false)
 	}
-	return plugin.SetOff(name, off)
+	spec, release, err := lockInstalledPackage(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if spec == "" {
+		return fmt.Errorf("no plugin %q", name)
+	}
+	if err := agentGoing(name, spec, "on"); err != nil {
+		return err
+	}
+	return plugin.SetOff(spec, true)
 }

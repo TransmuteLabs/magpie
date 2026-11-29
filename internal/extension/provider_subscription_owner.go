@@ -488,6 +488,34 @@ func (r subscriptionRecord) checkRollback(private *os.Root) error {
 	return nil
 }
 
+func (r *subscriptionRecord) reconcilePendingGenerations(private *os.Root) error {
+	if len(r.Generations) != len(r.Accounts) {
+		return nil
+	}
+	root, err := storeOpenDirectory(private, r.Module, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	records, err := storeReadAccounts(root, r.Module)
+	if err != nil {
+		return err
+	}
+	for _, record := range records.Accounts {
+		if record.Provider != r.Provider || record.Deleted {
+			continue
+		}
+		index := slices.IndexFunc(r.Accounts, func(account SubscriptionAccount) bool { return account.ID == record.ID })
+		if index >= 0 && record.Generation > 0 && r.Generations[index] > record.Generation && r.Generations[index]-record.Generation == 1 {
+			r.Generations[index] = record.Generation
+		}
+	}
+	return nil
+}
+
 func (m *Manager) RollbackSavedSubscription(ctx context.Context, publicID, expectedRevision string, source SavedSubscriptionSource) (SubscriptionOwner, error) {
 	var result SubscriptionOwner
 	if !sdk.ValidID(publicID) || !storeToken(expectedRevision) || source == nil {
@@ -537,6 +565,10 @@ func (m *Manager) RollbackSavedSubscription(ctx context.Context, publicID, expec
 				}
 				if r.Active {
 					if err := r.checkRollback(private); err != nil {
+						return err
+					}
+				} else if r.Pending {
+					if err := r.reconcilePendingGenerations(private); err != nil {
 						return err
 					}
 				}

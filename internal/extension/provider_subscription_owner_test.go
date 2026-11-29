@@ -476,3 +476,176 @@ func TestProviderAuthChecksOwnerInsideCatalogAuthorityAndAfterRestart(t *testing
 		t.Fatal("rolled-back owner admitted a waiting flow")
 	}
 }
+
+func TestPendingReTransferRollbackReconcilesGenerations(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MAGPIE_NO_ACCOUNTS", "")
+	ctx := t.Context()
+	path := t.TempDir()
+	m := NewManager(path)
+	target := ProviderSignIn{Module: "removed-module", Provider: "vendor", Revision: strings.Repeat("b", 64)}
+	keys := []string{"vendor", "vendor#second"}
+	ids := []string{"first", "second"}
+	accounts := []SubscriptionAccount{
+		{Key: keys[0], User: "legacy-first", LoginID: "login-first"},
+		{Key: keys[1], User: "legacy-second", LoginID: "login-second"},
+	}
+	stage := func(round, ownerRev string, gens [2]uint64) (map[string]json.RawMessage, []string, []savedSignIn) {
+		t.Helper()
+		raw := make(map[string]json.RawMessage, len(keys))
+		tickets := make([]string, 0, len(keys))
+		saved := make([]savedSignIn, 0, len(keys))
+		for i, key := range keys {
+			now := time.Now()
+			ticket := ids[i] + "-" + round
+			raw[key] = json.RawMessage(`{"synthetic":"` + round + `","account":"` + ids[i] + `"}`)
+			c := testSavedSignIn(ticket, now.Add(time.Minute), now.Add(time.Hour))
+			c.Key = key
+			c.Digest = savedSignInDigest(raw[key])
+			c.OwnerRevision = ownerRev
+			c.Generation = gens[i]
+			c.Result.ID = ids[i]
+			c.Result.Credentials = json.RawMessage(`{"token":"` + round + `-` + ids[i] + `"}`)
+			saved = append(saved, c)
+			tickets = append(tickets, ticket)
+		}
+		if err := withTestSavedSignIns(m.store, ctx, func(dir *os.Root) error { return writeSavedSignIns(dir, saved) }); err != nil {
+			t.Fatal(err)
+		}
+		return raw, tickets, saved
+	}
+	publish := func(raw map[string]json.RawMessage, tickets []string, checkSource func() error) (SubscriptionOwner, error) {
+		var owner SubscriptionOwner
+		err := m.store.withPrivateStore(ctx, func(private *os.Root) error {
+			dir, err := storeDirectory(private, savedSignInsDir)
+			if err != nil {
+				return err
+			}
+			defer dir.Close()
+			root, err := storeDirectory(private, target.Module)
+			if err != nil {
+				return err
+			}
+			defer root.Close()
+			owner, err = publishSubscription(ctx, dir, root, target, target.Provider, tickets, raw, accounts, checkSource)
+			return err
+		})
+		return owner, err
+	}
+
+	rawV1, ticketsV1, _ := stage("v1", "", [2]uint64{0, 0})
+	first, err := publish(rawV1, ticketsV1, nil)
+	if err != nil || !first.Active {
+		t.Fatalf("initial transfer: %v %+v", err, first)
+	}
+	var secondBefore storeAccount
+	if err := m.store.withPrivateStore(ctx, func(private *os.Root) error {
+		root, err := storeDirectory(private, target.Module)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		rec, err := storeReadAccounts(root, target.Module)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rec.Accounts, func(a storeAccount) bool { return a.Provider == target.Provider && a.ID == "second" })
+		if i < 0 {
+			return errors.New("missing second account after initial transfer")
+		}
+		secondBefore = rec.Accounts[i]
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceV1 := func(_ context.Context, _ string, use func(map[string]json.RawMessage, []SubscriptionAccount, func() error) error) error {
+		return use(rawV1, accounts, nil)
+	}
+	rolled1, err := m.RollbackSavedSubscription(ctx, target.Provider, first.Revision, sourceV1)
+	if err != nil || rolled1.Active || rolled1.Pending {
+		t.Fatalf("initial rollback: %v %+v", err, rolled1)
+	}
+
+	rawV2, ticketsV2, _ := stage("v2", rolled1.Revision, [2]uint64{1, 1})
+	authorityChanged := errors.New("source authority changed")
+	checks := 0
+	pending, err := publish(rawV2, ticketsV2, func() error {
+		checks++
+		if checks == 2 {
+			return authorityChanged
+		}
+		return nil
+	})
+	if !errors.Is(err, authorityChanged) || !pending.Pending || pending.Active || pending.Revision == "" {
+		t.Fatalf("pending re-transfer: %v %+v", err, pending)
+	}
+	// Simulate an interrupted activation where only the first account advanced
+	// to generation 2 while the second account stayed at generation 1.
+	var firstAfterV2 storeAccount
+	if err := m.store.withPrivateStore(ctx, func(private *os.Root) error {
+		root, err := storeDirectory(private, target.Module)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		rec, err := storeReadAccounts(root, target.Module)
+		if err != nil {
+			return err
+		}
+		for i := range rec.Accounts {
+			if rec.Accounts[i].Provider != target.Provider {
+				continue
+			}
+			switch rec.Accounts[i].ID {
+			case "first":
+				firstAfterV2 = rec.Accounts[i]
+			case "second":
+				rec.Accounts[i] = secondBefore
+			}
+		}
+		return storeWrite(root, "accounts.json", rec, storeFileLimit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceV2 := func(_ context.Context, _ string, use func(map[string]json.RawMessage, []SubscriptionAccount, func() error) error) error {
+		return use(rawV2, accounts, nil)
+	}
+	rolled2, err := m.RollbackSavedSubscription(ctx, target.Provider, pending.Revision, sourceV2)
+	if err != nil || rolled2.Active || rolled2.Pending {
+		t.Fatalf("pending rollback: %v %+v", err, rolled2)
+	}
+
+	var persisted []subscriptionRecord
+	if err := withTestSavedSignIns(m.store, ctx, func(dir *os.Root) error {
+		var readErr error
+		persisted, readErr = readSubscriptionRecords(dir)
+		return readErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted) != 1 || persisted[0].Active || persisted[0].Pending || !slices.Equal(persisted[0].Generations, []uint64{2, 1}) {
+		t.Fatalf("reconciled generations = %+v, want [2 1]", persisted)
+	}
+
+	rawV3, ticketsV3, savedV3 := stage("v3", rolled2.Revision, [2]uint64{2, 1})
+	if !persisted[0].canReplaceSavedSignIn(savedV3[0], firstAfterV2) || !persisted[0].canReplaceSavedSignIn(savedV3[1], secondBefore) {
+		t.Fatalf("rolled-back record refused refreshed replacement candidates: generations=%v", persisted[0].Generations)
+	}
+	finalOwner, err := publish(rawV3, ticketsV3, nil)
+	if err != nil || !finalOwner.Active || finalOwner.Pending {
+		t.Fatalf("third transfer after pending rollback: %v %+v", err, finalOwner)
+	}
+	records, err := m.store.Accounts(target.Module, target.Provider)
+	if err != nil || len(records) != 2 {
+		t.Fatalf("final accounts: %v %+v", err, records)
+	}
+	gotGens := map[string]uint64{}
+	for _, rec := range records {
+		gotGens[rec.ID] = rec.Generation
+	}
+	if gotGens["first"] != 3 || gotGens["second"] != 2 {
+		t.Fatalf("final generations = %v, want first=3 second=2", gotGens)
+	}
+}
