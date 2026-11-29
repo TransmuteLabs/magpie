@@ -8623,18 +8623,22 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 	}
 	offRetried := false
-	if e := bodyEffort(proto, body); res.StatusCode == http.StatusBadRequest && (e == "none" || e == "minimal" || proto == provider.Chat && hasReasoningDisabled(body)) {
+	var retryEffort string
+	if res.StatusCode == http.StatusBadRequest {
+		retryEffort = bodyEffort(proto, body)
+	}
+	if res.StatusCode == http.StatusBadRequest && (retryEffort == "none" || retryEffort == "minimal" || proto == provider.Chat && hasReasoningDisabled(body)) {
 		// A model can refuse reasoning turned off. If it names its levels,
 		// or Gemini the level it hasn't, try its lowest, and from then on;
 		// if OpenRouter requires reasoning, leave the level to it.
 		b, canReplay := readRetryRefusal(r.Context(), res)
-		if gemini := geminiRefusedLevel(b) != ""; canReplay && (e == "none" || e == "minimal") && (effortLevelsNamed.Match(b) || gemini) {
+		if gemini := geminiRefusedLevel(b) != ""; canReplay && (retryEffort == "none" || retryEffort == "minimal") && (effortLevelsNamed.Match(b) || gemini) {
 			refused := offRefused(model)
-			if gemini || otherOffNamed[e].Match(b) {
+			if gemini || otherOffNamed[retryEffort].Match(b) {
 				// the level turned away, not reasoning off: AI Studio
 				// takes none from gemini-3.8-flash, not minimal, and
 				// OpenAI lists none where gpt-5.1 turns minimal away
-				refused = levelRefused(model, e)
+				refused = levelRefused(model, retryEffort)
 			}
 			s.markUnfit(p.ID, refused, proto)
 			offRetried = true
@@ -8650,15 +8654,15 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 		}
 	}
-	if e := bodyEffort(proto, body); res.StatusCode == http.StatusBadRequest && proto != provider.Anthropic && !offRetried && (e == "" || offEffort(e)) {
+	if res.StatusCode == http.StatusBadRequest && proto != provider.Anthropic && !offRetried && (retryEffort == "" || offEffort(retryEffort)) {
 		// no reasoning effort, or none, turned away by a model that needs
 		// one (a Codex title on a model other than its own asks none,
 		// cybercaius on Discord): asked again once at its lowest, low
 		// where its levels aren't known. Only that refusal: any other 400
 		// goes back as it came
 		b, canReplay := readRetryRefusal(r.Context(), res)
-		if canReplay && needsReasoning(e, b) {
-			if offEffort(e) {
+		if canReplay && needsReasoning(retryEffort, b) {
+			if offEffort(retryEffort) {
 				s.markUnfit(p.ID, offRefused(model), proto)
 			}
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(withModelEffort(proto, body, model, onEffort(p, model), p.Efforts(model))), r.Header); err != nil {
@@ -8666,7 +8670,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 		}
 	}
-	if proto == provider.Chat && res.StatusCode == http.StatusBadRequest && bodyEffort(proto, body) != "none" {
+	if proto == provider.Chat && res.StatusCode == http.StatusBadRequest && retryEffort != "none" {
 		// tools with reasoning refused on chat, and no Responses API to
 		// take them to: asked again without reasoning (#176)
 		b, canReplay := readRetryRefusal(r.Context(), res)

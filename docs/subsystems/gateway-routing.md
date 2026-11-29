@@ -449,7 +449,8 @@ first configured API remains eligible on the next request.
 
 - When a Chat relay accepts a tools request retried with reasoning off,
   the gateway streams the accepted reply directly. Only a second HTTP 400
-  is read for the supported-levels error.
+  is read for the supported-levels error. The request's reasoning effort
+  is decoded once for these retry checks after a 400.
 
 - InternLM/SenseNova's `content_check_rejected` error code, or `content_check_error` type when no code is present, is a safety refusal (`filterReasons` in [`fallback.go`](../../internal/gateway/fallback.go), #5221). The match reads the raw or enveloped error object, including an SSE error frame, not the message's words or an answer quoting them. It uses the existing `RefusalRetries` limit and rests no account; at zero retries only the first key is asked. `TestInternLMSafetyRefusal`, `TestInternLMRefusalRequiresTheErrorCode`, `TestInternLMRefusalHonorsZeroRetries`.
 - A fallback happens only while none of the reply has been sent. An agent never gets half a reply from one upstream and the rest from another.
