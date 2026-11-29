@@ -389,7 +389,7 @@ func TestAnotherMagpiesVectorsRead(t *testing.T) {
 	f := sandbox(t, true)
 	save(t, "Releases go out on Tuesdays", memory.Active)
 	save(t, "Use tabs", memory.Candidate)
-	if n, err := memembed.IndexForTest(t.Context()); err != nil || n != 2 {
+	if n, err := index(t.Context()); err != nil || n != 2 {
 		t.Fatalf("%d %v", n, err)
 	}
 	c := save(t, "The gateway listens on 3425", memory.Active)
@@ -405,7 +405,7 @@ func TestAnotherMagpiesVectorsRead(t *testing.T) {
 	if st := semantic.Status(); st.Read != 3 || st.Of != 3 {
 		t.Fatalf("the other magpie's vectors unseen: %+v", st)
 	}
-	if n, err := memembed.IndexForTest(t.Context()); err != nil || n != 0 || f.calls.Load() != 2 {
+	if n, err := index(t.Context()); err != nil || n != 0 || f.calls.Load() != 2 {
 		t.Fatalf("read again what the other magpie read: %d %v, %d calls", n, err, f.calls.Load())
 	}
 }

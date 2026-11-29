@@ -82,7 +82,7 @@ func serveMemoryChild() int {
 		return fail("the candidate wasn't seeded: %+v %v", m, err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- serve() }()
+	go func() { served <- serve(func() {}) }()
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
 		if m, err := memory.Get("tabs"); err == nil && m.Status == memory.Archived {
 			break
