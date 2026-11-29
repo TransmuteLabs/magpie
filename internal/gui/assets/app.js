@@ -13181,19 +13181,32 @@ async function signedIn(st) {
   signing = null;
   justAdded = st.user;
   delete loginUsage[st.agent]; // what was fetched before has nothing on the new account
-  providers = await api("providers?wait=1"); // with its vendor's list (#204)
-  const p = providers.providers.find((x) => x.account?.agent === st.agent);
+  const refreshed = await api("providers?wait=1").catch((error) => {
+    if (!st.sdk) throw error;
+    // The SDK receipt already confirmed the sign-in. Read the account
+    // list without waiting on the vendor's models.
+    return api("providers").catch(() => null);
+  });
+  if (refreshed) providers = refreshed;
+  const p = refreshed?.providers.find((x) => x.account?.agent === st.agent &&
+    (!st.sdk || x.account.logins?.some((login) => login.user === st.user)));
   if (p) { editing = p.id; draft = null; adding = false; presetQuery = ""; }
   renderProviders();
   const who = st.user || subOf(st.agent)?.name || st.agent;
   // signed in but listed nowhere (#155): say so rather than "added"
-  if (!p) status(t("{user} signed in, but magpie can't list it — please report this", { user: who }), "err");
+  if (!p) status(t("{user} signed in, but magpie can't list it — please report this", { user: who }), st.sdk ? "" : "err");
   // an account listed already is said to be, not added (#413)
   else if (st.again) status(t("{user} is already listed — its sign-in was renewed", { user: who }), "ok");
   else if (st.token) status(t("{user} added; requests through magpie use it beside your other accounts", { user: who }), "ok");
   else status((st.using ?? p.account.user === st.user) ? t("Signed in as {user}", { user: who }) : t("{user} added — switch to it any time", { user: who }), "ok");
-  state = await api("state");
-  renderAgents();
+  const refreshedState = await api("state").catch((error) => {
+    if (!st.sdk) throw error;
+    return null;
+  });
+  if (refreshedState) {
+    state = refreshedState;
+    renderAgents();
+  }
   setTimeout(() => { justAdded = ""; }, 2000);
 }
 

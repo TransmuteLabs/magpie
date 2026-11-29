@@ -65,8 +65,10 @@ function providerForm(sub, form, options) {
   const title = account ? t("Sign in again") + " · " + accountShownOf(provider, account.id) : t("Sign in to {name}", { name: sub.name });
   const ask = el("span", "n", title);
   const fields = el("div");
+  const actions = el("span", "acts");
   let controls = [];
   const submit = Object.assign(el("button", "text primary", t("Sign in")), { type: "submit" });
+  actions.append(submit);
   const choose = () => {
     fields.replaceChildren();
     const method = sub.methods.find((method) => method.id === methods.value);
@@ -87,10 +89,20 @@ function providerForm(sub, form, options) {
     });
   };
   const methods = choiceButton(t("Sign-in method"), sub.methods.map((method) => ({ value: method.id, label: method.label })), choose);
+  const first = sub.methods[0];
   questions.append(ask);
-  if (sub.methods.length > 1) questions.append(methods);
-  questions.append(fields, el("span", "acts"));
-  questions.lastChild.append(submit);
+  if (first.id === "browser" && (first.fields || []).every((field) => field.optional)) {
+    questions.append(actions);
+    if (sub.methods.length > 1 || first.fields?.length) {
+      const [fold, body] = advFold({ inner: "tt" });
+      if (sub.methods.length > 1) body.append(methods);
+      body.append(fields);
+      questions.append(fold);
+    }
+  } else {
+    if (sub.methods.length > 1) questions.append(methods);
+    questions.append(fields, actions);
+  }
   choose();
 
   const open = async (url) => {
@@ -106,45 +118,56 @@ function providerForm(sub, form, options) {
     if (isCurrent()) renderProviders();
   };
 
-  const fail = (message) => {
+  const fail = (message, unconfirmed = false) => {
     clearTimeout(timer);
     discard(handle);
     handle = "";
-    fault = message;
+    fault = {
+      title: unconfirmed ? t("Could not confirm sign-in") : t("Sign-in didn't finish"),
+      message,
+    };
     renderProviders();
   };
 
-  const advance = async (operation, body) => {
+  const advance = async (operation, body, confirming = false) => {
     if (!isCurrent()) return;
+    let next;
     try {
-      const next = await send(operation, body);
-      if (!isCurrent()) {
-        if (operation === "start") discard(next?.flow);
-        return;
-      }
-      result = next;
-      handle = result.flow;
-      if (result.state === "complete") {
-        handle = "";
-        closed = true;
-        await signedIn({ agent: sub.agent, user: result.account.id, again: !!account });
-        return;
-      }
-      if (result.state !== "waiting" && result.state !== "pending") {
-        handle = "";
-        fail(t("Sign-in didn't finish"));
-        return;
-      }
-      if (result.url && !result.linkOnly && !options.linkOnly && result.url !== openedURL) {
-        openedURL = result.url;
-        open(result.url);
-      }
-      renderProviders();
-      timer = setTimeout(() => advance("finish", { flow: handle }), Math.max(1000, result.retryAfterMs || 0));
+      next = await send(operation, body);
     } catch (error) {
-      if (isCurrent()) fail(error.message);
-      else if (closed && result?.state === "complete") statusErr(error);
+      if (!isCurrent()) return;
+      // The credentials may already be committed. The broker can return
+      // the receipt for this flow without repeating its vendor exchange.
+      if (operation === "finish" && !confirming) {
+        timer = setTimeout(() => advance(operation, body, true), 1000);
+      } else {
+        fail(error.message, operation === "finish");
+      }
+      return;
     }
+    if (!isCurrent()) {
+      if (operation === "start") discard(next?.flow);
+      return;
+    }
+    result = next;
+    handle = result.flow;
+    if (result.state === "complete") {
+      handle = "";
+      closed = true;
+      await signedIn({ agent: sub.agent, user: result.account.id, again: !!account, sdk: true }).catch(statusErr);
+      return;
+    }
+    if (result.state !== "waiting" && result.state !== "pending") {
+      handle = "";
+      fail("", result.state === "uncertain");
+      return;
+    }
+    if (result.url && !result.linkOnly && !options.linkOnly && result.url !== openedURL) {
+      openedURL = result.url;
+      open(result.url);
+    }
+    renderProviders();
+    timer = setTimeout(() => advance("finish", { flow: handle }), Math.max(1000, result.retryAfterMs || 0));
   };
   questions.onsubmit = (event) => {
     event.preventDefault();
@@ -169,9 +192,9 @@ function providerForm(sub, form, options) {
       box.append(questions, cancel);
       return box;
     }
-    summary.replaceChildren(el("span", "n", fault ? t("Sign-in didn't finish") : title));
+    summary.replaceChildren(el("span", "n", fault?.title || title));
     if (fault) {
-      summary.append(el("span", "s", fault));
+      if (fault.message) summary.append(el("span", "s", fault.message));
       if (!account || sub.reauthorize && options.generation) {
         const again = el("button", "link", t("Try again"));
         again.onclick = async () => {

@@ -75,6 +75,8 @@ A root manifest requests `provider-signin` alongside `account-auth` and
 declares one `authBindings` grant with `from: "provider:signin"` per provider
 it offers. Its polling methods declare labels and any text, secret or
 selection fields the core form needs. The form sends only those fields.
+When its first method is browser sign-in and all fields are optional,
+the form opens with Sign in and folds the method and fields under Advanced.
 Reauthorization also requires a grant and the selected account generation.
 Both the form and the window bridge use the same credential broker. The form
 has its own flow authority, bound to the selected package, configuration and
@@ -95,7 +97,10 @@ generation. Without one, the next named sign-in or refresh
 supplies the label.
 
 After completion, the account appears in the existing provider catalog,
-model list and Usage. Accounts disabled globally suppress SDK sign-in choices
+model list and Usage. If the completion request fails, the form checks the
+same flow once for a committed receipt. When the receipt confirms the account,
+an unavailable model list falls back to refreshing the provider list without
+waiting for discovery. Accounts disabled globally suppress SDK sign-in choices
 and their operations. See [`ProviderSignIns`](../../internal/extension/provider_signin.go),
 the [Providers route](../../internal/gui/providers_extension_signin.go) and
 the [HTTP regression](../../internal/gui/providers_extension_signin_test.go).

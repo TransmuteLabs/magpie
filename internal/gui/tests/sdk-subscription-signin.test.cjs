@@ -26,6 +26,11 @@ const primary = { id: "extension-0123456789abcdef12345678", name: "Fixture SDK",
   revision: "a".repeat(64), reauthorize: true, methods: [device, key] };
 const alternate = { id: "extension-fedcba9876543210fedcba98", name: "Alternate SDK", icon: "generic",
   revision: "b".repeat(64), methods: [device] };
+const zcode = { ...primary, name: "ZCode fixture", methods: [
+  { id: "browser", mode: "poll", label: "Sign in with ZCode",
+    fields: [{ key: "project", type: "text", label: "Project ID", optional: true }] },
+  key,
+] };
 const pageName = "sdk-signin-page", pageRef = "c".repeat(32);
 const pageFolder = `/_magpie/plugin/${pageRef}/`;
 const entry = { spec: `sdk:${pageName}@${"c".repeat(64)}:0`, name: pageName,
@@ -49,6 +54,7 @@ function fixture(lang, subscription = primary) {
   let logins = [];
   let accountName, accountAlias;
   let held, finish, linkOnly = true, reauthorize = true, legacyPage = false, pageListed = true;
+  let lostFinishReply = false, failFinishReplay = false, failCatalogRefresh = false, finishReplays = 0;
   let owner = subscription.ownerRevision ? "sdk" : "";
   const lapse = "This sign-in has expired; sign in again";
   const payload = () => {
@@ -82,7 +88,12 @@ function fixture(lang, subscription = primary) {
       body: `window.bootPrefs = ${JSON.stringify({ lang, theme: "light", web: false })};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" } });
-    if (url.pathname === "/api/providers") return json(payload());
+    if (url.pathname === "/api/providers") {
+      if (failCatalogRefresh && url.searchParams.get("wait")) {
+        return route.fulfill({ status: 503, json: { error: "Provider refresh unavailable" } });
+      }
+      return json(payload());
+    }
     if (url.pathname === "/api/groups") return json({ groups: [], pools: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);
     if (url.pathname === "/api/plugin-pages") return json(legacyPage && pageListed ? [entry] : []);
@@ -130,17 +141,25 @@ function fixture(lang, subscription = primary) {
         return route.fulfill({ status: 400, json: { error: "wrong flow" } });
       }
       if (body.operation === "cancel") {
+        if (flow.completed) return json(flow.completed);
         flow.canceled = true;
         return json({ state: "canceled" });
       }
       if (body.operation === "finish" && !flow.canceled) {
         if (body.flow !== finish) return json(flow.view);
+        if (flow.completed) {
+          finishReplays++;
+          if (failFinishReplay) return route.fulfill({ status: 503, json: { error: authError } });
+          return json(flow.completed);
+        }
         const renewing = flow.start.options.account;
         const account = renewing?.id || selected;
         const generation = renewing ? Number(renewing.expectedGeneration) + 1 : 4;
         const login = { user: account, active: !renewing, on: true, extensionGeneration: String(generation) };
         logins = renewing ? logins.map((item) => item.user === account ? login : item) : [login];
-        return json({ flow: body.flow, state: "complete", account: { id: account, generation } });
+        flow.completed = { flow: body.flow, state: "complete", account: { id: account, generation: String(generation) } };
+        if (lostFinishReply) return route.fulfill({ status: 503, json: { error: authError } });
+        return json(flow.completed);
       }
       unexpected.push(`SDK sign-in used ${body.operation} on a canceled flow`);
       return route.fulfill({ status: 400, json: { error: "closed flow" } });
@@ -174,6 +193,9 @@ function fixture(lang, subscription = primary) {
       return { received, release() { linkOnly = true; release(); } };
     },
     complete(flow) { finish = flow; },
+    loseFinishReply(persistent = false) { lostFinishReply = true; failFinishReplay = persistent; },
+    failCatalogRefresh() { failCatalogRefresh = true; },
+    get finishReplays() { return finishReplays; },
     needReauthorization() {
       linkOnly = false;
       logins = [
@@ -194,6 +216,66 @@ function fixture(lang, subscription = primary) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: ZCode browser sign-in keeps optional inputs folded`, async (t) => {
+    const ctl = fixture("en", zcode);
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    await context.route("**/*", ctl.serve);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(origin + "/?view=providers");
+    await page.locator("#addProvider").click();
+    await page.locator("#addSheet .tile").filter({ hasText: zcode.name }).click();
+    const form = page.locator("#addSheet .signing");
+    await form.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+    assert.equal(await form.locator("input:visible").count(), 0, "ordinary browser sign-in exposes an input");
+    assert.equal(await form.getByRole("button", { name: "Sign-in method" }).count(), 0);
+    await form.getByText("Advanced", { exact: true }).click();
+    await form.getByLabel("Project ID").waitFor();
+    await form.getByText("Advanced", { exact: true }).click();
+    const [start] = await Promise.all([
+      page.waitForRequest((request) => request.url() === origin + signInPath && request.postDataJSON().operation === "start"),
+      form.getByRole("button", { name: "Sign in", exact: true }).click(),
+    ]);
+    assert.deepEqual(start.postDataJSON().options, { method: "browser", input: {} });
+    assert.deepEqual(ctl.unexpected, []);
+  });
+
+  test(`${engine}: SDK sign-in shows a saved account after completion response errors`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const issue of ["lost finish reply", "catalog refresh failure", "confirmation unavailable"]) {
+      await t.test(issue, async (t) => {
+        const ctl = fixture("en", zcode);
+        if (issue === "catalog refresh failure") ctl.failCatalogRefresh();
+        else ctl.loseFinishReply(issue === "confirmation unavailable");
+        ctl.complete("flow-1");
+        const context = await browser.newContext({ serviceWorkers: "block" });
+        t.after(() => context.close());
+        await context.route("**/*", ctl.serve);
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        await page.goto(origin + "/?view=providers");
+        await page.locator("#addProvider").click();
+        await page.locator("#addSheet .tile").filter({ hasText: zcode.name }).click();
+        await page.locator("#addSheet .signing").getByRole("button", { name: "Sign in", exact: true }).click();
+        if (issue === "confirmation unavailable") {
+          await page.getByText("Could not confirm sign-in", { exact: true }).waitFor();
+        } else {
+          await page.locator(`.row.provider[data-id="${zcode.id}"]`).waitFor();
+          await page.getByText(`Signed in as ${selected}`, { exact: true }).waitFor();
+        }
+        assert.equal(ctl.flows.get("flow-1").canceled, false);
+        assert.equal(await page.getByText("Sign-in didn't finish", { exact: true }).count(), 0);
+        assert.equal(await page.getByText("Provider refresh unavailable", { exact: true }).count(), 0);
+        assert.equal(ctl.starts.length, 1);
+        assert.equal(ctl.finishReplays, issue === "catalog refresh failure" ? 0 : 1);
+        assert.deepEqual(ctl.unexpected, []);
+      });
+    }
+  });
+
   test(`${engine}: SDK provider summary uses the selected account name`, async (t) => {
     const ctl = fixture("en");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
