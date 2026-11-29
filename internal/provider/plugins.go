@@ -163,6 +163,21 @@ func subscriptionID(id string) bool {
 // IsPlugin is whether the provider is a plugin's.
 func (p Provider) IsPlugin() bool { return p.Account != nil && p.Account.plugin != nil }
 
+// PluginModelsServing lists a Community provider's models for kind from the
+// provider snapshot, including models omitted from its chat list.
+func (p Provider) PluginModelsServing(kind string) []string {
+	if !p.IsPlugin() {
+		return nil
+	}
+	var ids []string
+	for _, model := range p.Account.plugin.Models {
+		if catalog.ServesOf(model.ID) == kind {
+			ids = append(ids, p.ListedModelID(model.ID))
+		}
+	}
+	return ids
+}
+
 // PluginForTest is the provider id served by the plugin's provider
 // pluginID, for a test to build a candidate of.
 func PluginForTest(id, pluginID string) Provider {
