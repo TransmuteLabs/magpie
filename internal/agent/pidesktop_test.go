@@ -134,8 +134,8 @@ func TestPIDesktopSecretIsPIDesktops(t *testing.T) {
 		t.Fatalf("path %s", p)
 	}
 	e := &piDesktopTx{dir: dir, key: key}
-	if changed, err := piDesktopPutKey(e, "magpie-key"); err != nil || !changed {
-		t.Fatalf("put: %v %v", changed, err)
+	if err := piDesktopPutKey(e, "magpie-key"); err != nil {
+		t.Fatalf("put: %v", err)
 	}
 	raw, _ := os.ReadFile(piDesktopSecretPath(dir, piDesktopSecretRef))
 	if got, err := piDesktopReadSecret(dir, key, piDesktopSecretRef); err != nil || got != "magpie-key" {
@@ -143,12 +143,6 @@ func TestPIDesktopSecretIsPIDesktops(t *testing.T) {
 	}
 	if fi, _ := os.Stat(piDesktopSecretPath(dir, piDesktopSecretRef)); fi.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
 		t.Errorf("mode %v, want the owner's alone", fi.Mode())
-	}
-	if changed, _ := piDesktopPutKey(e, "magpie-key"); changed {
-		t.Error("the same key written again")
-	}
-	if again, _ := os.ReadFile(piDesktopSecretPath(dir, piDesktopSecretRef)); !bytes.Equal(again, raw) {
-		t.Error("the same key's file rewritten")
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, "secrets", ".magpie-*")); len(left) > 0 {
 		t.Errorf("temp files left: %v", left)
@@ -335,6 +329,36 @@ func TestPIDesktopLeavesAPluginsRow(t *testing.T) {
 	}
 	if _, err := os.Stat(piDesktopSecretPath(dir, piDesktopSecretRef)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a key written for the plugin's row")
+	}
+}
+
+func TestPIDesktopRefusedConnectKeepsSecretAbsent(t *testing.T) {
+	home := syncHome(t)
+	dir := filepath.Join(home, "pd")
+	t.Setenv("PI_DESKTOP_DATA_DIR", dir)
+	piDesktopMake(t, dir)
+	piDesktopExec(t, dir, `CREATE TRIGGER refuse_magpie BEFORE INSERT ON providers
+		WHEN NEW.id = 'magpie' BEGIN SELECT RAISE(ABORT, 'fixture refuses provider'); END`)
+	field := piDesktop(home).Field("provider")
+	if err := field.Set(magpieID); err == nil || !strings.Contains(err.Error(), "fixture refuses provider") {
+		t.Fatalf("expected the database refusal, got %v", err)
+	}
+	if _, found := piDesktopRowAt(t, dir, piDesktopID); found {
+		t.Fatal("refused connection left a provider row")
+	}
+	if n := piDesktopCount(t, dir, `SELECT count(*) FROM secrets_meta WHERE secret_ref = ?`, piDesktopSecretRef); n != 0 {
+		t.Fatal("refused connection left secret metadata")
+	}
+	secret := piDesktopSecretPath(dir, piDesktopSecretRef)
+	if _, err := os.Stat(secret); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused connection published its secret file: stat error %v", err)
+	}
+	piDesktopExec(t, dir, `DROP TRIGGER refuse_magpie`)
+	if err := field.Set(magpieID); err != nil {
+		t.Fatal(err)
+	}
+	if field.Get() != magpieID {
+		t.Fatal("retry did not connect")
 	}
 }
 

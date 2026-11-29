@@ -408,10 +408,8 @@ func piDesktopWire(want piDesktopRow) func(e *piDesktopTx, cur *piDesktopCur, ow
 			}
 			config = jsonSetKeys(raw, []jsonKV{{"models", models}})
 		}
-		keyChanged, err := piDesktopPutKey(e, want.Key)
-		if err != nil {
-			return err
-		}
+		key, err := piDesktopReadSecret(e.dir, e.key, piDesktopSecretRef)
+		keyChanged := err != nil || key != want.Key
 		now := time.Now().UnixMilli()
 		if cur == nil {
 			if _, err := e.tx.ExecContext(e.ctx, `INSERT INTO providers (id, name, vendor_key, type, protocol, enabled, base_url, auth_kind, secret_ref, api_style, default_model_id, config_json, created_at, updated_at)
@@ -431,6 +429,10 @@ func piDesktopWire(want piDesktopRow) func(e *piDesktopTx, cur *piDesktopCur, ow
 				ON CONFLICT(secret_ref) DO UPDATE SET updated_at = excluded.updated_at, backend = excluded.backend`, piDesktopSecretRef, piDesktopID, now); err != nil {
 				return fmt.Errorf("PI-Desktop's settings: %w", err)
 			}
+		}
+		if keyChanged {
+			// Both SQL statements must accept the row before its key goes live.
+			return piDesktopPutKey(e, want.Key)
 		}
 		return nil
 	}
@@ -496,42 +498,37 @@ func piDesktopGCM(key []byte) (cipher.AEAD, error) {
 }
 
 // piDesktopPutKey writes the key for magpie's row as PI-Desktop's
-// SecretStore.set does, through a temp file renamed over the old one, and
-// says whether it changed; one that decrypts to it already is left alone.
-// A file that doesn't decrypt is written over: it is magpie's row's.
-func piDesktopPutKey(e *piDesktopTx, value string) (bool, error) {
-	if cur, err := piDesktopReadSecret(e.dir, e.key, piDesktopSecretRef); err == nil && cur == value {
-		return false, nil
-	}
+// SecretStore.set does, through a temp file renamed over the old one.
+func piDesktopPutKey(e *piDesktopTx, value string) error {
 	g, err := piDesktopGCM(e.key)
 	if err != nil {
-		return false, err
+		return err
 	}
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
-		return false, err
+		return err
 	}
 	blob := g.Seal(nonce, nonce, []byte(value), nil)
 	path := piDesktopSecretPath(e.dir, piDesktopSecretRef)
 	f, err := os.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
 	if err != nil {
-		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	if _, err := f.WriteString(base64.StdEncoding.EncodeToString(blob)); err != nil {
 		f.Close()
-		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}
-	return true, nil
+	return nil
 }
