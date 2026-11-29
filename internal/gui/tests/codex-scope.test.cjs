@@ -104,6 +104,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await agentRow.locator(".ag-conn").click();
       await page.locator(".disconnect-ask button.primary").click();
       await agentRow.locator(".ag-link").waitFor({ state: "hidden" });
+      await page.locator('.agent-more[aria-expanded="false"]').click();
       await agentRow.locator(".ag-handle").click();
       const menu = page.getByRole("menu");
       const label = await page.evaluate(() => t("applies to"));

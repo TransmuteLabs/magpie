@@ -4003,6 +4003,7 @@ function openAgentMenu(anchor, a, inFold, at) {
   const i = shown.findIndex((x) => x.id === a.id);
   const recover = a.native?.needsRecovery;
   const scope = !a.wired && a.fields.find((f) => f.key === "scope" && f.label === "applies to");
+  const scopeAction = scope ? [{ name: scope.label, icon: PREFS_GLYPH, sep: true, run: (e) => openPicker(a, scope, anchor, e) }] : [];
   const reapply = !recover && !a.cliMissing && (a.drift || a.fields.some((f) => optionFor(f, f.value)?.ref));
   // coolmantou, lileo0668
   // Codex's desktop app, by the setting Open Codex with (Yink88564391 on
@@ -4013,12 +4014,12 @@ function openAgentMenu(anchor, a, inFold, at) {
   const acts = inFold && isHidden(a)
     ? [{ name: "Show", icon: EYE, run: () => setAgentHidden(a, false) }]
     : inFold
-    ? [{ name: "Hide", icon: EYE_OFF, run: () => setAgentHidden(a, true) }, ...term]
+    ? [{ name: "Hide", icon: EYE_OFF, run: () => setAgentHidden(a, true) }, ...term, ...scopeAction]
     : [
         { name: "Move up", icon: MOVE_UP, key: ALT + "↑", off: i <= 0, run: () => moveAgent(a.id, i - 1) },
         { name: "Move down", icon: MOVE_DOWN, key: ALT + "↓", off: i < 0 || i >= shown.length - 1, run: () => moveAgent(a.id, i + 1) },
         ...term,
-        ...(scope ? [{ name: scope.label, icon: PREFS_GLYPH, sep: true, run: (e) => openPicker(a, scope, anchor, e) }] : []),
+        ...scopeAction,
         // its own settings, as the square on its row opens them
         ...(agentPrefsOf(a) ? [{ name: t("{agent} settings", { agent: a.name }), literal: true, icon: PREFS_GLYPH, sep: true, run: () => openAgentPrefs(a) }] : []),
         // its picks kept off sync, as an MCP server can be (chenxiang0010)
