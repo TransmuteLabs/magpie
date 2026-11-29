@@ -73,7 +73,7 @@ func startCmd(args []string) (ok bool, err error) {
 		}
 		return true, startRun(a.Start(), args[2:])
 	}
-	s := a.Start()
+	s := a.StartEnvironment()
 	if s.Err != nil {
 		return true, s.Err
 	}
@@ -115,9 +115,18 @@ func startRunChecked(s agent.Starting, args []string, check func() error) error 
 	if s.Err != nil {
 		return s.Err
 	}
-	path, err := startLook(s.Bin)
-	if err != nil {
-		return fmt.Errorf("%s isn't installed, or isn't on your PATH", s.Bin)
+	var path string
+	var err error
+	if s.Path != "" {
+		if !filepath.IsAbs(s.Path) {
+			return errors.New("resolved agent executable path is not absolute")
+		}
+		path = s.Path
+	} else {
+		path, err = startLook(s.Bin)
+		if err != nil {
+			return fmt.Errorf("%s isn't installed, or isn't on your PATH", s.Bin)
+		}
 	}
 	if self, err := os.Executable(); err == nil && sameProgram(self, path) {
 		return errors.New("the " + s.Bin + " on your PATH is magpie itself; install the agent")

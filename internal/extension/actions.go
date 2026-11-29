@@ -1140,6 +1140,13 @@ func actionWrite(root *os.Root, name string, body []byte, mode fs.FileMode) erro
 	return err
 }
 
+// WritePrivateActionFile publishes a host-owned credential file without
+// exposing its contents to the module's action snapshots or backups.
+func WritePrivateActionFile(root *os.Root, name string, body []byte, check func() error) (published bool, err error) {
+	info, err := actionWriteChecked(root, name, body, 0o600, check)
+	return info != nil, err
+}
+
 func actionWriteChecked(root *os.Root, name string, body []byte, mode fs.FileMode, check func() error) (fs.FileInfo, error) {
 	_, info, err := actionPublishChecked(root, name, body, mode, false, check)
 	return info, err

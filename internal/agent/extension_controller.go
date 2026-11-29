@@ -52,6 +52,23 @@ func (controller *extensionController) fileOnly() bool {
 	return controller.item.Agent.Launch == nil && controller.item.Agent.Profile == nil
 }
 
+func (controller *extensionController) hasPackagedExecutable() bool {
+	launch := controller.item.Agent.Launch
+	return launch != nil && launch.Executable != ""
+}
+
+func (controller *extensionController) packagedExecutablePath(ctx context.Context) (string, error) {
+	manager := controller.host
+	if manager == nil {
+		manager = extension.Default()
+	}
+	owner, err := inspectAgentRuntime(ctx, manager, controller.item.Plugin, controller.item.Agent)
+	if err != nil {
+		return "", err
+	}
+	return manager.AgentExecutablePath(ctx, owner.entry, controller.item.Agent)
+}
+
 func (controller *extensionController) read(ctx context.Context) (extensionBindingRecord, error) {
 	if err := controller.checkRoot(); err != nil {
 		return extensionBindingRecord{}, err
@@ -133,8 +150,11 @@ func (controller *extensionController) policy(record extensionBindingRecord) ext
 
 func (controller *extensionController) options(record extensionBindingRecord, manifest sdk.Manifest, field, value string) ([]byte, error) {
 	id, address := controller.item.Agent.ID, gateway.URL()
-	options := extensionAgentOptions{Gateway: address, Key: agentKeyAt(id, address),
+	options := extensionAgentOptions{Gateway: address,
 		Models: viaMagpie(id, "magpie/"), Field: field, Value: value}
+	if !controller.managesProfile() {
+		options.Key = agentKeyAt(id, address)
+	}
 	if record.hasOwner() {
 		options.Previous = record.Before
 	}
@@ -149,13 +169,21 @@ func (controller *extensionController) spec() *launchSpec {
 	if desc.Launch == nil {
 		return nil
 	}
+	recipe := *desc.Launch
 	config := ""
-	if len(desc.ConfigFiles) != 0 {
+	if controller.managesProfile() {
+		config = managedAgentProfilePath(controller.home, controller.managedProfileOwner())
+		recipe.Env = maps.Clone(recipe.Env)
+		if recipe.Env == nil {
+			recipe.Env = map[string]string{}
+		}
+		recipe.Env["MAGPIE_AGENT_PROFILE"] = "{config}"
+	} else if len(desc.ConfigFiles) != 0 {
 		config = filepath.Join(controller.home, filepath.FromSlash(desc.ConfigFiles[0]))
 	} else if controller.base != nil && sdkLaunchUsesConfig(*desc.Launch) {
 		config = controller.base.Path
 	}
-	return sdkLaunch(desc.ID, controller.bin, config, *desc.Launch)
+	return sdkLaunch(desc.ID, controller.bin, config, recipe)
 }
 
 func (controller *extensionController) prepare(ctx context.Context, intent, field, value string) (*extensionAgentPlan, error) {
@@ -181,6 +209,11 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 	defer host.lease.Close()
 	if resumeDisconnect && (host.entry.Revision != record.PackageRevision || host.config != record.ConfigVersion) {
 		return nil, errors.New("agent module changed since the interrupted transition")
+	}
+	if intent == "connect" && controller.hasPackagedExecutable() && !controller.managesProfile() {
+		if _, err := host.manager.AgentExecutable(ctx, host.entry, controller.item.Agent); err != nil {
+			return nil, err
+		}
 	}
 	opts, err := controller.options(record, host.entry.Manifest, field, value)
 	if err != nil {
@@ -337,30 +370,37 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		return err
 	}
 	shellApplied := false
+	var undoProfile func() error
 	result, err := plan.action.ExecuteAgent(ctx, preview.Revision, func() error {
 		if err := plan.runtime.check(ctx, controller.item.Plugin); err != nil {
 			return err
 		}
-		if plan.shell == nil {
+		if plan.shell == nil && !controller.managesProfile() {
 			return nil
 		}
 		var err error
-		if plan.applyShell != nil {
-			err = plan.applyShell()
-		} else {
-			_, err = plan.shell.Apply(plan.shell.Revision())
+		if plan.shell != nil {
+			if plan.applyShell != nil {
+				err = plan.applyShell()
+			} else {
+				_, err = plan.shell.Apply(plan.shell.Revision())
+			}
+			shellApplied = err == nil
+			if err != nil {
+				return err
+			}
+			if err := update.ShellFunctionsMatch(plan.shell.Snapshots(), true); err != nil {
+				return err
+			}
 		}
-		shellApplied = err == nil
+		undoProfile, err = controller.applyManagedProfile(ctx, plan, connected)
 		if err != nil {
-			return err
-		}
-		if err := update.ShellFunctionsMatch(plan.shell.Snapshots(), true); err != nil {
 			return err
 		}
 		return plan.runtime.check(ctx, controller.item.Plugin)
 	})
 	if err != nil {
-		var restore error
+		restore := undoManagedAgentEffect(undoProfile)
 		if plan.shell != nil {
 			if shellApplied {
 				restore = errors.Join(restore, update.RestoreShellFunctions(plan.shell.Snapshots()))
@@ -389,6 +429,15 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 	record.FinishDisconnect = false
 	ledger.Records[key] = record
 	if err := extensionBindingWrite(ledger); err != nil {
+		if connected && undoProfile != nil {
+			// Rename can succeed before the directory sync fails. A visible
+			// owned record must keep the credentials it refers to.
+			current, readErr := extensionBindingRead()
+			if visible := current.Records[key]; readErr != nil ||
+				visible.Revision != record.Revision || visible.Phase != "owned" {
+				err = errors.Join(err, readErr, undoManagedAgentEffect(undoProfile))
+			}
+		}
 		return fmt.Errorf("agent action applied; ownership could not be finalized (backup %s): %w", result.Backup, err)
 	}
 	return nil
@@ -448,6 +497,9 @@ func (controller *extensionController) recover(ctx context.Context, revision uin
 	record.PriorShells = nil
 	record.FinishDisconnect = false
 	ledger.Records[key] = record
+	if _, err := controller.applyManagedProfile(ctx, nil, false); err != nil {
+		return err
+	}
 	return extensionBindingWrite(ledger)
 }
 
@@ -493,6 +545,15 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			if isFile(filepath.Join(home, filepath.FromSlash(name))) {
 				return true
 			}
+		}
+		if controller.hasPackagedExecutable() {
+			if owned() {
+				return true
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, err := controller.packagedExecutablePath(ctx)
+			return err == nil
 		}
 		return owned() || base != nil && base.Detected() || controller.bin != "" && lookExtensionBin(controller.bin)
 	}
@@ -687,12 +748,20 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return start
 			}
 			if record.Phase == "" || record.Phase == "disconnected" {
+				if controller.managesProfile() {
+					start.Err = errors.New("connect this agent before opening its private profile")
+				} else if controller.hasPackagedExecutable() {
+					start.Path, start.Err = controller.packagedExecutablePath(ctx)
+				}
 				return start
 			}
+			var packagedPath string
 			host, err := acquireAgentRuntime(ctx, controller.host, item.Plugin, desc)
 			if host != nil {
 				if host.entry.Revision != record.PackageRevision || host.config != record.ConfigVersion {
 					err = errors.New("agent module changed; sync or reconnect before launching it")
+				} else if controller.hasPackagedExecutable() {
+					packagedPath, err = host.manager.AgentExecutablePath(ctx, host.entry, desc)
 				}
 				host.lease.Close()
 			}
@@ -707,7 +776,12 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			}
 			start.Err = err
 			if err == nil {
-				start.Active, start.Env, start.Args = true, launch.vars(gateway.URL(), agentKeyAt(desc.ID, gateway.URL())), slices.Clone(launch.args)
+				start.Path = packagedPath
+				address, key := gateway.URL(), ""
+				if !controller.managesProfile() {
+					key = agentKeyAt(desc.ID, address)
+				}
+				start.Active, start.Env, start.Args = true, launch.vars(address, key), slices.Clone(launch.args)
 				start.Model, start.Flag = record.Values["model"], launch.flag
 			}
 			return start

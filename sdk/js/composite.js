@@ -11,7 +11,7 @@ export const MAX_MODULE_SERVICES = 16;
 const fail = message => { throw new SDKError("invalid", message); };
 const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 4294967295;
 export const validServiceContract = value => object(value) && validID(value.id) && uint32(value.version) && value.version !== 0;
-const packagePath = value => typeof value === "string" && value !== "" && Buffer.byteLength(value) <= 1024
+export const packagePath = value => typeof value === "string" && value !== "" && Buffer.byteLength(value) <= 1024
   && value !== "." && value !== ".." && !value.startsWith("/") && !value.startsWith("../")
   && posix.normalize(value).replace(/\/+$/, "") === value && !/[\\:\0?#%\p{Cc}]/u.test(value);
 const list = (value, limit, name) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateManifest, validateAgentBindingSnapshot, validateAgentBindingChange } from "../index.js";
+import { publicManifest, validateManifest, validateAgentBindingSnapshot, validateAgentBindingChange } from "../index.js";
 
 function fixture() {
   return {
@@ -80,4 +80,44 @@ test("agent environment config placeholder requires a declared config source", (
   const profile = structuredClone(value);
   profile.agents[0].profile = { target: "base" };
   assert.doesNotThrow(() => validateManifest(profile));
+});
+
+test("agent packaged executable requires API 1.23 and a clean package path", () => {
+  const packaged = (minor, executable) => {
+    const value = fixture();
+    value.contract.version.minor = minor;
+    delete value.agents[0].profile;
+    if (executable !== undefined) value.agents[0].launch.executable = executable;
+    return value;
+  };
+  const valid = validateManifest(packaged(23, "bin/launcher"));
+  assert.equal(valid.agents[0].launch.executable, "bin/launcher");
+  assert.equal(publicManifest(valid).agents[0].launch.executable, "bin/launcher");
+  assert.throws(() => validateManifest(packaged(22, "bin/launcher")));
+  assert.doesNotThrow(() => validateManifest(packaged(22, undefined)));
+  assert.doesNotThrow(() => validateManifest(packaged(22, "")));
+  const profiled = packaged(23, "bin/launcher");
+  profiled.agents[0].profile = { target: "fixture-base" };
+  assert.throws(() => validateManifest(profiled));
+  for (const bad of [".", "..", "/usr/bin/agent", "../escape", "bin/../launcher", "bin\\launcher", "bin/launcher?arg=1", "bin/launcher\n", "magpie-plugin.json", 123]) {
+    assert.throws(() => validateManifest(packaged(23, bad)));
+  }
+});
+
+test("a managed profile keeps launch arguments and credentials host-owned", () => {
+  const candidate = fixture();
+  candidate.contract.version.minor = 23;
+  candidate.agents = [{
+    id: "desktop", name: "Desktop", bin: "desktop",
+    launch: { executable: "bin/launcher", managedProfile: true },
+  }];
+  assert.doesNotThrow(() => validateManifest(candidate));
+  for (const change of [
+    { executable: undefined }, { managedProfile: "true" }, { args: { "--mode": "own" } },
+    { env: { magpie_agent_profile: "/other/profile" } }, { env: { KEY: "{key}" } },
+  ]) {
+    const bad = structuredClone(candidate);
+    Object.assign(bad.agents[0].launch, change);
+    assert.throws(() => validateManifest(bad));
+  }
 });

@@ -465,6 +465,7 @@ var (
 // arguments (alone or with "=value") it starts as it is too.
 type Starting struct {
 	Bin    string
+	Path   string
 	Env    []string
 	Args   []string
 	Model  string

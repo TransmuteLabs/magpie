@@ -627,6 +627,13 @@ func Update(action string, in Change) (string, error) {
 		if defaultKey {
 			keys[i].LAN = true
 		}
+		if strings.HasPrefix(keys[i].ID, managedAgentKeyPrefix) {
+			switch {
+			case action == "issuer-key" && in.Issues, action == "access-key" && in.ReadOnly,
+				action == "admin-key" && in.Admin != "", action == "memory-key" && in.Memory:
+				return "", errors.New("managed agent keys are for the agent's model access")
+			}
+		}
 		switch action {
 		case "rotate-key":
 			// a value of the user's own (isaac_bai on Discord: one easy to

@@ -10,10 +10,12 @@ import (
 )
 
 type AgentLaunch struct {
-	Env   map[string]string `json:"env,omitempty"`
-	Args  map[string]string `json:"args,omitempty"`
-	Model string            `json:"model,omitempty"`
-	Plain []string          `json:"plain,omitempty"`
+	Executable     string            `json:"executable,omitempty"`
+	ManagedProfile bool              `json:"managedProfile,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	Args           map[string]string `json:"args,omitempty"`
+	Model          string            `json:"model,omitempty"`
+	Plain          []string          `json:"plain,omitempty"`
 }
 
 type AgentProfile struct {
@@ -103,6 +105,21 @@ func agentMetadata(manifest Manifest, agent AgentDescriptor) error {
 	}
 	if agent.Launch != nil {
 		launch := agent.Launch
+		if launch.Executable != "" {
+			if manifest.Contract.Version.Minor < AgentLaunchExecutableAPIMinor {
+				return errors.New("packaged agent executable requires SDK API 1.23")
+			}
+			if agent.Profile != nil {
+				return errors.New("packaged agent executable cannot target an existing agent profile")
+			}
+			if !validPackagePath(launch.Executable) || launch.Executable == ManifestFile {
+				return errors.New("invalid packaged agent executable path")
+			}
+		}
+		if launch.ManagedProfile && (launch.Executable == "" || len(agent.ConfigFiles) != 0 ||
+			len(agent.Fields) != 0 || len(launch.Plain) != 0 || len(launch.Args) != 0 || launch.Model != "") {
+			return errors.New("managed agent profile requires a packaged launch without config files, fields or arguments")
+		}
 		if agent.Bin == "" && agent.Profile == nil || len(launch.Env) > 64 || len(launch.Args) > 64 ||
 			len(launch.Plain) > 64 || launch.Model != "" && !agentFlag(launch.Model) {
 			return errors.New("invalid agent launch declaration")
@@ -112,7 +129,8 @@ func agentMetadata(manifest Manifest, agent AgentDescriptor) error {
 		}
 		for key, value := range launch.Env {
 			if !agentEnvName(key) || !agentLaunchText(value) ||
-				strings.Contains(value, "{config}") && len(agent.ConfigFiles) == 0 && agent.Profile == nil {
+				strings.Contains(value, "{config}") && len(agent.ConfigFiles) == 0 && agent.Profile == nil ||
+				launch.ManagedProfile && (strings.EqualFold(key, "MAGPIE_AGENT_PROFILE") || strings.Contains(value, "{key}")) {
 				return errors.New("invalid agent launch environment")
 			}
 		}

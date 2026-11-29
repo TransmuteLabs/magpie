@@ -232,9 +232,13 @@ func extensionBindingValidate(ledger extensionBindingLedger) error {
 	}
 	claims := map[string]bool{}
 	for key, record := range ledger.Records {
+		minor := 5
+		if launch := record.Descriptor.Launch; launch != nil && launch.Executable != "" {
+			minor = sdk.AgentLaunchExecutableAPIMinor
+		}
 		manifest := sdk.Manifest{
 			Schema: sdk.ManifestSchema, ID: record.Plugin, Version: "1.0.0", Runtime: "exec", Entry: "owner",
-			Contract: sdk.Contract{Version: sdk.APIVersion{Major: 1, Minor: 5}, Capabilities: []sdk.Capability{sdk.AgentWiring}},
+			Contract: sdk.Contract{Version: sdk.APIVersion{Major: 1, Minor: minor}, Capabilities: []sdk.Capability{sdk.AgentWiring}},
 			Agents:   []sdk.AgentDescriptor{record.Descriptor},
 		}
 		if !filepath.IsAbs(record.Home) || record.Agent != record.Descriptor.ID || record.Revision == 0 ||

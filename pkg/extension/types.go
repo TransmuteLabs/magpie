@@ -58,6 +58,7 @@ type ProviderRequest = ExecuteRequest
 const ExecuteCallerAPIMinor = 19
 const UsageStateCASAPIMinor = 21
 const UsageStateCheckAPIMinor = 22
+const AgentLaunchExecutableAPIMinor = 23
 
 type ExecuteCaller struct {
 	Agent string   `json:"agent"`

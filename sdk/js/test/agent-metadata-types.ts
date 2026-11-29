@@ -14,3 +14,14 @@ const manifest: Manifest = {
 const before: AgentBindingSnapshot = { target: "existing-agent", revision: "0", connected: false, values: {} };
 const change: AgentBindingChange = { revision: "0", connected: true, values: { model: "magpie/model" } };
 validateAgentBindingChange(manifest, descriptor, before, "connect", change);
+
+const packagedDescriptor: AgentDescriptor = {
+  id: "packaged-agent", name: "Packaged agent", bin: "packaged-agent",
+  launch: { executable: "bin/launcher", env: { AGENT_URL: "{url}" } },
+};
+const packagedManifest: Manifest = {
+  schema: 1, id: "packaged", version: "1.0.0", runtime: "exec", entry: "worker",
+  contract: { version: { major: 1, minor: 23 }, capabilities: ["agent-wiring"] },
+  agents: [packagedDescriptor],
+};
+void packagedManifest;

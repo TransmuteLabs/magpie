@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { SDKError } from "./bytes.js";
+import { packagePath } from "./composite.js";
 
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const id = value => typeof value === "string" && value.length <= 128 && /^[a-z0-9][a-z0-9._-]*$/.test(value);
@@ -31,15 +32,24 @@ export function validateAgentMetadata(manifest, agent, fail, homePath) {
   }
   if (agent.launch != null) {
     const launch = agent.launch;
-    if (!object(launch) || Object.keys(launch).some(key => !["env", "args", "model", "plain"].includes(key))
+    if (!object(launch) || Object.keys(launch).some(key => !["executable", "managedProfile", "env", "args", "model", "plain"].includes(key))
+      || launch.managedProfile != null && typeof launch.managedProfile !== "boolean"
       || !agent.bin && agent.profile == null || launch.model != null && launch.model !== "" && !flag(launch.model)) fail("Invalid agent launch declaration");
+    if (launch.executable != null && launch.executable !== "") {
+      if (manifest.contract.version.minor < 23) fail("Packaged agent executable requires SDK API 1.23");
+      if (agent.profile != null) fail("Packaged agent executable cannot target an existing agent profile");
+      if (!packagePath(launch.executable) || launch.executable === "magpie-plugin.json") fail("Invalid packaged agent executable path");
+    }
     if (launch.model && !agent.fields?.some(field => field.key === "model")) fail("Agent launch model flag requires a declared model field");
     const env = launch.env ?? {}, args = launch.args ?? {}, plain = launch.plain ?? [];
     if (!object(env) || Object.keys(env).length > 64 || !object(args) || Object.keys(args).length > 64
       || !Array.isArray(plain) || plain.length > 64) fail("Invalid agent launch metadata");
+    if (launch.managedProfile && (!launch.executable || agent.configFiles?.length || agent.fields?.length
+      || plain.length || Object.keys(args).length || launch.model)) fail("Managed agent profile requires a packaged fieldless launch");
     for (const [name, value] of Object.entries(env)) {
       if (name.length > 128 || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || !text(value)
-        || value.includes("{config}") && !agent.configFiles?.length && agent.profile == null) fail("Invalid agent launch environment");
+        || value.includes("{config}") && !agent.configFiles?.length && agent.profile == null
+        || launch.managedProfile && (name.toUpperCase() === "MAGPIE_AGENT_PROFILE" || value.includes("{key}"))) fail("Invalid agent launch environment");
     }
     for (const [name, value] of Object.entries(args)) {
       if (!flag(name) || !text(value) || value.includes("{config}") && !agent.configFiles?.length && agent.profile == null) fail("Invalid agent launch argument");

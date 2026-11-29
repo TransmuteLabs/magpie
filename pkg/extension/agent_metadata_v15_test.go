@@ -2,6 +2,7 @@ package extension
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +91,58 @@ func TestAgentMetadataCloneOwnsNestedDeclarations(t *testing.T) {
 	expected, _ := json.Marshal(agentMetadataFixture())
 	if string(before) != string(expected) {
 		t.Fatal("cloned agent metadata mutated its installed authority")
+	}
+}
+
+func TestAgentLaunchExecutableRequiresAPI123AndCleanPackagePath(t *testing.T) {
+	fixture := func(minor int, executable string) Manifest {
+		manifest := agentMetadataFixture()
+		manifest.Contract.Version.Minor = minor
+		manifest.Agents[0].Profile = nil
+		manifest.Agents[0].Launch.Executable = executable
+		return manifest
+	}
+
+	valid := fixture(AgentLaunchExecutableAPIMinor, "bin/launcher")
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid packaged launch rejected: %v", err)
+	}
+	if cloned := valid.Clone(); cloned.Agents[0].Launch == nil || cloned.Agents[0].Launch.Executable != "bin/launcher" {
+		t.Fatalf("Clone dropped launch executable: %+v", cloned.Agents[0].Launch)
+	}
+	if public := valid.Public(); public.Agents[0].Launch == nil || public.Agents[0].Launch.Executable != "bin/launcher" {
+		t.Fatalf("Public dropped launch executable: %+v", public.Agents[0].Launch)
+	}
+	if err := fixture(AgentLaunchExecutableAPIMinor-1, "bin/launcher").Validate(); err == nil {
+		t.Fatal("packaged executable accepted before SDK API 1.23")
+	}
+	oldHost := FullContract()
+	oldHost.Version = APIVersion{Major: 1, Minor: AgentLaunchExecutableAPIMinor - 1}
+	if err := oldHost.Check(valid.Contract); err == nil {
+		t.Fatal("API 1.22 host accepted an API 1.23 packaged launch manifest")
+	}
+
+	pathOnly := fixture(AgentLaunchExecutableAPIMinor-1, "")
+	if err := pathOnly.Validate(); err != nil {
+		t.Fatalf("existing API 1.22 PATH-only launch manifest broke: %v", err)
+	}
+	raw, err := json.Marshal(pathOnly.Agents[0].Launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "executable") {
+		t.Fatalf("empty executable polluted serialized launch JSON: %s", raw)
+	}
+
+	profiled := fixture(AgentLaunchExecutableAPIMinor, "bin/launcher")
+	profiled.Agents[0].Profile = &AgentProfile{Target: "fixture-base"}
+	if err := profiled.Validate(); err == nil {
+		t.Fatal("packaged executable allowed to target an existing agent profile")
+	}
+
+	for _, bad := range []string{".", "..", "/usr/bin/agent", "../escape", "bin/../launcher", `bin\launcher`, "bin/launcher?arg=1", "bin/launcher\n", ManifestFile} {
+		if err := fixture(AgentLaunchExecutableAPIMinor, bad).Validate(); err == nil {
+			t.Fatalf("invalid packaged executable %q accepted", bad)
+		}
 	}
 }

@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/filelock"
+	"github.com/yetone/magpie/internal/testenv"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 func TestExtensionResumeUsesOwnedConnectedProfile(t *testing.T) {
@@ -204,5 +208,162 @@ func TestExtensionResumeOwnerStopsAtDeadline(t *testing.T) {
 	}
 	if err := prepared.Recheck(t.Context()); err != nil {
 		t.Fatal("a canceled check broke the existing launch binding", err)
+	}
+}
+
+func installPackagedLaunchFixture(t *testing.T, executable string, includeBin bool) (*extension.Manager, extension.Installed) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	desc := sdk.AgentDescriptor{
+		ID:      "fixture-packaged",
+		Name:    "Fixture packaged",
+		Bin:     "fixture-packaged",
+		Aliases: []string{"fixture-pkg"},
+		Launch: &sdk.AgentLaunch{
+			Executable: executable,
+			Env:        map[string]string{"FIXTURE_URL": "{url}", "FIXTURE_KEY": "{key}"},
+			Args:       map[string]string{"--mode": "sdk"},
+			Plain:      []string{"login"},
+		},
+	}
+	minor := 5
+	if executable != "" {
+		minor = sdk.AgentLaunchExecutableAPIMinor
+	}
+	host, source := prepareAgentWorkerFixture(t, ctx, desc, "../extension/testdata/actionworker", minor)
+	if includeBin {
+		rel := "bin/fixture-packaged"
+		if executable != "" {
+			rel = executable
+		}
+		target := filepath.Join(source, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry, err := host.Install(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := os.UserHomeDir()
+	t.Setenv("SHELL", "/bin/bash")
+	if runtime.GOOS != "windows" {
+		testenv.Program(t, filepath.Join(home, ".local", "bin", "zsh"), "#!/bin/sh\nexit 1\n")
+	}
+	for _, name := range []string{".bashrc", ".bash_profile", ".zshrc"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("# personal\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	return host, entry
+}
+
+func TestExtensionAgentPackagedExecutableLifecycleAndRecheck(t *testing.T) {
+	host, entry := installPackagedLaunchFixture(t, "bin/fixture-packaged", true)
+	wantPath := filepath.Join(host.Namespace(), filepath.FromSlash(entry.Directory), filepath.FromSlash("bin/fixture-packaged"))
+
+	a, err := Find("fixture-pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Detected() || a.Launch == nil || a.Launch() != "magpie fixture-packaged run" {
+		t.Fatal("packaged executable agent missed ordinary detection or its launch command")
+	}
+	if start := a.Start(); start.Err != nil || start.Active || start.Path != wantPath {
+		t.Fatalf("disconnected packaged Start = %+v, want Path=%q Active=false", start, wantPath)
+	}
+	disconnectedPrepared, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || disconnectedPrepared.Starting.Active || disconnectedPrepared.Starting.Path != wantPath {
+		t.Fatalf("disconnected PrepareExtensionStart = (%+v, %v)", disconnectedPrepared, err)
+	}
+	if err := disconnectedPrepared.Recheck(t.Context()); err != nil {
+		t.Fatalf("disconnected Recheck failed: %v", err)
+	}
+
+	// Cheap detection stays inventory-backed on tamper while Connect prepare verifies the package.
+	if err := os.WriteFile(wantPath, []byte("#!/bin/sh\necho tampered\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Detected() {
+		t.Fatal("periodic detection unexpectedly hashed packaged executable")
+	}
+	if _, err := a.ConnectHow(); err == nil {
+		t.Fatal("Connect accepted tampered packaged executable")
+	}
+	if err := os.WriteFile(wantPath, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	if start := a.Start(); start.Err != nil || !start.Active || start.Path != wantPath {
+		t.Fatalf("connected packaged Start = %+v, want Path=%q Active=true", start, wantPath)
+	}
+	prepared, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || !prepared.Starting.Active || prepared.Starting.Path != wantPath {
+		t.Fatalf("connected PrepareExtensionStart = (%+v, %v)", prepared, err)
+	}
+	if err := host.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Recheck(t.Context()); err != nil {
+		t.Fatalf("Recheck failed after helper close: %v", err)
+	}
+	reopened := extension.Default()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := reopened.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	a, err = Find("fixture-pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err = PrepareExtensionStart(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prepared.Starting.Path = wantPath + ".other"
+	if err := prepared.Recheck(t.Context()); err == nil {
+		t.Fatal("Recheck accepted mutated Starting.Path")
+	}
+	prepared.Starting.Path = wantPath
+
+	// Tampering after preparation fails the final Recheck exec fence while Disconnect still recovers.
+	if err := os.WriteFile(wantPath, []byte("#!/bin/sh\necho tampered\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Recheck(t.Context()); err == nil {
+		t.Fatal("Recheck accepted tampered packaged executable")
+	}
+	if err := a.Disconnect(); err != nil {
+		t.Fatalf("Disconnect failed to recover after packaged executable tamper: %v", err)
+	}
+}
+
+func TestExtensionAgentPathDeclarationNeverSilentlySwitchesToPackagedFile(t *testing.T) {
+	installPackagedLaunchFixture(t, "", true)
+	a, err := Find("fixture-pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Detected() {
+		t.Fatal("PATH-only SDK agent unexpectedly detected a packaged file without opt-in")
+	}
+	if start := a.Start(); start.Err != nil || start.Path != "" {
+		t.Fatalf("PATH-only SDK agent Start = %+v, want empty Path", start)
+	}
+	prepared, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || prepared.Starting.Path != "" {
+		t.Fatalf("PATH-only SDK agent PrepareExtensionStart = (%+v, %v), want empty Path", prepared, err)
 	}
 }

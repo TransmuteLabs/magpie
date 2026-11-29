@@ -200,3 +200,124 @@ func TestSDKAgentLaunchCLIUsesOrdinaryStarterAndRefusesDisabledOwner(t *testing.
 		t.Fatal("disabled SDK owner silently launched a plain own-account command", err)
 	}
 }
+
+func TestSDKPackagedExecutableCLIUsesVerifiedPathWithoutPATHLookup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX launcher")
+	}
+	helpHome(t)
+	t.Setenv("SDK_PKG_URL", "own-account")
+	source := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin/go"), "build", "-mod=readonly", "-p=1", "-o",
+		filepath.Join(source, "worker"), "../extension/testdata/actionworker")
+	build.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v\n%s", err, output)
+	}
+	launcher := filepath.Join(source, "bin", "sdk-pkg-launcher")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := sdk.Manifest{
+		Schema:  sdk.ManifestSchema,
+		ID:      "fixture.cli-packaged-agent",
+		Version: "1.0.0",
+		Runtime: "exec",
+		Entry:   "worker",
+		Contract: sdk.Contract{
+			Version:      sdk.APIVersion{Major: 1, Minor: sdk.AgentLaunchExecutableAPIMinor},
+			Capabilities: []sdk.Capability{sdk.AgentWiring},
+		},
+		Agents: []sdk.AgentDescriptor{{
+			ID:      "sdk-pkg",
+			Name:    "SDK packaged",
+			Bin:     "sdk-pkg",
+			Aliases: []string{"sdk-pkg-alias"},
+			Launch: &sdk.AgentLaunch{
+				Executable: "bin/sdk-pkg-launcher",
+				Env:        map[string]string{"SDK_PKG_URL": "{url}"},
+				Args:       map[string]string{"--mode": "sdk"},
+				Plain:      []string{"login"},
+			},
+		}},
+	}
+	raw, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(source, sdk.ManifestFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := extension.Default()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := host.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	installed, err := host.Install(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(host.Namespace(), filepath.FromSlash(installed.Directory), filepath.FromSlash("bin/sdk-pkg-launcher"))
+
+	oldExec, oldLook := startExec, startLook
+	t.Cleanup(func() { startExec, startLook = oldExec, oldLook })
+	startLook = func(bin string) (string, error) {
+		t.Fatalf("unexpected PATH lookup for packaged executable %q", bin)
+		return "", errors.New("unexpected PATH lookup")
+	}
+	calls := 0
+	var execPath, execBin string
+	var arguments, environment []string
+	startExec = func(path, bin string, args, env []string) error {
+		calls++
+		execPath, execBin = path, bin
+		arguments, environment = slices.Clone(args), slices.Clone(env)
+		return nil
+	}
+
+	if _, err := runOut(t, "sdk-pkg-alias", "run", "hello"); err != nil ||
+		calls != 1 || execPath != wantPath || execBin != "sdk-pkg" ||
+		!slices.Equal(arguments, []string{"hello"}) ||
+		!slices.Contains(environment, "SDK_PKG_URL=own-account") {
+		t.Fatalf("disconnected packaged run = (calls=%d path=%q bin=%q args=%q err=%v)", calls, execPath, execBin, arguments, err)
+	}
+	a, err := agent.Find("sdk-pkg-alias")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runOut(t, "sdk-pkg-alias", "run", "hello"); err != nil ||
+		calls != 2 || execPath != wantPath ||
+		!slices.Equal(arguments, []string{"--mode", "sdk", "hello"}) ||
+		!slices.ContainsFunc(environment, func(value string) bool { return strings.HasPrefix(value, "SDK_PKG_URL=http://127.0.0.1:") }) {
+		t.Fatalf("connected packaged run = (calls=%d path=%q args=%q err=%v)", calls, execPath, arguments, err)
+	}
+	if _, err := runOut(t, "sdk-pkg-alias", "run", "login"); err != nil ||
+		calls != 3 || execPath != wantPath ||
+		!slices.Equal(arguments, []string{"login"}) ||
+		!slices.Contains(environment, "SDK_PKG_URL=own-account") {
+		t.Fatalf("plain packaged run = (calls=%d path=%q args=%q err=%v)", calls, execPath, arguments, err)
+	}
+
+	prepared, err := agent.PrepareExtensionStart(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := calls
+	if err := os.WriteFile(wantPath, []byte("#!/bin/sh\necho bad\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := startRunChecked(prepared.Starting, []string{"hello"}, func() error { return prepared.Recheck(t.Context()) }); err == nil || calls != before {
+		t.Fatalf("tampered packaged executable reached exec: err=%v calls=%d", err, calls)
+	}
+	if err := startRunChecked(agent.Starting{Bin: "sdk-pkg", Path: "bin/sdk-pkg-launcher"}, []string{"hello"}, nil); err == nil || calls != before {
+		t.Fatalf("relative Starting.Path reached exec: err=%v calls=%d", err, calls)
+	}
+}

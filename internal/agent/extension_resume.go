@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 
 	"github.com/yetone/magpie/internal/extension"
@@ -51,6 +53,19 @@ func PrepareExtensionStart(ctx context.Context, selected *Agent) (*ExtensionResu
 	return prepareExtensionStart(ctx, selected, controller, before)
 }
 
+// StartEnvironment describes the launch without changing the managed profile.
+func (selected *Agent) StartEnvironment() Starting {
+	start := selected.Start()
+	metadata := selected.extensionMetadata
+	if start.Err == nil && start.Active && metadata != nil && metadata.descriptor.Launch != nil &&
+		metadata.descriptor.Launch.ManagedProfile {
+		home, _ := homes()
+		controller := newExtensionController(home, nil, ExtensionAgent{Plugin: metadata.plugin, Agent: metadata.descriptor.Clone()}, metadata.base)
+		_, start.Err = controller.managedLauncher()
+	}
+	return start
+}
+
 // PrepareExtensionProfileLaunch selects the durable SDK owner of a local
 // agent's special launch command. A nil result permits the built-in launcher.
 func PrepareExtensionProfileLaunch(ctx context.Context, target string) (*ExtensionResumeStart, error) {
@@ -94,35 +109,89 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 	if start.Err != nil {
 		return nil, start.Err
 	}
+	packaged := controller.hasPackagedExecutable()
 	if start.Bin == "" || start.Bin != selected.Bin ||
+		!packaged && start.Path != "" ||
+		packaged && !filepath.IsAbs(start.Path) ||
 		start.Active && (before.Phase != "owned" || before.Bin != start.Bin) ||
 		!start.Active && before.Phase != "" && before.Phase != "disconnected" {
 		return nil, extension.ErrActionChanged
 	}
-	var namespace, enableGeneration, address, key string
-	if start.Active {
+	var namespace, enableGeneration, packageRevision, packageDirectory, address, key string
+	var managedLauncher []byte
+	if start.Active || packaged {
 		manager := extension.Default()
 		owner, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
 		if err != nil {
 			return nil, err
 		}
-		if owner.entry.Revision != before.PackageRevision || owner.config != before.ConfigVersion {
+		if start.Active && (owner.entry.Revision != before.PackageRevision || owner.config != before.ConfigVersion) {
 			return nil, extension.ErrActionChanged
 		}
+		if packaged {
+			resolved, err := manager.AgentExecutablePath(ctx, owner.entry, controller.item.Agent)
+			if err != nil {
+				return nil, err
+			}
+			if resolved != start.Path {
+				return nil, extension.ErrActionChanged
+			}
+		}
 		namespace, enableGeneration = manager.Namespace(), owner.entry.EnableGeneration
-		address = gateway.URL()
-		key = agentKeyAt(id, address)
+		packageRevision, packageDirectory = owner.entry.Revision, owner.entry.Directory
+		if start.Active {
+			address = gateway.URL()
+			if controller.managesProfile() {
+				managedLauncher, err = controller.refreshManagedProfileKey(ctx, before, func() error {
+					if extension.Default().Namespace() != namespace {
+						return extension.ErrActionChanged
+					}
+					current, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
+					if err != nil {
+						return err
+					}
+					if current.entry.Revision != packageRevision || current.entry.Directory != packageDirectory ||
+						current.entry.EnableGeneration != enableGeneration || current.config != before.ConfigVersion {
+						return extension.ErrActionChanged
+					}
+					return nil
+				})
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				key = agentKeyAt(id, address)
+			}
+		}
 	}
 	prepared := &ExtensionResumeStart{Starting: start}
 	prepared.Starting.Env = slices.Clone(start.Env)
 	prepared.Starting.Args = slices.Clone(start.Args)
 	prepared.Starting.Plain = slices.Clone(start.Plain)
-	prepared.check = func(ctx context.Context) error {
+	checkExecutable := func(ctx context.Context, manager *extension.Manager, entry extension.Installed, verifyPackage bool) error {
+		var (
+			resolved string
+			err      error
+		)
+		if verifyPackage {
+			resolved, err = manager.AgentExecutable(ctx, entry, controller.item.Agent)
+		} else {
+			resolved, err = manager.AgentExecutablePath(ctx, entry, controller.item.Agent)
+		}
+		if err != nil {
+			return err
+		}
+		if resolved != start.Path {
+			return extension.ErrActionChanged
+		}
+		return nil
+	}
+	check := func(ctx context.Context, verifyPackage bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		actual := prepared.Starting
-		if actual.Err != nil || actual.Bin != start.Bin || actual.Active != start.Active ||
+		if actual.Err != nil || actual.Bin != start.Bin || actual.Path != start.Path || actual.Active != start.Active ||
 			actual.Model != start.Model || actual.Flag != start.Flag ||
 			!slices.Equal(actual.Env, start.Env) || !slices.Equal(actual.Args, start.Args) ||
 			!slices.Equal(actual.Plain, start.Plain) {
@@ -139,9 +208,27 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 			return extension.ErrActionChanged
 		}
 		if !start.Active {
+			if !packaged {
+				return ctx.Err()
+			}
+			manager := extension.Default()
+			if manager.Namespace() != namespace {
+				return extension.ErrActionChanged
+			}
+			owner, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
+			if err != nil {
+				return err
+			}
+			if owner.entry.Revision != packageRevision || owner.entry.Directory != packageDirectory ||
+				owner.entry.EnableGeneration != enableGeneration {
+				return extension.ErrActionChanged
+			}
+			if err := checkExecutable(ctx, manager, owner.entry, verifyPackage); err != nil {
+				return err
+			}
 			return ctx.Err()
 		}
-		if gateway.URL() != address || agentKeyAt(id, address) != key {
+		if gateway.URL() != address || !controller.managesProfile() && agentKeyAt(id, address) != key {
 			return extension.ErrActionChanged
 		}
 		if err := extension.ActionSnapshotsMatch(ctx, home, before.Applied); err != nil {
@@ -163,13 +250,28 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 		if err != nil {
 			return err
 		}
-		if owner.entry.Revision != before.PackageRevision || owner.config != before.ConfigVersion ||
-			owner.entry.EnableGeneration != enableGeneration {
+		if owner.entry.Revision != before.PackageRevision || owner.entry.Directory != packageDirectory ||
+			owner.config != before.ConfigVersion || owner.entry.EnableGeneration != enableGeneration {
 			return extension.ErrActionChanged
+		}
+		if packaged {
+			if err := checkExecutable(ctx, manager, owner.entry, verifyPackage); err != nil {
+				return err
+			}
+		}
+		if managedLauncher != nil {
+			current, err := controller.managedLauncher()
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(current, managedLauncher) {
+				return extension.ErrActionChanged
+			}
 		}
 		return ctx.Err()
 	}
-	return prepared, prepared.Recheck(ctx)
+	prepared.check = func(ctx context.Context) error { return check(ctx, true) }
+	return prepared, check(ctx, false)
 }
 
 func (prepared *ExtensionResumeStart) Recheck(ctx context.Context) error {

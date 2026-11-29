@@ -307,6 +307,24 @@ plugin targets. A process inherits the same config path as ordinary Start;
 its foreground recipe, binding/lease checks and spawn lifetime remain separate.
 Legacy agentplug Env keeps its existing placeholder behavior.
 
+SDK 1.23 lets an agent declare a package-relative `launch.executable`.
+Magpie checks that file against the active installed package before starting
+it. An agent that omits the field still resolves its command through PATH.
+
+A packaged, fieldless launch can also declare `launch.managedProfile`.
+During Connect, Magpie asks the installed launcher to prepare its private
+directory with `--prepare-managed-profile`. Magpie stores a dedicated
+gateway key and a separate local session key in the profile's mode-0600
+`launcher.json`. Open passes the profile location as
+`MAGPIE_AGENT_PROFILE`. Credentials and mutable application files stay
+outside binding snapshots, command arguments and disconnect previews.
+Open refreshes a rotated gateway credential in that profile and checks it
+again before launch. A disabled or missing key stops Open. Sync after an
+installed package revision changes runs the profile preparer again.
+Disconnect disables the profile's named gateway key and retains the local
+session and history. Reconnect reuses the key's current model, account and
+budget policy.
+
 For an adopted launch-only profile using `{config}`, the Agents row's Reveal
 action opens that same inherited file or its directory. Adoption for launch
 does not add the inherited path to the module's settings write targets.

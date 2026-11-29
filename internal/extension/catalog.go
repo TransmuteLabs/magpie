@@ -586,13 +586,18 @@ func (catalog *Catalog) verify(ctx context.Context, entry Installed) error {
 	}
 	files := 0
 	var total int64
-	executables := make(map[string]bool, len(entry.Manifest.Services)+1)
+	executables := make(map[string]bool, len(entry.Manifest.Services)+len(entry.Manifest.Agents)+1)
 	if entry.Manifest.Runtime == "exec" {
 		executables[entry.Manifest.Entry] = true
 	}
 	for _, service := range entry.Manifest.Services {
 		if service.Runtime == "exec" {
 			executables[service.Entry] = true
+		}
+	}
+	for _, agent := range entry.Manifest.Agents {
+		if agent.Launch != nil && agent.Launch.Executable != "" {
+			executables[agent.Launch.Executable] = true
 		}
 	}
 	err = fs.WalkDir(directory.FS(), ".", func(name string, item fs.DirEntry, walkErr error) error {
@@ -1014,6 +1019,13 @@ func catalogValidate(entry Installed) error {
 	for _, service := range entry.Manifest.Services {
 		if _, exists := entry.Files[service.Entry]; !exists {
 			return fmt.Errorf("extension inventory has no service entry %q", service.ID)
+		}
+	}
+	for _, agent := range entry.Manifest.Agents {
+		if agent.Launch != nil && agent.Launch.Executable != "" {
+			if _, exists := entry.Files[agent.Launch.Executable]; !exists {
+				return fmt.Errorf("extension inventory has no agent executable %q", agent.ID)
+			}
 		}
 	}
 	if entry.Manifest.Window != nil {

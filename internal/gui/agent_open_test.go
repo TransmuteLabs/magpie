@@ -6,13 +6,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/testenv"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // Open in terminal on an Agents row (coolmantou on Discord): the page
@@ -317,5 +323,109 @@ func TestAgentRevealShowsOnlyItsFile(t *testing.T) {
 	shown = nil
 	if code := post(revealHost{shown: &shown}, "claude"); code != http.StatusNoContent || len(shown) != 1 || shown[0] != filepath.Dir(a.Path) {
 		t.Fatalf("claude with no file: %d, shown %q", code, shown)
+	}
+}
+
+func TestAgentsOpenStartsPackagedSDKAgentWithoutPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX launcher")
+	}
+	const moduleID, agentID = "fixture.gui-packaged-open", "packaged-open-agent"
+	source := t.TempDir()
+	cmd := exec.CommandContext(testenv.DeadlineContext(t, time.Minute),
+		filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-mod=readonly", "-p=1",
+		"-o", filepath.Join(source, "worker"), "../extension/testdata/actionworker")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build packaged open fixture: %v\n%s", err, output)
+	}
+	home := sandboxHome(t)
+	testenv.Program(t, filepath.Join(home, ".local", "bin", "zsh"), "#!/bin/sh\nexit 1\n")
+	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte("# personal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("SHELL", "/bin/bash")
+	proc.Forget()
+	t.Cleanup(proc.Forget)
+	launcher := filepath.Join(source, "bin", "packaged-open-agent")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := sdk.Manifest{
+		Schema:  sdk.ManifestSchema,
+		ID:      moduleID,
+		Version: "1.0.0",
+		Runtime: "exec",
+		Entry:   "worker",
+		Contract: sdk.Contract{
+			Version:      sdk.APIVersion{Major: 1, Minor: sdk.AgentLaunchExecutableAPIMinor},
+			Capabilities: []sdk.Capability{sdk.AgentWiring},
+		},
+		Agents: []sdk.AgentDescriptor{{
+			ID:   agentID,
+			Name: "Packaged open fixture",
+			Bin:  "packaged-open-agent",
+			Launch: &sdk.AgentLaunch{
+				Executable: "bin/packaged-open-agent",
+				Env:        map[string]string{"FIXTURE_URL": "{url}"},
+			},
+		}},
+	}
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, sdk.ManifestFile), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := extension.Default()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := host.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := host.Install(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := state().Agents
+	index := slices.IndexFunc(rows, func(row agentJSON) bool { return row.ID == agentID })
+	if index < 0 {
+		t.Fatal("Agents state omitted packaged-executable SDK agent without PATH binary")
+	}
+	wantCommand := "magpie " + agentID + " run"
+	if rows[index].Command != wantCommand || rows[index].CLIMissing {
+		t.Fatalf("unexpected Agents row: %+v", rows[index])
+	}
+
+	var commands []string
+	wasTerminal := agentTerminal
+	t.Cleanup(func() { agentTerminal = wasTerminal })
+	agentTerminal = func(command, _, _ string) error { commands = append(commands, command); return nil }
+	handler := Handler(revealHost{}, nil)
+	open := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("POST", "/api/agents/open", strings.NewReader(`{"agent":"`+agentID+`"}`)))
+		return rec
+	}
+	if rec := open(); rec.Code != http.StatusNoContent || !slices.Equal(commands, []string{wantCommand}) {
+		t.Fatalf("disconnected /api/agents/open = %d %s commands=%q", rec.Code, rec.Body, commands)
+	}
+	a, err := agent.Find(agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	commands = nil
+	if rec := open(); rec.Code != http.StatusNoContent || !slices.Equal(commands, []string{wantCommand}) {
+		t.Fatalf("connected /api/agents/open = %d %s commands=%q", rec.Code, rec.Body, commands)
 	}
 }
