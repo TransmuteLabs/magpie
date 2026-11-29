@@ -35,6 +35,7 @@ func TestSDKMaskingRulesOrdinaryGateway(t *testing.T) {
 	const token = "acme-abcdefghijk"
 	const ticket = "ticket-12341234"
 	const own = "SyntheticNativeWord"
+	const previewOwn = "SyntheticPreviewWord"
 	var calls atomic.Int32
 	bodies := make(chan string, 8)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +65,7 @@ func TestSDKMaskingRulesOrdinaryGateway(t *testing.T) {
 	selectSet := func(selection string) {
 		t.Helper()
 		cfg := settings.Load()
-		cfg.RedactWords = []string{own}
+		cfg.RedactWords = []string{own, previewOwn}
 		cfg.RedactRuleSet = selection
 		if err := settings.Save(cfg); err != nil {
 			t.Fatal(err)
@@ -100,9 +101,9 @@ func TestSDKMaskingRulesOrdinaryGateway(t *testing.T) {
 	}
 	selection := module + "/team"
 	selectSet(selection)
-	preview, hits, off, err := PreviewMasking(ctx, token+" "+ticket+" "+own)
+	preview, hits, off, err := PreviewMasking(ctx, token+" "+ticket+" "+previewOwn)
 	if err != nil || off || len(hits) != 3 ||
-		strings.Contains(preview, token) || strings.Contains(preview, ticket) || strings.Contains(preview, own) {
+		strings.Contains(preview, token) || strings.Contains(preview, ticket) || strings.Contains(preview, previewOwn) {
 		t.Fatalf("preview did not apply selected SDK and native rules: %q, %d hits, off=%v, err=%v", preview, len(hits), off, err)
 	}
 	for _, hit := range hits {
