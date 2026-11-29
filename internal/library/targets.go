@@ -84,6 +84,9 @@ type Target struct {
 	// can't be opened (agent.WSLOpen): a link the distro couldn't
 	// resolve. Nothing is written to it; each sync says so.
 	Unreached error
+	// customSDK is true when an explicit SDK Library declaration supplied
+	// this target's paths.
+	customSDK bool
 }
 
 // unreached says whether t's folder can't be opened, and, once in res,
@@ -157,7 +160,7 @@ func targetOf(a *agent.Agent) *Target {
 		if places == nil {
 			return targetOf(target)
 		}
-		return extensionAgentTarget(&Target{Agent: target}, places)
+		return extensionAgentTarget(&Target{Agent: target, customSDK: a.HasSDKAgentDeclaration()}, places)
 	}
 	if a.WSL != "" {
 		return wslTargetOf(a)

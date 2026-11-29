@@ -212,6 +212,8 @@ type hookSpec struct {
 	// are named hooks, so magpie's are one named hook of its own there
 	// and the user's are never written in (agyHookSpec).
 	root string
+	// noLegacy keeps File=="" records unclaimed for this target.
+	noLegacy bool
 }
 
 // rootKey is the object in the file the events' lists are in.
@@ -259,7 +261,7 @@ func (sp *hookSpec) claims(rec HookEntry) bool {
 	if rec.File != "" {
 		return filepath.Clean(rec.File) == filepath.Clean(sp.path)
 	}
-	return sp.agent != "grok-app"
+	return !sp.noLegacy
 }
 
 // hookAgents are the agents magpie can give hooks to.
@@ -385,7 +387,11 @@ func hookSpecFor(t *Target) (*hookSpec, string) {
 		return grokHookSpec(filepath.Join(grokDir(), "config.toml")), ""
 	case "grok-app":
 		if t.MCP != nil && t.MCP.Path != "" && t.MCP.Format == fmtGrok {
-			return grokHookSpec(t.MCP.Path), ""
+			sp := grokHookSpec(t.MCP.Path)
+			if t.customSDK || t.Agent.Path == "" || filepath.Clean(t.MCP.Path) != filepath.Clean(t.Agent.Path) {
+				sp.noLegacy = true
+			}
+			return sp, ""
 		}
 	case "dsh":
 		return dshHookSpec(t)
@@ -943,9 +949,7 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 	var unread []HookEntry     // records outside this file or of a list that can't be read now
 	for _, rec := range w.recs {
 		if !sp.claims(rec) {
-			if rec.File != "" {
-				unread = append(unread, rec)
-			}
+			unread = append(unread, rec)
 			continue
 		}
 		if _, err := listOf(rec.Event); err != nil {
@@ -962,6 +966,9 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 			return !w.done && w.h.Name == rec.Name && w.ev == rec.Event && canonical(w.entry) == canonical(rec.Entry)
 		}); j >= 0 {
 			ws[j].done = true
+			if id == "grok-app" && rec.File == "" {
+				rec.File = sp.path
+			}
 			kept = append(kept, rec)
 			continue
 		}

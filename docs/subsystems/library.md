@@ -123,8 +123,9 @@ no plugin runtime.
 Grok App hooks follow the MCP configuration of the selected SDK profile.
 A profile with no compatible TOML configuration has no hook target. Found
 hook keys and Grok App ownership records include the configuration path, so
-a key issued before a profile change cannot act on another file. A Grok App
-record without a path can be claimed again through explicit import.
+a key issued before a profile change cannot act on another file. The
+built-in Grok App file adopts a matching legacy record and saves its path.
+A custom SDK profile preserves pathless records for the built-in target.
 
 Named omp profiles (`omp#<name>`, including `PI_CONFIG_DIR` roots and WSL profiles found by the distro probe) each have a Library target rooted at that profile's `agent/` folder: `AGENTS.md`, `mcp.json` and `skills/`. Skills go into `~/.agents/skills` instead of receiving a profile-local link when that profile's omp version is at least 11.0.0; an unknown version keeps the older profile-local link. WSL profile targets use the version probed inside that distro and never the Windows omp binary. `TestOmpProfilesGetTheirOwnLibrary` and `TestWSLOmpProfilesGetTheirOwnLibraryTarget` cover profile isolation and version selection.
 
