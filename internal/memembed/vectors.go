@@ -23,6 +23,9 @@ type vecs struct {
 	mu   sync.Mutex
 	path string
 	m    map[[32]byte][]float32
+	// Writes made here since the last successful publication.
+	pending map[[32]byte]uint64
+	serial  uint64
 	// seen is vectors.bin as last read or written here: another magpie's
 	// write (the app beside magpie serve --web) is read again when it
 	// differs
@@ -48,21 +51,31 @@ func vectorsAt(generation indexGeneration) *vecs {
 	path := filepath.Join(dir(), "vectors.bin")
 	if store.v == nil || store.v.path != path || !store.generation.same(generation) {
 		fi, _ := os.Stat(path)
-		store.v = &vecs{path: path, m: readVecs(path), seen: fi}
+		m := readVecs(path)
+		if m == nil {
+			m = make(map[[32]byte][]float32)
+			fi = nil // try again if the file could not be read
+		}
+		store.v = &vecs{path: path, m: m, seen: fi}
 		store.generation = generation
 		return store.v
 	}
 	vs := store.v
-	fi, err := os.Stat(path)
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
+	fi, err := os.Stat(path)
 	if err != nil || vs.seen != nil && os.SameFile(fi, vs.seen) && fi.Size() == vs.seen.Size() && fi.ModTime().Equal(vs.seen.ModTime()) {
 		return vs
 	}
 	m := readVecs(path)
-	for k, v := range vs.m {
+	if m == nil {
+		return vs
+	}
+	for k := range vs.pending {
 		if _, ok := m[k]; !ok {
-			m[k] = v
+			m[k] = vs.m[k]
+		} else {
+			delete(vs.pending, k)
 		}
 	}
 	vs.m, vs.seen = m, fi
@@ -70,16 +83,16 @@ func vectorsAt(generation indexGeneration) *vecs {
 }
 
 func readVecs(path string) map[[32]byte][]float32 {
-	m := map[[32]byte][]float32{}
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) < 8 || !bytes.Equal(b[:4], magic) || binary.LittleEndian.Uint32(b[4:8]) != guard.EmbedDim {
-		return m
+		return nil
 	}
 	rec := 32 + 4*guard.EmbedDim
 	b = b[8:]
 	if len(b)%rec != 0 {
-		return map[[32]byte][]float32{}
+		return nil
 	}
+	m := make(map[[32]byte][]float32, len(b)/rec)
 	for ; len(b) > 0; b = b[rec:] {
 		var k [32]byte
 		copy(k[:], b[:32])
@@ -102,10 +115,16 @@ func (vs *vecs) get(k [32]byte) ([]float32, bool) {
 func (vs *vecs) put(k [32]byte, v []float32) {
 	vs.mu.Lock()
 	vs.m[k] = v
+	vs.serial++
+	if vs.pending == nil {
+		vs.pending = make(map[[32]byte]uint64)
+	}
+	vs.pending[k] = vs.serial
 	vs.mu.Unlock()
 }
 
-// prune drops the vectors of texts not in keep, and says whether it did.
+// prune drops the vectors of texts not in keep and reports whether the
+// remaining snapshot needs to be written.
 func (vs *vecs) prune(keep map[[32]byte]bool) bool {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
@@ -113,15 +132,17 @@ func (vs *vecs) prune(keep map[[32]byte]bool) bool {
 	for k := range vs.m {
 		if !keep[k] {
 			delete(vs.m, k)
+			delete(vs.pending, k)
 			gone = true
 		}
 	}
-	return gone
+	return gone || len(vs.pending) != 0
 }
 
 // save writes them through a temp file renamed over the last.
 func (vs *vecs) save() error {
 	vs.mu.Lock()
+	serial := vs.serial
 	b := make([]byte, 0, 8+len(vs.m)*(32+4*guard.EmbedDim))
 	b = append(b, magic...)
 	b = binary.LittleEndian.AppendUint32(b, guard.EmbedDim)
@@ -136,12 +157,20 @@ func (vs *vecs) save() error {
 		return err
 	}
 	if err := edit.WriteAtomic(vs.path, b); err != nil {
+		vs.mu.Lock()
+		vs.seen = nil // recheck the on-disk snapshot, including pruned keys
+		vs.mu.Unlock()
 		return err
 	}
 	fi, err := os.Stat(vs.path)
 	vs.mu.Lock()
 	if err == nil {
 		vs.seen = fi
+	}
+	for k, write := range vs.pending {
+		if write <= serial {
+			delete(vs.pending, k)
+		}
 	}
 	vs.mu.Unlock()
 	return nil

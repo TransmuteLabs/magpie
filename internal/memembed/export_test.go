@@ -17,8 +17,50 @@ func VectorCountForTest(path string) int { return len(readVecs(path)) }
 
 func WritePeerVectorForTest(path, text, why string) error {
 	peer := &vecs{path: path, m: readVecs(path)}
-	peer.m[key(text, why)] = make([]float32, guard.EmbedDim)
+	if peer.m == nil {
+		peer.m = make(map[[32]byte][]float32)
+	}
+	peer.put(key(text, why), make([]float32, guard.EmbedDim))
 	return peer.save()
+}
+
+func TestVectorReloadKeepsOnlyUnpublishedLocalWrites(t *testing.T) {
+	ModelHomeForTest(t, t.TempDir())
+	path := filepath.Join(dir(), "vectors.bin")
+	dropped, added, pending := [32]byte{1}, [32]byte{2}, [32]byte{3}
+	vector := make([]float32, guard.EmbedDim)
+	peer := &vecs{path: path, m: map[[32]byte][]float32{dropped: vector}}
+	if err := peer.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(StatePath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := vectors()
+	if _, ok := local.get(dropped); !ok {
+		t.Fatal("local cache did not load the original vector")
+	}
+	local.put(pending, vector)
+	peer.m = map[[32]byte][]float32{added: vector}
+	if err := peer.save(); err != nil {
+		t.Fatal(err)
+	}
+	got := vectors()
+	for key, want := range map[[32]byte]bool{dropped: false, added: true, pending: true} {
+		if _, present := got.get(key); present != want {
+			t.Errorf("vector %d present=%v, want %v", key[0], present, want)
+		}
+	}
+	if err := got.save(); err != nil {
+		t.Fatal(err)
+	}
+	peer.m = map[[32]byte][]float32{}
+	if err := peer.save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := vectors(); len(got.m) != 0 {
+		t.Errorf("retained %d vectors after the peer published an empty snapshot", len(got.m))
+	}
 }
 
 type testEmbedder func(string) []float32
