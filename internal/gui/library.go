@@ -130,11 +130,18 @@ func libraryRead(res *library.Result, glance bool) (libraryJSON, error) {
 }
 
 func libraryPluginIcons(servers []library.ServerView) {
+	icons := map[string]string{}
 	for i := range servers {
 		s := &servers[i]
-		if s.Plugin != "" && s.Icon == "" {
-			s.Icon = provider.PluginOwnIcon(plugin.InstalledIcon(s.Plugin))
+		if s.Plugin == "" || s.Icon != "" {
+			continue
 		}
+		icon, ok := icons[s.Plugin]
+		if !ok {
+			icon = provider.PluginOwnIcon(plugin.InstalledIcon(s.Plugin))
+			icons[s.Plugin] = icon
+		}
+		s.Icon = icon
 	}
 }
 
