@@ -2,7 +2,10 @@ package pi
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/edit"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -44,18 +47,49 @@ func PlanSubagent(options SubagentSelection, settings sdk.ActionSettings) (sdk.A
 	if options.Model != "" {
 		set = []edit.KV{{Path: SubagentModelKey, Value: options.Model}}
 	} else {
-		remove = []string{SubagentModelKey}
-		subagents := parseSettings(files[0].Body).Get("subagents")
-		entries := subagents.Map()
-		if options.RemoveSection && subagents.IsObject() &&
-			(len(entries) == 0 || len(entries) == 1 && entries["defaultModel"].Exists()) {
-			remove = []string{"subagents"}
-		}
+		remove = subagentRemoval(parseSettings(files[0].Body).Get("subagents"), "defaultModel", options.RemoveSection)
 	}
 	if err := patch(&plan, files[0], set, remove); err != nil {
 		return sdk.AgentPlan{}, err
 	}
 	return plan, nil
+}
+
+const SubagentThinkingKey = "subagents.defaultThinking"
+
+// PlanSubagentEffort also reports changes to the section so the caller can
+// update its ownership marker after the settings write is accepted.
+func PlanSubagentEffort(level string, removeSection bool, settings sdk.ActionSettings) (sdk.AgentPlan, bool, bool, error) {
+	var plan sdk.AgentPlan
+	if len(settings.Files) != 1 || settings.Files[0].Path != SettingsFile {
+		return plan, false, false, errors.New("Pi subagent effort requires a settings snapshot")
+	}
+	file := settings.Files[0]
+	subagents := parseSettings(file.Body).Get("subagents")
+	if level == "" {
+		remove := subagentRemoval(subagents, "defaultThinking", removeSection)
+		removed := removeSection && (!subagents.Exists() || remove[0] == "subagents")
+		err := patch(&plan, file, nil, remove)
+		return plan, false, removed, err
+	}
+	if !slices.Contains(thinkingLevels, level) {
+		return plan, false, false, fmt.Errorf("%q is not one of Pi's thinking levels", level)
+	}
+	if subagents.Get("defaultThinking").String() == level {
+		return plan, false, false, nil
+	}
+	err := patch(&plan, file, []edit.KV{{Path: SubagentThinkingKey, Value: level}}, nil)
+	return plan, !subagents.Exists(), false, err
+}
+
+func subagentRemoval(subagents gjson.Result, key string, removeSection bool) []string {
+	if removeSection && subagents.IsObject() {
+		entries := subagents.Map()
+		if len(entries) == 0 || len(entries) == 1 && entries[key].Exists() {
+			return []string{"subagents"}
+		}
+	}
+	return []string{"subagents." + key}
 }
 
 const CatalogBackupFile = "models.json.before-pi-magpie"

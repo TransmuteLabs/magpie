@@ -621,7 +621,7 @@ function renderAgents() {
     const wide = (f) => f.label === "model" || f.label === "large" || f.label === "executor" || f.label === "planner";
     // a field with nothing to pick and nothing set isn't drawn (#1499)
     const none = (f) => (f.key === "effort" || toggled(f) || f.label === "subagents" || f.label === "gateway" || f.label === SUB_EFFORT || f.label === SUB_MODEL || f.label === AUTO_MODE || f.label === ADVISOR || f.label === MEMORIES || f.label === COMPACT_MODEL || f.label === "sign-in" || f.key === "small" || asideAccount(a, f)) && !f.options.length && !f.value;
-    const shownFields = a.fields.filter((f) => !(kimiSub(a) && f.key.startsWith("subagent_")) && !grouped(a, f) && !none(f) && !codexOwnSub(a, f) && !codexRowed(a, f) && !hermesBot(f) && !ompAdvisorKey(f) && !protocolField(f));
+    const shownFields = a.fields.filter((f) => !(subLine(a) && f.key.startsWith("subagent")) && !grouped(a, f) && !none(f) && !codexOwnSub(a, f) && !codexRowed(a, f) && !hermesBot(f) && !ompAdvisorKey(f) && !protocolField(f));
     const tiers = tierMenu(a);
     if (tiers) shownFields.push(tiers);
     const sorted = shownFields.sort((x, y) => wide(y) - wide(x) || extra(x) - extra(y));
@@ -1617,7 +1617,7 @@ function expandLink(a) {
     const own = want && agentPrefsOf(a);
     const compact = own && (!window.agentDetailsLoaded || !agentDetailsLoaded(a));
     // and Kimi Code's Subagents line (kimisub.js) is there to measure
-    const kim = want && kimiSub(a) && !window.kimiSubLine, spd = want && speedOf(a) && !window.speedField;
+    const kim = want && subLine(a) && !window.kimiSubLine, spd = want && speedOf(a) && !window.speedField;
     // sheet measures once: its settings are read first (#5360, chiperman)
     if ((own && (!prefs || compact)) || kim || spd) {
       const label = [...b.childNodes];
@@ -2382,7 +2382,7 @@ function connectPanel(a, { fields, fieldBtn }) {
   // Kimi Code's subagents ([secondary_model]; XiaoLing_Arisa on X): their
   // line, drawn by kimisub.js, which Details imports before it first opens
   // (a row drawn open from the start imports it here)
-  if (kimiSub(a)) { const v = kv(t("Subagents")), d = () => v.append(kimiSubLine(a, line, fieldBtn)); window.kimiSubLine ? d() : import("./kimisub.js").then(d, () => {}); }
+  if (subLine(a)) { const v = kv(t("Subagents")), d = () => v.append(kimiSubLine(a, line, fieldBtn)); window.kimiSubLine ? d() : import("./kimisub.js").then(d, () => {}); }
   // which of magpie's models it lists, by whose they are
   if (a.models) {
     const chips = line();
@@ -4116,6 +4116,9 @@ const SUB_MODEL = "subagent model";
 // Kimi Code's subagents: their model, pool and effort are one line of the
 // opened row (kimisub.js), never squares
 const kimiSub = (a) => kindOf(a) === "kimi" && !a.native && ["model", "pool", "effort"].every((name) => a.fields.some((f) => f.key === "subagent_" + name && f.label === "subagent " + name));
+// Pi's (pi-subagents), a tiny square no one found (yingxianyu on X): the
+// same line, its model and thinking
+const subLine = (a) => kimiSub(a) || kindOf(a) === "pi" && a.fields.some((f) => ["subagent", "subagent_effort"].includes(f.key) && (f.options.length || f.value));
 // Claude Code's auto mode square: the model its client-side auto mode
 // classifier runs on (CLAUDE_CODE_AUTO_MODE_MODEL); unset, Claude Code's own
 // pick, not the model's
@@ -5273,7 +5276,9 @@ function renderEffortPicker() {
     // a tier's effort, opened from the tiers' square: that square's title
     // and light follow the level
     if ((roleLevel(opened.field.label) || opened.field.label === SUB_EFFORT) && opened.anchor.classList.contains("ag-eff")) {
-      opened.anchor.title = t("{label}: {value}", { label: t(opened.field.label), value: option.value ? effortName(option) : levelUnset(opened.agent) });
+      // a Subagents line's says it as kimisub.js drew it
+      opened.anchor.title = subLine(opened.agent) && opened.field.label === SUB_EFFORT ? subEffSaid(opened.agent, opened.field, option)
+        : t("{label}: {value}", { label: t(opened.field.label), value: option.value ? effortName(option) : levelUnset(opened.agent) });
       if (TIER_EFFORTS.includes(opened.field.label)) {
         tierSaid(opened.anchor, option.value);
         for (const b of opened.anchor.closest(".row.agent").querySelectorAll('.field[data-key="effort"]')) tierOwn(opened.agent, b, opened.field);

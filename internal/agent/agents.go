@@ -1974,7 +1974,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				files = append(files, backupFile)
 			}
 			var preimages []sdk.ActionSettingFile
-			var clearSaved bool
+			var clearSaved, clearMade bool
 			updates := map[string]string{}
 			err := applyPiPlan(id, dir, renderExtension, value, func(model string, snapshots sdk.ActionSettings) (sdk.AgentPlan, error) {
 				config, catalog := snapshots.Files[0], snapshots.Files[1]
@@ -1983,11 +1983,12 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				}
 				current := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(config.Body)))
 				wasVia := piOnMagpie(current.Get(piSubagentKey).String())
+				saved := peek(was, made)
 				if model == "" && wasVia {
-					model = unstash(was)
+					model = saved[was]
 				}
 				nextVia := piOnMagpie(model)
-				selection := builtinpi.SubagentSelection{Model: model, RemoveSection: model == "" && unstash(made) == "1"}
+				selection := builtinpi.SubagentSelection{Model: model, RemoveSection: model == "" && saved[made] == "1"}
 				if nextVia && !wasVia {
 					updates[was] = current.Get(piSubagentKey).String()
 					if !current.Get("subagents").Exists() {
@@ -1995,6 +1996,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					}
 				}
 				clearSaved = !nextVia
+				clearMade = clearSaved && !current.Get(builtinpi.SubagentThinkingKey).Exists()
 				if nextVia && !wasVia && current.Get("defaultProvider").String() != magpieID &&
 					!gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(catalog.Body)), "providers."+magpieID).Exists() {
 					preimages = snapshots.Files[:2]
@@ -2026,7 +2028,10 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			}
 			takePreimages(preimages)
 			if clearSaved {
-				forget(was, made)
+				forget(was)
+			}
+			if clearMade {
+				forget(made)
 			}
 			if len(updates) != 0 {
 				stash(updates)
@@ -2034,6 +2039,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			return nil
 		}
 		a.Fields = append(a.Fields, piSubagentField(dir, path, pickSubagent, options))
+		a.Fields = append(a.Fields, piSubagentEffortField(at, id, dir, settingsFile))
 		a.Fields = append(a.Fields, piProtocolField(at, modelsPath, func(chosen string) error {
 			return pickPiProtocol(at, dir, modelsPath, key, viaExt, renderExtension, chosen)
 		}, viaExt))

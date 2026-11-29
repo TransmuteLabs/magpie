@@ -7,8 +7,10 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/extension"
 	builtinpi "github.com/yetone/magpie/internal/extension/builtin/pi"
 	"github.com/yetone/magpie/internal/lazyre"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // Pi has no subagents of its own; the pi-subagents extension
@@ -99,6 +101,42 @@ func piSubagentField(dir, path string, set func(string) error, models func(cur s
 				return nil
 			}
 			return models(cur["subagent"])
+		},
+	}
+}
+
+// piSubagentEffortField is the level pi-subagents runs its subagents at.
+// The subagents object it is written in may be one magpie made (made, the
+// model's stash too), which goes when the last of magpie's keys does.
+func piSubagentEffortField(at place, id, dir string, file extension.LinkedActionFile) Field {
+	made := at.key(id + ".subagent.made")
+	return Field{
+		Key: "subagent_effort", Label: "subagent effort", Quiet: true,
+		Get: func() string { v, _ := edit.GetJSON(file.Path, builtinpi.SubagentThinkingKey); return v },
+		Set: func(v string) error {
+			var created, removed bool
+			err := extension.ApplyLinkedAgentPlan(v, func(level string, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+				var plan sdk.AgentPlan
+				var err error
+				plan, created, removed, err = builtinpi.PlanSubagentEffort(level, unstashPeek(made) == "1", settings)
+				return plan, err
+			}, file)
+			if err != nil {
+				return err
+			}
+			if created {
+				stash(map[string]string{made: "1"})
+			}
+			if removed {
+				forget(made)
+			}
+			return nil
+		},
+		Options: func(cur map[string]string) []Option {
+			if cur["subagent_effort"] == "" && !piSubagentsInstalled(dir, file.Path) {
+				return nil
+			}
+			return static(piLevels...)
 		},
 	}
 }
