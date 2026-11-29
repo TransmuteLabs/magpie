@@ -86,3 +86,23 @@ func TestFixedMessagesEffortLeavesInsufficientBudget(t *testing.T) {
 		t.Fatalf("short budget changed: %s", got)
 	}
 }
+
+func TestFixedMessagesMaxKeepsOutputFormatAndUpdatesTurn(t *testing.T) {
+	body := []byte(`{"model":"gpt-6-luna","max_tokens":40000,
+		"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}},
+		"messages":[{"role":"system","content":[],"output_config":{"effort":"high"}},
+			{"role":"system","content":[],"output_config":{"effort":"low"}},
+			{"role":"user","content":"hi"}]}`)
+	got := withFixedEffort(provider.Anthropic, body, "max")
+	for path, want := range map[string]string{
+		"thinking.budget_tokens":           "32000",
+		"output_config.effort":             "max",
+		"output_config.format.schema.type": "object",
+		"messages.0.output_config.effort":  "high",
+		"messages.1.output_config.effort":  "max",
+	} {
+		if value := gjson.GetBytes(got, path).String(); value != want {
+			t.Errorf("%s = %q, want %q", path, value, want)
+		}
+	}
+}

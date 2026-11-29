@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
@@ -1007,6 +1008,8 @@ func withEffort(proto provider.Protocol, body []byte, effort string) []byte {
 			if oc := v.OutputConfig; oc != nil && oc["effort"] != nil {
 				oc["effort"] = effort
 				fields["output_config"] = oc
+			} else if oc := levelBeside(body, v.OutputConfig, effort); oc != nil {
+				fields["output_config"] = oc
 			}
 			return withFields(body, fields)
 		}
@@ -1121,6 +1124,32 @@ func fitLevel(want string, levels []string) string {
 	return level
 }
 
+// levelBeside is the output_config an Anthropic request asked to think at
+// level with a budget alone is sent with, naming level, when that budget
+// reads back as another level: budgetOf gives xhigh and max the same
+// 32000, so max went on as xhigh wherever the request was read back into a
+// level (parseAnthropicRequest's effortOfBudget) — a Codex account's
+// gpt-6-luna, which takes max, was sent xhigh for Memory's Max (xMopf7RF
+// on X). output_config.effort is read before the budget. A Claude before
+// adaptive thinking is sent the budget alone, as the searcher asks one
+// (searchBody): that effort isn't its. nil when nothing is to be added;
+// oc is the request's own output_config, kept beside it.
+func levelBeside(body []byte, oc map[string]any, level string) map[string]any {
+	if effortOfBudget(budgetOf(level)) == level {
+		return nil
+	}
+	if model := gjson.GetBytes(body, "model").String(); !adaptiveOnly(model) {
+		if _, _, claude := claudeVersionOf(model); claude {
+			return nil
+		}
+	}
+	if oc == nil {
+		oc = map[string]any{}
+	}
+	oc["effort"] = level
+	return oc
+}
+
 // withFixedEffort asks a request, in the client's own API, for reasoning
 // at effort — that of a group's member fixed at it (#189) — whatever the
 // agent asked: unlike withEffort, a request that asked for none is asked
@@ -1151,7 +1180,8 @@ func withFixedEffort(proto provider.Protocol, body []byte, effort string) []byte
 			Thinking *struct {
 				Type string `json:"type"`
 			} `json:"thinking"`
-			MaxTokens int `json:"max_tokens"`
+			OutputConfig map[string]any `json:"output_config"`
+			MaxTokens    int            `json:"max_tokens"`
 		}
 		if decodeJSON(body, &v) != nil {
 			return body
@@ -1175,8 +1205,11 @@ func withFixedEffort(proto provider.Protocol, body []byte, effort string) []byte
 		if budget < 1024 {
 			return body
 		}
-		out := withFields(body, map[string]any{"thinking": map[string]any{"type": "enabled", "budget_tokens": budget}})
-		return withTurnEffortUpdated(out, level)
+		fields := map[string]any{"thinking": map[string]any{"type": "enabled", "budget_tokens": budget}}
+		if oc := levelBeside(body, v.OutputConfig, level); oc != nil {
+			fields["output_config"] = oc
+		}
+		return withTurnEffortUpdated(withFields(body, fields), level)
 	case provider.Gemini:
 		var v struct {
 			Model string `json:"model"`
