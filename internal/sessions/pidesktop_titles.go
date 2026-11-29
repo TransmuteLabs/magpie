@@ -105,7 +105,7 @@ func PIDesktopAppData(goos, home string) string {
 var piDesktopTitles struct {
 	sync.Mutex
 	at    time.Time
-	stamp string            // pi.sqlite's and its log's size and time when read
+	stamp string            // store path, database and WAL sizes and times
 	names map[string]string // session id → its title
 }
 
@@ -142,8 +142,8 @@ func readPIDesktopTitles(ids []string) map[string]string {
 	return out
 }
 
-// scanPIDesktopTitles reads the names again when pi.sqlite or its log
-// changed; the caller holds piDesktopTitles.
+// scanPIDesktopTitles reads the names again when the store moves or its files
+// change. The caller holds piDesktopTitles.
 func scanPIDesktopTitles() {
 	piDesktopTitles.at = time.Now()
 	dir := PIDesktopDir()
@@ -158,7 +158,7 @@ func scanPIDesktopTitles() {
 	} else if err != nil {
 		return
 	}
-	stamp := main.ModTime().String() + "|" + strconv.FormatInt(main.Size(), 10)
+	stamp := path + "\x00" + main.ModTime().String() + "|" + strconv.FormatInt(main.Size(), 10)
 	if wal, err := os.Stat(path + "-wal"); err == nil {
 		stamp += "|" + wal.ModTime().String() + "|" + strconv.FormatInt(wal.Size(), 10)
 	}

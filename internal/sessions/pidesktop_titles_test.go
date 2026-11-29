@@ -108,6 +108,56 @@ func TestPIDesktopTitlesNameGatewaySessions(t *testing.T) {
 	}
 }
 
+func TestPIDesktopTitlesFollowStorageMove(t *testing.T) {
+	setup(t)
+	held := piDesktopTitlesHeld
+	piDesktopTitlesHeld = 0
+	t.Cleanup(func() { piDesktopTitlesHeld = held; piDesktopTitles.names, piDesktopTitles.stamp = nil, "" })
+	location := filepath.Join(PIDesktopAppData(runtime.GOOS, os.Getenv("HOME")), "PI-Desktop", "storage-location.json")
+	if err := os.MkdirAll(filepath.Dir(location), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "same-session-id"
+	stamp := time.Unix(1700000000, 0)
+	var size int64
+	for _, want := range []string{"First store", "Other store"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "pi.sqlite")
+		db, err := sql.Open("sqlite", filepath.ToSlash(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		if _, err := db.Exec(piDesktopSchema); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, 1, 2)`, id, want); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size != 0 && info.Size() != size {
+			t.Fatalf("fixture stores differ in size: %d and %d", size, info.Size())
+		}
+		size = info.Size()
+		config := `{"version":1,"roots":{"data":` + strconv.Quote(dir) + `}}`
+		if err := os.WriteFile(location, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := PIDesktopTitles([]string{id})[id]; got != want {
+			t.Fatalf("title after storage change: got %q, want %q", got, want)
+		}
+	}
+}
+
 // folderState is each file of dir with its size and time.
 func folderState(t *testing.T, dir string) string {
 	t.Helper()
