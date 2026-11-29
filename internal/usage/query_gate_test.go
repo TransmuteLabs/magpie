@@ -137,3 +137,29 @@ func TestGonePageAskReadsNothing(t *testing.T) {
 		t.Fatalf("%d pages read for readers that had gone", n)
 	}
 }
+
+type cancelAfterErr struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (ctx cancelAfterErr) Err() error {
+	err := ctx.Context.Err()
+	ctx.cancel()
+	return err
+}
+
+func TestQueryTurnReturnsSlotWhenCanceledDuringAdmission(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	turns := make(chan struct{}, 1)
+	var waiting atomic.Int32
+	let, err := takeTurn(cancelAfterErr{ctx, cancel}, turns, &waiting, 1)
+	if let != nil {
+		let()
+		t.Fatal("a reader canceled during admission was given a turn")
+	}
+	if !errors.Is(err, context.Canceled) || len(turns) != 0 || waiting.Load() != 0 {
+		t.Fatalf("admission returned %v with %d turns held and %d waiting", err, len(turns), waiting.Load())
+	}
+}

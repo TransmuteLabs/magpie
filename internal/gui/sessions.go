@@ -1145,7 +1145,9 @@ func coldTurn(h http.HandlerFunc) http.HandlerFunc {
 			}
 			t.Stop()
 		}
-		h(rw, r)
+		if r.Context().Err() == nil {
+			h(rw, r)
+		}
 	}
 }
 

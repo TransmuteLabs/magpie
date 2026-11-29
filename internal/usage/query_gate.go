@@ -42,27 +42,30 @@ func queryTurn(ctx context.Context) (let func(), err error) {
 
 // takeTurn waits for one of turns, beside at most most others waiting
 // (counted in waiting), until ctx ends.
-func takeTurn(ctx context.Context, turns chan struct{}, waiting *atomic.Int32, most int32) (let func(), err error) {
+func takeTurn(ctx context.Context, turns chan struct{}, waiting *atomic.Int32, most int32) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	let = func() { <-turns }
 	select {
 	case turns <- struct{}{}:
-		return let, nil
 	default:
+		if waiting.Add(1) > most {
+			waiting.Add(-1)
+			return nil, ErrQueryBusy
+		}
+		defer waiting.Add(-1)
+		select {
+		case turns <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	if waiting.Add(1) > most {
-		waiting.Add(-1)
-		return nil, ErrQueryBusy
+	// Cancellation and an available turn can become ready together.
+	if err := ctx.Err(); err != nil {
+		<-turns
+		return nil, err
 	}
-	defer waiting.Add(-1)
-	select {
-	case turns <- struct{}{}:
-		return let, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return func() { <-turns }, nil
 }
 
 // QueryPageContext is QueryPage for an asker that may go away (an HTTP
