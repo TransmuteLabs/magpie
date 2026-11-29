@@ -51,7 +51,10 @@ Gateways on a shared config volume observe terminal changes to the
 Community plugin list. The gateway holding `gateway.serving.lock`
 starts automatic `Cached` and periodic provider listings. When it
 releases that lock, it cancels and joins both Go paths before a new
-owner can publish. The host forwards cancellation to the models hook.
+owner can publish. Entering that ownership gate also cancels any
+previous background listing blocked in host startup. An invalidation
+during the same admission can still reuse a host that is starting.
+The host forwards cancellation to the models hook.
 Hooks that ignore their signal or renewals already in progress may
 continue until they finish. A gateway still
 waiting for the lock supplies cached providers filtered by the current

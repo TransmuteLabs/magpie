@@ -476,6 +476,39 @@ func TestSettleStartsNoRefresh(t *testing.T) {
 	}
 }
 
+func TestCachedListingStartupStopsAtServingHandoff(t *testing.T) {
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	defer close(unblock)
+	refreshSandbox(t, nil)
+	refreshProviders = func(_, startup context.Context, _ uint64) error {
+		close(started)
+		select {
+		case <-startup.Done():
+		case <-unblock:
+		}
+		return context.Canceled
+	}
+	Cached()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background listing did not reach startup")
+	}
+	joined := make(chan struct{})
+	go func() {
+		release := RequireBackgroundListingOwner()
+		release()
+		close(joined)
+	}()
+	t.Cleanup(func() { <-joined })
+	select {
+	case <-joined:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handoff did not cancel startup of the old listing")
+	}
+}
+
 func TestCachedListingStopsAtServingHandoff(t *testing.T) {
 	var asks atomic.Int32
 	var blockOwner atomic.Bool

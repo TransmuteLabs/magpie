@@ -313,6 +313,7 @@ var (
 	provGood   bool
 	provTried  bool
 	provCancel context.CancelFunc
+	provStop   context.CancelFunc // ends the listing admission, including host startup
 	provDone   chan struct{}
 	// provEpoch counts the invalidations (forgetProviders), so a refresh
 	// that began before one doesn't put what it read over the newer state.
@@ -593,7 +594,7 @@ func refreshProvidersWithRetry(ctx, startup context.Context, epoch uint64) {
 
 // Keep the same admission across intervening changes, so Refreshed waits for
 // the latest state too. Invalidation cancels only the old listing, not startup.
-func refreshProvidersInBackground(ctx, owner context.Context, epoch uint64, done chan struct{}) {
+func refreshProvidersInBackground(ctx, startup, owner context.Context, epoch uint64, done chan struct{}) {
 	for {
 		provMu.Lock()
 		wait := relistWait()
@@ -611,19 +612,20 @@ func refreshProvidersInBackground(ctx, owner context.Context, epoch uint64, done
 			provMu.Unlock()
 		}
 		if ctx.Err() == nil && len(list().Plugins) != 0 && canListProviders(ctx) {
-			refreshProvidersWithRetry(ctx, owner, epoch)
+			refreshProvidersWithRetry(ctx, startup, epoch)
 		}
 		provMu.Lock()
 		provEnd = time.Now()
 		provCancel()
 		if provEpoch != epoch && !provGood && !provTried && owner == backgroundListingContextLocked() {
 			epoch = provEpoch
-			ctx, provCancel = context.WithCancel(owner)
+			ctx, provCancel = context.WithCancel(startup)
 			provTried = true
 			provMu.Unlock()
 			continue
 		}
-		provDone, provCancel = nil, nil
+		provStop()
+		provDone, provCancel, provStop = nil, nil, nil
 		close(done)
 		provMu.Unlock()
 		return
@@ -833,7 +835,7 @@ func cancelBackgroundListingLocked() <-chan struct{} {
 	provEpoch++
 	if provDone != nil {
 		provTried = provGood
-		provCancel()
+		provStop()
 	}
 	return provDone
 }
@@ -1025,9 +1027,10 @@ func Cached() []Provider {
 		// so two callers asking at once start one refresh, not two.
 		provMu.Lock()
 		if owner := backgroundListingContextLocked(); owner != nil && provDone == nil && !provGood && !provTried {
-			ctx, cancel := context.WithCancel(owner)
-			provCancel, provDone, provTried = cancel, make(chan struct{}), true
-			go refreshProvidersInBackground(ctx, owner, provEpoch, provDone)
+			startup, stop := context.WithCancel(owner)
+			ctx, cancel := context.WithCancel(startup)
+			provCancel, provStop, provDone, provTried = cancel, stop, make(chan struct{}), true
+			go refreshProvidersInBackground(ctx, startup, owner, provEpoch, provDone)
 		}
 		provMu.Unlock()
 	}
