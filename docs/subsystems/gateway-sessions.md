@@ -269,6 +269,16 @@ project move rewrites `relocatedCwd` and judges the session by its last
 move. See `TestClaudeCdListedUnderNewFolder` and the fixtures in
 `internal/sessions/testdata/claude-cd` (Claude Code 2.1.316's own lines,
 usrname1833 on Discord).
+A Claude Code fork subagent's file opens with a `fork-context-ref` line,
+then a copy of the parent's reply that started the fork, before the fork's
+first user line. The session and stats readers skip those copied replies,
+which the parent's file counts already, and count the fork's own replies
+after (`claudeLine`, `claudeFull`, `StateMore.ForkHead`). The flag is kept in
+the parse cache, so a scan that stops inside the copied head goes on
+skipping. Claude's `parseVersions` entry re-reads older parses once. An
+ordinary subagent has no marker and keeps every reply. Calls were already
+counted once, by message id. See `TestClaudeForkSubagentCountsParentReplyOnce`
+(#3735).
 Gateway projections have no path,
 resume command or terminal action: the agent's own files of them are not on
 this computer. Their rows carry `gateway: true`; the Sessions page groups them
@@ -1314,8 +1324,8 @@ read permissions, generation and native exclusions. A changed claim or a
 revoked permission discards the held result before publication.
 The readers are Claude
 Code's, Claude Desktop's and Cowork's, Codex's (and both in WSL), and,
-read a file at a time (`wholeCallReaders` in
-[`call_cache.go`](../../internal/sessions/call_cache.go)), OpenCode's
+through the format-specific readers in
+[`call_cache.go`](../../internal/sessions/call_cache.go), OpenCode's
 (#680), ZCode's, DeepSeek Harness's (`dsh`), WorkBuddy's, WorkBuddy
 AI's (the international build's own `~/.workbuddy-ai`, read as
 WorkBuddy's with its own models.json, listed and deletable under its own
@@ -1403,6 +1413,19 @@ calls. Verification: `TestMiniMaxCodeCalls`, `TestKimiCode*` (the
 reporter's real wire files), `TestCodeBuddyCalls`, `TestWorkBuddyCalls*`,
 `TestPiCalls*` (Pi 1.1.0's and omp 18.9.1's own files) and
 `TestWSLSessionsListed`.
+
+WorkBuddy, WorkBuddy AI and CodeBuddy Code append JSONL replies, so their
+calls use `lineCallReaders`: only complete new lines are parsed, and an
+unfinished last line waits for its newline. `buddyCallCarry` keeps the last
+usage line's message id in memory and in the call shard. An appended update
+of that reply replaces its call and patches the shard; a zero-token usage
+line still ends the previous reply's run. A truncated or overwritten file,
+or a changed models.json on the next append, rebuilds the calls from the
+start. A shard the whole-file reader saved has no carry, so it is read
+again once (`buddyCallsKept`); `callParseVersions` is not raised, so no
+other agent's calls and none of usage's caches are rebuilt. See
+`TestBuddyCallsAppendAndResume`,
+`TestBuddyCallsWaitForWholeLine` and `TestBuddyCallsRecheckGatewayOnAppend`.
 
 Antigravity CLI's (agy's) conversations are sessions too (RickyWei on
 Discord): one per `brain/<conversation id>/` of `~/.gemini/antigravity-cli`,

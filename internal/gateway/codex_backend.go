@@ -1355,7 +1355,33 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 	var titleReply capturedBody // bounded; ordinary streams incur no copy
 	captureTitle := false
 	effort := "" // the reasoning Codex asked for, which goes on as it is
-	end := func(status int, msg string, tokens, out int) {}
+	var res *http.Response
+	var refusal []byte // what OpenAI said, of a request it turned away
+	// Non-turn endpoints have no live route or token sniffer, but a failure
+	// still belongs in Usage Requests and Recent calls (#7547).
+	end := func(status int, msg string, tokens, out int) {
+		if status < 400 {
+			return
+		}
+		call := Call{Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
+			Provider: "openai", Agent: callerOf(r).agent, Kind: kind, Status: status,
+			Millis: time.Since(start).Milliseconds(), Error: msg, headers: headerLogOf(r.Context()), requestText: requestText}
+		s.record(call)
+		servedProvider, servedAccount := codexServed(base, r.Header, on)
+		rec := usage.Record{Time: start, Agent: call.Agent, Provider: servedProvider, Host: provider.HostOf(base),
+			ProviderAccount: servedAccount, Model: call.Model, Requested: call.Model, Millis: call.Millis,
+			Masking: maskingMs(r.Context(), 0), Status: status, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header),
+			Kind: kind, Endpoint: r.URL.Path}
+		failedWith(&rec, status, msg, provider.ErrorType(refusal))
+		if res != nil {
+			rec.RequestID = requestID(res.Header)
+		}
+		if up := upBytesOf(r.Context()); up != nil {
+			rec.UpBytes, rec.PlainBytes, rec.Socket = up.wire, up.plain, up.socket
+			rec.DownBytes = up.downOf()
+		}
+		appendUsage(r, rec)
+	}
 	var sentPrompt *Prompt // what the body was made of, read at end (upParts)
 	var tools *toolScan    // whether the reply calls a tool, for a turn's end
 	var live *liveRow      // the reply counted as it reaches Codex (live.go)
@@ -1480,7 +1506,6 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			})
 		}
 	}
-	var res *http.Response
 	var stuck *holdWriter
 	autoReset := false    // a Codex reset looked at, once
 	creditsAsked := false // asked again onto the account's credits, once (relayOnCredits)
@@ -1547,7 +1572,6 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		return true
 	}
 	var sniff *usageSniffer
-	var refusal []byte // what OpenAI said, of a request it turned away
 	// how the last try's reply ended, for the log of one that ended early
 	// (codexEndedEarly): the read of OpenAI's that failed, the write to
 	// the client that did, and the bytes it was passed
@@ -1789,15 +1813,23 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			// relay issued, left in ~/.codex/auth.json — and one of Codex's own
 			// models was picked, which goes out with Codex's own sign-in
 			msg, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+			refusal = msg
 			writeError(w, provider.Responses, res.StatusCode, codexKeyRefused(msg))
-			s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
-				Provider: "openai", Agent: callerOf(r).agent, Status: res.StatusCode,
-				Millis: time.Since(start).Milliseconds(), Error: res.Status, headers: headerLogOf(r.Context()), requestText: requestText})
-			end(res.StatusCode, res.Status, 0, 0)
+			if tr != nil {
+				s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
+					Provider: "openai", Agent: callerOf(r).agent, Status: res.StatusCode,
+					Millis: time.Since(start).Milliseconds(), Error: res.Status, headers: headerLogOf(r.Context()), requestText: requestText})
+			}
+			said := res.Status
+			if tr == nil {
+				said = provider.APIError(msg, res.Status)
+			}
+			end(res.StatusCode, said, 0, 0)
 			return
 		}
 		if (rest == "/responses" || rest == "/responses/compact") && res.StatusCode >= 400 {
 			msg, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+			refusal = msg
 			res.Body = io.NopCloser(bytes.NewReader(msg))
 			// its credits and resets looked at above, a 429 that names
 			// when the account is back holds it till then (codexHolds)
@@ -1827,9 +1859,11 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				// as its markup: said where the turn, or the compaction
 				// (outrageous_piglet on Discord), went
 				failWith(res.StatusCode, said)
-				s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
-					Provider: "openai", Agent: callerOf(r).agent, Kind: callKind(r.Header), Status: res.StatusCode,
-					Millis: time.Since(start).Milliseconds(), Error: said, headers: headerLogOf(r.Context()), requestText: requestText})
+				if tr != nil {
+					s.record(Call{Route: routeOf(tr), Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
+						Provider: "openai", Agent: callerOf(r).agent, Kind: callKind(r.Header), Status: res.StatusCode,
+						Millis: time.Since(start).Milliseconds(), Error: said, headers: headerLogOf(r.Context()), requestText: requestText})
+				}
 				end(res.StatusCode, said, 0, 0)
 				return
 			}
@@ -1949,6 +1983,9 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		break
 	}
 	if sniff == nil {
+		if res.StatusCode >= 400 {
+			end(res.StatusCode, provider.APIError(refusal, res.Status), 0, 0)
+		}
 		return
 	}
 	call := Call{Time: start, From: provider.Responses, To: provider.Responses, Model: bodyModel(),
