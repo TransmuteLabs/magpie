@@ -202,10 +202,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await more(page.locator(".editor .acc", { hasText: "me@example.com" }));
       await page.locator(".editor .acc", { hasText: "me@example.com" }).getByRole("button", { name: w.out, exact: true }).click();
       const ask = page.locator("#modal .forget-ask");
-      await ask.getByRole("button", { name: w.out, exact: true }).click();
+      const signOut = ask.getByRole("button", { name: w.out, exact: true });
+      await signOut.click();
       await page.waitForFunction(() => /me@example\.com/.test([...document.querySelectorAll(".editor-error, #status")].map((n) => n.textContent).join(" ")));
       const said = await page.evaluate(() => [...document.querySelectorAll(".editor-error, #status")].map((n) => n.textContent).join(" "));
       assert.match(said, w.refused);
+      assert.equal(await signOut.isEnabled(), true);
+      assert.equal(await signOut.evaluate((b) => b.classList.contains("busy")), false);
       assert.deepEqual(errors, []);
     });
   }

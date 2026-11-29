@@ -91,7 +91,10 @@ export function askSignOutLogin(a, l) {
     go.disabled = true;
     go.classList.add("busy");
     if (await accountAction("login/forget", { agent: a.agent, user: l.user }, t("{agent} signed out of {user}", { agent: a.agentName, user: l.user }), true)) closeConfirmAsk();
-    else go.disabled = false;
+    else {
+      go.disabled = false;
+      go.classList.remove("busy");
+    }
   };
   const cancel = el("button", "text", t("Cancel"));
   cancel.onclick = cancelAsk;
