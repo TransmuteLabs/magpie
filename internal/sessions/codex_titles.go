@@ -82,7 +82,7 @@ func CodexTitles(ids []string) map[string]string {
 	}
 	if authority.native("codex") {
 		result := codexTitlesAt(codexTitleIndexPath(), ids)
-		if authority.current(ctx) {
+		if authority.currentNative(ctx) {
 			return result
 		}
 		return map[string]string{}
@@ -168,7 +168,7 @@ func CodexTitleRecipients(digests []string) map[string][]TitleApplication {
 		}
 	}
 	codexTitles.Unlock()
-	if !authority.current(ctx) {
+	if !authority.currentNative(ctx) {
 		return map[string][]TitleApplication{}
 	}
 	return out

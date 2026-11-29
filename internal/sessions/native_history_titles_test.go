@@ -11,6 +11,37 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
+func TestNativeTitlePublicationAcrossSourceRefresh(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		owners    map[string]bool
+		wantTitle string
+	}{
+		{name: "records change", wantTitle: "Native Pi title"},
+		{name: "native owner changes", owners: map[string]bool{"pi": true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setup(t)
+			before := sourceView.Load()
+			t.Cleanup(func() { sourceView.Store(before) })
+			epoch := sourceEpoch.Load()
+			publishPreparedSourceView(&sessionSourceView{epoch: epoch})
+
+			got := publishNativeTitles("pi-desktop", func() map[string]string {
+				publishPreparedSourceView(&sessionSourceView{
+					epoch:   epoch,
+					owners:  test.owners,
+					records: []*sessionSourceRecord{{summary: &state{Title: "Delegated title"}}},
+				})
+				return map[string]string{"pi-session": "Native Pi title"}
+			}, "pi")
+			if got["pi-session"] != test.wantTitle {
+				t.Fatalf("published title = %q, want %q", got["pi-session"], test.wantTitle)
+			}
+		})
+	}
+}
+
 func TestNativeHistoryDelegationGuardsAuxiliaryTitles(t *testing.T) {
 	for _, mode := range []string{"native", "delegated", "delegated-stale", "pi-desktop-off"} {
 		t.Run(mode, func(t *testing.T) {

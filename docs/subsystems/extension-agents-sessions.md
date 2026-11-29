@@ -132,8 +132,9 @@ generation without starting the decoder. Rooted storage claims exclude native
 accounting too, since read-only SQLite can create sidecars. An unresolved
 binding or unreadable claim cannot grant another reader.
 Direct `DesktopTitles` and `PIDesktopTitles` use the same publication snapshot
-without preparing workers or taking the session-cache mutex, so gateway title
-lookups and session assembly have the same ownership boundary.
+without preparing workers or taking the session-cache mutex. Native title
+lookups, including the native Codex title index, recheck consent and ownership
+at publication and keep their results through SDK record-only refreshes.
 
 The checked input reader is shared with conversion. Optional `session.inputs.v1`
 planning and source decoding use the same package/config lease and approved

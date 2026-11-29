@@ -112,6 +112,11 @@ func (before historyPublication) current(ctx context.Context) bool {
 	return err == nil && before.same(after)
 }
 
+func (before historyPublication) currentNative(ctx context.Context) bool {
+	after, err := inspectHistoryPublication(ctx)
+	return err == nil && before.sameNative(after)
+}
+
 func (before historyPublication) same(after historyPublication) bool {
 	return before.view == after.view && before.samePermissions(after)
 }
@@ -157,7 +162,7 @@ func publishNativeTitles(agent string, read func() map[string]string, aliases ..
 		}
 	}
 	result := read()
-	if snapshot.current(ctx) {
+	if snapshot.currentNative(ctx) {
 		return result
 	}
 	return map[string]string{}
