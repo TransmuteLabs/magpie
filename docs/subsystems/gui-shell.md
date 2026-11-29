@@ -166,6 +166,15 @@ updates that state on opening and Escape, as for the other menu buttons.
 `agent-switch-accounts.test.cjs` checks those transitions with its original
 account, mutation and configuration assertions.
 
+### Download source field keeps its row in place
+
+`renderUpdateMirror` in [`updatesource.js`](../../internal/gui/assets/updatesource.js)
+marks its value `data-unrolls`, so the click hold keeps the Download
+source row in place when Use a mirror, Change or Cancel draws its value
+again. The value is centred in the row and moves inside it as the field
+opens, so holding the value itself scrolled a Settings page that was
+already scrolled (#6739; `update-mirror.test.cjs`).
+
 ### First opening of an agent's Details
 
 In the main window, `expandLink` in

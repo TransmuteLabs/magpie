@@ -301,6 +301,10 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 			writeError(w, provider.Chat, call.Status, call.Error)
 			return
 		}
+		var keyID string
+		if c.p.Account == nil && c.p.Key != "" {
+			keyID = provider.KeyID(c.p.Key)
+		}
 		s.trace.update(tr, func(t *Route) {
 			t.Provider = c.p.ID
 			t.Tries = append(t.Tries, Try{ID: c.rest, Model: c.model, Start: at})
@@ -314,7 +318,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 				try.UpstreamFailure = call.UpstreamFailure
 				if status < 400 || last || r.Context().Err() != nil {
 					t.Done, t.Status, t.Error, t.Millis, t.Tokens = true, status, msg, time.Since(start).Milliseconds(), used.Input+used.Output
-					t.Usage = routeUsage(c.p.ID, c.model, used)
+					t.Usage = routeUsage(c.p.ID, c.model, keyID, used)
 				}
 			})
 		}

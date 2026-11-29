@@ -1494,7 +1494,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				t.FirstReasoning = first.reasoningMs()
 				flow := first.flowFor(uu.Reasoning)
 				t.Flow, try.Flow = flow, flow
-				t.Usage = routeUsage("openai", model, uu)
+				t.Usage = routeUsage("openai", model, "", uu)
 				if prompt != nil {
 					t.Prompt = prompt.calibrated(promptCounted(t.Usage), window)
 				}

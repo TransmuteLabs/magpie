@@ -976,12 +976,15 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			capBack time.Time
 			skipped []string
 		)
+		var heard heardHeaders
 		for i := 0; i < len(tries); i++ {
 			m := tries[i]
 			call.Provider, model = m.Provider.ID, m.Model
+			heard.put(nil)
+			tryCtx := withReplySink(ctx, m.Provider.ID, heard.put)
 			next := -1
 			var disposition *requestpolicy.Decision
-			drew, out, code, capBack, err, disposition = s.drawOnAccounts(ctx, memberOn(r, g, m), m.Provider, m.Model, d, func() bool {
+			drew, out, code, capBack, err, disposition = s.drawOnAccounts(tryCtx, memberOn(r, g, m), m.Provider, m.Model, d, func() bool {
 				next = nextPolicyCandidate(ctx, policyMemberCandidates(tries), i+1)
 				return next >= 0
 			})
@@ -1013,6 +1016,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			}
 			skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
 		}
+		heard.into(w.Header())
 		p = drew
 		call.Fallback = strings.Join(skipped, "; ")
 		call.Millis = time.Since(start).Milliseconds()
@@ -1514,6 +1518,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	if p.Account == nil && p.Key == "" {
 		// no key and no account (a local ollama): nothing to go over
 		tried := sideOf(ctx).try(candidateOf(p, model))
+		heardReply(ctx, p, nil)
 		out, code, err := s.draw(ctx, p, model, d)
 		tried(code, err)
 		return p, out, code, time.Time{}, err, nil
@@ -1531,6 +1536,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 		ctx = requestpolicy.WithSelection(ctx, c.restID(), c.p.OwnModelID(c.model))
 		p = c.p
 		tried := sideOf(ctx).try(c)
+		heardReply(ctx, p, nil)
 		out, code, err = s.draw(ctx, p, model, d)
 		tried(code, err)
 		if refusal := provider.FinalRequestRefusal(ctx); refusal != nil && provider.ExtensionOutcome(ctx, true) == nil {
@@ -1854,6 +1860,7 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		return nil, 502, err
 	}
 	defer res.Body.Close()
+	heardReply(ctx, p, res)
 	if drawsCodex(p) {
 		// the image window a ChatGPT account's reply tells, a 200's too,
 		// for its card and a refusal's rest (#6412)
@@ -2682,10 +2689,12 @@ func (s *Server) eachDrawing(ctx context.Context, p provider.Provider, n int, as
 		return drawn{}, http.StatusConflict, err
 	}
 	type result struct {
-		out  drawn
-		code int
-		err  error
+		out     drawn
+		code    int
+		err     error
+		headers http.Header
 	}
+	sink, hasSink := ctx.Value(replySinkKey{}).(replySink)
 	results := make([]result, n)
 	var wg sync.WaitGroup
 	for i := range n {
@@ -2693,13 +2702,22 @@ func (s *Server) eachDrawing(ctx context.Context, p provider.Provider, n int, as
 		go func() {
 			defer wg.Done()
 			childContext, child := provider.WithExtensionAttempt(ctx)
+			var heard heardHeaders
+			if hasSink {
+				childContext = withReplySink(childContext, sink.id, heard.put)
+			}
 			o, c, e := ask(childContext)
 			if p.IsExtension() {
 				totals := normalizedExtensionUsage(p, child, Usage{Input: o.Input, Output: o.Output})
 				o.usage = &totals
 			}
 			provider.MergeExtensionOutcome(ctx, child, e != nil || c >= 400)
-			results[i] = result{o, c, e}
+			var headers http.Header
+			if hasSink {
+				headers = make(http.Header)
+				heard.into(headers)
+			}
+			results[i] = result{out: o, code: c, err: e, headers: headers}
 		}()
 	}
 	wg.Wait()
@@ -2707,7 +2725,11 @@ func (s *Server) eachDrawing(ctx context.Context, p provider.Provider, n int, as
 	code := 200
 	var firstErr error
 	var costsMixed bool
+	var headers, errorHeaders http.Header
 	for _, r := range results {
+		if headers == nil || len(out.Images) == 0 && len(r.out.Images) > 0 {
+			headers = r.headers
+		}
 		if r.out.usage != nil {
 			v := *r.out.usage
 			if out.usage == nil {
@@ -2757,6 +2779,7 @@ func (s *Server) eachDrawing(ctx context.Context, p provider.Provider, n int, as
 		}
 		if r.err != nil && firstErr == nil {
 			firstErr, code = r.err, r.code
+			errorHeaders = r.headers
 		}
 	}
 	// An accepted failed child fences the whole request even if a sibling drew.
@@ -2768,7 +2791,13 @@ func (s *Server) eachDrawing(ctx context.Context, p provider.Provider, n int, as
 	}
 	// some images drawn is an answer; none, the first failure
 	if len(out.Images) == 0 && firstErr != nil {
+		if hasSink {
+			sink.put(errorHeaders)
+		}
 		return out, code, firstErr
+	}
+	if hasSink {
+		sink.put(headers)
 	}
 	return out, 200, nil
 }

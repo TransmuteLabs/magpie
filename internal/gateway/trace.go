@@ -223,14 +223,15 @@ type Route struct {
 // RouteUsage is one billable attempt's pricing inputs, kept in routing history.
 // Its JSON keys also read the earlier history that stored full usage records.
 type RouteUsage struct {
-	Provider     string `json:"provider"`
-	Model        string `json:"model"`
-	Input        int    `json:"in"`
-	Output       int    `json:"out"`
-	CacheRead    int    `json:"cache_read,omitempty"`
-	CacheWrite   int    `json:"cache_write,omitempty"`
-	CacheWrite1h int    `json:"cache_write_1h,omitempty"`
-	Reasoning    int    `json:"reasoning,omitempty"`
+	ProviderKeyID string `json:"providerKeyId,omitempty"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Input         int    `json:"in"`
+	Output        int    `json:"out"`
+	CacheRead     int    `json:"cache_read,omitempty"`
+	CacheWrite    int    `json:"cache_write,omitempty"`
+	CacheWrite1h  int    `json:"cache_write_1h,omitempty"`
+	Reasoning     int    `json:"reasoning,omitempty"`
 	// CacheUnknown: the vendor counted no cache tokens, so the Routing
 	// page shows no hit rate rather than 0% (Kiro, zeewell on X)
 	CacheUnknown bool `json:"cache_unknown,omitempty"`
@@ -243,7 +244,7 @@ type RouteUsage struct {
 
 // PricingRecord lets the routing view reuse the ledger's effective prices.
 func (u RouteUsage) PricingRecord() usage.Record {
-	return usage.Record{Provider: u.Provider, Model: u.Model, Input: u.Input,
+	return usage.Record{Provider: u.Provider, ProviderKeyID: u.ProviderKeyID, Model: u.Model, Input: u.Input,
 		Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h,
 		Reasoning: u.Reasoning, ReportedCost: u.ReportedCost, OwnCost: u.ReportedCost.USD()}
 }
@@ -1212,19 +1213,19 @@ func swapped(sent, served string) bool { return usage.Swapped(sent, served) }
 // from the last (promptCounted), and is the request's own. So are the
 // calls its advisor made at the vendor, under the advisor's model
 // (advisorRouteUsage, #6977).
-func routeUsage(id, model string, u Usage) []RouteUsage {
-	out := advisorRouteUsage(id, u)
+func routeUsage(id, model, keyID string, u Usage) []RouteUsage {
+	out := advisorRouteUsage(id, keyID, u)
 	if d := u.Deferred; d != nil && d.Input+d.Output+d.CacheRead+d.CacheWrite > 0 {
-		out = append(out, routeUsageEntry(id, model, *d))
+		out = append(out, routeUsageEntry(id, model, keyID, *d))
 	}
 	if u.Input+u.Output+u.CacheRead+u.CacheWrite == 0 && u.Credits == nil && u.ReportedCost == nil {
 		return out
 	}
-	return append(out, routeUsageEntry(id, model, u))
+	return append(out, routeUsageEntry(id, model, keyID, u))
 }
 
-func routeUsageEntry(id, model string, totals Usage) RouteUsage {
-	return RouteUsage{Provider: id, Model: model, Input: totals.Input, Output: totals.Output,
+func routeUsageEntry(id, model, keyID string, totals Usage) RouteUsage {
+	return RouteUsage{Provider: id, ProviderKeyID: keyID, Model: model, Input: totals.Input, Output: totals.Output,
 		CacheRead: totals.CacheRead, CacheWrite: totals.CacheWrite, CacheWrite1h: totals.CacheWrite1h, Reasoning: totals.Reasoning,
 		CacheUnknown: totals.cacheNotCounted(), Credits: totals.Credits, ReportedCost: totals.ReportedCost}
 }
