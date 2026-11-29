@@ -44,7 +44,15 @@ func Window(target string) (w *WindowSpec, only bool) {
 // WindowFromData reads metadata already obtained by the caller. It never
 // loads a plugin host.
 func WindowFromData(target string, b []byte) (*WindowSpec, bool) {
-	return windowmeta.WindowFromData(target, b)
+	hooks, valid := gatewayHookPath(b)
+	if !valid {
+		return nil, false
+	}
+	window, only := windowmeta.WindowFromData(target, b)
+	if window != nil {
+		window.Hooks = hooks != ""
+	}
+	return window, only
 }
 
 // FileIn is a file at rel inside dir, never a directory or a link outside it.

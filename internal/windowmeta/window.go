@@ -28,6 +28,9 @@ type WindowSpec struct {
 	// Reads are the reads it asked for that magpie has (PageReads), in
 	// the order asked.
 	Reads []string
+	// Hooks is set by the legacy package reader when it declares request
+	// hooks outside the page sandbox.
+	Hooks bool
 }
 
 // PageSpec is a plugin's own page in magpie's window.

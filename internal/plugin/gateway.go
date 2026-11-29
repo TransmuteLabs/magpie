@@ -35,16 +35,29 @@ func Gateway(target string) string {
 		}
 		return ""
 	}
+	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	if err != nil {
+		return ""
+	}
+	hooks, _ := gatewayHookPath(b)
+	if hooks == "" {
+		return ""
+	}
+	return filepath.Join(target, filepath.FromSlash(hooks))
+}
+
+// gatewayHookPath reads the declaration from package metadata without
+// reopening the manifest. The bool distinguishes absence from invalid data.
+func gatewayHookPath(data []byte) (string, bool) {
 	var pkg struct {
 		Magpie struct {
 			Hooks string `json:"hooks"`
 		} `json:"magpie"`
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
-	if err != nil || json.Unmarshal(b, &pkg) != nil || strings.TrimSpace(pkg.Magpie.Hooks) == "" {
-		return ""
+	if json.Unmarshal(data, &pkg) != nil {
+		return "", false
 	}
-	return filepath.Join(target, filepath.FromSlash(strings.TrimSpace(pkg.Magpie.Hooks)))
+	return strings.TrimSpace(pkg.Magpie.Hooks), true
 }
 
 // GatewayOnly distinguishes request hooks from packages that also serve a
