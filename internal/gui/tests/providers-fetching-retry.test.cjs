@@ -1,8 +1,8 @@
 // Run with `node --test internal/gui/tests/providers-fetching-retry.test.cjs`;
 // no browser is needed. While the backend says the accounts' lists are on
 // their way (fetching), the page asks again every few seconds — the timer is
-// the only thing that brings them in, so a read that failed, or a reload that
-// did, must put the next one back rather than ending the asking. The guards
+// the only thing that brings them in, so a read or publication that failed
+// must put the next one back rather than ending the asking. The guards
 // that pause it (another page, an open editor, a hidden window, lists that are
 // in) still hold, and only one timer is ever pending. providers-fetching.test.cjs
 // checks the same feature in a browser; this one lifts the real
@@ -39,7 +39,7 @@ assert.ok(rtLine, "app.js no longer has rtView");
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 // page() is the Providers page with the globals the function reads, timers
-// that only fire when the test says so, and a fake api()/loadProviders().
+// that only fire when the test says so, and a fake api()/loadProvidersNow().
 // fire() runs the pending timer and waits for the read it starts.
 function page() {
   const script = [
@@ -52,15 +52,15 @@ const magpie = { page: (v) => (v === "gateway" ? { loads: "providers" } : undefi
     `
 const document = { hidden: false };
 let providers = { fetching: true, providers: [], gateway: { calls: 0 } };
+let providersRead = 0;
 const timers = [];
 let seq = 0, apiCalls = 0, reloads = 0, reloadFails = false;
 let answer = () => Promise.resolve(null);
 function setTimeout(fn, ms) { const t = { id: ++seq, ms, cancelled: false, fired: false, fn }; timers.push(t); return t; }
 function clearTimeout(t) { if (t) t.cancelled = true; }
 function api(path) { apiCalls++; return answer(path); }
-// as the real loadProviders ends by asking again, so does this one — unless it
-// throws first, which is the reload that failed
-async function loadProviders() { reloads++; if (reloadFails) throw new Error("reload failed"); providersWhileFetching(); }
+// A changed poll publishes the same payload it read, then asks again.
+async function loadProvidersNow(next) { reloads++; if (!next || reloadFails) throw new Error("publication failed"); providers = next; providersWhileFetching(); }
 `,
     providersSource,
     `
@@ -70,9 +70,11 @@ globalThis.page = {
   fire: async () => { const t = timers.filter((x) => !x.cancelled && !x.fired).pop(); t.fired = true; await t.fn(); },
   counts: () => ({ api: apiCalls, reloads }),
   fetching: (v) => { providers.fetching = v; },
+  replace: (value) => { providers = value; },
   set: (k, v) => { if (k === "view") view = v; else if (k === "editing") editing = v; else if (k === "adding") adding = v; else if (k === "hidden") document.hidden = v; else if (k === "reloadFails") reloadFails = v; },
   answers: (payload) => { answer = () => Promise.resolve(payload); },
   refuses: () => { answer = () => Promise.reject(new Error("no answer")); },
+  waitForAnswer: () => { let resolve; answer = () => new Promise((done) => { resolve = done; }); return (value) => resolve(value); },
 };
 `,
   ].join("\n");
@@ -120,6 +122,59 @@ test("an answer that says the lists are in stops the asking", async () => {
   p.arm();
   await p.fire();
   assert.equal(p.pending(), 0, "the asking went on after the lists were in");
+});
+
+test("a poll loses ownership when the Providers list is replaced", async () => {
+  const p = page();
+  const answer = p.waitForAnswer();
+  p.arm();
+  const polling = p.fire();
+  p.replace(null);
+  answer(changed());
+  await polling;
+  assert.deepEqual(plain(p.counts()), { api: 1, reloads: 0 });
+});
+
+function pendingProviderReads() {
+  const context = vm.createContext({});
+  const readCounter = source.match(/^let providersRead = .*$/m)?.[0] || "";
+  vm.runInContext(`
+let providers = { providers: [{id: "initial"}], gateway: {} };
+let view = "providers", editing = null, adding = false;
+const pending = [];
+const api = () => new Promise((resolve) => pending.push(resolve));
+const providersPage = () => false, rtView = () => false;
+const renderSideGw = () => {}, renderProviders = () => {}, renderArchive = () => {};
+const providersWhileFetching = () => {}, loadUpstream = () => {}, discoverLocalProviders = () => {};
+${readCounter}
+${lift("async function loadProvidersNow(")}
+globalThis.harness = {
+  load: loadProvidersNow,
+  replace: (id) => { providers = { providers: [{id}], gateway: {} }; },
+  reply: (index, id) => pending[index]({ providers: [{id}], gateway: {} }),
+  current: () => providers.providers[0].id,
+};
+`, context);
+  return context.harness;
+}
+
+test("an older Providers read cannot replace a newer completed read", async () => {
+  const p = pendingProviderReads();
+  const older = p.load(), newer = p.load();
+  p.reply(1, "newer");
+  await newer;
+  p.reply(0, "older");
+  await older;
+  assert.equal(p.current(), "newer");
+});
+
+test("a Providers read cannot replace a provider saved while it waited", async () => {
+  const p = pendingProviderReads();
+  const reading = p.load();
+  p.replace("saved");
+  p.reply(0, "old");
+  await reading;
+  assert.equal(p.current(), "saved");
 });
 
 test("nothing is set while the lists are not on their way", () => {

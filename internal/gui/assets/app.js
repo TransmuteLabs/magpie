@@ -6175,13 +6175,15 @@ function loadProviders() {
 }
 
 const rtView = (v) => v === "routing" || v === "groups";
-async function loadProvidersNow() {
+let providersRead = 0;
+async function loadProvidersNow(polled) {
   // The page's first opening (#1519, fatkun): a list is drawn at once, as
   // the Agents page draws the last state, and the fresh one replaces it
   // when it is in — the one read in the background after the start, else
   // the one kept from the last read (this run's or the run before's). The
   // read in the background still on its way is waited for, not asked again.
-  let fresh = null, kept = null;
+  const read = ++providersRead;
+  let was = providers, fresh = polled, kept = null;
   if (!providers) {
     const early = providersEarly;
     providersEarly = null;
@@ -6199,8 +6201,8 @@ async function loadProvidersNow() {
     }
   }
   fresh ||= api("providers");
-  if (kept) {
-    providers = kept;
+  if (kept && providers === was && read === providersRead) {
+    providers = was = kept;
     renderSideGw(providers.gateway);
     if (typeof editing === "string" && !providers.providers.some((p) => p.id === editing)) editing = null;
     if (providersPage(view)) magpie.call(view, "render", null);
@@ -6212,11 +6214,9 @@ async function loadProvidersNow() {
   // a plugin's page opened from another that had the list: drawn from it
   // at once (#123)
   else if (providersPage(view)) magpie.call(view, "draft");
-  const was = providers;
   const next = await fresh;
-  // a change saved meanwhile drew the list it was answered with, newer
-  // than this read
-  if (kept && providers !== kept) return;
+  // Keep a newer read or a change saved while this one was on its way.
+  if (read !== providersRead || providers !== was) return;
   providers = next;
   renderSideGw(providers.gateway);
   // a reload's provider may be gone since
@@ -6245,13 +6245,13 @@ function providersWhileFetching() {
   if (!providers?.fetching) return;
   providersWhileFetching.timer = setTimeout(async () => {
     if (!(view === "providers" || rtView(view) || providersPage(view)) || editing !== null || adding || document.hidden) return;
+    const was = providers, read = providersRead;
     let next;
     try { next = await api("providers"); } catch { providersWhileFetching(); return; }
+    if (read !== providersRead || providers !== was) { providersWhileFetching(); return; }
     const json = (p) => JSON.stringify({ ...p, fetching: false, gateway: { ...p.gateway, calls: 0 } });
     if (json(next) !== json(providers)) {
-      // a reload that failed says nothing about the lists being in: it is
-      // asked again too, as loadProviders would have
-      try { await loadProviders(); } catch { providersWhileFetching(); }
+      try { await loadProvidersNow(next); } catch { providersWhileFetching(); }
     }
     else { providers.fetching = next.fetching; providersWhileFetching(); }
   }, 2500);
