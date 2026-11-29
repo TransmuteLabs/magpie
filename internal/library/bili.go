@@ -132,11 +132,12 @@ var biliPath = func() string {
 		}
 		return own
 	}
-	if p := biliFindTool("bili"); p != "" && pick(p) {
-		return p
+	first := biliFindTool("bili")
+	if first != "" && pick(first) {
+		return first
 	}
 	for _, p := range biliFindTools("bili") {
-		if pick(p) {
+		if p != first && pick(p) {
 			return p
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/testenv"
@@ -89,5 +90,29 @@ func TestBiliPathKeepsABiliThatFailedToAnswer(t *testing.T) {
 	proc.Forget()
 	if got := biliPath(); got != broken {
 		t.Fatalf("biliPath = %q, want the bili that failed to answer, %q", got, broken)
+	}
+}
+
+func TestBiliPathChecksAnUnresponsiveCandidateOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake bilis are shell scripts")
+	}
+	h := sandbox(t)
+	broken := filepath.Join(h, "bin", "bili")
+	global := filepath.Join(h, ".local", "bin", "bili")
+	testenv.Program(t, broken, "#!/bin/sh\nexit 127\n")
+	testenv.Program(t, global, "#!/bin/sh\necho '0.1.215 (4d2382bd5)'\n")
+	proc.Forget()
+	checks := 0
+	run := biliRun
+	biliRun = func(bin string, tools []string, timeout time.Duration, args ...string) (string, error) {
+		if bin == broken {
+			checks++
+		}
+		return run(bin, tools, timeout, args...)
+	}
+	t.Cleanup(func() { biliRun = run })
+	if got := biliPath(); got != global || checks != 1 {
+		t.Fatalf("biliPath = %q with %d checks of %q, want %q and one check", got, checks, broken, global)
 	}
 }
