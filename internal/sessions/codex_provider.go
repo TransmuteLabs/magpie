@@ -400,6 +400,11 @@ func moveCodexPaths(id, to string, paths []string, now time.Time, admit func() e
 		os.RemoveAll(dir)
 		return CodexMove{}, err
 	}
+	unlockOwner, err := lockNativeHistoryMutation("codex")
+	if err != nil {
+		return CodexMove{}, errors.Join(err, os.RemoveAll(dir))
+	}
+	defer unlockOwner()
 	if admit != nil {
 		if err := admit(); err != nil {
 			return CodexMove{}, errors.Join(err, os.RemoveAll(dir))

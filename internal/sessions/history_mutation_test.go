@@ -200,3 +200,60 @@ func TestNativeTrashRefusesDuringHistoryAuthorityChange(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeHistoryMovesRefuseDuringAuthorityChange(t *testing.T) {
+	for _, authority := range []struct {
+		name string
+		path func() string
+	}{
+		{"source binding", sourceBindingsPath},
+		{"storage consent", storageConsentsPath},
+	} {
+		t.Run(authority.name, func(t *testing.T) {
+			_, codex := manageSetup(t)
+			session, ok := Find("codex", mgCX)
+			if !ok {
+				t.Fatal("native Codex session missing")
+			}
+			codexBefore, err := os.ReadFile(session.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := codexStateDB(t, codex, mgCX, "openai")
+
+			root, source, relocate := relocationFixture(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", root)
+			claudePath := filepath.Join(source, mgCC+".jsonl")
+			claudeBefore, err := os.ReadFile(claudePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, err := RelocateClaudeProject(relocate)
+			if err != nil || preview.Token == "" {
+				t.Fatalf("native Claude preview: %+v, %v", preview, err)
+			}
+			relocate.Token = preview.Token
+
+			unlock, held := filelock.Lock(authority.path()+".lock", 0)
+			if !held {
+				t.Fatal("could not hold history authority")
+			}
+			defer unlock()
+			if out, err := MoveCodexProvider(mgCX, "magpie"); out.Backup != "" || !errors.Is(err, extension.ErrActionChanged) {
+				t.Errorf("Codex provider move while authority was held: %+v, %v", out, err)
+			}
+			if out, err := RelocateClaudeProject(relocate); out.Backup != "" || !errors.Is(err, extension.ErrActionChanged) {
+				t.Errorf("Claude relocation while authority was held: %+v, %v", out, err)
+			}
+			if got, err := os.ReadFile(session.Path); err != nil || !bytes.Equal(got, codexBefore) {
+				t.Errorf("Codex rollout changed: %v", err)
+			}
+			if provider, _, _ := threadProvider(t, db, mgCX); provider != "openai" {
+				t.Errorf("Codex DB provider changed to %q", provider)
+			}
+			if got, err := os.ReadFile(claudePath); err != nil || !bytes.Equal(got, claudeBefore) {
+				t.Errorf("Claude transcript changed: %v", err)
+			}
+		})
+	}
+}

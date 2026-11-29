@@ -1965,6 +1965,10 @@ The [native Codex adapter](../../internal/sessions/codex_resume.go) resolves
 the saved provider only at launch. A provider move rechecks authority after
 acquiring the writer locks and again before rewriting the rollout. A canceled
 move at that boundary discards its staged backup.
+The provider move and Claude project relocation take the same persistent
+history-ownership locks as native Trash and Restore before publishing.
+The locks cover the rollout and SQLite rewrite or the directory swap.
+A relocation preview only checks authority and makes no changes.
 
 Codex 0.166 resumes a thread only on the provider it was saved with (its
 state-database row, else its `session_meta`): on another, `codex resume`

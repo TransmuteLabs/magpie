@@ -53,11 +53,19 @@ func RelocateClaudeProject(in ClaudeRelocation) (ClaudeRelocationResult, error) 
 	if err != nil {
 		return ClaudeRelocationResult{}, err
 	}
-	out, err := relocateClaudeProject(root, target, in, func() error {
+	out, err := relocateClaudeProject(root, target, in, func() (func(), error) {
 		if sourceBeforePublish != nil {
 			sourceBeforePublish()
 		}
-		return admit()
+		unlock, err := lockNativeHistoryMutation("claude")
+		if err != nil {
+			return nil, err
+		}
+		if err := admit(); err != nil {
+			unlock()
+			return nil, err
+		}
+		return unlock, nil
 	})
 	if out.Backup == "" {
 		if changed := admit(); changed != nil {
@@ -248,7 +256,7 @@ func relocateClaudeIndex(b []byte, source, dest, from, to string) ([]byte, error
 	return json.Marshal(index)
 }
 
-func relocateClaudeProject(root, target string, in ClaudeRelocation, admit func() error) (ClaudeRelocationResult, error) {
+func relocateClaudeProject(root, target string, in ClaudeRelocation, admit func() (func(), error)) (ClaudeRelocationResult, error) {
 	out := ClaudeRelocationResult{From: in.From, To: in.To, WSL: in.WSL}
 	from, to, err := relocationPaths(in)
 	if err != nil {
@@ -410,9 +418,11 @@ func relocateClaudeProject(root, target string, in ClaudeRelocation, admit func(
 		return out, err
 	}
 	if admit != nil {
-		if err := admit(); err != nil {
+		release, err := admit()
+		if err != nil {
 			return ClaudeRelocationResult{}, errors.Join(err, os.RemoveAll(backup))
 		}
+		defer release()
 	}
 	if err := publishClaudeRelocation(source, dest, backup); err != nil {
 		return out, err
