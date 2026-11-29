@@ -1419,18 +1419,24 @@ func bring(b backup.Bundle, part string, own map[string]bool) error {
 		_, err := bringLibrary(b)
 		return err
 	case agentFilesPart:
-		if b.AgentFiles == nil {
-			return nil
-		}
-		r, err := library.PutAgentFiles(*b.AgentFiles)
-		if err == nil && r != nil {
-			for _, p := range r.Problems {
-				log.Printf("sync: %s's settings: %s", p.Agent, p.Error)
-			}
-		}
+		_, err := bringAgentFiles(b.AgentFiles)
 		return err
 	}
 	return nil
+}
+
+func bringAgentFiles(files *[]library.AgentFile) ([]library.Problem, error) {
+	if files == nil {
+		return nil, nil
+	}
+	result, err := library.PutAgentFiles(*files)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range result.Problems {
+		log.Printf("sync: %s's settings: %s", p.Agent, p.Error)
+	}
+	return result.Problems, nil
 }
 
 // takeAgentFiles is from's agents' settings over to's, an agent's that
@@ -1450,6 +1456,26 @@ func takeAgentFiles(to, from *[]library.AgentFile) *[]library.AgentFile {
 		}
 	}
 	return &out
+}
+
+// withUnappliedAgentFiles leaves these files unknown for the union sent
+// back to the server. The local snapshot still records what is on disk.
+func withUnappliedAgentFiles(local backup.Bundle, problems []library.Problem) backup.Bundle {
+	if len(problems) == 0 || local.AgentFiles == nil {
+		return local
+	}
+	files := slices.Clone(*local.AgentFiles)
+	for _, problem := range problems {
+		row := library.AgentFile{Agent: problem.Agent, Unread: true}
+		i := slices.IndexFunc(files, func(file library.AgentFile) bool { return file.Agent == row.Agent })
+		if i < 0 {
+			files = append(files, row)
+		} else {
+			files[i] = row
+		}
+	}
+	local.AgentFiles = &files
+	return local
 }
 
 // bringLibrary puts the library b carries here, and says what of it
@@ -1903,6 +1929,7 @@ func syncOnce(ctx context.Context, c Config, st *state, pv *Plan) error {
 		}
 	}
 	broughtLib := false
+	var unappliedAgentFiles []library.Problem
 	for _, p := range bringIn {
 		if p == "agents" {
 			got, err := bringAgents(remote.Agents, afterW)
@@ -1915,6 +1942,13 @@ func syncOnce(ctx context.Context, c Config, st *state, pv *Plan) error {
 		if p == "library" {
 			probs, err := bringLibrary(remote)
 			st.LibraryProblems, broughtLib = probs, true
+			if err != nil {
+				return fmt.Errorf("bringing in the %s: %w", p, err)
+			}
+			continue
+		}
+		if p == agentFilesPart {
+			unappliedAgentFiles, err = bringAgentFiles(remote.AgentFiles)
 			if err != nil {
 				return fmt.Errorf("bringing in the %s: %w", p, err)
 			}
@@ -1964,7 +1998,7 @@ func syncOnce(ctx context.Context, c Config, st *state, pv *Plan) error {
 		// out here, so what this computer has of its own besides goes up
 		// with them, for the others
 		if slices.Contains(bringIn, agentFilesPart) && !c.FollowServer {
-			take(&merged, local, agentFilesPart)
+			take(&merged, withUnappliedAgentFiles(local, unappliedAgentFiles), agentFilesPart)
 		}
 	}
 	// the sign-ins, when they go: merged one by one, the later renewed of

@@ -600,11 +600,15 @@ with them (`Parts.AgentFiles`). Back up by itself doesn't carry them.
   changed keys are kept (`edit.KV`). A file that can't be parsed is left as
   it is and reported (`Problems`), and an agent with no folder here gets no
   file (`TestPutAgentFilesMerges`, `TestPutAgentFilesNoAgentNoFile`).
+  Restore holds the agent's ownership lock through the edit. An active or
+  pending SDK profile, or an unreadable ownership ledger, leaves its base
+  file untouched and reports a problem. Other agents still restore.
 - **Sync.** `agentfiles` is a part of its own, listed by `c.parts()` only
   with the switch on, so a computer with it off neither sends nor takes
   them, keeps the server's, and is never told it left them out. The newer
   side wins the part as with any other; a computer that brings them in
-  sends the union back up, so both end with each other's keys, and a
+  sends the union back up, preserving the server's files for agents that
+  reported a restore problem. With successful restores both end with each other's keys, and a
   second sync sends nothing (`TestSyncAgentFiles`). The preview lists them
   per key and never as removed, since nothing here is taken out. Undo puts
   back no file: the copies in the backups folder are the way back.

@@ -600,6 +600,17 @@ func PutAgentFiles(fs []AgentFile) (*AgentFilesResult, error) {
 // putAgentFile puts f's keys into s's file here, reporting whether it
 // changed it.
 func putAgentFile(s agentFile, f AgentFile, b *backups) (bool, error) {
+	h := home()
+	wrote := false
+	err := agent.WithUnownedLocalAgent(h, s.agent, func() error {
+		var err error
+		wrote, err = putAgentFileLocked(s, f, b, h)
+		return err
+	})
+	return wrote, err
+}
+
+func putAgentFileLocked(s agentFile, f AgentFile, b *backups, h string) (bool, error) {
 	path := s.path()
 	doc, there, err := readAgentFile(s)
 	if err != nil {
@@ -611,7 +622,6 @@ func putAgentFile(s agentFile, f AgentFile, b *backups) (bool, error) {
 		}
 		doc = map[string]any{}
 	}
-	h := home()
 	var kvs []edit.KV
 	for _, k := range f.Keys {
 		if len(k.Path) == 0 || s.left(k.Path) || secretPath(k.Path) {

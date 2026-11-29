@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/backup"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // The agents' own settings in sync (@Elizabe38532427 on X): with the
@@ -81,6 +82,24 @@ func TestSyncAgentFiles(t *testing.T) {
 			t.Errorf("%q went to the server: %s", gone, j)
 		}
 	}
+
+	t.Run("unapplied settings stay on server", func(t *testing.T) {
+		blocked := newComputer(t)
+		blocked.use(t)
+		path := filepath.Join(string(blocked), ".claude", "settings.json")
+		const local = `{"theme": "auto"}`
+		write(t, path, local)
+		write(t, filepath.Join(settings.Dir(), "sdk-agent-bindings.json"), "{")
+		Configure(cfg)
+		now(t)
+		if got, _ := os.ReadFile(path); string(got) != local {
+			t.Errorf("sync changed settings with unknown SDK ownership: %s", got)
+		}
+		got, err := json.Marshal(server(t).AgentFiles)
+		if err != nil || string(got) != string(j) {
+			t.Errorf("sync replaced the server's agent settings after refusing them: %s", got)
+		}
+	})
 
 	b.use(t)
 	bClaude := filepath.Join(string(b), ".claude", "settings.json")
