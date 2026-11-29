@@ -22,6 +22,7 @@ function server(lang, state, posts) {
     const req = route.request();
     const url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
+    // Count the page's own writes, excluding window lifecycle requests (#6668).
     if (isPageLifecycleRequest(req)) return json({});
     if (req.method() === "POST") posts.push(url.pathname);
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });

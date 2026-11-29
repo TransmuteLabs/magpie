@@ -974,10 +974,19 @@ magpie.plugin("library", (ctx) => {
     if (kind === "project") return name ? t("Skill {name}", { name }) : t("The project");
     return what;
   }
+  const fileProblem = (agent, what) => (lib.problems || []).filter((p) => p.agent === agent && p.what === what).map((p) => p.error).join("\n");
+  function fileMark(problem) {
+    const mark = el("span", "lib-filemark");
+    mark.title = problem;
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", t("Not written") + ": " + problem);
+    return mark;
+  }
   // a chip's write changes the list without drawing the page again: the
   // card is put right in place (the chip clicked is held where it is on the
   // screen by app.js, as for any click)
   function syncProblems() {
+    page.querySelector(".lib-mcpfiles")?.replaceWith(mcpFileProblems());
     const was = page.querySelector(":scope > .lib-problems");
     const card = problemsCard();
     if (!was && !card) return;
@@ -2995,6 +3004,8 @@ magpie.plugin("library", (ctx) => {
     const row = el("div", "row lib-row click" + (isOpen ? " open" : "") + (a.asleep ? " asleep" : ""));
     const who = el("div", "who");
     const name = el("div", "name", a.name);
+    const problem = fileProblem(a.agent, "instructions");
+    if (problem) name.append(fileMark(problem));
     who.append(name);
     const sub = el("div", "sub");
     if (a.asleep) { if (a.path) sub.append(el("span", "lib-path", tilde(a.path))); }
@@ -3166,6 +3177,7 @@ magpie.plugin("library", (ctx) => {
     // comes and goes reads as no such feature (the owner, 11-23)
     appendHub(body, hubPart());
     queueMicrotask(loadWeekCalls);
+    body.append(mcpFileProblems());
     if (!lib.servers.length) {
       const add = button(t("＋ Add a server"), "action", () => editServer(null));
       body.append(empty(t("No servers in the library yet"), lib.foundServers.length && !agentless() ? t("Add one, or bring in those your agents already have, below.") : t("Paste a server's JSON from its README, or fill it in."), add));
@@ -3275,6 +3287,26 @@ magpie.plugin("library", (ctx) => {
   function appendHub(body, parts) {
     parts[parts.length - 1].classList.add("lib-hub-end");
     body.append(...parts);
+  }
+
+  // Whole-file failures belong to the agent, not an individual server
+  // Keep them visible even when the summary is hidden or no server is listed
+  function mcpFileProblems() {
+    const list = el("div", "list lib-list lib-mcpfiles");
+    for (const a of lib.agents.filter((a) => a.mcp && (!gatewayPage() || a.remote))) {
+      const problem = fileProblem(a.id, "mcp");
+      if (!problem) continue;
+      const row = el("div", "row lib-row"), who = el("div", "who");
+      const name = el("div", "name", a.name);
+      name.append(fileMark(problem));
+      const sub = el("div", "sub");
+      sub.append(a.asleep ? el("span", "lib-path", tilde(a.mcp)) : pathLink(a.mcp));
+      who.append(name, sub);
+      row.append(agentIcon(a.icon), who);
+      list.append(row);
+    }
+    list.hidden = !list.childElementCount;
+    return list;
   }
 
   // The MCP hub (#2679): magpie as each agent's one MCP server, handing
