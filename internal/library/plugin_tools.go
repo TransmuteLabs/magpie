@@ -218,8 +218,8 @@ func pluginHubTools(ctx context.Context, s *Server) ([]map[string]json.RawMessag
 // ServersFor keeps SDK tool names and descriptions out of shared cached hub
 // cards. Configuration inventory still uses the ordinary Servers method.
 func (theHub) ServersFor(ctx context.Context, agentID string) []gateway.HubServer {
-	servers := hubServers(agentID)
-	out := hubAbouts(servers)
+	servers, direct := hubGiven(agentID)
+	out := hubNotes(servers, direct)
 	for i, server := range servers {
 		if !strings.HasPrefix(server.Plugin, plugin.ExtensionToolPrefix) {
 			continue

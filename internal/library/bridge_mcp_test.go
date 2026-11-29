@@ -100,6 +100,19 @@ func TestRemoteMagpieRouterIsAServer(t *testing.T) {
 	if res, err := hub.Call(ctx, "claude", "home-magpie", "a", json.RawMessage(`{}`)); err != nil || !strings.HasPrefix(hubText(t, res), "remote ") {
 		t.Fatalf("home-magpie's a: %s %v", res, err)
 	}
+	localTool, err := json.Marshal(gateway.HubToolName(fake.Name, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteCard(s, serverSays{}, []map[string]json.RawMessage{
+		{"name": localTool},
+		{"name": json.RawMessage(`"remote-only"`)},
+	})
+	cards := hub.ServersFor(ctx, "claude")
+	index := slices.IndexFunc(cards, func(card gateway.HubServer) bool { return card.Name == s.Name })
+	if index < 0 || !slices.Equal(cards[index].Tools, []gateway.HubToolNote{{Name: "remote-only"}}) {
+		t.Fatalf("contextual hub cards repeated a local tool: %+v", cards)
+	}
 
 	// the provider's key changed
 	f.hs[0].Key = "k2"

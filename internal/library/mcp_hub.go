@@ -301,7 +301,10 @@ func hubGiven(agentID string) (hub, direct []*Server) {
 }
 
 func (theHub) Servers(agentID string) []gateway.HubServer {
-	ss, direct := hubGiven(agentID)
+	return hubNotes(hubGiven(agentID))
+}
+
+func hubNotes(ss, direct []*Server) []gateway.HubServer {
 	out := hubAbouts(ss)
 	// a Remote magpie's router is told of without the tools the agent has
 	// from this Library's own servers (twinTools): its instructions name
