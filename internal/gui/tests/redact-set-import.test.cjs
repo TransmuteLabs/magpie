@@ -175,6 +175,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(ROW).waitFor();
       await settingsDrawn(page);
       assert.deepEqual(await words(page), ["Kestrel", "Osprey"]);
+
+      box.settings = { ...box.settings, redactRuleSet: "fixture.mask/team", maskingSet: "", maskingPrint: "" };
+      await page.reload();
+      await row.waitFor();
+      await settingsDrawn(page);
+      assert.equal(await open.isDisabled(), true, "an SDK rule set can't be replaced by a portable set");
+      assert.equal(await copy.isDisabled(), true, "Copy can't omit the active SDK rules");
+      const localRulesNote = "Masking settings cannot be copied or imported while an SDK rule set is selected";
+      const note = await said(page, localRulesNote);
+      if (lang !== "en") assert.notEqual(note, localRulesNote);
+      assert.equal(await row.locator(".sub").textContent(), note);
+      assert.deepEqual(await fits(page), { over: [], page: false });
       assert.deepEqual(errors, []);
     });
   }

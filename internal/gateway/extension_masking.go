@@ -22,6 +22,26 @@ type selectedMasking struct {
 	enableGeneration string
 }
 
+// PreviewMasking uses the same declarative rules as live requests without
+// retaining the submitted text or acquiring an extension worker.
+func PreviewMasking(ctx context.Context, text string) (string, []gwmw.Hit, bool, error) {
+	cfg, err := settings.SharedChecked()
+	if err != nil {
+		return "", nil, false, err
+	}
+	if cfg.RedactRuleSet != "" {
+		ctx, _, err = extensionMaskingFor(ctx, cfg.RedactRuleSet, masking.Masker{})
+		if err != nil {
+			return "", nil, false, err
+		}
+	}
+	out, hits, off := masking.Preview(ctx, cfg, text)
+	if err := checkExtensionMasking(ctx); err != nil {
+		return "", nil, false, err
+	}
+	return out, hits, off, nil
+}
+
 func extensionMaskingFor(ctx context.Context, selection string, m gwmw.Masker) (context.Context, gwmw.Masker, error) {
 	if selection == "" {
 		return context.WithValue(ctx, selectedMaskingKey{}, selectedMasking{}), m, nil

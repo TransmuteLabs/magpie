@@ -393,10 +393,11 @@ let setImport = null;
 const MASK_SET_KIND = "magpie-masking";
 function maskSetRow(s, sel) {
   const st = setImport || { text: "", err: "" };
+  const localRules = Boolean(s.redactRuleSet);
   const r = el("div", "row pref word-rows");
   r.id = "maskSetRow";
   const who = el("div", "who"), val = el("div", "val");
-  const sub = el("div", "sub", t("Copy them here and import them on another magpie, so both mask alike"));
+  const sub = el("div", "sub", t(localRules ? "Masking settings cannot be copied or imported while an SDK rule set is selected" : "Copy them here and import them on another magpie, so both mask alike"));
   if (s.maskingPrint) {
     const code = el("code", "mask-print", s.maskingPrint.slice(0, 8));
     code.title = t("The same on magpies that mask alike");
@@ -404,7 +405,7 @@ function maskSetRow(s, sel) {
   }
   who.append(el("div", "name", t("All masking settings")), sub);
   const imp = el("div", "word-import");
-  imp.hidden = !setImport;
+  imp.hidden = !setImport || localRules;
   const area = el("textarea", "word-import-in");
   area.rows = 5;
   area.spellcheck = false;
@@ -420,12 +421,12 @@ function maskSetRow(s, sel) {
     const ok = read();
     count.classList.toggle("err", !!st.err || (!ok && !!area.value.trim()));
     count.textContent = st.err || (area.value.trim() ? (ok ? t("Replaces this magpie's masking settings") : t("Not masking settings as Copy writes them")) : "");
-    bring.disabled = !ok;
+    bring.disabled = localRules || !ok;
   };
   const close = () => { setImport = null; renderSettings(); };
   area.oninput = () => { st.text = area.value; st.err = ""; setImport = st; counted(); };
   const bringIn = () => {
-    if (!read()) return;
+    if (localRules || !read()) return;
     bring.disabled = true;
     writingPrefs(api("masking/import", { text: area.value })).then((ns) => {
       prefs = state.settings = ns;
@@ -455,6 +456,7 @@ function maskSetRow(s, sel) {
   counted();
   const open = el("button", "text word-import-open", t("Import…"));
   open.type = "button";
+  open.disabled = localRules;
   open.onclick = () => {
     if (setImport) return close();
     setImport = st;
@@ -463,14 +465,14 @@ function maskSetRow(s, sel) {
   };
   const out = el("button", "text word-copy", t("Copy"));
   out.type = "button";
-  out.disabled = !s.maskingSet;
+  out.disabled = localRules || !s.maskingSet;
   out.onclick = () => copy(s.maskingSet, "", out, t("Masking settings copied"));
   val.append(open, out);
   r.append(who, val, imp);
   // last, after every setting it copies
   ($("#maskActList") || $("#redactList")).append(r);
   // typed in before a redraw, it is typed in after it
-  if (sel && setImport) {
+  if (sel && setImport && !localRules) {
     area.focus(NO_SCROLL);
     try { area.setSelectionRange(...sel); } catch {}
   }
@@ -522,7 +524,7 @@ function maskSetRow(s, sel) {
     }
     wordFocusBack(f);
     ruleBulk(s, rsel);
-    if (s.redact || s.redactPersonal || (s.redactWords || []).length) redactRouteRow(s);
+    if (s.redact || s.redactPersonal || s.redactWords?.length || s.redactRuleSet) redactRouteRow(s);
     unmaskedRow(s);
     maskSetRow(s, ssel);
   };
@@ -534,7 +536,7 @@ function maskSetRow(s, sel) {
 featWho.redact = (line, f) => {
   if (!f.on) return;
   // Settings' own read: /api/state's has no masking fields
-  const say = () => { const s = prefs; if (s && !(s.redact || s.redactPersonal || s.redactWords?.length)) line.prepend(el("span", "warn", t("Nothing is masked yet")), line.childNodes.length ? " · " : ""); };
+  const say = () => { const s = prefs; if (s && !(s.redact || s.redactPersonal || s.redactWords?.length || s.redactRuleSet)) line.prepend(el("span", "warn", t("Nothing is masked yet")), line.childNodes.length ? " · " : ""); };
   if (prefs) say(); else loadSettings().then(say, () => {});
 };
 

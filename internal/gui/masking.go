@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/maskrec"
@@ -199,7 +200,11 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 		if len(in.Text) > previewMax {
 			in.Text = strings.ToValidUTF8(in.Text[:previewMax], "")
 		}
-		text, hits, off := masking.Preview(in.Text)
+		text, hits, off, err := gateway.PreviewMasking(r.Context(), in.Text)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
 		type hit struct {
 			Kind        string `json:"kind"`
 			By          string `json:"by"`

@@ -88,8 +88,9 @@ var ErrNotASet = errors.New("this isn't magpie's masking settings as Copy writes
 
 // The GUI shows these through t(), so each is one fixed text.
 var (
-	errEmptyWord = errors.New("a masked word is empty, so nothing was imported")
-	errBadScore  = errors.New("a local model's threshold is out of range, so nothing was imported")
+	errEmptyWord  = errors.New("a masked word is empty, so nothing was imported")
+	errBadScore   = errors.New("a local model's threshold is out of range, so nothing was imported")
+	errLocalRules = errors.New("Masking settings cannot be copied or imported while an SDK rule set is selected")
 )
 
 // ParseSet reads b as a Set, all of it or nothing: every key Export
@@ -179,6 +180,9 @@ func Import(text []byte) error {
 		return err
 	}
 	return settings.Edit(func(st *settings.Settings) error {
+		if st.RedactRuleSet != "" {
+			return errLocalRules
+		}
 		s.Apply(st)
 		return nil
 	})
@@ -186,6 +190,9 @@ func Import(text []byte) error {
 
 // ExportText is st's Set as Copy puts it on the clipboard.
 func ExportText(st settings.Settings) string {
+	if st.RedactRuleSet != "" {
+		return ""
+	}
 	b, err := json.MarshalIndent(Export(st), "", "  ")
 	if err != nil {
 		return ""

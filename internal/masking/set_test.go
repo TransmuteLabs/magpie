@@ -1,6 +1,7 @@
 package masking
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,25 @@ import (
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/settings"
 )
+
+func TestSetImportPreservesSelectedSDKRules(t *testing.T) {
+	text := ExportText(settings.Settings{Redact: true})
+	st := settings.Defaults()
+	st.RedactRuleSet = "fixture.mask/team"
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	before := settings.Load()
+	if text := ExportText(before); text != "" {
+		t.Fatal("export offered a set without the selected SDK rules")
+	}
+	if err := Import([]byte(text)); !errors.Is(err, errLocalRules) {
+		t.Fatalf("import with selected SDK rules: %v", err)
+	}
+	if got := settings.Load(); !reflect.DeepEqual(got, before) {
+		t.Fatal("refused import changed settings")
+	}
+}
 
 // What Copy writes on one magpie, imported on another, gives the other
 // the same masking fingerprint (eachg0 on X: the middle magpie masks

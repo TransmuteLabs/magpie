@@ -777,6 +777,10 @@ Budget policies use registered bindings for dispatch and publication.
 Declarative masking and provider request recovery use the same enabled-root
 lookup. A failed lookup leaves an explicitly selected policy unavailable.
 Masking reads manifest rules without acquiring a worker.
+The masking preview uses those same rules and checks the selected module
+revision and enablement before returning a result. The portable masking set
+format cannot identify equivalent installed rules on another computer, so
+Copy and Import are unavailable while a local SDK rule set is selected.
 
 ## Window integration
 

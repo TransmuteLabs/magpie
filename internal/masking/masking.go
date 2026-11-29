@@ -71,7 +71,10 @@ func WithForced(ctx context.Context) context.Context {
 // optionsCtx is options with the model's wait ending with ctx, for the
 // route ctx has (WithRoute).
 func optionsCtx(ctx context.Context) redact.Options {
-	st := settings.Shared()
+	return optionsFor(ctx, settings.Shared())
+}
+
+func optionsFor(ctx context.Context, st settings.Settings) redact.Options {
 	o := redact.Options{Secrets: st.Redact, Personal: st.RedactPersonal, Kinds: st.RedactKinds, Words: st.RedactWords, WordsAnyCase: st.RedactWordsAnyCase, WordsWhole: st.RedactWordsWhole, Rules: st.RedactRules,
 		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape}
 	o.Route, _ = ctx.Value(routeKey{}).(string)
@@ -433,8 +436,8 @@ func told(hits *[]gwmw.Hit) func(redact.Hit) {
 // none of its values is masked again later as one seen before. With
 // masking off it is as masking would be turned on (Off says so), so the
 // user can try it first.
-func Preview(s string) (out string, hits []gwmw.Hit, off bool) {
-	o := options()
+func Preview(ctx context.Context, st settings.Settings, s string) (out string, hits []gwmw.Hit, off bool) {
+	o := optionsFor(ctx, st)
 	if !o.Secrets && !o.Personal && len(o.Words) == 0 && len(o.ExtensionRules) == 0 {
 		o.Secrets, o.Personal, off = true, true, true
 	}

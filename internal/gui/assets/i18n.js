@@ -4,6 +4,7 @@
 // works. {name} slots are filled by t(str, vars).
 const I18N = {
   zh: {
+    "Masking settings cannot be copied or imported while an SDK rule set is selected": "选中 SDK 规则集时无法复制或导入脱敏设置",
     "disabled": "已停用",
     "Disabled in Settings › Models ({pattern}): refused on every route": "已在 设置 › 模型 中停用（{pattern}）：所有路由都会拒绝",
     "Check {model} on {provider}": "在 {provider} 上检查 {model}",
@@ -5869,6 +5870,7 @@ const I18N = {
     "taken out of this agent's model list": "已从这个 Agent 的模型列表中移除",
   },
   "zh-TW": {
+    "Masking settings cannot be copied or imported while an SDK rule set is selected": "選取 SDK 規則集時無法複製或匯入脫敏設定",
     "disabled": "已停用",
     "Disabled in Settings › Models ({pattern}): refused on every route": "已在 設定 › 模型 中停用（{pattern}）：所有路由都會拒絕",
     "Check {model} on {provider}": "在 {provider} 上檢查 {model}",
@@ -11718,6 +11720,7 @@ const I18N = {
     "taken out of this agent's model list": "已從這個 Agent 的模型列表中移除",
   },
   ja: {
+    "Masking settings cannot be copied or imported while an SDK rule set is selected": "SDK のルールセットを選択している間は、マスク設定をコピーまたはインポートできません",
     "disabled": "無効",
     "Disabled in Settings › Models ({pattern}): refused on every route": "設定 › モデル で無効にしています（{pattern}）：どの経路でも断られます",
     "Check {model} on {provider}": "{provider} で {model} をチェック",
@@ -17569,6 +17572,7 @@ const I18N = {
     "taken out of this agent's model list": "このエージェントのモデル一覧から外されています",
   },
   de: {
+    "Masking settings cannot be copied or imported while an SDK rule set is selected": "Solange ein SDK-Regelsatz ausgewählt ist, lassen sich Maskierungseinstellungen weder kopieren noch importieren",
     "disabled": "deaktiviert",
     "Disabled in Settings › Models ({pattern}): refused on every route": "In Einstellungen › Modelle deaktiviert ({pattern}): auf jedem Weg abgelehnt",
     "Check {model} on {provider}": "{model} bei {provider} prüfen",

@@ -100,6 +100,16 @@ func TestSDKMaskingRulesOrdinaryGateway(t *testing.T) {
 	}
 	selection := module + "/team"
 	selectSet(selection)
+	preview, hits, off, err := PreviewMasking(ctx, token+" "+ticket+" "+own)
+	if err != nil || off || len(hits) != 3 ||
+		strings.Contains(preview, token) || strings.Contains(preview, ticket) || strings.Contains(preview, own) {
+		t.Fatalf("preview did not apply selected SDK and native rules: %q, %d hits, off=%v, err=%v", preview, len(hits), off, err)
+	}
+	for _, hit := range hits {
+		if _, ok := (masking.Masker{}).Value(hit.Placeholder); ok {
+			t.Fatal("preview remembered a value")
+		}
+	}
 	priorRealtime := &realtimeMask{ctx: preSelection, m: priorMasker}
 	if _, err := priorRealtime.out([]byte(`{"text":"` + token + `"}`)); !errors.Is(err, errExtensionMasking) {
 		t.Fatal("session opened before selection kept dispatching without it", err)
