@@ -8666,8 +8666,12 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
 			}
-			ob, canReplay := readRetryRefusal(r.Context(), off)
-			if canReplay && off.StatusCode == http.StatusBadRequest && effortLevelsNamed.Match(ob) {
+			noneRefused := false
+			if off.StatusCode == http.StatusBadRequest {
+				ob, canReplay := readRetryRefusal(r.Context(), off)
+				noneRefused = canReplay && effortLevelsNamed.Match(ob)
+			}
+			if noneRefused {
 				// none refused too, naming the levels the model takes
 				// (#2670): remembered, and not asked again, and the tools
 				// refusal is the answer, which wrongEndpoint reads: no

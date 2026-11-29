@@ -20,12 +20,13 @@ import (
 // naming the levels the model takes (gpt-6.1-sol there), unless noneOK
 // (gpt-6-astra there). serves answers everything.
 type toolsEffortChat struct {
-	mu       sync.Mutex
-	efforts  []string
-	okEffort string
-	noneOK   bool
-	serves   bool
-	model    string
+	mu           sync.Mutex
+	efforts      []string
+	okEffort     string
+	noneOK       bool
+	serves       bool
+	model        string
+	streamPrefix string
 }
 
 func (c *toolsEffortChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +51,7 @@ func (c *toolsEffortChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	io.WriteString(w, sse(
+	io.WriteString(w, c.streamPrefix+sse(
 		`data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"ok from relay"}}]}`,
 		`data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
 		`data: [DONE]`))
@@ -146,6 +147,24 @@ func TestToolsEffortNoneTaken(t *testing.T) {
 		if got := plain.asked(); code != 200 || !slices.Equal(got, []string{"xhigh"}) {
 			t.Fatalf("plain %d: %d %s, asked %v", i+1, code, body, got)
 		}
+	}
+}
+
+func TestToolsEffortNoneKeepsChatStreamPastErrorReadLimit(t *testing.T) {
+	fresh(t)
+	// Short SSE comments put the normal text and terminator beyond the
+	// refusal reader's one-MiB limit without requiring large event frames.
+	prefix := strings.Repeat(": "+strings.Repeat("a", 2048)+"\n\n", 512)
+	up := &toolsEffortChat{okEffort: "none", noneOK: true, model: "gpt-6-astra", streamPrefix: prefix}
+	toolsEffortOn(t, "relay", "gpt-6-astra", up)
+	code, body := postTo(t, New(), "/v1/chat/completions", fmt.Sprintf(chatToolsBody, "relay/gpt-6-astra"))
+	if got := up.asked(); !slices.Equal(got, []string{"high", "none"}) {
+		t.Fatalf("asked %v, want [high none]", got)
+	}
+	text := strings.Contains(body, "ok from relay")
+	done := strings.Contains(body, "data: [DONE]")
+	if code != 200 || !text || !done {
+		t.Fatalf("retried stream: status=%d text=%t done=%t", code, text, done)
 	}
 }
 

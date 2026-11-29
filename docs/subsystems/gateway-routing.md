@@ -445,6 +445,10 @@ without recording an API refusal.
 If no usable API remains, the existing explicit model API or the provider's
 first configured API remains eligible on the next request.
 
+- When a Chat relay accepts a tools request retried with reasoning off,
+  the gateway streams the accepted reply directly. Only a second HTTP 400
+  is read for the supported-levels error.
+
 - InternLM/SenseNova's `content_check_rejected` error code, or `content_check_error` type when no code is present, is a safety refusal (`filterReasons` in [`fallback.go`](../../internal/gateway/fallback.go), #5221). The match reads the raw or enveloped error object, including an SSE error frame, not the message's words or an answer quoting them. It uses the existing `RefusalRetries` limit and rests no account; at zero retries only the first key is asked. `TestInternLMSafetyRefusal`, `TestInternLMRefusalRequiresTheErrorCode`, `TestInternLMRefusalHonorsZeroRetries`.
 - A fallback happens only while none of the reply has been sent. An agent never gets half a reply from one upstream and the rest from another.
 - Empty-reply fallback requires an explicitly empty reply. A Responses completion can carry its answer only in its terminal `output`; an absent `output` remains unknown. Chat legacy `function_call` is content, as `tool_calls` is. Chat and Gemini chunks are checked for content across all choices before any finish marker is classified. For streamed Chat requests with `n > 1` or Gemini requests with `generationConfig.candidateCount > 1`, one choice finishing empty does not trigger empty-reply fallback while another choice can still answer; a whole reply still checks all choices. A filtered choice does not discard another choice's whole answer. These cases are covered in `nonempty_end_test.go`, with ordinary gateway checks for terminal Responses output, legacy calls and single-event or split multi-answer streams.
