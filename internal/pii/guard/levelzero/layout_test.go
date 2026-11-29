@@ -3,6 +3,8 @@
 package levelzero
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -120,4 +122,231 @@ func TestProbeWithoutNPUHasNoError(t *testing.T) {
 		t.Fatalf("no NPU, yet err %v", err)
 	}
 	t.Logf("NPU %v: %+v, err %v", ok, info, err)
+}
+
+func completeGraphDDI() zeGraphDDI {
+	return zeGraphDDI{
+		pfnCreate:                   1,
+		pfnDestroy:                  2,
+		pfnGetProperties:            3,
+		pfnGetArgumentProperties:    4,
+		pfnSetArgumentValue:         5,
+		pfnAppendGraphInitialize:    6,
+		pfnAppendGraphExecute:       7,
+		pfnGetNativeBinary:          8,
+		pfnDeviceGetGraphProperties: 9,
+		pfnGraphInitialize:          10,
+	}
+}
+
+func TestCheckGraphDDI(t *testing.T) {
+	const (
+		ver10 = 1<<16 | 0
+		ver17 = 1<<16 | 7
+	)
+
+	ddi := completeGraphDDI()
+	if err := checkGraphDDI(&ddi, zeGraphExtVer1_8); err != nil {
+		t.Fatalf("complete v1.8 DDI rejected: %v", err)
+	}
+
+	v10 := completeGraphDDI()
+	v10.pfnGraphInitialize = 0
+	if err := checkGraphDDI(&v10, ver10); err != nil {
+		t.Fatalf("v1.0 DDI with append init rejected: %v", err)
+	}
+
+	directOnly := completeGraphDDI()
+	directOnly.pfnAppendGraphInitialize = 0
+	if err := checkGraphDDI(&directOnly, zeGraphExtVer1_8); err != nil {
+		t.Fatalf("v1.8 DDI with direct init only rejected: %v", err)
+	}
+	if err := checkGraphDDI(&directOnly, ver17); !errors.Is(err, errGraphDDIMissing) {
+		t.Fatalf("v1.7 DDI without append init: got %v, want %v", err, errGraphDDIMissing)
+	}
+
+	noInit := completeGraphDDI()
+	noInit.pfnAppendGraphInitialize = 0
+	noInit.pfnGraphInitialize = 0
+	if err := checkGraphDDI(&noInit, zeGraphExtVer1_8); !errors.Is(err, errGraphDDIMissing) {
+		t.Fatalf("v1.8 DDI without initializer: got %v, want %v", err, errGraphDDIMissing)
+	}
+
+	if err := checkGraphDDI(nil, zeGraphExtVer1_8); !errors.Is(err, errGraphDDIMissing) {
+		t.Fatalf("nil DDI: got %v, want %v", err, errGraphDDIMissing)
+	}
+
+	required := []struct {
+		name  string
+		clear func(*zeGraphDDI)
+	}{
+		{"pfnCreate", func(d *zeGraphDDI) { d.pfnCreate = 0 }},
+		{"pfnDestroy", func(d *zeGraphDDI) { d.pfnDestroy = 0 }},
+		{"pfnGetProperties", func(d *zeGraphDDI) { d.pfnGetProperties = 0 }},
+		{"pfnGetArgumentProperties", func(d *zeGraphDDI) { d.pfnGetArgumentProperties = 0 }},
+		{"pfnSetArgumentValue", func(d *zeGraphDDI) { d.pfnSetArgumentValue = 0 }},
+		{"pfnAppendGraphExecute", func(d *zeGraphDDI) { d.pfnAppendGraphExecute = 0 }},
+		{"pfnGetNativeBinary", func(d *zeGraphDDI) { d.pfnGetNativeBinary = 0 }},
+		{"pfnDeviceGetGraphProperties", func(d *zeGraphDDI) { d.pfnDeviceGetGraphProperties = 0 }},
+	}
+	for _, tc := range required {
+		t.Run(tc.name, func(t *testing.T) {
+			d := completeGraphDDI()
+			tc.clear(&d)
+			if err := checkGraphDDI(&d, zeGraphExtVer1_8); !errors.Is(err, errGraphDDIMissing) {
+				t.Fatalf("missing %s: got %v, want %v", tc.name, err, errGraphDDIMissing)
+			}
+		})
+	}
+}
+
+func TestInitGraph(t *testing.T) {
+	const ver17 = 1<<16 | 7
+
+	t.Run("v1.8 direct succeeds", func(t *testing.T) {
+		ddi := completeGraphDDI()
+		var directFn, appendFn uintptr
+		err := initGraph(zeGraphExtVer1_8, &ddi,
+			func(fn uintptr) uint32 {
+				directFn = fn
+				return 0
+			},
+			func(fn uintptr) error {
+				appendFn = fn
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if directFn != ddi.pfnGraphInitialize || appendFn != 0 {
+			t.Fatalf("called direct=%d append=%d, want %d and 0", directFn, appendFn, ddi.pfnGraphInitialize)
+		}
+	})
+
+	t.Run("v1.8 direct failure falls back to append", func(t *testing.T) {
+		ddi := completeGraphDDI()
+		var directFn, appendFn uintptr
+		err := initGraph(zeGraphExtVer1_8, &ddi,
+			func(fn uintptr) uint32 {
+				directFn = fn
+				return 0x78000001
+			},
+			func(fn uintptr) error {
+				appendFn = fn
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if directFn != ddi.pfnGraphInitialize || appendFn != ddi.pfnAppendGraphInitialize {
+			t.Fatalf("called direct=%d append=%d, want %d and %d", directFn, appendFn, ddi.pfnGraphInitialize, ddi.pfnAppendGraphInitialize)
+		}
+	})
+
+	t.Run("v1.8 both fail", func(t *testing.T) {
+		ddi := completeGraphDDI()
+		appendErr := errors.New("pfnAppendGraphInitialize failed (0x78000002)")
+		err := initGraph(zeGraphExtVer1_8, &ddi,
+			func(uintptr) uint32 { return 0x78000001 },
+			func(uintptr) error { return appendErr },
+		)
+		if err == nil {
+			t.Fatal("want error when both initializers fail")
+		}
+		if !errors.Is(err, appendErr) || !strings.Contains(err.Error(), "pfnGraphInitialize") || !strings.Contains(err.Error(), "0x78000001") {
+			t.Fatalf("error %q should include both failures", err)
+		}
+	})
+
+	t.Run("v1.8 direct only fails explicitly", func(t *testing.T) {
+		ddi := completeGraphDDI()
+		ddi.pfnAppendGraphInitialize = 0
+		appendCalled := false
+		err := initGraph(zeGraphExtVer1_8, &ddi,
+			func(uintptr) uint32 { return 0x78000001 },
+			func(uintptr) error {
+				appendCalled = true
+				return nil
+			},
+		)
+		if err == nil {
+			t.Fatal("want error when direct init fails without append fallback")
+		}
+		if appendCalled || !strings.Contains(err.Error(), "pfnGraphInitialize") || !strings.Contains(err.Error(), "0x78000001") {
+			t.Fatalf("appendCalled=%v err=%v", appendCalled, err)
+		}
+	})
+
+	t.Run("pre-1.8 uses append only", func(t *testing.T) {
+		ddi := completeGraphDDI()
+		directCalled := false
+		var appendFn uintptr
+		err := initGraph(ver17, &ddi,
+			func(uintptr) uint32 {
+				directCalled = true
+				return 0
+			},
+			func(fn uintptr) error {
+				appendFn = fn
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if directCalled || appendFn != ddi.pfnAppendGraphInitialize {
+			t.Fatalf("directCalled=%v appendFn=%d, want false and %d", directCalled, appendFn, ddi.pfnAppendGraphInitialize)
+		}
+
+		appendErr := errors.New("pfnAppendGraphInitialize failed (0x78000003)")
+		err = initGraph(ver17, &ddi,
+			func(uintptr) uint32 {
+				directCalled = true
+				return 0
+			},
+			func(uintptr) error { return appendErr },
+		)
+		if directCalled || !errors.Is(err, appendErr) {
+			t.Fatalf("directCalled=%v err=%v, want false and %v", directCalled, err, appendErr)
+		}
+	})
+
+	t.Run("no available initializer fails explicitly", func(t *testing.T) {
+		noInit := completeGraphDDI()
+		noInit.pfnAppendGraphInitialize = 0
+		noInit.pfnGraphInitialize = 0
+
+		pre18NoAppend := completeGraphDDI()
+		pre18NoAppend.pfnAppendGraphInitialize = 0
+
+		cases := []struct {
+			name   string
+			extVer uint32
+			ddi    *zeGraphDDI
+		}{
+			{"nil ddi", zeGraphExtVer1_8, nil},
+			{"v1.8 neither slot", zeGraphExtVer1_8, &noInit},
+			{"v1.7 without append", ver17, &pre18NoAppend},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				called := false
+				err := initGraph(tc.extVer, tc.ddi,
+					func(uintptr) uint32 {
+						called = true
+						return 0
+					},
+					func(uintptr) error {
+						called = true
+						return nil
+					},
+				)
+				if err == nil || called {
+					t.Fatalf("got err=%v called=%v, want explicit error with no calls", err, called)
+				}
+			})
+		}
+	})
 }

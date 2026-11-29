@@ -65,6 +65,9 @@ const (
 	zeGraphArgOutput = 1
 	zeGraphPrecFP32  = 0x1
 
+	zeGraphExtVer1_4 = 1<<16 | 4
+	zeGraphExtVer1_8 = 1<<16 | 8
+
 	syncTimeoutNS = 30_000_000_000 // 30s
 )
 
@@ -246,6 +249,29 @@ var (
 	drv     driverState
 )
 
+var errGraphDDIMissing = errors.New("couldn't load ZE_extension_graph functions")
+
+// checkGraphDDI verifies that every ZE_extension_graph entrypoint magpie calls
+// is populated in ddi for the negotiated extVer, without reading fields past
+// an older table's end.
+func checkGraphDDI(ddi *zeGraphDDI, extVer uint32) error {
+	if ddi == nil ||
+		ddi.pfnCreate == 0 ||
+		ddi.pfnDestroy == 0 ||
+		ddi.pfnGetProperties == 0 ||
+		ddi.pfnGetArgumentProperties == 0 ||
+		ddi.pfnSetArgumentValue == 0 ||
+		ddi.pfnAppendGraphExecute == 0 ||
+		ddi.pfnGetNativeBinary == 0 ||
+		ddi.pfnDeviceGetGraphProperties == 0 {
+		return errGraphDDIMissing
+	}
+	if ddi.pfnAppendGraphInitialize == 0 && (extVer < zeGraphExtVer1_8 || ddi.pfnGraphInitialize == 0) {
+		return errGraphDDIMissing
+	}
+	return nil
+}
+
 func cstr(b []byte) string {
 	if i := bytes.IndexByte(b, 0); i >= 0 {
 		return string(b[:i])
@@ -398,7 +424,7 @@ func probe(d *driverState, sym func(string) uintptr) {
 	}
 	var graphExtName string
 	var graphExtVer uint32
-	const maxVer = 1<<16 | 8
+	const maxVer = zeGraphExtVer1_8
 	for _, e := range exts {
 		n := cstr(e.name[:])
 		if (n == "ZE_extension_graph" || strings.HasPrefix(n, "ZE_extension_graph_1_")) && e.version>>16 == 1 {
@@ -430,8 +456,12 @@ func probe(d *driverState, sym func(string) uintptr) {
 	extBytes := append([]byte(graphExtName), 0)
 	r := zeCall(zeDriverGetExtensionFunctionAddress, hDriver, uintptr(unsafe.Pointer(&extBytes[0])), uintptr(unsafe.Pointer(&ddi)))
 	runtime.KeepAlive(extBytes)
-	if r != 0 || ddi == nil || ddi.pfnCreate == 0 || ddi.pfnDeviceGetGraphProperties == 0 {
-		d.err = errors.New("couldn't load ZE_extension_graph functions")
+	if r != 0 {
+		d.err = errGraphDDIMissing
+		return
+	}
+	if err := checkGraphDDI(ddi, graphExtVer); err != nil {
+		d.err = err
 		return
 	}
 	d.extVer = graphExtVer
@@ -506,17 +536,19 @@ func Compile(ir []byte) ([]byte, error) {
 	defer runtime.KeepAlive(&desc)
 	var hGraph uintptr
 	r := zeCall(drv.ddi.pfnCreate, hCtx, drv.hDevice, uintptr(unsafe.Pointer(&desc)), uintptr(unsafe.Pointer(&hGraph)))
-	if r != 0 {
+	if r != 0 || hGraph == 0 {
 		// pfnBuildLogGetString is in the table from 1.4 on; an older
 		// driver's table ends before it.
-		if drv.extVer >= (1<<16|4) && drv.ddi.pfnBuildLogGetString != 0 && hGraph != 0 {
+		if r != 0 && drv.extVer >= zeGraphExtVer1_4 && drv.ddi.pfnBuildLogGetString != 0 && hGraph != 0 {
 			var sz uint32
-			zeCall(drv.ddi.pfnBuildLogGetString, hGraph, uintptr(unsafe.Pointer(&sz)), 0)
-			if sz > 0 && sz < 1<<20 {
+			if zeCall(drv.ddi.pfnBuildLogGetString, hGraph, uintptr(unsafe.Pointer(&sz)), 0) == 0 && sz > 0 && sz < 1<<20 {
 				buf := make([]byte, sz)
-				zeCall(drv.ddi.pfnBuildLogGetString, hGraph, uintptr(unsafe.Pointer(&sz)), uintptr(unsafe.Pointer(&buf[0])))
-				zeCall(drv.ddi.pfnDestroy, hGraph)
-				return nil, fmt.Errorf("NPU graph compile (%#x): %s", uint32(r), strings.TrimSpace(cstr(buf)))
+				if zeCall(drv.ddi.pfnBuildLogGetString, hGraph, uintptr(unsafe.Pointer(&sz)), uintptr(unsafe.Pointer(&buf[0]))) == 0 {
+					if msg := strings.TrimSpace(cstr(buf)); msg != "" {
+						zeCall(drv.ddi.pfnDestroy, hGraph)
+						return nil, fmt.Errorf("NPU graph compile (%#x): %s", uint32(r), msg)
+					}
+				}
 			}
 		}
 		if hGraph != 0 {
@@ -587,6 +619,38 @@ type Model struct {
 	s, h   int
 	k      int
 	Device string
+}
+
+// initGraph initializes a loaded NPU graph using v1.8's direct
+// pfnGraphInitialize when available and falling back to v1.0's
+// pfnAppendGraphInitialize command-list sequence, failing explicitly when
+// neither succeeds.
+func initGraph(extVer uint32, ddi *zeGraphDDI, direct func(uintptr) uint32, appendInit func(uintptr) error) error {
+	if ddi == nil {
+		return errors.New("NPU graph initialization unavailable")
+	}
+	var directErr error
+	if extVer >= zeGraphExtVer1_8 && ddi.pfnGraphInitialize != 0 {
+		r := direct(ddi.pfnGraphInitialize)
+		if r == 0 {
+			return nil
+		}
+		directErr = zeErr("pfnGraphInitialize", r)
+	}
+	if ddi.pfnAppendGraphInitialize != 0 {
+		err := appendInit(ddi.pfnAppendGraphInitialize)
+		if err == nil {
+			return nil
+		}
+		if directErr != nil {
+			return fmt.Errorf("%w; %w", directErr, err)
+		}
+		return err
+	}
+	if directErr != nil {
+		return directErr
+	}
+	return errors.New("NPU graph initialization unavailable")
 }
 
 // Open loads a native NPU binary blob from path and prepares its execution
@@ -688,28 +752,29 @@ func Open(path string, s, h, k int) (*Model, error) {
 		return fail(zeErr("zeCommandListCreate", r))
 	}
 
-	initDone := false
-	if drv.extVer >= (1<<16|8) && drv.ddi.pfnGraphInitialize != 0 {
-		if r := zeCall(drv.ddi.pfnGraphInitialize, hd.hGraph); r == 0 {
-			initDone = true
-		}
+	directInit := func(fn uintptr) uint32 {
+		return zeCall(fn, hd.hGraph)
 	}
-	if !initDone && drv.ddi.pfnAppendGraphInitialize != 0 {
-		if r := zeCall(drv.ddi.pfnAppendGraphInitialize, hd.hList, hd.hGraph, 0, 0, 0); r != 0 {
-			return fail(zeErr("pfnAppendGraphInitialize", r))
+	appendInit := func(fn uintptr) error {
+		if r := zeCall(fn, hd.hList, hd.hGraph, 0, 0, 0); r != 0 {
+			return zeErr("pfnAppendGraphInitialize", r)
 		}
 		if r := zeCall(drv.zeCommandListClose, hd.hList); r != 0 {
-			return fail(zeErr("zeCommandListClose", r))
+			return zeErr("zeCommandListClose", r)
 		}
 		if r := zeCall(drv.zeCommandQueueExecuteCommandLists, hd.hQueue, 1, uintptr(unsafe.Pointer(&hd.hList)), 0); r != 0 {
-			return fail(zeErr("zeCommandQueueExecuteCommandLists", r))
+			return zeErr("zeCommandQueueExecuteCommandLists", r)
 		}
 		if r := zeCall(drv.zeCommandQueueSynchronize, hd.hQueue, syncTimeoutNS); r != 0 {
-			return fail(zeErr("zeCommandQueueSynchronize", r))
+			return zeErr("zeCommandQueueSynchronize", r)
 		}
 		if r := zeCall(drv.zeCommandListReset, hd.hList); r != 0 {
-			return fail(zeErr("zeCommandListReset", r))
+			return zeErr("zeCommandListReset", r)
 		}
+		return nil
+	}
+	if err := initGraph(drv.extVer, drv.ddi, directInit, appendInit); err != nil {
+		return fail(err)
 	}
 
 	hDesc := zeHostMemAllocDesc{stype: zeStypeHostMemAllocDesc}
