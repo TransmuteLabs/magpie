@@ -4,6 +4,9 @@ magpie.strings({
   zh: {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "免费模型请求 · {day} UTC · 已用 {used}/{limit} · 受限时剩余 {remaining}",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter 报告的是档位限额。自带密钥（BYOK）以及豁免的账号或端点仍可发出请求。",
+    "Calls through magpie in this period: the provider tells no balance magpie can read": "此期间经 magpie 发出的调用：该供应商没有 magpie 能读取的余额",
+    "Show {n} more keys": "展开其余 {n} 个密钥",
+    "Show fewer keys": "收起其余密钥",
     "Other model": "其他模型",
     "Check…": "检查…",
     "Tries that failed, those handed on to another provider too": "失败的尝试，包括转交给其他供应商的",
@@ -301,6 +304,9 @@ magpie.strings({
   "zh-TW": {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "免費模型請求 · {day} UTC · 已用 {used}/{limit} · 受限時剩餘 {remaining}",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter 回報的是級別限額。自備金鑰（BYOK）以及豁免的帳號或端點仍可發出請求。",
+    "Calls through magpie in this period: the provider tells no balance magpie can read": "此期間經 magpie 發出的呼叫：此供應商沒有 magpie 能讀取的餘額",
+    "Show {n} more keys": "展開其餘 {n} 個金鑰",
+    "Show fewer keys": "收起其餘金鑰",
     "Other model": "其他模型",
     "Check…": "檢查…",
     "Tries that failed, those handed on to another provider too": "失敗的嘗試，包括轉交給其他供應商的",
@@ -598,6 +604,9 @@ magpie.strings({
   ja: {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "無料モデルのリクエスト · {day} UTC · {used}/{limit} 使用済み · 上限適用時は残り {remaining}",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter はティアの上限を報告します。BYOK や上限の対象外となるアカウント・エンドポイントは引き続きリクエストできます。",
+    "Calls through magpie in this period: the provider tells no balance magpie can read": "この期間に magpie 経由で行った呼び出し：このプロバイダーには magpie が読める残高がありません",
+    "Show {n} more keys": "さらに {n} 個のキーを表示",
+    "Show fewer keys": "キーの表示を減らす",
     "Other model": "別のモデル",
     "Check…": "チェック…",
     "Tries that failed, those handed on to another provider too": "失敗した試行（別のプロバイダに回したものも含む）",
@@ -895,6 +904,9 @@ magpie.strings({
   de: {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "Anfragen an kostenlose Modelle · {day} UTC · {used}/{limit} genutzt · {remaining} übrig, falls begrenzt",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter meldet das Limit der Tarifstufe. Mit BYOK sowie bei ausgenommenen Konten oder Endpunkten sind weiterhin Anfragen möglich.",
+    "Calls through magpie in this period: the provider tells no balance magpie can read": "Aufrufe über magpie in diesem Zeitraum: Der Anbieter nennt kein Guthaben, das magpie lesen kann",
+    "Show {n} more keys": "{n} weitere Schlüssel anzeigen",
+    "Show fewer keys": "Weniger Schlüssel anzeigen",
     "Other model": "Anderes Modell",
     "Check…": "Prüfen…",
     "Tries that failed, those handed on to another provider too": "Fehlgeschlagene Versuche, auch an einen anderen Anbieter weitergegebene",
