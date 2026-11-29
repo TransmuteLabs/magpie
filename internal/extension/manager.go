@@ -987,7 +987,7 @@ type Lease struct {
 	client  *workerClient
 	once    sync.Once
 	ctx     context.Context
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
 	closed  atomic.Bool
 	native  bool
 	group   *componentGroup
@@ -1010,7 +1010,7 @@ func (m *Manager) acquireLease(ctx context.Context, id string, expected *expecte
 }
 
 func (m *Manager) newLease(ctx context.Context, worker *managedWorker, client *workerClient) *Lease {
-	lifetime, cancel := context.WithCancel(ctx)
+	lifetime, cancel := context.WithCancelCause(ctx)
 	return &Lease{manager: m, worker: worker, client: client, group: client.group, ctx: lifetime, cancel: cancel}
 }
 
@@ -1045,7 +1045,7 @@ func (l *Lease) ConfigVersion() string  { return l.worker.config.Version }
 func (l *Lease) Close() {
 	l.once.Do(func() {
 		l.closed.Store(true)
-		l.cancel()
+		l.cancel(errLeaseStopped)
 		l.closeOwnedProcesses()
 		if l.native {
 			<-l.client.nativeSlots
@@ -1123,8 +1123,11 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		// creates and closes its own validated lease around this call, with
 		// the same request context. Watching that lease would race the
 		// request's cancellation and could replace its cause.
-		stop := context.AfterFunc(l.ctx, func() { cancel(errLeaseStopped) })
+		stop := context.AfterFunc(l.ctx, func() { cancel(context.Cause(l.ctx)) })
 		defer stop()
+		if cause := context.Cause(l.ctx); cause != nil {
+			cancel(cause)
+		}
 	}
 	m, manifest, client := l.manager, l.worker.entry.Manifest, l.client
 	id := manifest.ID

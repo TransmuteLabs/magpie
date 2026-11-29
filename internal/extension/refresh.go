@@ -178,10 +178,7 @@ func (m *Manager) refreshFromLease(ctx context.Context, lease *Lease, scope sdk.
 		worker.active++
 		worker.refreshing++
 		worker.mu.Unlock()
-		pinned, stop := context.WithCancel(owned)
-		run = &refreshRun{ctx: owned, cancel: cancel, done: make(chan struct{}), lease: &Lease{
-			manager: m, worker: worker, client: lease.client, group: lease.group, ctx: pinned, cancel: stop,
-		}}
+		run = &refreshRun{ctx: owned, cancel: cancel, done: make(chan struct{}), lease: m.newLease(owned, worker, lease.client)}
 		if m.refreshes == nil {
 			m.refreshes = make(map[refreshKey]*refreshRun)
 		}

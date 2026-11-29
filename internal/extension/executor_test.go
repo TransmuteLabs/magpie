@@ -10,8 +10,8 @@ import (
 
 func executorFixtureLease(t *testing.T) *Lease {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	t.Cleanup(func() { cancel(context.Canceled) })
 	return &Lease{
 		manager: NewManager(t.TempDir()), ctx: ctx, cancel: cancel,
 		worker: &managedWorker{entry: Installed{Manifest: sdk.Manifest{
@@ -79,7 +79,7 @@ func TestExecutorConstraintRejectsLegacyAndInboundOnlyModules(t *testing.T) {
 			case "inbound-only":
 				lease.worker.entry.Manifest.Contract.Capabilities = []sdk.Capability{sdk.InboundCodec}
 			case "canceled":
-				lease.cancel()
+				lease.cancel(context.Canceled)
 			}
 			ctx := WithInboundLease(t.Context())
 			pinInboundLease(ctx, lease)

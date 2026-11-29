@@ -92,8 +92,7 @@ func (manager *Manager) callObserver(ctx context.Context, target LedgerTarget, c
 	if err != nil {
 		return err
 	}
-	owned, cancel := context.WithCancel(ctx)
-	lease := &Lease{manager: manager, worker: worker, client: client, group: client.group, ctx: owned, cancel: cancel}
+	lease := manager.newLease(ctx, worker, client)
 	defer lease.Close()
 	if _, declared := observerTimeout(worker.entry.Manifest, capability); worker.entry.Directory != target.Directory || !declared {
 		return errors.New("observer generation changed")

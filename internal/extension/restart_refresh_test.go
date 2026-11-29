@@ -51,7 +51,7 @@ func TestRestartAndRetainedRefreshDoNotDeadlock(t *testing.T) {
 		client: client, active: 1, idle: make(chan struct{}),
 	}
 	manager.workers[manifest.ID] = worker
-	lease := &Lease{manager: manager, worker: worker, client: client, ctx: context.Background(), cancel: func() {}}
+	lease := manager.newLease(context.Background(), worker, client)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// alive must wait here while acquisition retains the worker lock. Refresh

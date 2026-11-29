@@ -44,8 +44,13 @@ var ErrProviderRequestCanceled = fmt.Errorf("extension provider request canceled
 var errWorkerAckCanceled = errors.New("extension acknowledgment canceled")
 
 func workerCallCanceled(ctx context.Context, method string) error {
-	if method == sdk.MethodProviderExecute && context.Cause(ctx) == context.Canceled {
-		return ErrProviderRequestCanceled
+	switch context.Cause(ctx) {
+	case context.Canceled:
+		if method == sdk.MethodProviderExecute {
+			return ErrProviderRequestCanceled
+		}
+	case context.DeadlineExceeded:
+		return context.DeadlineExceeded
 	}
 	return ctx.Err()
 }

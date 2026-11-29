@@ -61,10 +61,9 @@ func TestSDKMiddlewareRevokedWhileWaitingForWorker(t *testing.T) {
 			<-client.writeDone
 			client.cancelWG.Wait()
 		})
-		leaseContext, release := context.WithCancel(run.ctx)
-		run.lease = &Lease{manager: manager, worker: &managedWorker{
+		run.lease = manager.newLease(run.ctx, &managedWorker{
 			entry: entry, active: 1, idle: make(chan struct{}),
-		}, client: client, ctx: leaseContext, cancel: release}
+		}, client)
 		client.regularSlots <- struct{}{}
 		result := make(chan error, 1)
 		go func() {

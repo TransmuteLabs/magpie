@@ -87,19 +87,21 @@ func TestLeaseAcceptedDispatchRecordsCancellation(t *testing.T) {
 		name         string
 		internalStop error
 		eventFailure error
+		acquired     bool
 	}{
 		{name: "request"},
+		{name: "acquired-request", acquired: true},
 		{name: "internal-stop", internalStop: errors.New("fixture stopped the attempt")},
 		{name: "independent-error", eventFailure: context.Canceled},
 		{name: "internal-stop-before-client-pipe-close", internalStop: errors.New("fixture stopped the attempt"), eventFailure: ErrProviderRequestCanceled},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			checkLeaseAcceptedCancellation(t, scenario.internalStop, scenario.eventFailure)
+			checkLeaseAcceptedCancellation(t, scenario.internalStop, scenario.eventFailure, scenario.acquired)
 		})
 	}
 }
 
-func checkLeaseAcceptedCancellation(t *testing.T, internalStop, eventFailure error) {
+func checkLeaseAcceptedCancellation(t *testing.T, internalStop, eventFailure error, acquired bool) {
 	t.Helper()
 	manager, scope := usageManager(t)
 	scope.Operation, scope.Attempt = "canceled-after-acceptance", 1
@@ -108,7 +110,7 @@ func checkLeaseAcceptedCancellation(t *testing.T, internalStop, eventFailure err
 	defer cancel()
 	ctx, stop := context.WithCancelCause(requestCtx)
 	defer stop(nil)
-	_, err := manager.Call(ctx, scope.Plugin, sdk.MethodProviderExecute, scope, request, func(event Event) error {
+	consume := func(event Event) error {
 		if event.Name == "accepted" {
 			if internalStop != nil {
 				stop(internalStop)
@@ -117,7 +119,18 @@ func checkLeaseAcceptedCancellation(t *testing.T, internalStop, eventFailure err
 			return eventFailure
 		}
 		return nil
-	})
+	}
+	var err error
+	if acquired {
+		lease, acquireErr := manager.Acquire(ctx, scope.Plugin)
+		if acquireErr != nil {
+			t.Fatal(acquireErr)
+		}
+		defer lease.Close()
+		_, err = lease.Call(t.Context(), sdk.MethodProviderExecute, scope, request, consume)
+	} else {
+		_, err = manager.Call(ctx, scope.Plugin, sdk.MethodProviderExecute, scope, request, consume)
+	}
 	var outcome *OutcomeError
 	if !errors.Is(err, context.Canceled) || !errors.As(err, &outcome) || outcome.Outcome != "uncertain" {
 		t.Fatalf("cancel after acceptance returned %v, want uncertain cancellation", err)

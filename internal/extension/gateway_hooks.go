@@ -121,8 +121,7 @@ func (m *Manager) acquireGatewayLease(ctx, lifetime context.Context, entry Insta
 	if err != nil {
 		return nil, err
 	}
-	owned, cancel := context.WithCancel(lifetime)
-	return &Lease{manager: m, worker: worker, client: client, group: client.group, ctx: owned, cancel: cancel}, nil
+	return m.newLease(lifetime, worker, client), nil
 }
 
 // BeginGateway runs only explicit, origin-eligible SDK hooks. A failed hook

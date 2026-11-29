@@ -97,9 +97,7 @@ func (run *MiddlewareRun) Apply(method string, body []byte, extra sdk.Middleware
 		if err != nil {
 			return sdk.MiddlewareResult{}, errors.New("middleware could not start")
 		}
-		lifetime, cancel := context.WithCancel(run.ctx)
-		run.lease = &Lease{manager: run.manager, worker: worker, client: client, group: client.group,
-			ctx: lifetime, cancel: cancel}
+		run.lease = run.manager.newLease(run.ctx, worker, client)
 	}
 	limit := 250 * time.Millisecond
 	if method == sdk.MethodMiddlewareEvent {
