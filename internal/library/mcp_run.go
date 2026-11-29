@@ -192,11 +192,10 @@ func runGiven(given map[string]runSpec) {
 }
 
 // runSpecOf is the spec of the server called name: as the last sync gave
-// it, or, before a sync has, as the library has it.
+// it, or, before a sync has, as the library has it. Use the saved Library
+// like hubServers so serving a direct request cannot wait for agent files.
 func runSpecOf(name string) (runSpec, bool) {
-	mu.Lock()
 	l, err := load()
-	mu.Unlock()
 	if err != nil {
 		return runSpec{}, false
 	}

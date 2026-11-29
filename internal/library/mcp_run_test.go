@@ -141,6 +141,35 @@ func TestRunReloadsPolicyBeforeGiven(t *testing.T) {
 	}
 }
 
+func TestRunReadsSavedLibraryWhileSyncLocked(t *testing.T) {
+	sandbox(t)
+	resetRuns(t)
+	l := &Library{MCP: []*Server{{Name: "fake", Command: "synthetic-command", Agents: []string{"codex"}}}}
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, RunPath+"fake", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Mcp-Session-Id", "saved-session")
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	mu.Lock()
+	go func() {
+		ServeRun(response, req, "fake")
+		close(done)
+	}()
+	select {
+	case <-done:
+		mu.Unlock()
+	case <-time.After(5 * time.Second):
+		mu.Unlock()
+		<-done
+		t.Fatal("direct MCP request waited for the Library sync")
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("direct MCP ping: %d: %s", response.Code, response.Body.String())
+	}
+}
+
 // resetRuns ends every session's server, before the test and after it.
 func resetRuns(t *testing.T) {
 	end := func() {
