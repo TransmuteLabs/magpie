@@ -1353,10 +1353,19 @@ func Takes(q, kind string) (string, error) {
 	for _, x := range apps() {
 		if strings.EqualFold(x.ID, q) || strings.EqualFold(x.Name, q) {
 			a = x
+			break
 		}
 	}
 	app := a != nil
-	if a == nil {
+	if app {
+		// An adopted SDK profile also takes over the base app's selectors.
+		if profile, err := agent.FindIn(agent.AllKnown(), a.ID); err == nil &&
+			profile.ID != a.ID && profile.HasSDKAgentDeclaration() {
+			if base, _, _ := profile.SDKLibraryTarget(); base != nil && base.ID == a.ID {
+				a, app = profile, false
+			}
+		}
+	} else {
 		var err error
 		if a, err = agent.Find(q); err != nil {
 			return "", err

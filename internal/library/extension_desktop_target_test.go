@@ -11,6 +11,46 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+func TestSDKDesktopProfileLibraryAliasesUseSelectedTarget(t *testing.T) {
+	worker := sdkProfileLibraryWorker(t)
+	home := sandbox(t)
+	host, descriptor := sdkProfileLibraryInstall(t, home, "claude-desktop", worker)
+	for _, app := range apps() {
+		if app.ID == "claude-desktop" {
+			write(t, app.Path, `{"mcpServers":{}}`)
+		}
+	}
+	entries, err := host.List()
+	if err != nil || len(entries) != 1 {
+		t.Fatal("fixture module:", entries, err)
+	}
+	source := t.TempDir()
+	if err := os.CopyFS(source, os.DirFS(filepath.Join(host.Namespace(), filepath.FromSlash(entries[0].Directory)))); err != nil {
+		t.Fatal(err)
+	}
+	manifest := entries[0].Manifest.Clone()
+	manifest.Version = "1.0.1"
+	descriptor.Library = &sdk.AgentLibrary{Instructions: ".profile-specific/AGENTS.md"}
+	manifest.Agents = []sdk.AgentDescriptor{descriptor}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(source, sdk.ManifestFile), string(raw))
+	if _, err := host.Install(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	sdkProfileLibraryAdopt(t, descriptor)
+	for _, name := range []string{descriptor.ID, "claude-desktop", "Claude Desktop"} {
+		if got, err := Takes(name, "instructions"); got != "claude-desktop" || err != nil {
+			t.Errorf("instructions for %q: %q, %v", name, got, err)
+		}
+		if got, err := Takes(name, "mcp"); err == nil {
+			t.Errorf("MCP for %q used the base app instead of the selected profile: %q", name, got)
+		}
+	}
+}
+
 func TestSDKDesktopProfileSingleLibraryTarget(t *testing.T) {
 	worker := sdkProfileLibraryWorker(t)
 	home := sandbox(t)

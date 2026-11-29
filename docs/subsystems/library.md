@@ -29,8 +29,9 @@ available. An uninstalled native client can still have its previously applied
 resources removed. Ordinary app formats, shared folders and sleeping WSL
 behavior remain unchanged. Instructions/MCP/skills
 ownership and preservation of user content remain the Library's normal rules.
-`Takes` resolves a profile selector to the selected Target's agent ID, so
-stored selections and the ordinary writers use the same identity. The
+`Takes` resolves the adopted profile's ID, desktop app ID and display name
+to the same selected Target. It checks the profile's declared locations
+before returning the canonical ID used by ordinary writers. The
 separate sleeping-WSL path retains its recorded agent identity.
 
 The linked OpenCode family and OMP modules declare their instructions,
