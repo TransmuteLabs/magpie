@@ -13,8 +13,12 @@ func (p Provider) withExtensionModelList() Provider {
 		return p
 	}
 	account := *p.Account
-	account.models = sync.OnceValue(account.models)
-	account.extensionList = nil
+	original := p.Account
+	load := sync.OnceValues(func() ([]catalog.Model, bool) {
+		return original.listedModelsKnown(context.Background())
+	})
+	account.extensionList = func(context.Context) ([]catalog.Model, bool) { return load() }
+	account.models = func() []catalog.Model { return account.listedModels(context.Background()) }
 	p.Account = &account
 	return p
 }
@@ -36,44 +40,46 @@ func HoldExtensionModels(ctx context.Context, providers []Provider) []Provider {
 		if !provider.IsExtension() || provider.Account == nil || (provider.Account.extensionList == nil && provider.Account.models == nil) {
 			continue
 		}
-		load := provider.Account.extensionList
-		if load == nil {
-			models := provider.Account.models
-			load = func(context.Context) []catalog.Model { return models() }
-		}
+		load := provider.Account.listedModelsKnown
 		var mu sync.Mutex
 		var cached []catalog.Model
+		var confirmed bool
 		var have bool
 		account := *provider.Account
-		account.extensionList = func(callCtx context.Context) []catalog.Model {
+		account.extensionList = func(callCtx context.Context) ([]catalog.Model, bool) {
 			if ctx.Err() != nil {
-				return nil
+				return nil, false
 			}
 			if callCtx == nil {
 				callCtx = ctx
 			} else if callCtx.Err() != nil {
-				return nil
+				return nil, false
 			}
 			mu.Lock()
 			if have {
 				models := slices.Clone(cached)
+				known := confirmed
 				mu.Unlock()
-				return models
+				return models, known
 			}
 			mu.Unlock()
-			models := load(callCtx)
-			if ctx.Err() != nil || callCtx.Err() != nil || len(models) == 0 {
-				return models
+			models, known := load(callCtx)
+			if ctx.Err() != nil || callCtx.Err() != nil {
+				return nil, false
+			}
+			if len(models) == 0 {
+				return models, known
 			}
 			mu.Lock()
 			if !have {
 				cached = slices.Clone(models)
+				confirmed = known
 				have = true
 			}
 			mu.Unlock()
-			return models
+			return models, known
 		}
-		account.models = func() []catalog.Model { return account.extensionList(ctx) }
+		account.models = func() []catalog.Model { return account.listedModels(ctx) }
 		out[index].Account = &account
 	}
 	return out

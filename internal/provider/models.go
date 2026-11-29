@@ -42,14 +42,20 @@ func (p Provider) AvailableContext(ctx context.Context) []catalog.Model {
 }
 
 func (p Provider) availableContext(ctx context.Context) []catalog.Model {
+	models, _ := p.availableKnownContext(ctx)
+	return models
+}
+
+func (p Provider) availableKnownContext(ctx context.Context) ([]catalog.Model, bool) {
 	if p.DecideOnly() {
 		if p.IsExtension() {
-			return p.extensionDecisionModelsContext(ctx)
+			return p.extensionDecisionModelsKnownContext(ctx)
 		}
-		return p.decideModels()
+		return p.decideModels(), false
 	}
+	models, confirmed := p.availableModels(ctx)
 	// by the ids the user lists them by (SetModelID)
-	ms := p.ids().list(p.availableModels(ctx))
+	ms := p.ids().list(models)
 	if p.Decides() {
 		// a gateway's Jev among its chat models, with its window and input
 		ms = slices.Clone(ms)
@@ -59,22 +65,24 @@ func (p Provider) availableContext(ctx context.Context) []catalog.Model {
 			}
 		}
 	}
-	return ms
+	return ms, confirmed
 }
 
 func (p Provider) available() []catalog.Model {
-	return p.availableModels(context.Background())
+	models, _ := p.availableModels(context.Background())
+	return models
 }
 
-func (p Provider) availableModels(ctx context.Context) []catalog.Model {
+func (p Provider) availableModels(ctx context.Context) ([]catalog.Model, bool) {
 	if p.ListsOff() {
 		// the ids added by hand alone (Exposed)
-		return nil
+		return nil, false
 	}
 	signedIn := p.Account != nil && p.Account.models != nil
 	var known []catalog.Model
+	var confirmed bool
 	if signedIn {
-		known = p.Account.listedModels(ctx)
+		known, confirmed = p.Account.listedModelsKnown(ctx)
 	} else {
 		// read only below: every way out of here returns a new list
 		// (Decorate's, or the one without previews) or none of known
@@ -109,11 +117,11 @@ func (p Provider) availableModels(ctx context.Context) []catalog.Model {
 		case "antigravity":
 			// after its names are filled in, and so that a family's
 			// levels aren't taken off by a known model of its id
-			return collapseAntigravityModels(catalog.Decorate(live, known))
+			return collapseAntigravityModels(catalog.Decorate(live, known)), false
 		}
 		if p.IsAzure() {
 			// a deployment is named as the user named it
-			return catalog.Decorate(live, known)
+			return catalog.Decorate(live, known), false
 		}
 		// a model the provider's catalog doesn't list reads as it does
 		// under the other providers serving it (GLM-5-Turbo, not
@@ -124,31 +132,31 @@ func (p Provider) availableModels(ctx context.Context) []catalog.Model {
 		if p.synthetic() {
 			catalog.KeepListedLevels(out, live)
 		}
-		return catalog.Named(p.foldEffortVariants(out))
+		return catalog.Named(p.foldEffortVariants(out)), false
 	}
 	if p.IsAzure() {
 		// an Azure resource serves its deployments alone, named as the
 		// user likes: the catalog only names the ones its list gave
-		return nil
+		return nil, false
 	}
 	if signedIn {
 		if p.ID == "devin" { // with the variants the user picked
-			return withDevinContexts(devinCollapse(known, nil, p.Models))
+			return withDevinContexts(devinCollapse(known, nil, p.Models)), confirmed
 		}
-		return known
+		return known, confirmed
 	}
 	if p.defaultPlanCatalog() != "" {
 		if ms := p.planModels(nil); len(ms) > 0 {
 			// The documented list, which the catalogs describe: they also
 			// list paid-only models and ones the plan's docs no longer
 			// name, which aren't the plan's (#7571).
-			return catalog.Decorate(ms, known)
+			return catalog.Decorate(ms, known), false
 		}
 	}
 	if len(known) == 0 {
 		// a plan's models, before its list was fetched
 		if ms := p.planModels(nil); len(ms) > 0 {
-			return ms
+			return ms, false
 		}
 	}
 	n := 0
@@ -158,7 +166,7 @@ func (p Provider) availableModels(ctx context.Context) []catalog.Model {
 		}
 	}
 	if n == 0 {
-		return nil
+		return nil, false
 	}
 	out := make([]catalog.Model, 0, n)
 	for _, m := range known {
@@ -166,7 +174,7 @@ func (p Provider) availableModels(ctx context.Context) []catalog.Model {
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, false
 }
 
 // released is a catalog's model that is not an experiment or a preview.
@@ -286,7 +294,7 @@ func (p Provider) liveByID(model string) []catalog.Model {
 // lists says whether the provider's fetched list is its own to read: not
 // a plugin's, nor a preset's that lists nothing (Preset.NoList).
 func (p Provider) lists() bool {
-	if p.IsPlugin() || p.ListsOff() {
+	if p.IsPlugin() || p.IsExtension() || p.ListsOff() {
 		return false
 	}
 	pr := Preset(p.Preset)
@@ -469,7 +477,8 @@ func (p Provider) refetchExtensionModels(ctx context.Context) ([]catalog.Model, 
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(failed, err)
 	}
-	return extensionServedModelsContext(ctx, accounts[0], accounts), failed
+	models, _ := extensionServedModelsContext(ctx, accounts[0], accounts)
+	return models, failed
 }
 
 var extensionModelRefreshes sync.Map
@@ -1990,7 +1999,17 @@ func (p Provider) exposedContext(ctx context.Context) []catalog.Model {
 	if p.ServesNone() || p.waitsForPicks() {
 		return nil
 	}
-	return p.ExposedOf(p.availableContext(ctx))
+	_, exposed := p.AvailableAndExposed(ctx)
+	return exposed
+}
+
+// AvailableAndExposed builds both views from the same model list.
+func (p Provider) AvailableAndExposed(ctx context.Context) (available, exposed []catalog.Model) {
+	available, confirmed := p.availableKnownContext(ctx)
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	return available, p.exposedOf(available, confirmed)
 }
 
 // ExposedWithPrices returns the exposed models keep accepts, filling in a
@@ -2012,10 +2031,7 @@ func (p Provider) ExposedWithPrices(keep func(catalog.Model) bool) []catalog.Mod
 	return models
 }
 
-// ExposedOf is Exposed of avail, p.Available() as the caller has already
-// read it: an editor's look at a provider read the vendor's list four
-// times over, each built afresh with its names and levels.
-func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
+func (p Provider) exposedOf(avail []catalog.Model, sdkConfirmed bool) []catalog.Model {
 	if p.ServesNone() || p.waitsForPicks() {
 		return nil
 	}
@@ -2049,7 +2065,7 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		return out
 	}
 	picks := p.Models
-	if _, _, ok := p.live(); ok && p.Account != nil && (p.Account.unusable != nil || p.Account.listedOnly) {
+	if _, _, ok := p.live(); (ok || sdkConfirmed) && p.Account != nil && (p.Account.unusable != nil || p.Account.listedOnly) {
 		// A Copilot account is served what its list offers it, less what
 		// it was refused: a pick its list doesn't have (#371: gpt-6-luna,
 		// not in a Student plan's) or that it was refused is left out;
@@ -2140,7 +2156,7 @@ func (r Pricer) ListsFree(s settings.Settings, m catalog.Model) bool {
 }
 
 // Listing is a provider's models as the Providers page draws them: the
-// vendor's list (Available), what of it is exposed (ExposedOf) and the
+// vendor's list (Available), what of it is exposed (Exposed) and the
 // newest of each family (NewestInFamily).
 type Listing struct{ Available, Exposed, Newest []catalog.Model }
 
@@ -2150,11 +2166,11 @@ func (p Provider) Listing() Listing {
 }
 
 func (p Provider) listingContext(ctx context.Context) Listing {
-	avail := p.AvailableContext(ctx)
+	avail, exposed := p.AvailableAndExposed(ctx)
 	if ctx.Err() != nil {
 		return Listing{}
 	}
-	return Listing{avail, p.ExposedOf(avail), p.NewestInFamily(avail)}
+	return Listing{avail, exposed, p.NewestInFamily(avail)}
 }
 
 // KeptListing is the Listing of a provider All gave, kept across requests
@@ -2216,7 +2232,7 @@ func (p Provider) Picks() []string {
 }
 
 // PicksOf is Picks of avail, p.Available() as the caller has already read
-// it (ExposedOf).
+// it (Exposed).
 func (p Provider) PicksOf(avail []catalog.Model) []string {
 	if len(p.Models) == 0 {
 		return p.Models

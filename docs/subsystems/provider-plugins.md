@@ -80,6 +80,16 @@ Before the GUI or CLI offers to take a pasted callback address for a plugin's br
 
 Quota aggregation in [`quotas.go`](../../internal/provider/quotas.go) suppresses a key's GLM Coding Plan card only when its comparable reset windows match a ZCode subscription card: built-in or moved `zcode`, or independently installed `zcode-plugin`. [`PlanQuotas`](../../internal/provider/planquota.go) identifies GLM plans by their quota endpoint, including custom provider ids. Matching reset schedules from unrelated vendors do not hide cards. Within this pair, resets remain a heuristic for the shared account; a plan's `User` is a key label or mask, not a login identity. Errors, conflicting resets, or no comparable resets keep the plan visible. This applies to the Usage page, tray, quota reports, alerts, and quota waits; it does not change plugin ownership or upstream requests.
 
+The SDK provider's model picker uses the catalog for its current SDK
+selection. When all enabled accounts have confirmed their lists, a saved
+pick absent from their union is omitted from the exposed models. The pick
+stays saved and returns under its alias if an account lists the model again.
+A confirmed empty catalog omits every pick. A failed refresh keeps the last
+confirmed publication, and SDK providers ignore legacy fetched catalog
+files with the same public provider ID.
+`TestExtensionRelistHidesDeletedPickUntilItReturns` covers explicit refresh
+and periodic relist through the same catalog.
+
 ## Usage a plugin collects late
 
 A plugin that learns a step's usage only after the step has ended reports it with a later step, in `usage.magpie_deferred` (`prompt_tokens`, `completion_tokens`, `cached_tokens`, `cache_write_tokens`) beside that step's own usage fields. The Cursor plugin does this: a tool step's usage event shows seconds after the step, so the step says 0 and the conversation's next step collects the event ([#1053](https://github.com/yetone/magpie/issues/1053)).

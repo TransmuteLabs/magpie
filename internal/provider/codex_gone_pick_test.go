@@ -51,7 +51,7 @@ func TestCodexPickTheListDroppedNotOffered(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out []string
-		for _, m := range p.ExposedOf(p.Available()) {
+		for _, m := range p.Exposed() {
 			out = append(out, m.ID)
 		}
 		return out

@@ -310,27 +310,29 @@ func extensionAccountsContext(ctx context.Context) ([]Provider, bool) {
 	for index := range out {
 		primary := out[index]
 		primary.Account.extensionPeers = providers
-		out[index].Account.extensionList = func(ctx context.Context) []catalog.Model {
+		out[index].Account.extensionList = func(ctx context.Context) ([]catalog.Model, bool) {
 			return extensionServedModelsContext(ctx, primary, providers)
 		}
 	}
 	return out, inventory.complete
 }
 
-func extensionServedModelsContext(ctx context.Context, primary Provider, providers []Provider) []catalog.Model {
-	out, _ := primary.Account.extension.modelsContext(ctx)
+func extensionServedModelsContext(ctx context.Context, primary Provider, providers []Provider) ([]catalog.Model, bool) {
+	out, primaryKnown, err := primary.Account.extension.selectedModels(ctx)
+	known := err == nil && primaryKnown && primary.Account.extension.on()
 	seen := map[string]bool{}
 	for _, model := range out {
 		seen[model.ID] = true
 	}
 	for _, provider := range providers {
 		if ctx.Err() != nil {
-			return nil
+			return nil, false
 		}
 		if provider.ID != primary.ID || provider.Account.User == primary.Account.User || !provider.Account.extension.on() {
 			continue
 		}
-		models, err := provider.Account.extension.modelsContext(ctx)
+		models, peerKnown, err := provider.Account.extension.selectedModels(ctx)
+		known = known && err == nil && peerKnown
 		if err != nil {
 			continue
 		}
@@ -341,7 +343,7 @@ func extensionServedModelsContext(ctx context.Context, primary Provider, provide
 			}
 		}
 	}
-	return out
+	return out, known
 }
 
 func (binding *extensionAccount) discoversModels() bool {
@@ -392,11 +394,11 @@ func extensionProvider(binding *extensionAccount) Provider {
 		user = binding.descriptor.Name
 	}
 	account := &Account{Agent: id, User: user, extension: binding, magpieList: true, listedOnly: true}
-	account.extensionList = func(ctx context.Context) []catalog.Model {
-		models, _ := binding.modelsContext(ctx)
-		return models
+	account.extensionList = func(ctx context.Context) ([]catalog.Model, bool) {
+		models, known, err := binding.selectedModels(ctx)
+		return models, err == nil && known
 	}
-	account.models = func() []catalog.Model { return account.extensionList(context.Background()) }
+	account.models = func() []catalog.Model { return account.listedModels(context.Background()) }
 	account.fetch = binding.fetchModels
 	account.transport = binding.execute
 	provider := Provider{ID: id, Name: binding.descriptor.Name, Account: account}

@@ -26,12 +26,13 @@ func (p Provider) ExtensionDecisionTakesAudio(ctx context.Context, model string)
 }
 
 func (p Provider) extensionDecisionModels() []catalog.Model {
-	return p.extensionDecisionModelsContext(context.Background())
+	models, _ := p.extensionDecisionModelsKnownContext(context.Background())
+	return models
 }
 
-func (p Provider) extensionDecisionModelsContext(ctx context.Context) []catalog.Model {
-	models := p.Account.listedModels(ctx)
-	return slices.DeleteFunc(slices.Clone(models), func(model catalog.Model) bool { return !model.Decides })
+func (p Provider) extensionDecisionModelsKnownContext(ctx context.Context) ([]catalog.Model, bool) {
+	models, known := p.Account.listedModelsKnown(ctx)
+	return slices.DeleteFunc(slices.Clone(models), func(model catalog.Model) bool { return !model.Decides }), known
 }
 
 func (p Provider) ExtensionListsDecisionModel(model string) bool {

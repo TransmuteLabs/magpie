@@ -397,6 +397,124 @@ func TestExtensionProviderRefreshesEnabledAccountCatalogs(t *testing.T) {
 	}
 }
 
+func TestExtensionRelistHidesDeletedPickUntilItReturns(t *testing.T) {
+	host := fixtureExtensionProvider(t, true)
+	ctx := t.Context()
+	const own, alias, keep = "old-model", "local-model", "keep-model"
+	id := ExtensionProviderID(host.manifest.ID, "vendor")
+	host.manifest.Providers[0].Models = []sdk.Model{{ID: own}, {ID: keep}}
+	byAccount := map[string][]string{"alice": {keep}, "bob": {own}}
+	var failAccount string
+	host.call = func(_ context.Context, method string, scope sdk.Scope, _ any, _ func(extensionhost.Event) error) (json.RawMessage, error) {
+		ids, ok := byAccount[scope.Account]
+		if method != sdk.MethodProviderModels || !ok {
+			t.Fatalf("unexpected model call: %s, account %q", method, scope.Account)
+		}
+		if failAccount == scope.Account || failAccount == "*" {
+			return nil, errors.New("vendor catalog temporarily unavailable")
+		}
+		models := make([]sdk.Model, 0, len(ids))
+		for _, id := range ids {
+			models = append(models, sdk.Model{ID: id})
+		}
+		return json.Marshal(sdk.ModelsResult{Models: models})
+	}
+	find := func() *Provider {
+		t.Helper()
+		p, err := Find(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if _, changed, err := SetModelID(id+"/"+own, alias); err != nil || !changed {
+		t.Fatalf("set model alias: changed=%t, %v", changed, err)
+	}
+	if err := SetModels(id, []string{alias, keep}); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(stage string, want ...string) {
+		t.Helper()
+		defer Hold()()
+		p := find()
+		for _, projection := range [][]catalog.Model{p.Exposed(), KeptListingContext(ctx, *p).Exposed} {
+			var got []string
+			for _, model := range projection {
+				got = append(got, model.ID)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s: exposed models %v, want %v", stage, got, want)
+			}
+		}
+		if !slices.Equal(p.Models, []string{alias, keep}) {
+			t.Fatalf("%s: relist changed saved picks %v", stage, p.Models)
+		}
+		shown, _ := CatalogFor("")
+		var got []string
+		for _, entry := range shown {
+			if entry.Provider != nil && entry.Provider.ID == id {
+				got = append(got, entry.ID)
+			}
+		}
+		wantIDs := make([]string, 0, len(want))
+		for _, model := range want {
+			wantIDs = append(wantIDs, id+"/"+model)
+		}
+		slices.Sort(got)
+		slices.Sort(wantIDs)
+		if !slices.Equal(got, wantIDs) {
+			t.Fatalf("%s: agent catalog %v, want %v", stage, got, wantIDs)
+		}
+	}
+	expect("before first discovery", alias, keep)
+	failAccount = "bob"
+	if _, _, err := find().Refetch(ctx); err == nil {
+		t.Fatal("partial refresh error was lost")
+	}
+	expect("while an enabled peer is unconfirmed", alias, keep)
+	failAccount = ""
+	if _, _, err := find().Refetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect("on enabled peer", alias, keep)
+
+	byAccount["bob"] = nil
+	later := time.Now().Add(2 * accountListAge)
+	if got := relistAccounts(ctx, later); !slices.Equal(got, []string{id, id}) {
+		t.Fatalf("periodic relist: %v, want both accounts", got)
+	}
+	expect("after peer dropped the aliased model", keep)
+	failAccount = "*"
+	if _, _, err := find().Refetch(ctx); err == nil {
+		t.Fatal("temporary refresh error was lost")
+	}
+	expect("after failed refresh", keep)
+	failAccount = ""
+
+	if err := catalog.SaveLive(id, "https://fixture.invalid", []catalog.Model{{ID: "legacy"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := find().Fetched(); ok {
+		t.Fatal("SDK provider read a legacy live catalog")
+	}
+	byAccount["alice"] = nil
+	if _, _, err := find().Refetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect("after confirmed empty catalog")
+
+	byAccount["bob"] = []string{own}
+	if _, _, err := find().Refetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect("after the same model returned on its peer", alias)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if available, exposed := find().AvailableAndExposed(canceled); len(available) != 0 || len(exposed) != 0 {
+		t.Fatalf("canceled request returned available %v and exposed %v", available, exposed)
+	}
+}
+
 func TestFetchNewBehindDoesNotWaitForExtensionStore(t *testing.T) {
 	host := fixtureExtensionProvider(t, true)
 	var calls atomic.Int32

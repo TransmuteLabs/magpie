@@ -129,7 +129,7 @@ type Account struct {
 	moved          bool
 	transport      func(req *http.Request) (*http.Response, error)
 	extension      *extensionAccount
-	extensionList  func(context.Context) []catalog.Model
+	extensionList  func(context.Context) ([]catalog.Model, bool)
 	extensionPeers []Provider
 	// clientFor is the client a request of the account's goes through in
 	// place of the one it was given, nil for that one (zcode_start.go).
@@ -137,10 +137,19 @@ type Account struct {
 }
 
 func (a *Account) listedModels(ctx context.Context) []catalog.Model {
+	models, _ := a.listedModelsKnown(ctx)
+	return models
+}
+
+// listedModelsKnown reports whether an SDK list was confirmed for this selection.
+func (a *Account) listedModelsKnown(ctx context.Context) ([]catalog.Model, bool) {
 	if a.extensionList != nil {
 		return a.extensionList(ctx)
 	}
-	return a.models()
+	if a.models == nil {
+		return nil, false
+	}
+	return a.models(), false
 }
 
 // APIs lists the APIs model is served on, as the provider's last model

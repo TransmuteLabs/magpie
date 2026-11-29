@@ -611,9 +611,9 @@ func ProjectSearchSettings(providers []provider.Provider, picked, effort string)
 // was left out of the picker while the row named it a relay to pick
 // (axelburks on Discord).
 func searcherModels(p provider.Provider) []catalog.Model {
-	avail := p.Available()
+	avail, exposed := p.AvailableAndExposed(context.Background())
 	out := avail
-	for _, m := range p.ExposedOf(avail) {
+	for _, m := range exposed {
 		if !slices.ContainsFunc(avail, func(a catalog.Model) bool { return a.ID == m.ID }) {
 			if len(out) == len(avail) {
 				out = slices.Clone(avail)

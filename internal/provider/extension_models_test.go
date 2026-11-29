@@ -127,7 +127,7 @@ func TestExtensionPriceAtReadsModelsOnce(t *testing.T) {
 			}
 			reads := 0
 			list := account.Account.extensionList
-			account.Account.extensionList = func(ctx context.Context) []catalog.Model {
+			account.Account.extensionList = func(ctx context.Context) ([]catalog.Model, bool) {
 				reads++
 				return list(ctx)
 			}
