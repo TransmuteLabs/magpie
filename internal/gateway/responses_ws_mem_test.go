@@ -883,6 +883,8 @@ func TestResponsesSocketReleasesOutputEnvelopesAfterInterrupt(t *testing.T) {
 				id, item = "resp_kept", keptItem
 			case 2:
 				id, item = "resp_cut", cutItem
+			case 3:
+				id = "resp_resumed"
 			}
 			w := response.(*socketTurnWriter)
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -957,13 +959,17 @@ func TestResponsesSocketReleasesOutputEnvelopesAfterInterrupt(t *testing.T) {
 		check("older completed turn after interrupt", kept, true)
 		check("interrupted turn after joining", cut, false)
 
+		if len(requests) != 2 || !slices.Equal(requests[1], []string{userHi, keptItem, userMore}) {
+			t.Fatalf("expected two requests and the older completed item in the interrupted turn, got %q", requests)
+		}
+
 		end := last(client.turn(create("resp_cut", userMore)))
-		if end.Get("status").Int() != http.StatusBadRequest || end.Get("error.code").String() != "previous_response_not_found" {
-			t.Fatalf("interrupted id was accepted: %s", end.Raw)
+		if end.Get("type").String() != "response.completed" || end.Get("response.id").String() != "resp_resumed" {
+			t.Fatalf("the interrupted response could not continue: %s", end.Raw)
 		}
 		synctest.Wait()
-		if len(requests) != 2 || !slices.Equal(requests[1], []string{userHi, keptItem, userMore}) {
-			t.Fatalf("expected two requests and the completed item in the continuation, got %q", requests)
+		if len(requests) != 3 || !slices.Equal(requests[2], []string{userHi, keptItem, userMore, userMore}) {
+			t.Fatalf("continuation did not retain the interrupted input and discard its partial output: %q", requests)
 		}
 
 		end = last(client.turn(create("", userMore)))
@@ -971,7 +977,7 @@ func TestResponsesSocketReleasesOutputEnvelopesAfterInterrupt(t *testing.T) {
 			t.Fatalf("a full turn did not reuse the socket: %s", end.Raw)
 		}
 		synctest.Wait()
-		if len(requests) != 3 || !slices.Equal(requests[2], []string{userMore}) {
+		if len(requests) != 4 || !slices.Equal(requests[3], []string{userMore}) {
 			t.Fatalf("fresh full turn did not dispatch exactly its own input: %q", requests)
 		}
 	})

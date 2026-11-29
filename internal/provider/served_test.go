@@ -92,7 +92,7 @@ func TestPluginAccountAnswerIsFoundByItsCard(t *testing.T) {
 		t.Fatalf("not noted under the plugin's own id: %s", b)
 	}
 	// and the card of that account is told, the other one's not
-	got := cardsServed([]SubscriptionQuota{
+	got := cardsServed(t.Context(), []SubscriptionQuota{
 		{Provider: "minimax-code", User: "491933885684846594"},
 		{Provider: "minimax-code", User: "MiniMax919305"},
 	}, nil, nil, LastServed())
@@ -119,7 +119,7 @@ func TestPluginAccountsAreToldApart(t *testing.T) {
 	NoteServed(mini, at)
 	NoteServed(other, at.Add(-time.Hour))
 	FlushServed()
-	got := cardsServed([]SubscriptionQuota{
+	got := cardsServed(t.Context(), []SubscriptionQuota{
 		{Provider: "minimax-code", User: "same@x.y"},
 		{Provider: "workbuddy", User: "same@x.y"},
 	}, nil, nil, LastServed())

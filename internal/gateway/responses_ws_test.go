@@ -813,12 +813,11 @@ func TestResponsesSocketInterruptDuringWrite(t *testing.T) {
 				peer, conn, upgrade := dialPipeResponsesSocket(t)
 				defer peer.CloseNow()
 				deltaRead, canceled, served := make(chan struct{}), make(chan struct{}), make(chan struct{})
-				requests := 0
-				via := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					requests++
+				via := &respUp{reply: func(w http.ResponseWriter, r *http.Request, n int) {
 					w.Header().Set("Content-Type", "text/event-stream")
-					if requests != 1 {
-						io.WriteString(w, sse(`data: {"type":"response.completed","response":{"id":"resp_fresh","object":"response","status":"completed","output":[]}}`))
+					if n != 1 {
+						id := fmt.Sprintf("resp_%d", n)
+						io.WriteString(w, sse(`data: {"type":"response.completed","response":{"id":"`+id+`","object":"response","status":"completed","output":[]}}`))
 						return
 					}
 					io.WriteString(w, sse(`data: {"type":"response.created","response":{"id":"resp_wait","object":"response","status":"in_progress","output":[]}}`))
@@ -826,7 +825,7 @@ func TestResponsesSocketInterruptDuringWrite(t *testing.T) {
 					close(deltaRead)
 					<-r.Context().Done()
 					close(canceled)
-				})
+				}}
 				socket := responsesSocket{c: conn, ctx: t.Context(), path: upgrade.URL.Path, o: &socketOrigin{req: upgrade, via: via}}
 				go func() {
 					socket.serve(socketQueueBytes)
@@ -864,8 +863,8 @@ func TestResponsesSocketInterruptDuringWrite(t *testing.T) {
 					default:
 						t.Fatal("socket stayed open past the write deadline")
 					}
-					if requests != 1 {
-						t.Fatalf("stalled socket dispatched %d requests, want only the first", requests)
+					if calls := via.calls(); calls != 1 {
+						t.Fatalf("stalled socket dispatched %d requests, want only the first", calls)
 					}
 					return
 				}
@@ -878,15 +877,18 @@ func TestResponsesSocketInterruptDuringWrite(t *testing.T) {
 					t.Fatalf("wrong interrupt sequence after reads resumed: %v, %v", events, err)
 				}
 				events, err = client.until("error", "response.completed")
-				if err != nil || last(events).Get("error.code").String() != "previous_response_not_found" {
+				if err != nil || len(events) == 0 || last(events).Get("response.id").String() != "resp_2" {
 					t.Fatalf("queued continuation of interrupted response: %v, %v", events, err)
 				}
-				if end := last(client.turn(create("", userMore))); end.Get("response.id").String() != "resp_fresh" {
+				if got := gjson.GetBytes(via.body(1), "input").Raw; got != `[`+userHi+`,`+userMore+`]` {
+					t.Fatalf("queued continuation input = %s, want only the interrupted turn's input and the new item", got)
+				}
+				if end := last(client.turn(create("", userMore))); end.Get("response.id").String() != "resp_3" {
 					t.Fatalf("a fresh turn could not reuse the socket: %v", end)
 				}
 				synctest.Wait()
-				if requests != 2 {
-					t.Fatalf("resumed socket dispatched %d requests, want the canceled and fresh turns", requests)
+				if calls := via.calls(); calls != 3 {
+					t.Fatalf("resumed socket dispatched %d requests, want the interrupted, continued and fresh turns", calls)
 				}
 			})
 		})
