@@ -169,6 +169,17 @@ func openChamber(home, cfg string) *Agent {
 	// it in OpenCode 2's words for an OpenCode 2 (ocFile), as OpenCode's
 	// own Sync does: the two never write it in each other's
 	file := func() ocFile { return openCodeFileAt(here(""), ocPath, "opencode", block) }
+	withOpenCode := func(change func() error) error {
+		return extensionBaseMutation(home, "opencode", change)
+	}
+	guardSelection := func(set func(string) error) func(string) error {
+		return func(value string) error {
+			if value != "" && !usesMagpie(value) {
+				return set(value)
+			}
+			return withOpenCode(func() error { return set(value) })
+		}
+	}
 	opts := func(key string) func(map[string]string) []Option {
 		return func(cur map[string]string) []Option {
 			return withVia(ownOptions(auth, cur[key]), "opencode", magpieID+"/")
@@ -214,10 +225,10 @@ func openChamber(home, cfg string) *Agent {
 		ListOnly: true,
 		Sync: func() error {
 			// and the copy under providers its own form writes (#3883)
-			return file().sync(usesMagpie(s.model(), s.small()))
+			return withOpenCode(func() error { return file().sync(usesMagpie(s.model(), s.small())) })
 		},
 		Fields: []Field{
-			{Key: "model", Label: "model", Get: s.model, Options: opts("model"), Set: func(v string) error {
+			{Key: "model", Label: "model", Get: s.model, Options: opts("model"), Set: guardSelection(func(v string) error {
 				if v == "" {
 					if err := s.set(map[string]any{"defaultModel": nil, "defaultVariant": nil}); err != nil {
 						return err
@@ -235,8 +246,8 @@ func openChamber(home, cfg string) *Agent {
 					kv["defaultVariant"] = nil
 				}
 				return s.set(kv)
-			}},
-			{Key: "small", Label: "small", Get: s.small, Options: opts("small"), Set: func(v string) error {
+			})},
+			{Key: "small", Label: "small", Get: s.small, Options: opts("small"), Set: guardSelection(func(v string) error {
 				if v == "" {
 					if err := s.set(map[string]any{"smallModelUseDefault": nil, "smallModelOverride": nil}); err != nil {
 						return err
@@ -248,7 +259,7 @@ func openChamber(home, cfg string) *Agent {
 					return err
 				}
 				return s.set(map[string]any{"smallModelUseDefault": false, "smallModelOverride": v})
-			}},
+			})},
 		},
 	}
 }

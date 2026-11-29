@@ -88,6 +88,9 @@ files, then finalizes the record after successful application. A connection
 reported by a module grants ownership only after explicit adoption. The
 controller supplies typed binding snapshots to launch/profile modules and
 preserves the existing settings-only contract for configuration-only modules.
+OpenChamber takes the OpenCode ownership lock before updating their shared
+OpenCode config or discovery plugin. Its own model preferences can still
+select native providers while an SDK profile owns OpenCode.
 It uses file and shell preimages, cross-process locks and captured module and
 configuration revisions. Ordinary mutations, direct
 field/native callbacks and local atomic owners are fenced during a profile

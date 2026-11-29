@@ -7,7 +7,54 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/edit"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
+
+func TestOpenChamberRespectsOpenCodeProfileOwnership(t *testing.T) {
+	descriptor := launchAgentDescriptor()
+	descriptor.Profile = &sdk.AgentProfile{Target: "opencode"}
+	descriptor.ConfigFiles = []string{".fixture/config.json"}
+	_, home := launchAgentFixture(t, descriptor)
+	cfg := filepath.Join(home, ".config")
+	writeFile(t, filepath.Join(home, ".fixture", "config.json"), `{}`)
+	path := opencode(home, cfg).Path
+	const openCode = `{"provider":{"magpie":{"name":"OpenCode profile"}}}`
+	writeFile(t, path, openCode)
+	prefs := filepath.Join(openChamberDir(home), "settings.json")
+	const chamber = `{"defaultModel":"magpie/fake/m1"}`
+	writeFile(t, prefs, chamber)
+	held := openChamber(home, cfg)
+	profile, err := Find(descriptor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profile.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []struct {
+		name string
+		run  func() error
+	}{
+		{"refresh", held.Sync},
+		{"select", func() error { return held.Apply("small", "magpie/fake/m1") }},
+		{"clear", func() error { return held.Apply("model", "") }},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			if err := action.run(); err == nil || !strings.Contains(err.Error(), "owned by SDK profile") {
+				t.Errorf("OpenChamber did not refuse a write to the owned OpenCode config: %v", err)
+			}
+			if readFile(path) != openCode || readFile(prefs) != chamber {
+				t.Fatal("refused OpenChamber change modified the OpenCode config or its own preferences")
+			}
+		})
+	}
+	if err := held.Apply("model", "anthropic/claude-sonnet-5"); err != nil {
+		t.Fatal(err)
+	}
+	if model := held.Field("model").Get(); model != "anthropic/claude-sonnet-5" || readFile(path) != openCode {
+		t.Fatal("selecting a native OpenChamber model changed the OpenCode config")
+	}
+}
 
 // OpenCode reads its config from $OPENCODE_CONFIG_DIR when that is set
 // (OpenCode 2 only from there), so that is the file magpie edits (#321).
