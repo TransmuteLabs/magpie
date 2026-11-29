@@ -887,21 +887,21 @@ func (s *Server) webSearch(ctx context.Context, query string) (string, []Hit, er
 	}
 	if apiFirst {
 		said, hits, err := s.apiSearch(ctx, query)
-		if err == nil {
-			return said, hits, nil
+		if err == nil || terminalExtensionError(err) {
+			return said, hits, err
 		}
 		errs = append(errs, err)
 	}
 	if p, ok := ownSearcher(ctx); ok {
 		said, hits, err := s.ownSearch(ctx, p, query)
-		if err == nil {
-			return said, hits, nil
+		if err == nil || terminalExtensionError(err) {
+			return said, hits, err
 		}
 		errs = append(errs, err)
 	}
 	said, hits, err := s.modelSearch(ctx, query)
-	if err == nil {
-		return said, hits, nil
+	if err == nil || terminalExtensionError(err) {
+		return said, hits, err
 	}
 	apis := len(provider.SearchAPIsFor(ctx)) > 0
 	if err := ctx.Err(); err != nil {
@@ -972,6 +972,9 @@ func (s *Server) modelSearch(ctx context.Context, query string) (string, []Hit, 
 	if err == nil {
 		said, hits, err = s.searchBy(ctx, p, model, query, searchEffort(p, model))
 	}
+	if terminalExtensionError(err) {
+		return "", nil, err
+	}
 	if named {
 		// those Settings names after it, in their order (SearcherThen),
 		// then, when it can't serve, those magpie would pick
@@ -991,6 +994,9 @@ func (s *Server) modelSearch(ctx context.Context, query string) (string, []Hit, 
 				if said, hits, next = s.searchBy(ctx, *q, m, query, searchEffort(*q, m)); next == nil {
 					err = nil
 					break
+				}
+				if terminalExtensionError(next) {
+					return "", nil, next
 				}
 				err = errors.Join(err, next)
 			}
@@ -1081,6 +1087,9 @@ func (s *Server) searchInTurn(ctx context.Context, query string, tried []searchP
 			var hits []Hit
 			if said, hits, next = s.searchBy(ctx, c.Provider, m, query, searchEffort(c.Provider, m)); next == nil {
 				return said, hits, searcherOf(c.Provider, m), nil
+			}
+			if terminalExtensionError(next) {
+				return "", nil, "", next
 			}
 		}
 		err = errors.Join(err, next)
@@ -1237,7 +1246,9 @@ func (s *Server) searchWith(ctx context.Context, p provider.Provider, model, que
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("User-Agent", SearchAgent)
 	w := httptest.NewRecorder()
-	s.serve(w, r, provider.Anthropic, body)
+	if outcome := s.serve(w, r, provider.Anthropic, body); outcome != nil {
+		return "", nil, outcome
+	}
 	var out struct {
 		Content []struct {
 			Type      string          `json:"type"`

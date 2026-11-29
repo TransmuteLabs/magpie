@@ -1537,7 +1537,7 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 	b, code, err := s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
 	// a key answering 404 that it doesn't serve the model hands it to the
 	// next (#1657), as a drawing does; the id names the key that started it
-	for ; err != nil && len(keys) > 0 && ctx.Err() == nil && (keyLacksModel(code, err) || minimax && minimaxLacksH3(b)); keys = keys[1:] {
+	for ; err != nil && len(keys) > 0 && ctx.Err() == nil && extensionAllowsWireRetry(ctx) && (keyLacksModel(code, err) || minimax && minimaxLacksH3(b)); keys = keys[1:] {
 		p = keys[0].p
 		b, code, err = s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
 	}

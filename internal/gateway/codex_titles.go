@@ -302,7 +302,6 @@ func (s *Server) codexTitle(w http.ResponseWriter, r *http.Request, body []byte,
 	}
 	shape := titleShapeOf(body)
 	body, _ = codexInput(body, true)
-	rec := &recorder{header: http.Header{}, status: 200}
 	check := func(reply string) string {
 		if res, err := compactReply([]byte(reply)); err == nil && titleJSON(messageText(res), shape) == "" {
 			return noTitle(messageText(res))
@@ -316,16 +315,11 @@ func (s *Server) codexTitle(w http.ResponseWriter, r *http.Request, body []byte,
 		// caller's key (#882)
 		ctx = magpieChose(ctx)
 	}
-	s.serve(rec, r.WithContext(ctx), provider.Responses, codexSideEffort(withModel(body, to), to))
-	if rec.status >= 400 {
-		for k, vs := range rec.header {
-			w.Header()[k] = vs
-		}
-		w.WriteHeader(rec.status)
-		w.Write(rec.body.Bytes())
+	reply, ok := s.codexSideResponse(w, r.WithContext(ctx), codexSideEffort(withModel(body, to), to))
+	if !ok {
 		return
 	}
-	res, err := compactReply(rec.body.Bytes())
+	res, err := compactReply(reply)
 	if err != nil {
 		writeError(w, provider.Responses, 502, "title: "+err.Error())
 		return
@@ -347,6 +341,25 @@ func (s *Server) codexTitle(w http.ResponseWriter, r *http.Request, body []byte,
 		return
 	}
 	writeTitleReply(w, id, out, res.Usage)
+}
+
+// codexSideResponse forwards the gateway's own refusal as sent. A stopped
+// SDK attempt may have no buffered response for the caller to decode.
+func (s *Server) codexSideResponse(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
+	rec := &recorder{header: http.Header{}, status: 200}
+	outcome := s.serve(rec, r, provider.Responses, body)
+	if rec.status >= 400 {
+		for key, values := range rec.header {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(rec.status)
+		w.Write(rec.body.Bytes())
+		return nil, false
+	}
+	if rec.body.Len() == 0 && clientCanceledExtensionOutcome(r.Context(), outcome) {
+		return nil, false
+	}
+	return rec.body.Bytes(), true
 }
 
 // codexDescription answers a thread_description request as
@@ -381,7 +394,6 @@ func (s *Server) codexSummary(w http.ResponseWriter, r *http.Request, body []byt
 // model in its settings rather than the caller (magpieChose).
 func (s *Server) codexShaped(w http.ResponseWriter, r *http.Request, body []byte, to, what string, chose bool, shaped func(said string) string, missing func(said string) string) {
 	body, _ = codexInput(body, true)
-	rec := &recorder{header: http.Header{}, status: 200}
 	check := func(reply string) string {
 		if res, err := compactReply([]byte(reply)); err == nil && shaped(messageText(res)) == "" {
 			return missing(messageText(res))
@@ -392,16 +404,11 @@ func (s *Server) codexShaped(w http.ResponseWriter, r *http.Request, body []byte
 	if chose {
 		ctx = magpieChose(ctx)
 	}
-	s.serve(rec, r.WithContext(ctx), provider.Responses, codexSideEffort(withModel(body, to), to))
-	if rec.status >= 400 {
-		for k, vs := range rec.header {
-			w.Header()[k] = vs
-		}
-		w.WriteHeader(rec.status)
-		w.Write(rec.body.Bytes())
+	reply, ok := s.codexSideResponse(w, r.WithContext(ctx), codexSideEffort(withModel(body, to), to))
+	if !ok {
 		return
 	}
-	res, err := compactReply(rec.body.Bytes())
+	res, err := compactReply(reply)
 	if err != nil {
 		writeError(w, provider.Responses, 502, what+": "+err.Error())
 		return
@@ -440,7 +447,6 @@ func (s *Server) codexPrediction(w http.ResponseWriter, r *http.Request, body []
 		return
 	}
 	body, _ = codexInput(body, true)
-	rec := &recorder{header: http.Header{}, status: 200}
 	check := func(reply string) string {
 		if res, err := compactReply([]byte(reply)); err == nil {
 			if !object {
@@ -457,16 +463,11 @@ func (s *Server) codexPrediction(w http.ResponseWriter, r *http.Request, body []
 	if to == settings.Shared().CodexPredictions {
 		ctx = magpieChose(ctx)
 	}
-	s.serve(rec, r.WithContext(ctx), provider.Responses, codexSideEffort(withModel(body, to), to))
-	if rec.status >= 400 {
-		for k, vs := range rec.header {
-			w.Header()[k] = vs
-		}
-		w.WriteHeader(rec.status)
-		w.Write(rec.body.Bytes())
+	reply, ok := s.codexSideResponse(w, r.WithContext(ctx), codexSideEffort(withModel(body, to), to))
+	if !ok {
 		return
 	}
-	res, err := compactReply(rec.body.Bytes())
+	res, err := compactReply(reply)
 	if err != nil {
 		writeError(w, provider.Responses, 502, "prediction: "+err.Error())
 		return

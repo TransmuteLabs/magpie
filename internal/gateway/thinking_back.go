@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"bytes"
-	"io"
+	"context"
 	"net/http"
 
 	"github.com/yetone/magpie/internal/lazyre"
@@ -65,13 +65,14 @@ func fillThinkingBack(to provider.Protocol, body []byte) []byte {
 // the provider's model is remembered as asking for it, and true says
 // to ask once more (forwardOnce fills them from then on). res's body
 // is left readable either way.
-func (s *Server) refuseThinkingBack(p provider.Provider, to provider.Protocol, body []byte, res *http.Response) bool {
+func (s *Server) refuseThinkingBack(ctx context.Context, p provider.Provider, to provider.Protocol, body []byte, res *http.Response) bool {
 	if to != provider.Anthropic && to != provider.Chat || !badRequest(res.StatusCode) {
 		return false
 	}
-	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	res.Body.Close()
-	res.Body = io.NopCloser(bytes.NewReader(b))
+	b, canReplay := readRetryRefusal(ctx, res)
+	if !canReplay {
+		return false
+	}
 	model := modelOf(body)
 	if !thinkingBackRefusal.Match(wordsOf(b)) || !s.fits(p.ID, thinkingBackNeeded(model), to) {
 		return false

@@ -979,28 +979,23 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		for i := 0; i < len(tries); i++ {
 			m := tries[i]
 			call.Provider, model = m.Provider.ID, m.Model
-			drew, out, code, capBack, err = s.drawOnAccounts(ctx, memberOn(r, g, m), m.Provider, m.Model, d)
+			next := -1
+			var disposition *requestpolicy.Decision
+			drew, out, code, capBack, err, disposition = s.drawOnAccounts(ctx, memberOn(r, g, m), m.Provider, m.Model, d, func() bool {
+				next = nextPolicyCandidate(ctx, policyMemberCandidates(tries), i+1)
+				return next >= 0
+			})
 			if status, outcome := extensionSideOutcome(r.Context(), w, extensionAttempt, err != nil || code >= 400); outcome != nil {
 				code, err = status, outcome
 				break
 			}
-			if refusal := extensionAttempt.FinalRefusal(); refusal != nil {
-				selected := candidateOf(drew, m.Model)
-				selectedContext := requestpolicy.WithSelection(ctx, selected.restID(), selected.p.OwnModelID(selected.model))
-				next := nextPolicyCandidate(ctx, policyMemberCandidates(tries), i+1)
-				decision := resolveFinalPolicy(selectedContext, selected, refusal, next >= 0, nil)
-				code, err = policyStatus(refusal), errors.New(finalPolicyMessage(refusal))
-				if decision.Action == requestpolicy.ActionWait {
-					extensionAttempt.ClearFinalRefusal()
-					i--
-					continue
-				}
-				if decision.Action == requestpolicy.ActionNext {
+			if disposition != nil {
+				if disposition.Action == requestpolicy.ActionNext {
 					extensionAttempt.ClearFinalRefusal()
 					i = next - 1
 					continue
 				}
-				policyFailureHeaders(w, decision)
+				policyFailureHeaders(w, *disposition)
 				break
 			}
 			// a group's next member is asked as a chat's would be: while
@@ -1515,17 +1510,17 @@ func answersInImages(p provider.Provider, model string) bool {
 // leaves the image model out never draws, nor is the first key used for
 // one only another lists; with every key or account set not to serve the
 // model, it is refused with why, as a chat is.
-func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider.Provider, model string, d drawing) (provider.Provider, drawn, int, time.Time, error) {
+func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider.Provider, model string, d drawing, hasNextMember func() bool) (provider.Provider, drawn, int, time.Time, error, *requestpolicy.Decision) {
 	if p.Account == nil && p.Key == "" {
 		// no key and no account (a local ollama): nothing to go over
 		tried := sideOf(ctx).try(candidateOf(p, model))
 		out, code, err := s.draw(ctx, p, model, d)
 		tried(code, err)
-		return p, out, code, time.Time{}, err
+		return p, out, code, time.Time{}, err, nil
 	}
 	cs, refused, back, msg := s.drawingAccounts(r, p, model, d.Model)
 	if refused != 0 {
-		return p, drawn{}, refused, back, errors.New(msg)
+		return p, drawn{}, refused, back, errors.New(msg), nil
 	}
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	var out drawn
@@ -1540,18 +1535,20 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 		tried(code, err)
 		if refusal := provider.FinalRequestRefusal(ctx); refusal != nil && provider.ExtensionOutcome(ctx, true) == nil {
 			next := nextPolicyCandidate(ctx, cs, i+1)
-			decision := resolveFinalPolicy(ctx, c, refusal, next >= 0, nil)
+			// One disposition covers both ways out of this attempt. A wait
+			// still retries c, even when the next candidate is another member.
+			decision := resolveFinalPolicy(ctx, c, refusal, next >= 0 || hasNextMember != nil && hasNextMember(), nil)
 			if decision.Action == requestpolicy.ActionWait {
 				provider.ClearFinalRequestRefusal(ctx)
 				i--
 				continue
 			}
-			if decision.Action == requestpolicy.ActionNext {
+			if decision.Action == requestpolicy.ActionNext && next >= 0 {
 				provider.ClearFinalRequestRefusal(ctx)
 				i = next - 1
 				continue
 			}
-			return p, out, policyStatus(refusal), decision.NextAllowed, errors.New(finalPolicyMessage(refusal))
+			return p, out, policyStatus(refusal), decision.NextAllowed, errors.New(finalPolicyMessage(refusal)), &decision
 		}
 		if drawRiskRefused(err) {
 			break
@@ -1563,7 +1560,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 			break
 		}
 	}
-	return p, out, code, time.Time{}, err
+	return p, out, code, time.Time{}, err, nil
 }
 
 // drawingAccounts are the accounts or keys of p (which has some) a request
@@ -1713,7 +1710,7 @@ func accountRefusedDrawing(code int) bool {
 // from being drawn.
 func (s *Server) draw(ctx context.Context, p provider.Provider, model string, d drawing) (drawn, int, error) {
 	out, code, err := s.drawAsked(ctx, p, model, d)
-	if tierRefused(d, code, err) && ctx.Err() == nil && !drawRiskRefused(err) {
+	if tierRefused(d, code, err) && ctx.Err() == nil && extensionAllowsWireRetry(ctx) && !drawRiskRefused(err) {
 		plain := d
 		plain.Tier = ""
 		plain.Size = d.shape()
@@ -1747,7 +1744,8 @@ func (s *Server) drawAsked(ctx context.Context, p provider.Provider, model strin
 		return drawn{}, 400, fmt.Errorf("%s can't draw: it has no %s API for this model", p.Name, via)
 	}
 	out, code, err := s.drawOn(ctx, p, model, d, via)
-	if err != nil && via != viaGemini && (((code == 404 || code == 405) && !(isOpenRouter(p) && via == viaImages)) || pointsAway(via, code, err)) {
+	if err != nil && via != viaGemini && extensionAllowsWireRetry(ctx) &&
+		(((code == 404 || code == 405) && !(isOpenRouter(p) && via == viaImages)) || pointsAway(via, code, err)) {
 		other := viaChat
 		if via == viaChat {
 			other = viaImages

@@ -676,6 +676,69 @@ func TestCompletedSDKThinkingRefusalDoesNotChangeCompatibility(t *testing.T) {
 	}
 }
 
+func TestCompletedSDKRefusalDoesNotTeachForwardCompatibility(t *testing.T) {
+	for _, fixture := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"byte limit", http.StatusRequestEntityTooLarge, `{"error":{"message":"request body exceeds 1024 bytes"}}`},
+		{"token field", http.StatusBadRequest, openAIRefusal},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			var sends atomic.Int32
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				json.NewEncoder(w).Encode(map[string]any{"status": fixture.status, "wireBody": fixture.body, "outcome": "accepted"})
+			})
+			server := New()
+			t.Cleanup(server.idle.stop)
+			body := `{"model":"` + id + `/free","max_tokens":32,"messages":[{"role":"user","content":"` + strings.Repeat("x", 4096) + `"}]}`
+			reply := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/chat/completions", body)
+			if reply.Code != http.StatusConflict || sends.Load() != 1 {
+				t.Fatalf("refusal status=%d sends=%d, response=%s", reply.Code, sends.Load(), reply.Body)
+			}
+			if got := server.bodyCaps.of(id); got != 0 {
+				t.Errorf("completed SDK refusal taught a body cap of %d", got)
+			}
+			if !server.fits(id, tokenFieldRefused+provider.MaxTokensField, provider.Chat) {
+				t.Error("completed SDK refusal taught a different token field")
+			}
+		})
+	}
+}
+
+func TestSDKSideModelsRetainTerminalOutcome(t *testing.T) {
+	var sends atomic.Int32
+	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		json.NewEncoder(w).Encode(map[string]any{
+			"status":   http.StatusServiceUnavailable,
+			"wireBody": `{"error":{"message":"fixture is unavailable"}}`,
+			"outcome":  "accepted",
+		})
+	}, func(m *sdk.Manifest) {
+		p := &m.Providers[0]
+		p.Protocols = []protocolext.Protocol{"chat", "anthropic"}
+		p.Models = []sdk.Model{{ID: "free", Vision: true, Tools: true, Protocols: p.Protocols}}
+	})
+	server := New()
+	t.Cleanup(server.idle.stop)
+	t.Run("vision", func(t *testing.T) {
+		_, _, err := server.describeWith(t.Context(), id+"/free", "data:image/png;base64,c2NyZWVu", "describe", "read")
+		if !terminalExtensionError(err) || sends.Load() != 1 {
+			t.Fatalf("description lost the terminal outcome: err=%v sends=%d", err, sends.Load())
+		}
+	})
+	t.Run("search", func(t *testing.T) {
+		before := sends.Load()
+		_, _, err := server.searchWith(t.Context(), provider.Provider{ID: id}, "free", "local fixture query", "")
+		if !terminalExtensionError(err) || sends.Load() != before+1 {
+			t.Fatalf("search lost the terminal outcome: err=%v sends=%d (before %d)", err, sends.Load(), before)
+		}
+	})
+}
+
 func TestAcceptedSDKCompactionAndEmbeddingsStopAsCanceled(t *testing.T) {
 	ready := make(chan struct{}, 1)
 	var sends atomic.Int32

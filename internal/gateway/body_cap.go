@@ -192,7 +192,10 @@ func (s *Server) refitOverCap(ctx context.Context, p provider.Provider, to provi
 		if res.StatusCode < 400 || countsTokens(path) {
 			return res, nil
 		}
-		b := peekError(res)
+		b, canReplay := peekRetryRefusal(ctx, p, res)
+		if !canReplay {
+			return res, nil
+		}
 		// body as it came is never smaller than what was sent: a page
 		// to a small one is ruled out before body is fitted
 		page := !byteCapRefusal(res.StatusCode, b)
@@ -229,9 +232,9 @@ func (s *Server) refitOverCap(ctx context.Context, p provider.Provider, to provi
 		}
 	}
 	if res.StatusCode >= 400 {
-		b := peekError(res)
+		b, canReplay := peekRetryRefusal(ctx, p, res)
 		page := !byteCapRefusal(res.StatusCode, b)
-		if !page || pageOverSize(res.StatusCode, b, len(body)) && s.capSent(p, to, path, body) >= pageCapLeast {
+		if canReplay && (!page || pageOverSize(res.StatusCode, b, len(body)) && s.capSent(p, to, path, body) >= pageCapLeast) {
 			// refused as often as it was asked smaller: said as a 413, so
 			// Codex's compaction asks as text (summaryTooLarge)
 			res.Body.Close()

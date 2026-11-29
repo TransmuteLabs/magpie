@@ -44,6 +44,9 @@ Chat protocol adapters check the SDK outcome after closing an error
 response, before changing their compatibility cache or retrying another
 wire shape. A completed or accepted operation keeps its execution fence
 even if the error happens to match an ordinary compatibility retry.
+Image routing resolves a final SDK refusal once across both account and
+group candidates. Vision and web search retain the gateway's terminal SDK
+outcome when they decide whether another provider may be asked.
 
 `providers` maps canonical provider IDs to the same options. `models` and
 `windows` within defaults/provider options override limits for exact model and

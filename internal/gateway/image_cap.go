@@ -254,7 +254,10 @@ func (s *Server) refitImageCap(ctx context.Context, p provider.Provider, to prov
 	if res.StatusCode != http.StatusBadRequest || countsTokens(path) {
 		return res, nil
 	}
-	b := peekError(res)
+	b, canReplay := peekRetryRefusal(ctx, p, res)
+	if !canReplay {
+		return res, nil
+	}
 	n := learnedImageCap(p, b)
 	if n <= 0 {
 		return res, nil

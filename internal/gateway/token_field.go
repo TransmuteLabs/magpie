@@ -1,9 +1,7 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"log"
 	"net/http"
 
@@ -46,9 +44,10 @@ func (s *Server) retryTokenField(ctx context.Context, p provider.Provider, to pr
 	if to != provider.Chat || !badRequest(res.StatusCode) {
 		return res, nil
 	}
-	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	res.Body.Close()
-	res.Body = io.NopCloser(bytes.NewReader(b))
+	b, canReplay := readRetryRefusal(ctx, res)
+	if !canReplay {
+		return res, nil
+	}
 	want := provider.TokenFieldWanted(b)
 	if want == "" {
 		return res, nil
@@ -68,7 +67,6 @@ func (s *Server) retryTokenField(ctx context.Context, p provider.Provider, to pr
 	again, err := s.forwardOnce(ctx, p, to, path, body, in)
 	if err != nil {
 		// the refusal stands
-		res.Body = io.NopCloser(bytes.NewReader(b))
 		return res, nil
 	}
 	return again, nil

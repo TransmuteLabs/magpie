@@ -50,6 +50,15 @@ func readRetryRefusal(ctx context.Context, res *http.Response) ([]byte, bool) {
 	return body, extensionAllowsWireRetry(ctx)
 }
 
+// Retry paths that only peek at ordinary HTTP errors still need to join
+// an SDK error's receipt before learning from it.
+func peekRetryRefusal(ctx context.Context, p provider.Provider, res *http.Response) ([]byte, bool) {
+	if p.IsExtension() {
+		return readRetryRefusal(ctx, res)
+	}
+	return peekError(res), true
+}
+
 var errGatewayAttemptStopped = errors.New("gateway stopped its upstream attempt")
 
 func clientCanceledExtensionOutcome(ctx context.Context, outcome error) bool {

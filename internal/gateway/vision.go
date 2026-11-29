@@ -650,7 +650,7 @@ func (s *Server) describeWith(ctx context.Context, model, src, system, text stri
 			return said, ask, nil
 		}
 		fails = append(fails, visionTry{ask, err})
-		if ctx.Err() != nil || len(tried) >= visionTries || !time.Now().Before(deadline) {
+		if terminalExtensionError(err) || ctx.Err() != nil || len(tried) >= visionTries || !time.Now().Before(deadline) {
 			break
 		}
 		// those with allowance go first, so the first is out of it only
@@ -763,7 +763,9 @@ func (s *Server) askVisionWith(ctx context.Context, model, src, system, text str
 		r.Header.Set(SessionHeader, f.session)
 	}
 	w := httptest.NewRecorder()
-	s.serve(w, r, provider.Chat, body)
+	if outcome := s.serve(w, r, provider.Chat, body); outcome != nil {
+		return "", outcome
+	}
 	var out struct {
 		Choices []struct {
 			Message struct {

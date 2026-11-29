@@ -7259,7 +7259,7 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 	if err == nil {
 		res, err = s.retryTokenField(ctx, p, to, path, body, in, res)
 	}
-	if err == nil && s.refuseThinkingBack(p, to, body, res) {
+	if err == nil && s.refuseThinkingBack(ctx, p, to, body, res) {
 		// DeepSeek's model behind a name that doesn't say so, asking for
 		// a tool turn's thinking another model's turn didn't leave
 		// (thinking_back.go): asked once more with it filled in
@@ -7271,10 +7271,8 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		// the server won't take; a model Copilot's Auto picked that the
 		// account is refused, for which Auto picks another) is asked again
 		for range 3 {
-			b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-			res.Body.Close()
-			res.Body = io.NopCloser(bytes.NewReader(b))
-			if !p.Retry(ctx, body, res.StatusCode, b) {
+			b, canReplay := readRetryRefusal(ctx, res)
+			if !canReplay || !p.Retry(ctx, body, res.StatusCode, b) {
 				break
 			}
 			if m := p.AutoNext(ctx); m != "" && !slices.Contains(s.usable(p, m), to) {
@@ -7297,9 +7295,10 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		if err != nil || to != provider.Anthropic || res.StatusCode != http.StatusBadRequest && res.StatusCode != http.StatusUnprocessableEntity {
 			return res, err
 		}
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
+		b, canReplay := readRetryRefusal(ctx, res)
+		if !canReplay {
+			return res, nil
+		}
 		sent := s.withoutRefusedShapes(p, body)
 		betas := len(s.refuseBetas(p, b)) > 0
 		shapes := s.refuseShapes(p, b, body)
