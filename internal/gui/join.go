@@ -13,7 +13,7 @@ import (
 // of its own, removed in Gateway keys like any other. "" turns it off.
 // The password is kept as a hash only (access.SetJoinPassword) and never
 // sent back.
-func joinRoutes(mux *http.ServeMux) {
+func joinRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("POST /api/settings/join", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Password string `json:"password"`
@@ -26,6 +26,6 @@ func joinRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 }

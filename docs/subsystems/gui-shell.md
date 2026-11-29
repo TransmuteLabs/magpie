@@ -90,9 +90,11 @@ choices. Cancellation reaches the authority read, and accepted POSTs are
 never replayed.
 
 The state declarations cover `set`, agent rescan and lifecycle actions, `sync`,
-profile actions and the two desktop-isolation settings. Enriched settings
-routes include the suggestion, compaction percent, reset days, reset wait and
-alert channel writers. The archive and session-read mutations keep their
+profile actions and the two desktop-isolation settings. POST handlers that
+return enriched Settings share the final catalog check with GET, including
+provider, search, proxy and appearance settings. The proxy identifier stays
+in `X-Magpie-Proxy` even when the body only acknowledges a save. The archive
+and session-read mutations keep their
 own responses while invalidating older Settings projections. The held response
 regressions preserve earlier field edits and acknowledge each POST once.
 

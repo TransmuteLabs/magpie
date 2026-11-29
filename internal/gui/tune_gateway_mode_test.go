@@ -32,8 +32,8 @@ func TestTuneInGatewayModeIsLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	tuneRoutes(mux)
-	gatewayModeRoutes(mux)
+	tuneRoutes(mux, nil)
+	gatewayModeRoutes(mux, nil)
 	call := func(method, path, body string) (int, string) {
 		t.Helper()
 		w := httptest.NewRecorder()

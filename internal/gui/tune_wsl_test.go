@@ -81,7 +81,7 @@ func TestTuneCardIsTheWSLClaudes(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	tuneRoutes(mux)
+	tuneRoutes(mux, nil)
 	post := func(route, body string, want int) agent.TuneSetting {
 		t.Helper()
 		rec := httptest.NewRecorder()

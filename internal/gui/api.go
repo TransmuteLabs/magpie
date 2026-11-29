@@ -1406,7 +1406,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	devRoutes(mux)
 	pluginPageRoutes(mux, isWeb(w))
 	feedbackRoutes(mux)
-	appearanceRoutes(mux)
+	appearanceRoutes(mux, w)
 	// the app's page closed or hidden: what its pages keep goes soon
 	// (awayPage); a write of nothing, so held's Changed passes it by
 	mux.HandleFunc("POST /api/page-away", func(rw http.ResponseWriter, r *http.Request) {
@@ -1919,7 +1919,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	dataFolderRoutes(mux, w)
 	restartRoutes(mux, w)
 	mtlsRoutes(mux, w)
-	joinRoutes(mux)
+	joinRoutes(mux, w)
 	httpsRoutes(mux, w)
 	uninstallRoutes(mux, w)
 	archiveRoutes(mux)
@@ -1930,13 +1930,13 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	configRepairRoutes(mux, !isWeb(w))
 	gatewayFixRoutes(mux)
 	gatewayPauseRoutes(mux)
-	gatewayModeRoutes(mux)
+	gatewayModeRoutes(mux, w)
 	if !isWeb(w) {
 		appPageRoutes(mux)
 		remoteRoutes(mux, w)
 	}
 	privacyModelRoutes(mux, w)
-	maskingRoutes(mux)
+	maskingRoutes(mux, w)
 	artifactRoutes(mux)
 	builtinRoutes(mux)
 	mux.HandleFunc("GET /api/settings", func(rw http.ResponseWriter, r *http.Request) {
@@ -2016,7 +2016,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if changed && onTrayUsage != nil {
 			onTrayUsage()
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// when allowances are read: whenever magpie needs them, or only when
 	// the user asks (#1518)
@@ -2034,7 +2034,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether magpie searches for a model whose provider searches by itself
 	// too (Settings › Models › Web search)
@@ -2052,7 +2052,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// how many results a search that names no count is answered with
 	// (Settings › Models › Web search, #5545): 0 for the default; one
@@ -2071,7 +2071,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// every agent's own telemetry off, over each agent's row (OipsAnthony
 	// on X): saved, the agents' files follow at once; an agent that
@@ -2125,7 +2125,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		provider.ForgetAccounts()
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the version the header's Update pill is hidden for, until a newer one
 	// is out: set from the pill, cleared ("") from Settings
@@ -2148,7 +2148,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether the agents' lists name a model with its provider's after it or
 	// alone (#335): their files are written again, and Codex asks again
@@ -2171,7 +2171,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether the gateway's /v1/models lists each model by its id without
 	// the provider as well (settings.BareModelIDs, love1sbug on X), or
@@ -2186,7 +2186,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the load over which a model its plugin says is busy goes behind
 	// the others (settings.BusyLoad, axelburks on Discord): 0 for off
@@ -2204,7 +2204,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether Codex's OpenAI models say multi-agent V1 (#141): Codex's lists
 	// are written again and asked for again
@@ -2218,7 +2218,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the Agents page's Get started card put away, or back (GuideHidden)
 	mux.HandleFunc("POST /api/settings/guide", func(rw http.ResponseWriter, r *http.Request) {
@@ -2233,7 +2233,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether Claude Desktop lists a model of 1M or more once, by its 1M id
 	// (settings.DesktopLongest, #1272): it reads the list as it starts
@@ -2255,7 +2255,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if was != in.On {
 			catalog.Touched()
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether Codex and Claude Code are told a model's whole context window
 	// or the working one (settings.FullContext): their lists are written
@@ -2279,7 +2279,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the longest context window any model is told (settings.ContextCap):
 	// At 0 takes the cap away; a model's or provider's own window stays
@@ -2293,7 +2293,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether that longest context also holds a window the user set
 	// (settings.ContextCapAll)
@@ -2307,7 +2307,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// an agent's own Long conversations (settings.AgentCompacts): Own
 	// false follows the one for every agent again
@@ -2329,7 +2329,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// where in its window an agent compacts, a percent
 	// (settings.AgentCompactPcts): 0 is the agent's own default
@@ -2368,7 +2368,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// an agent's own Provider in model names (settings.AgentSuffix): Mode
 	// "" follows the one for every agent again
@@ -2387,7 +2387,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// takes out of Codex's config the keys it reads before Long
 	// conversations (agent.CodexCompactHeld), on the user's click
@@ -2396,7 +2396,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// Codex's background compaction (#2490): on or off, and the share of
 	// a model's window it starts at (0: Codex's own, 65), written into the
@@ -2418,7 +2418,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// where Codex's request for a thread's description goes: "" as Codex
 	// sends it, "off", or a model's id. It is separate from the title
@@ -2442,7 +2442,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// where the Codex app's request to predict the user's next message
 	// goes (#1970): "" as Codex sends it, "off", or a model's id
@@ -2465,7 +2465,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the model the Codex app's prompt suggestions go on: "" as Codex
 	// sends them, or a model's id (Codex's own setting turns them off)
@@ -2487,7 +2487,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// where Codex's requests for a thread's title go (#705): "" as Codex
 	// sends them, "off", or a model's id
@@ -2503,13 +2503,13 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// Settings › Proxy's Test (#2076): the address Cloudflare sees a request
 	// from through the proxy in force, and without it
 	mux.HandleFunc("POST /api/proxy/check", handleProxyCheck)
 	mux.HandleFunc("POST /api/egress/check", handleEgressCheck)
-	proxyRoutes(mux)
+	proxyRoutes(mux, w)
 	mux.HandleFunc("POST /api/pipelines/check", handlePipelineCheck)
 	mux.HandleFunc("POST /api/relay-check", handleRelayCheck)
 	mux.HandleFunc("POST /api/settings/codex-titles", func(rw http.ResponseWriter, r *http.Request) {
@@ -2531,7 +2531,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the model an agent's request masking would change goes to as
 	// written (jessyoungyu on X): "" masks it as before; else a model whose
@@ -2553,7 +2553,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the model Codex's auto-review runs on (#938): "" as Codex picks it,
 	// or a model's id, named in every entry of Codex's list
@@ -2577,7 +2577,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the service tier every request of Codex's goes at (JackyFill on X):
 	// "" as Codex asks it, "default" with none, "priority" or "ultrafast"
@@ -2591,7 +2591,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the Codex client magpie presents to the ChatGPT backend: "" (Codex
 	// CLI) or "desktop" (ouhthuo on X)
@@ -2605,7 +2605,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// what Codex opens in from its Agents row menu: "", "app" or
 	// "terminal" (Yink88564391 on X)
@@ -2619,7 +2619,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// Warm up now: one Codex or Claude account's warm-up sent at once, and
 	// why it failed
@@ -2664,7 +2664,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// a Codex account's auto-use of its resets: at both times, or with When
 	// ("week" or "expiring") at that one alone, the other kept (#2078)
@@ -2690,7 +2690,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// how long before a Codex reset about to run out unused it is spent,
 	// for every account with "before one expires" on; 0 is the default
@@ -2704,7 +2704,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// which Codex resets are spent by themselves, by the days they have
 	// left: at least Least and at most Most, 0 for no bound (both 0 is
@@ -2771,7 +2771,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// whether WorkBuddy's daily check-in is pressed each day, the Usage
 	// card's toggle (#694), set on its own as Settings' is
@@ -2897,7 +2897,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		_ = plugin.SetProviderOptions(ctx)
 		cancel()
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// and one account's daily check-in, whichever vendor's (#1902): off
 	// leaves it out while its vendor's is on
@@ -2938,7 +2938,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if w != nil {
 			w.SetTextSize(in.Size)
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the quick panel's shortcut (panelkey.go): bound in the app first, so
 	// one the system refuses is said and not saved, the one before kept
@@ -2973,7 +2973,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the Agents page's order and what it folds away, in magpie's settings
 	mux.HandleFunc("POST /api/agents/arrange", func(rw http.ResponseWriter, r *http.Request) {
@@ -3119,7 +3119,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// Sharing controls exposure; the gateway's named caller keys authenticate
 	// remote clients just as they do local ones.
@@ -3179,7 +3179,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the allow list (lc on Discord): the addresses other computers may
 	// reach magpie from, as IPs and CIDR ranges; none lets every address in.
@@ -3215,7 +3215,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the gateway's port (Magic_zero on Discord), set on its own: it moves
 	// the gateway and every agent connected to it
@@ -3254,7 +3254,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// one masking rule changed in place (nf1qaz2w on Discord): the rule at
 	// At, which must still be Was, becomes Rule, checked as an added one is.
@@ -3280,7 +3280,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// what is done with a value of a kind found, other than masking it
 	// (warn, block), all of them each time (#1977)
@@ -3298,7 +3298,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the values masking lets go as written, all of them each time (#1977)
 	mux.HandleFunc("POST /api/settings/redact-allow", func(rw http.ResponseWriter, r *http.Request) {
@@ -3315,7 +3315,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the GitHub token the library's requests to GitHub carry: set, or
 	// taken away with ""
@@ -3338,7 +3338,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// the Bark target every alert also goes to, and the time of the daily
 	// summary (EV_John_Liu on X). A field left out stays; the key, "" takes it
@@ -3372,7 +3372,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// a push to the saved Bark target, to see that it arrives
 	mux.HandleFunc("POST /api/bark/test", func(rw http.ResponseWriter, r *http.Request) {
@@ -3489,7 +3489,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// a web search API added, given a new key or address, switched on or
 	// off, or taken away; or the APIs put in a new order (#2286); or those
@@ -3531,7 +3531,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// one search API's list of keys (辰林鸭~ on Discord): keys added, one
 	// removed or switched on or off, or the list put in a new order, each

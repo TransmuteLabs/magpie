@@ -24,7 +24,7 @@ func keptMux(t *testing.T) *http.ServeMux {
 	t.Cleanup(func() { served.Store(prev) })
 	mux := http.NewServeMux()
 	contextRoutesAPI(mux)
-	tuneRoutes(mux)
+	tuneRoutes(mux, nil)
 	return mux
 }
 

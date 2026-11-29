@@ -65,7 +65,7 @@ var agentsHere = func() bool { return slices.ContainsFunc(agent.AllKnown(), (*ag
 
 // gatewayModeRoutes: POST /api/settings/gateway-mode {"mode": "on" | "off"
 // | ""} sets Settings' choice, "" leaving it to magpie again.
-func gatewayModeRoutes(mux *http.ServeMux) {
+func gatewayModeRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("POST /api/settings/gateway-mode", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Mode string `json:"mode"`
@@ -88,7 +88,7 @@ func gatewayModeRoutes(mux *http.ServeMux) {
 		// stops, at once (ownSessionsOff)
 		ownSessionsOff()
 		forgetOwnSessions()
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 }
 

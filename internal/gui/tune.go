@@ -399,7 +399,7 @@ func codexWindow(calls []tune.Call, st settings.Settings, entries []provider.Ent
 	return window, told, own, apart
 }
 
-func tuneRoutes(mux *http.ServeMux) {
+func tuneRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/tune", func(rw http.ResponseWriter, r *http.Request) {
 		days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 		if days <= 0 || days > 30 {
@@ -471,7 +471,7 @@ func tuneRoutes(mux *http.ServeMux) {
 			return
 		}
 		tuneForget()
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// Claude Code's commit trailer (Co-Authored-By) on or off
 	// (agent.ClaudeAttributionSet; 9_bishi on X)
@@ -494,7 +494,7 @@ func tuneRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// what Codex's config.toml sets before magpie, taken over on the
 	// user's click (agent.TuneTakeOver): Undo puts it back

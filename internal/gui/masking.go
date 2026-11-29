@@ -137,7 +137,7 @@ func (s *maskSearcher) takes(v maskrec.Value) bool {
 //     so a value masked by mistake goes as written from the next request
 //     on (yew_fence on Discord). The masker is asked for the value, so
 //     only one it masked is added; 404 once it no longer knows it.
-func maskingRoutes(mux *http.ServeMux) {
+func maskingRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("POST /api/masking/allow", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			P string `json:"p"`
@@ -169,7 +169,7 @@ func maskingRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	mux.HandleFunc("POST /api/masking/preview", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {

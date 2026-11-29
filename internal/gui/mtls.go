@@ -75,7 +75,7 @@ func mtlsRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 	// a certificate for a device, saved to Downloads as magpie-<name>:
 	// client.pem, client-key.pem and ca.pem; the key is kept nowhere else
@@ -130,6 +130,6 @@ func mtlsRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 }

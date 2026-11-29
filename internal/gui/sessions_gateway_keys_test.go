@@ -42,7 +42,7 @@ func TestGatewayModeStatsNameTheGatewaySessions(t *testing.T) {
 
 		mux := http.NewServeMux()
 		sessionRoutes(mux, folderOnly{})
-		gatewayModeRoutes(mux)
+		gatewayModeRoutes(mux, nil)
 		ok := func(method, path, body string) []byte {
 			t.Helper()
 			w := httptest.NewRecorder()

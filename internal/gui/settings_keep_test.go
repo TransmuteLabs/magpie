@@ -434,6 +434,7 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 		name  string
 		path  string
 		body  string
+		proxy string
 		saved func(settings.Settings) bool
 		shown func(settingsJSON) bool
 	}{
@@ -466,6 +467,27 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 				return s.DiscordWebhook == "https://discord.com/api/webhooks/1/fixture"
 			},
 			shown: func(s settingsJSON) bool { return s.DiscordSet && s.DiscordWebhook == "" },
+		},
+		{
+			name: "disabled-models",
+			path: "/api/settings/disabled-models",
+			body: `{"models":["*fixture-disabled*"]}`,
+			saved: func(s settings.Settings) bool {
+				return reflect.DeepEqual(s.DisabledModels, []string{"*fixture-disabled*"})
+			},
+			shown: func(s settingsJSON) bool { return reflect.DeepEqual(s.DisabledModels, []string{"*fixture-disabled*"}) },
+		},
+		{
+			name:  "proxies-save",
+			path:  "/api/proxies/save",
+			body:  `{"id":"pxfixture","name":"Office","url":"127.0.0.1:7890"}`,
+			proxy: "pxfixture",
+			saved: func(s settings.Settings) bool {
+				return len(s.Proxies) == 1 && s.Proxies[0].ID == "pxfixture" && s.Proxies[0].URL == "127.0.0.1:7890"
+			},
+			shown: func(s settingsJSON) bool {
+				return len(s.SavedProxies) == 1 && s.SavedProxies[0].ID == "pxfixture" && s.SavedProxies[0].URL == "127.0.0.1:7890"
+			},
 		},
 	}
 
@@ -552,6 +574,9 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 			if ackReply.Code != http.StatusOK || json.Unmarshal(ackReply.Body.Bytes(), &ack) != nil || len(ack) != 1 || !ack["saved"] {
 				t.Fatalf("POST %s without account authority = %d %s, want saved acknowledgment", tc.path, ackReply.Code, ackReply.Body)
 			}
+			if tc.proxy != "" && ackReply.Header().Get("X-Magpie-Proxy") != tc.proxy {
+				t.Fatalf("POST %s without account authority X-Magpie-Proxy = %q, want %q", tc.path, ackReply.Header().Get("X-Magpie-Proxy"), tc.proxy)
+			}
 			picksRaw, err = os.ReadFile(picksPath)
 			if err != nil {
 				t.Fatal(err)
@@ -578,6 +603,9 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 			if webReply.Code != http.StatusOK || json.Unmarshal(webReply.Body.Bytes(), &webGot) != nil {
 				t.Fatalf("browser POST %s: %d %s", tc.path, webReply.Code, webReply.Body)
 			}
+			if tc.proxy != "" && webReply.Header().Get("X-Magpie-Proxy") != tc.proxy {
+				t.Fatalf("browser POST %s X-Magpie-Proxy = %q, want %q", tc.path, webReply.Header().Get("X-Magpie-Proxy"), tc.proxy)
+			}
 			if !tc.shown(webGot) {
 				t.Fatalf("browser POST %s did not return saved state: %s", tc.path, webReply.Body)
 			}
@@ -588,6 +616,9 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 			var deskGot settingsJSON
 			if deskReply.Code != http.StatusOK || json.Unmarshal(deskReply.Body.Bytes(), &deskGot) != nil {
 				t.Fatalf("desktop POST %s: %d %s", tc.path, deskReply.Code, deskReply.Body)
+			}
+			if tc.proxy != "" && deskReply.Header().Get("X-Magpie-Proxy") != tc.proxy {
+				t.Fatalf("desktop POST %s X-Magpie-Proxy = %q, want %q", tc.path, deskReply.Header().Get("X-Magpie-Proxy"), tc.proxy)
 			}
 			if !tc.shown(deskGot) || !strings.Contains(deskReply.Body.String(), env) || !strings.Contains(deskReply.Body.String(), `"gpuRendering":true`) {
 				t.Fatalf("desktop POST %s omitted desktop GPU settings: %s", tc.path, deskReply.Body)

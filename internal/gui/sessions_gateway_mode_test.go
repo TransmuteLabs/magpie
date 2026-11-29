@@ -58,7 +58,7 @@ func TestGatewayModeListsNoOwnSessions(t *testing.T) {
 	mux := http.NewServeMux()
 	sessionRoutes(mux, folderOnly{})
 	sessionManageRoutes(mux, folderOnly{})
-	gatewayModeRoutes(mux)
+	gatewayModeRoutes(mux, nil)
 	call := func(method, path, body string) (int, string) {
 		t.Helper()
 		w := httptest.NewRecorder()

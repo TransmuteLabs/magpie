@@ -369,7 +369,7 @@ func popVar(c rgb) string {
 
 // appearanceRoutes serve the look's stylesheet and the wallpaper, and take
 // a picture chosen or removed.
-func appearanceRoutes(mux *http.ServeMux) {
+func appearanceRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/appearance/css", func(rw http.ResponseWriter, r *http.Request) {
 		s := settings.Load()
 		writeJSON(rw, map[string]any{"css": lookCSS(s), "key": lookKey(s), "mark": markOf(s)})
@@ -405,7 +405,7 @@ func appearanceRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 	})
 }
 

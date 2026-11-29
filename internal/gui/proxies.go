@@ -169,7 +169,7 @@ func sshLogin(p, old settings.NamedProxy) bool {
 	return p.URL != old.URL || p.User != old.User || p.Pass != old.Pass || p.Key != old.Key || p.HostKey == ""
 }
 
-func handleProxySave(rw http.ResponseWriter, r *http.Request) {
+func handleProxySave(rw http.ResponseWriter, r *http.Request, w Windows) {
 	var in proxyIn
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		fail(rw, err)
@@ -222,10 +222,10 @@ func handleProxySave(rw http.ResponseWriter, r *http.Request) {
 	delete(proxyTests, p.ID)
 	proxyTestsMu.Unlock()
 	rw.Header().Set("X-Magpie-Proxy", p.ID) // the page tests what it saved
-	writeJSON(rw, settingsState())
+	writeSettingsState(rw, r, isWeb(w))
 }
 
-func handleProxyDelete(rw http.ResponseWriter, r *http.Request) {
+func handleProxyDelete(rw http.ResponseWriter, r *http.Request, w Windows) {
 	var in struct {
 		ID string `json:"id"`
 	}
@@ -241,7 +241,7 @@ func handleProxyDelete(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(keep) == len(s.Proxies) {
-		writeJSON(rw, settingsState())
+		writeSettingsState(rw, r, isWeb(w))
 		return
 	}
 	for _, row := range savedProxies() {
@@ -261,7 +261,7 @@ func handleProxyDelete(rw http.ResponseWriter, r *http.Request) {
 	proxyTestsMu.Lock()
 	delete(proxyTests, in.ID)
 	proxyTestsMu.Unlock()
-	writeJSON(rw, settingsState())
+	writeSettingsState(rw, r, isWeb(w))
 }
 
 // handleProxyTest asks the trace page through one saved proxy (by id), or
@@ -391,8 +391,12 @@ func testProxy(ctx context.Context, addr string) proxyTestJSON {
 	return out
 }
 
-func proxyRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/proxies/save", handleProxySave)
-	mux.HandleFunc("POST /api/proxies/delete", handleProxyDelete)
+func proxyRoutes(mux *http.ServeMux, w Windows) {
+	mux.HandleFunc("POST /api/proxies/save", func(rw http.ResponseWriter, r *http.Request) {
+		handleProxySave(rw, r, w)
+	})
+	mux.HandleFunc("POST /api/proxies/delete", func(rw http.ResponseWriter, r *http.Request) {
+		handleProxyDelete(rw, r, w)
+	})
 	mux.HandleFunc("POST /api/proxies/test", handleProxyTest)
 }

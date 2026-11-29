@@ -37,7 +37,7 @@ func TestClaudeCacheRoute(t *testing.T) {
 		t.Fatalf("reading wrote the user's file:\n%s", b)
 	}
 	mux := http.NewServeMux()
-	tuneRoutes(mux)
+	tuneRoutes(mux, nil)
 	post := func(knob, value string) int {
 		body, _ := json.Marshal(map[string]string{"knob": knob, "value": value})
 		rec := httptest.NewRecorder()
@@ -81,7 +81,7 @@ func TestClaudeSettingsWSL(t *testing.T) {
 		}
 	}
 	mux := http.NewServeMux()
-	tuneRoutes(mux)
+	tuneRoutes(mux, nil)
 	request := func(method, route, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
