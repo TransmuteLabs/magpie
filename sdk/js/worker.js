@@ -26,9 +26,11 @@ const internal = () => new SDKError("internal", "Internal extension error");
 
 function checkDecodedExecutor(manifest, result) {
   if (!object(result) || result.executor === undefined || result.executor === "") return;
+  const accountOperation = result.protocol === "account-operation" && manifest.contract.version.minor >= 6
+    && manifest.contract.capabilities.includes("native-account-operations");
   if (result.executor !== "same-module" || manifest.contract.version.minor < 4
     || !manifest.contract.capabilities.includes("outbound-executor")
-    || !["chat", "responses", "messages", "anthropic", "gemini"].includes(result.protocol)) {
+    || !accountOperation && !["chat", "responses", "messages", "anthropic", "gemini"].includes(result.protocol)) {
     throw new SDKError("internal", "Codec produced an unnegotiated executor constraint");
   }
 }

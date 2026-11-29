@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateManifest, publicManifest } from "../index.js";
+import { validateManifest, publicManifest, requiredMethods } from "../index.js";
+import { harness } from "./helpers.js";
 
 function source() {
   return {
@@ -45,5 +46,32 @@ test("native account operation identities use the same module ID grammar as Go",
     value.accountOperations[0].id = identity;
     if (identity === "read.more-v1") assert.doesNotThrow(() => validateManifest(value));
     else assert.throws(() => validateManifest(value), undefined, identity);
+  }
+});
+
+test("the worker decodes only negotiated native account operations for its own module", async () => {
+  for (const negotiated of [true, false]) {
+    const manifest = source();
+    if (!negotiated) {
+      manifest.contract.capabilities.pop();
+      delete manifest.accountOperations;
+    }
+    const decoded = { protocol: "account-operation", executor: "same-module" };
+    const handlers = Object.fromEntries(requiredMethods(manifest).filter(method => method !== "module.call")
+      .map(method => [method, () => ({})]));
+    handlers["inbound.decode"] = () => decoded;
+    const worker = harness({ manifest, handlers, actions: { read: () => ({}) } });
+    try {
+      worker.send({ kind: "call", id: "configure", method: "component.configure",
+        params: { component: "primary", contract: {}, instance: "instance", config: { version: "0", values: {} } } });
+      assert.equal((await worker.received.next()).error, undefined);
+      worker.send({ kind: "call", id: "decode", method: "inbound.decode",
+        params: { id: "native", responseId: "response" }, scope: { plugin: manifest.id } });
+      const result = await worker.received.next();
+      if (negotiated) assert.deepEqual(result.result, decoded);
+      else assert.equal(result.error?.code, "internal");
+    } finally {
+      await worker.close();
+    }
   }
 });
