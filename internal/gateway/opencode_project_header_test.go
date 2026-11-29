@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +18,10 @@ func TestOpenCodeSDKProjectHeader(t *testing.T) {
 	const project, alternate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const projectHeader = "X-Opencode-Project"
 	const chatPath, messagesPath, responsesPath = "/v1/chat/completions", "/v1/messages", "/v1/responses"
+	const workspaceA, workspaceB = "/fixture/workspace-a", "/fixture/workspace-b"
+	directoryProject := func(dir string) []string {
+		return []string{fmt.Sprintf("%x", sha1.Sum([]byte("directory:"+dir)))}
+	}
 	for _, module := range []string{"opencode", "fixture.opencode-lookalike"} {
 		t.Run(module, func(t *testing.T) {
 			manifest := extensionGatewayManifest()
@@ -32,11 +39,15 @@ func TestOpenCodeSDKProjectHeader(t *testing.T) {
 			_, secrets := newCaller(t, "OpenCode header fixture")
 			server := New()
 			t.Cleanup(server.idle.stop)
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			scenarios := []struct {
-				name, descriptor, path string
-				values, want           []string
-				passHeaders            bool
+				name, descriptor, path, dir string
+				values, want                []string
+				passHeaders                 bool
 			}{
 				{name: "go_chat", descriptor: goProvider.ID, path: chatPath, values: []string{project, alternate}, want: []string{project}},
 				{name: "go_messages", descriptor: goProvider.ID, path: messagesPath, values: []string{project}, want: []string{project}},
@@ -44,11 +55,19 @@ func TestOpenCodeSDKProjectHeader(t *testing.T) {
 				{name: "zen_chat", descriptor: zenProvider.ID, path: chatPath, values: []string{project}, want: []string{project}},
 				{name: "zen_messages", descriptor: zenProvider.ID, path: messagesPath, values: []string{project}, want: []string{project}},
 				{name: "zen_responses", descriptor: zenProvider.ID, path: responsesPath, values: []string{project}, want: []string{project}},
-				{name: "absent", descriptor: goProvider.ID, path: chatPath},
-				{name: "empty", descriptor: zenProvider.ID, path: chatPath, values: []string{""}},
+				{name: "go_without_project", descriptor: goProvider.ID, path: chatPath, dir: workspaceA, want: directoryProject(workspaceA)},
+				{name: "zen_without_project", descriptor: zenProvider.ID, path: messagesPath, dir: workspaceB, want: directoryProject(workspaceB)},
+				{name: "zen_free_without_project", descriptor: freeProvider.ID, path: responsesPath, dir: workspaceA, want: directoryProject(workspaceA)},
+				{name: "absent_workspace", descriptor: goProvider.ID, path: chatPath, want: directoryProject(home)},
+				{name: "empty", descriptor: zenProvider.ID, path: chatPath, values: []string{""}, want: directoryProject(home)},
+				{name: "explicit_over_workspace", descriptor: goProvider.ID, path: chatPath, dir: workspaceA, values: []string{project}, want: []string{project}},
+				{name: "malformed_explicit", descriptor: goProvider.ID, path: chatPath, dir: workspaceA,
+					values: []string{"invalid-fixture-project"}, want: []string{"invalid-fixture-project"}},
 				{name: "zen_free_chat", descriptor: freeProvider.ID, path: chatPath, values: []string{project}, want: []string{project}},
 				{name: "configured_pass_headers", descriptor: goProvider.ID, path: chatPath,
 					values: []string{project, alternate}, want: []string{project, alternate}, passHeaders: true},
+				{name: "configured_empty_header", descriptor: goProvider.ID, path: chatPath, dir: workspaceA,
+					values: []string{""}, want: directoryProject(workspaceA), passHeaders: true},
 			}
 			for _, scenario := range scenarios {
 				t.Run(scenario.name, func(t *testing.T) {
@@ -62,6 +81,14 @@ func TestOpenCodeSDKProjectHeader(t *testing.T) {
 					body := `{"model":"` + id + `/m1","max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`
 					if scenario.path == responsesPath {
 						body = `{"model":"` + id + `/m1","input":"hello"}`
+					}
+					if scenario.dir != "" {
+						hint := `{"role":"user","content":"<environment_context><cwd>` + scenario.dir + `</cwd></environment_context>"}`
+						if scenario.path == responsesPath {
+							body = `{"model":"` + id + `/m1","input":[` + hint + `]}`
+						} else {
+							body = `{"model":"` + id + `/m1","max_tokens":32,"messages":[` + hint + `]}`
+						}
 					}
 					request := httptest.NewRequest(http.MethodPost, scenario.path, strings.NewReader(body))
 					request.RemoteAddr = "127.0.0.1:12345"
@@ -91,8 +118,11 @@ func TestOpenCodeSDKProjectHeader(t *testing.T) {
 						t.Fatalf("SDK stream = %v for %s (%v)", upstream.Stream, scenario.path, err)
 					}
 					want := scenario.want
-					if module != "opencode" && !scenario.passHeaders {
+					if module != "opencode" {
 						want = nil
+						if scenario.passHeaders {
+							want = scenario.values
+						}
 					}
 					if got := execution.Request.Headers.Values(projectHeader); !slices.Equal(got, want) {
 						t.Errorf("SDK project header = %q, want %q", got, want)

@@ -1080,9 +1080,13 @@ reference. An explicit not-started outcome leaves normal router fallback
 available. This guard does not authorize replay or reconcile a vendor's
 operation; status/cancel remain explicit operation-control calls.
 
-OpenCode Go, Zen and Zen Public require an explicit configured `projectId`
-or an `X-Opencode-Project` header admitted by the existing header policy.
-Their `project_required` and `invalid_project` errors qualify for
+The OpenCode SDK's Go, Zen and Zen Free providers use a configured
+`projectId` first, then `X-Opencode-Project`. The gateway forwards an explicit
+client value. When the client omits it, the gateway supplies OpenCode's
+directory hash of the reported workspace. It expands `~/` against the
+gateway user's home and uses that home when the request gives no usable path.
+Deriving the ID does not inspect the reported path on disk.
+The SDK's `project_required` and `invalid_project` errors qualify for
 attempt-local routing only with a durable `not-started` outcome and no
 published SDK events. With no eligible destination in the retry budget, the
 gateway returns HTTP 400 or a protocol error event if an SSE keepalive has

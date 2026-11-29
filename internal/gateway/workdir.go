@@ -162,14 +162,14 @@ func (lookup workGitLookup) get(ctx context.Context, dir string) string {
 // environment, as ZCode's Start Plan does, says the agent's own and not
 // magpie's (magpie-community/plugins#86). A folder not said leaves both
 // off: unknown. Whether it is a git repository is the agent's word, else
-// looked at on disk.
-func tellWorkPlace(ctx context.Context, h http.Header, to provider.Protocol, body []byte) {
+// looked at on disk. It returns the reported directory for the request.
+func tellWorkPlace(ctx context.Context, h http.Header, to provider.Protocol, body []byte) string {
 	h.Del(provider.WorkDirHeader)
 	h.Del(provider.WorkGitHeader)
 	f := factsOf(to, body)
 	dir, git := f.dir, f.git
 	if dir == "" {
-		return
+		return ""
 	}
 	if git == "" {
 		git = workGit.get(ctx, dir)
@@ -178,6 +178,7 @@ func tellWorkPlace(ctx context.Context, h http.Header, to provider.Protocol, bod
 	if git != "" {
 		h.Set(provider.WorkGitHeader, git)
 	}
+	return dir
 }
 
 // workDirIn is the last folder text says in these forms, else dir.

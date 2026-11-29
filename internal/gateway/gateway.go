@@ -7628,11 +7628,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// cache by and answer 400 without, from the folder the agent says
 		// it works in
 		provider.OpenCodeClient(req.Header, openCodeSeed(in, body), openCodeDir(factsOf(to, body).dir))
-	}
-	if v := in.Get("x-opencode-project"); v != "" {
-		scope, extension := p.ExtensionScope()
-		if openCodeURL || extension && scope.Plugin == "opencode" &&
-			(scope.Provider == "opencode-go" || scope.Provider == "opencode-zen" || scope.Provider == "opencode-zen-free") {
+		if v := in.Get("x-opencode-project"); v != "" {
 			req.Header.Set("x-opencode-project", v)
 		}
 	}
@@ -7656,12 +7652,13 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 			}
 		}
 	}
+	var workspace string
 	if p.IsPlugin() || p.IsExtension() {
 		req.Header.Set(provider.ConversationHeader, conversationID(in, body))
 		// the session and subagent the agent named, for a plugin that
 		// keeps state per conversation (plugins#620)
 		tellPluginSession(ctx, req.Header, in, body)
-		tellWorkPlace(ctx, req.Header, to, body)
+		workspace = tellWorkPlace(ctx, req.Header, to, body)
 		if p.IsPlugin() {
 			tellCaller(ctx, req.Header)
 		}
@@ -7683,6 +7680,17 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	}
 	if err := p.Sign(ctx, req, to, body); err != nil {
 		return nil, err
+	}
+	// Sign has already copied any configured client headers to the SDK.
+	if scope, ok := p.ExtensionScope(); ok && scope.Plugin == "opencode" && req.Header.Get("x-opencode-project") == "" {
+		switch scope.Provider {
+		case "opencode-go", "opencode-zen", "opencode-zen-free":
+			project := in.Get("x-opencode-project")
+			if project == "" {
+				project = provider.OpenCodeDirectoryProject(openCodeDir(workspace))
+			}
+			req.Header.Set("x-opencode-project", project)
+		}
 	}
 	// the turn's routing goes on to the account that was given it, as
 	// Codex's own client sends it (codex_turnstate.go)

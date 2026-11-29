@@ -430,6 +430,21 @@ func OpenCodeProject(dir string) string {
 	default:
 		key = "directory:" + local
 	}
+	return openCodeProjectID(key)
+}
+
+// OpenCodeDirectoryProject uses OpenCode's directory identity without looking
+// up paths on disk. The caller's reported workspace may be on another machine.
+func OpenCodeDirectoryProject(dir string) string {
+	if dir == "" || strings.HasPrefix(dir, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = home + strings.TrimPrefix(dir, "~")
+		}
+	}
+	return openCodeProjectID("directory:" + dir)
+}
+
+func openCodeProjectID(key string) string {
 	sum := sha1.Sum([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
