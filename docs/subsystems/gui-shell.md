@@ -95,6 +95,13 @@ routes include the suggestion, compaction percent, reset days, reset wait and
 alert channel writers. The archive and session-read mutations keep their
 own responses while invalidating older Settings projections. The held response
 regressions preserve earlier field edits and acknowledge each POST once.
+
+Agent arrangement, this-computer agent choices, Usage arrangement and plugin
+page ordering return their saved fields directly, without rebuilding the
+provider catalog or automatic picks. A partial Usage edit also returns its
+unchanged saved fields. A canceled request suppresses the response after the
+save. `TestOwnedSettingsPostsSkipFullProjection` and
+`TestUsageArrangePreservesUnmodifiedFieldsAndCancelWindow`.
 These share one publisher with the existing optimistic owners and visibility
 checks.
 

@@ -2988,7 +2988,19 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		if r.Context().Err() != nil {
+			return
+		}
+		saved := settings.Shared()
+		writeJSON(rw, struct {
+			AgentOrder   []string `json:"agentOrder,omitempty"`
+			AgentsHidden []string `json:"agentsHidden,omitempty"`
+			AgentsShown  []string `json:"agentsShown,omitempty"`
+		}{
+			AgentOrder:   saved.AgentOrder,
+			AgentsHidden: saved.AgentsHidden,
+			AgentsShown:  saved.AgentsShown,
+		})
 	})
 	// an agent whose picks stay on this computer, or go to the others again
 	// (settings' AgentsHere, chenxiang0010 on Discord)
@@ -3018,7 +3030,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		if r.Context().Err() != nil {
+			return
+		}
+		writeJSON(rw, struct {
+			AgentsHere []string `json:"agentsHere,omitempty"`
+		}{AgentsHere: settings.Shared().AgentsHere})
 	})
 	// the Usage page's order of its cards, which the tray panel's Allowances
 	// tab follows, what that tab leaves out, the clients the page's Agents
@@ -3072,7 +3089,25 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if (in.CardsHidden != nil || in.WindowsHidden != nil) && onTrayUsage != nil {
 			onTrayUsage()
 		}
-		writeJSON(rw, settingsState())
+		if r.Context().Err() != nil {
+			return
+		}
+		saved := settings.Shared()
+		writeJSON(rw, struct {
+			UsageOrder         []string          `json:"usageOrder,omitempty"`
+			PanelUsageHidden   []string          `json:"panelUsageHidden,omitempty"`
+			UsageAgentsHidden  []string          `json:"usageAgentsHidden,omitempty"`
+			UsageCardsHidden   []string          `json:"usageCardsHidden,omitempty"`
+			UsageWindowsHidden []string          `json:"usageWindowsHidden,omitempty"`
+			ClientAgents       map[string]string `json:"clientAgents,omitempty"`
+		}{
+			UsageOrder:         saved.UsageOrder,
+			PanelUsageHidden:   saved.PanelUsageHidden,
+			UsageAgentsHidden:  saved.UsageAgentsHidden,
+			UsageCardsHidden:   saved.UsageCardsHidden,
+			UsageWindowsHidden: saved.UsageWindowsHidden,
+			ClientAgents:       saved.ClientAgents,
+		})
 	})
 	mux.HandleFunc("POST /api/settings/login", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct{ On bool }

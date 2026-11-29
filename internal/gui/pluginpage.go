@@ -565,7 +565,12 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, settingsState())
+		if r.Context().Err() != nil {
+			return
+		}
+		writeJSON(rw, struct {
+			PluginPageOrder []string `json:"pluginPageOrder,omitempty"`
+		}{PluginPageOrder: settings.Shared().PluginPageOrder})
 	})
 	mux.HandleFunc("GET /api/plugin-panels", func(rw http.ResponseWriter, r *http.Request) {
 		_, out := windowParts()
