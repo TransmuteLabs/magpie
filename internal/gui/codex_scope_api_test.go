@@ -11,11 +11,9 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
-// Codex's "applies to" picked on the window's connected Codex, the only
-// place the window offers it (wendy94ji1 on X): Codex moves to its profile
-// and the answer says how to start it there, the profile wiring's notice,
-// not the one of the config.toml wiring it moved off.
-func TestCodexScopePickedWhileConnected(t *testing.T) {
+// The window can select the profile while disconnected. A connected
+// Codex refuses to change scope and keeps its current configuration.
+func TestCodexScopePickedAfterDisconnect(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -29,12 +27,12 @@ func TestCodexScopePickedWhileConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := Handler(nil, nil)
-	set := func(body string) stateJSON {
+	post := func(path, body string, wantStatus int) stateJSON {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/set", strings.NewReader(body)))
-		if rec.Code != 200 {
-			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		h.ServeHTTP(rec, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		if rec.Code != wantStatus {
+			t.Fatalf("%s %s: %d %s", path, body, rec.Code, rec.Body)
 		}
 		var s stateJSON
 		json.Unmarshal(rec.Body.Bytes(), &s)
@@ -53,10 +51,24 @@ func TestCodexScopePickedWhileConnected(t *testing.T) {
 		t.Fatalf("no codex in %+v", s.Agents)
 		return agentJSON{}, nil
 	}
-	if a, _ := codex(set(`{"agent":"codex","field":"model","value":"relay/m1"}`)); !a.Wired {
+	const pickModel = `{"agent":"codex","field":"model","value":"relay/m1"}`
+	const pickScope = `{"agent":"codex","field":"scope","value":"profile"}`
+	if a, _ := codex(post("/api/set", pickModel, 200)); !a.Wired {
 		t.Fatal("not wired on a magpie model")
 	}
-	s := set(`{"agent":"codex","field":"scope","value":"profile"}`)
+	wiredBytes, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("/api/set", pickScope, 400)
+	if b, err := os.ReadFile(cfg); err != nil || string(b) != string(wiredBytes) {
+		t.Fatalf("refused scope change altered config.toml: %v", err)
+	}
+	post("/api/agents/disconnect/codex", "{}", 200)
+	if a, vals := codex(post("/api/set", pickScope, 200)); a.Wired || vals["scope"] != "profile" {
+		t.Fatalf("scope selection should leave Codex disconnected: wired %v values %v", a.Wired, vals)
+	}
+	s := post("/api/set", pickModel, 200)
 	a, vals := codex(s)
 	if !a.Wired || vals["scope"] != "profile" || vals["model"] != "relay/m1" || !strings.HasSuffix(filepath.ToSlash(a.Path), ".codex/magpie.config.toml") {
 		t.Fatalf("not moved to the profile: wired %v path %s values %v", a.Wired, a.Path, vals)
