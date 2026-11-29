@@ -158,6 +158,19 @@ func piDesktop(home string) *Agent {
 			}
 			return ""
 		},
+		Check: func() string {
+			d, err := piDesktopDir(home)
+			if err != nil {
+				return ""
+			}
+			if current, owned := piDesktopOwnedURL(d); owned {
+				want := gateway.URL() + "/v1"
+				if strings.TrimSuffix(strings.TrimSpace(current), "/") != piDesktopPrefix(current, want)+want {
+					return "PI-Desktop's provider doesn't point to magpie's current gateway"
+				}
+			}
+			return ""
+		},
 		// pi-ai says "pi (…)"; a User-Agent of its own given in a
 		// provider's headers ("pi-desktop/0.1.0") names it apart from
 		// Pi, whose "pi-" would take it otherwise (#1966, dgmico)
@@ -225,20 +238,25 @@ func PIDesktopURL(a *Agent) string {
 	if a == nil {
 		return ""
 	}
-	path := filepath.Join(a.Dir, "pi.sqlite")
+	base, _ := piDesktopOwnedURL(a.Dir)
+	return base
+}
+
+func piDesktopOwnedURL(dir string) (string, bool) {
+	path := filepath.Join(dir, "pi.sqlite")
 	if _, err := os.Stat(path); err != nil {
-		return ""
+		return "", false
 	}
 	db, closeDB, err := sessions.OpenUntouched(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer closeDB()
 	var base sql.NullString
 	if db.QueryRow(`SELECT base_url FROM providers WHERE id = ? AND owner_plugin_id IS NULL`, piDesktopID).Scan(&base) != nil {
-		return ""
+		return "", false
 	}
-	return base.String
+	return base.String, true
 }
 
 // piDesktopPrefix is the prefix the address v reaches base, the gateway's
@@ -333,20 +351,8 @@ func piDesktopAlias(name string) string {
 // piDesktopWired says PI-Desktop's database in dir has magpie's row, read
 // without writing a byte beside it.
 func piDesktopWired(dir string) bool {
-	path := filepath.Join(dir, "pi.sqlite")
-	if _, err := os.Stat(path); err != nil {
-		return false
-	}
-	db, closeDB, err := sessions.OpenUntouched(path)
-	if err != nil {
-		return false
-	}
-	defer closeDB()
-	var owner sql.NullString
-	if err := db.QueryRow(`SELECT owner_plugin_id FROM providers WHERE id = ?`, piDesktopID).Scan(&owner); err != nil {
-		return false
-	}
-	return !owner.Valid
+	_, owned := piDesktopOwnedURL(dir)
+	return owned
 }
 
 // piDesktopCur is magpie's row as the database has it.
@@ -358,17 +364,18 @@ type piDesktopCur struct {
 // piDesktopTx is the transaction an edit of PI-Desktop's database runs in,
 // with its data folder and machine key.
 type piDesktopTx struct {
-	ctx context.Context
-	tx  *sql.Tx
-	dir string
-	key []byte
+	ctx        context.Context
+	conn       *sql.Conn
+	dir        string
+	key        []byte
+	undoSecret func() error
 }
 
 // piDesktopEdit runs fn on PI-Desktop's database in dir, in one immediate
 // transaction that waits on the host's own writes. A database or key that
 // isn't there yet, or one without the columns magpie writes, is left
 // alone.
-func piDesktopEdit(dir string, fn func(e *piDesktopTx, cur *piDesktopCur, owner sql.NullString) error) error {
+func piDesktopEdit(dir string, fn func(e *piDesktopTx, cur *piDesktopCur, owner sql.NullString) error) (retErr error) {
 	path := filepath.Join(dir, "pi.sqlite")
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return errPIDesktopNoDB
@@ -384,7 +391,7 @@ func piDesktopEdit(dir string, fn func(e *piDesktopTx, cur *piDesktopCur, owner 
 	if len(key) != 32 {
 		return errors.New("PI-Desktop's key isn't one it reads, so magpie leaves its settings alone")
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"}
 	if len(u.Path) >= 2 && u.Path[1] == ':' {
 		u.Path = "/" + u.Path
 	}
@@ -398,25 +405,48 @@ func piDesktopEdit(dir string, fn func(e *piDesktopTx, cur *piDesktopCur, owner 
 	if err := piDesktopSchema(ctx, db); err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("PI-Desktop's settings: %w", err)
 	}
-	defer tx.Rollback()
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("PI-Desktop's settings: %w", err)
+	}
+	e := &piDesktopTx{ctx: ctx, conn: conn, dir: dir, key: key}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		// The driver's Tx.Commit rolls back on failure. Use explicit SQL
+		// so a failed COMMIT that keeps the transaction open still holds
+		// the writer lock while we restore the key file.
+		if e.undoSecret != nil {
+			if err := e.undoSecret(); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore PI-Desktop's key for magpie: %w", err))
+			}
+		}
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+	}()
 	var cur piDesktopCur
 	var owner sql.NullString
 	c := &cur
-	switch err := tx.QueryRowContext(ctx, `SELECT base_url, secret_ref, default_model_id, api_style, auth_kind, config_json, owner_plugin_id FROM providers WHERE id = ?`, piDesktopID).
+	switch err := conn.QueryRowContext(ctx, `SELECT base_url, secret_ref, default_model_id, api_style, auth_kind, config_json, owner_plugin_id FROM providers WHERE id = ?`, piDesktopID).
 		Scan(&cur.BaseURL, &cur.SecretRef, &cur.DefaultModel, &cur.APIStyle, &cur.AuthKind, &cur.Config, &owner); {
 	case errors.Is(err, sql.ErrNoRows):
 		c = nil
 	case err != nil:
 		return fmt.Errorf("PI-Desktop's settings: %w", err)
 	}
-	if err := fn(&piDesktopTx{ctx: ctx, tx: tx, dir: dir, key: key}, c, owner); err != nil {
+	if err := fn(e, c, owner); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return fmt.Errorf("PI-Desktop's settings: %w", err)
+	}
+	committed = true
+	return nil
 }
 
 // piDesktopSchema checks the database has the tables and columns magpie
@@ -484,20 +514,20 @@ func piDesktopWire(want piDesktopRow) func(e *piDesktopTx, cur *piDesktopCur, ow
 		keyChanged := err != nil || key != want.Key
 		now := time.Now().UnixMilli()
 		if cur == nil {
-			if _, err := e.tx.ExecContext(e.ctx, `INSERT INTO providers (id, name, vendor_key, type, protocol, enabled, base_url, auth_kind, secret_ref, api_style, default_model_id, config_json, created_at, updated_at)
+			if _, err := e.conn.ExecContext(e.ctx, `INSERT INTO providers (id, name, vendor_key, type, protocol, enabled, base_url, auth_kind, secret_ref, api_style, default_model_id, config_json, created_at, updated_at)
 				VALUES (?, 'magpie', 'custom', 'openai_compatible', 'openai_compatible', 1, ?, 'api_key_and_base_url', ?, 'chat_completions', ?, ?, ?, ?)`,
 				piDesktopID, want.BaseURL, piDesktopSecretRef, first, string(config), now, now); err != nil {
 				return fmt.Errorf("PI-Desktop's settings: %w", err)
 			}
 		} else if keyChanged || cur.BaseURL.String != want.BaseURL || cur.SecretRef.String != piDesktopSecretRef || cur.DefaultModel != first ||
 			cur.APIStyle.String != "chat_completions" || cur.AuthKind.String != "api_key_and_base_url" || !bytes.Equal(config, []byte(cur.Config)) {
-			if _, err := e.tx.ExecContext(e.ctx, `UPDATE providers SET base_url = ?, auth_kind = 'api_key_and_base_url', secret_ref = ?, api_style = 'chat_completions', default_model_id = ?, config_json = ?, updated_at = ? WHERE id = ?`,
+			if _, err := e.conn.ExecContext(e.ctx, `UPDATE providers SET base_url = ?, auth_kind = 'api_key_and_base_url', secret_ref = ?, api_style = 'chat_completions', default_model_id = ?, config_json = ?, updated_at = ? WHERE id = ?`,
 				want.BaseURL, piDesktopSecretRef, first, string(config), now, piDesktopID); err != nil {
 				return fmt.Errorf("PI-Desktop's settings: %w", err)
 			}
 		}
 		if keyChanged || cur == nil {
-			if _, err := e.tx.ExecContext(e.ctx, `INSERT INTO secrets_meta (secret_ref, owner_kind, owner_id, kind, backend, updated_at) VALUES (?, 'provider', ?, 'api_key', 'file_fallback', ?)
+			if _, err := e.conn.ExecContext(e.ctx, `INSERT INTO secrets_meta (secret_ref, owner_kind, owner_id, kind, backend, updated_at) VALUES (?, 'provider', ?, 'api_key', 'file_fallback', ?)
 				ON CONFLICT(secret_ref) DO UPDATE SET updated_at = excluded.updated_at, backend = excluded.backend`, piDesktopSecretRef, piDesktopID, now); err != nil {
 				return fmt.Errorf("PI-Desktop's settings: %w", err)
 			}
@@ -519,16 +549,13 @@ func piDesktopUnwire(e *piDesktopTx, cur *piDesktopCur, owner sql.NullString) er
 	if owner.Valid {
 		return errPIDesktopPlugin
 	}
-	if _, err := e.tx.ExecContext(e.ctx, `DELETE FROM secrets_meta WHERE secret_ref = ?`, piDesktopSecretRef); err != nil {
+	if _, err := e.conn.ExecContext(e.ctx, `DELETE FROM secrets_meta WHERE secret_ref = ?`, piDesktopSecretRef); err != nil {
 		return fmt.Errorf("PI-Desktop's settings: %w", err)
 	}
-	if _, err := e.tx.ExecContext(e.ctx, `DELETE FROM providers WHERE id = ?`, piDesktopID); err != nil {
+	if _, err := e.conn.ExecContext(e.ctx, `DELETE FROM providers WHERE id = ?`, piDesktopID); err != nil {
 		return fmt.Errorf("PI-Desktop's settings: %w", err)
 	}
-	if err := os.Remove(piDesktopSecretPath(e.dir, piDesktopSecretRef)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
-	}
-	return nil
+	return e.changeSecret(nil)
 }
 
 // piDesktopSecretPath is the file PI-Desktop keeps the secret ref in.
@@ -581,26 +608,65 @@ func piDesktopPutKey(e *piDesktopTx, value string) error {
 		return err
 	}
 	blob := g.Seal(nonce, nonce, []byte(value), nil)
+	encoded := make([]byte, base64.StdEncoding.EncodedLen(len(blob)))
+	base64.StdEncoding.Encode(encoded, blob)
+	return e.changeSecret(encoded)
+}
+
+func (e *piDesktopTx) changeSecret(body []byte) error {
 	path := piDesktopSecretPath(e.dir, piDesktopSecretRef)
-	f, err := os.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
+	before, err := piDesktopSecretBytes(path)
 	if err != nil {
 		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}
+	if err := piDesktopReplaceSecret(path, body); err != nil {
+		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+	}
+	e.undoSecret = func() error {
+		current, err := piDesktopSecretBytes(path)
+		if err != nil {
+			return err
+		}
+		if (current == nil) != (body == nil) || !bytes.Equal(current, body) {
+			return errors.New("key file changed during the edit")
+		}
+		return piDesktopReplaceSecret(path, before)
+	}
+	return nil
+}
+
+func piDesktopSecretBytes(path string) ([]byte, error) {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return body, err
+}
+
+func piDesktopReplaceSecret(path string, body []byte) error {
+	if body == nil {
+		err := os.Remove(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
+	if err != nil {
+		return err
+	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if _, err := f.WriteString(base64.StdEncoding.EncodeToString(blob)); err != nil {
+	if _, err := f.Write(body); err != nil {
 		f.Close()
-		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("PI-Desktop's key for magpie: %w", err)
-	}
-	return nil
+	return os.Rename(tmp, path)
 }

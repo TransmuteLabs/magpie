@@ -362,6 +362,62 @@ func TestPIDesktopRefusedConnectKeepsSecretAbsent(t *testing.T) {
 	}
 }
 
+func TestPIDesktopFailedCommitKeepsSecret(t *testing.T) {
+	for _, action := range []string{"connect", "rotate", "disconnect"} {
+		t.Run(action, func(t *testing.T) {
+			home := syncHome(t)
+			dir := filepath.Join(home, "pd")
+			t.Setenv("PI_DESKTOP_DATA_DIR", dir)
+			piDesktopMake(t, dir)
+			a := piDesktop(home)
+			secret := piDesktopSecretPath(dir, piDesktopSecretRef)
+			if action != "connect" {
+				row := piDesktopRowFor(gateway.URL())
+				row.Key = "prior-fixture-key"
+				if err := piDesktopEdit(dir, piDesktopWire(row)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			beforeRow, hadRow := piDesktopRowAt(t, dir, piDesktopID)
+			before, err := os.ReadFile(secret)
+			if hadRow && err != nil || !hadRow && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("secret before edit: %v", err)
+			}
+			piDesktopExec(t, dir, `CREATE TABLE required_commit_value(id INTEGER PRIMARY KEY);
+				CREATE TABLE commit_probe(required INTEGER REFERENCES required_commit_value(id) DEFERRABLE INITIALLY DEFERRED);
+				CREATE TRIGGER refuse_connect AFTER INSERT ON providers WHEN NEW.id = 'magpie'
+					BEGIN INSERT INTO commit_probe VALUES (1); END;
+				CREATE TRIGGER refuse_rotate AFTER UPDATE ON providers WHEN NEW.id = 'magpie'
+					BEGIN INSERT INTO commit_probe VALUES (1); END;
+				CREATE TRIGGER refuse_disconnect AFTER DELETE ON providers WHEN OLD.id = 'magpie'
+					BEGIN INSERT INTO commit_probe VALUES (1); END`)
+			var editErr error
+			switch action {
+			case "connect":
+				editErr = a.Field("provider").Set(magpieID)
+			case "rotate":
+				editErr = a.Sync()
+			case "disconnect":
+				editErr = a.Field("provider").Set("")
+			}
+			if editErr == nil || !strings.Contains(editErr.Error(), "FOREIGN KEY constraint failed") {
+				t.Fatalf("expected deferred constraint at commit, got %v", editErr)
+			}
+			if afterRow, found := piDesktopRowAt(t, dir, piDesktopID); found != hadRow || afterRow != beforeRow {
+				t.Fatal("failed commit changed the provider row")
+			}
+			meta := piDesktopCount(t, dir, `SELECT count(*) FROM secrets_meta WHERE secret_ref = ?`, piDesktopSecretRef)
+			if (meta == 1) != hadRow || meta > 1 {
+				t.Fatal("failed commit changed the secret metadata")
+			}
+			after, err := os.ReadFile(secret)
+			if hadRow && (err != nil || !bytes.Equal(after, before)) || !hadRow && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("failed commit changed the encrypted key file: %v", err)
+			}
+		})
+	}
+}
+
 // What magpie can't read is unknown, and nothing is written on it: a
 // storage-location.json PI-Desktop wouldn't start with, a relative
 // $PI_DESKTOP_DATA_DIR, a missing or short machine key, a database
@@ -603,11 +659,13 @@ func TestPIDesktopThrough(t *testing.T) {
 	if u := PIDesktopURL(a); u != lane+gw {
 		t.Fatalf("after a sync: %q", u)
 	}
+	on := OnGateway()
 	setPort(t, 3594)
-	if err := a.Sync(); err != nil {
+	moved, err := Rewire(on)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if u, want := PIDesktopURL(a), lane+gateway.URL()+"/v1"; u != want || gateway.URL()+"/v1" == gw {
+	if u, want := PIDesktopURL(a), lane+gateway.URL()+"/v1"; u != want || !slices.Contains(moved, "PI-Desktop") {
 		t.Fatalf("after the port moved: %q, want %q", u, want)
 	}
 	if err := PIDesktopThrough(a, ""); err != nil {
@@ -615,6 +673,15 @@ func TestPIDesktopThrough(t *testing.T) {
 	}
 	if u := PIDesktopURL(a); u != gateway.URL()+"/v1" {
 		t.Fatalf("off: %q", u)
+	}
+	on = OnGateway()
+	setPort(t, 3595)
+	moved, err = Rewire(on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, want := PIDesktopURL(a), gateway.URL()+"/v1"; u != want || !slices.Contains(moved, "PI-Desktop") {
+		t.Fatalf("direct after the port moved: %q, want %q", u, want)
 	}
 	// an address of the user's elsewhere is magpie's again on a sync,
 	// as before
