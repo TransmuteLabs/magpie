@@ -61,6 +61,15 @@ func (owners extensionSubscriptionOwners) pending(providerID string) bool {
 	})
 }
 
+func (owners extensionSubscriptionOwners) blocksPluginPicks(publicID string, sources []string) bool {
+	if owners.err != nil {
+		return true
+	}
+	return slices.ContainsFunc(owners.rows, func(owner extensionhost.SubscriptionOwner) bool {
+		return (owner.Active || owner.Pending) && (owner.PublicID == publicID || slices.Contains(sources, owner.CommunityProvider()))
+	})
+}
+
 type extensionPublicIdentity struct {
 	provider, user, policyAgent, revision string
 	visible                               bool

@@ -41,6 +41,9 @@ package leaves an active SDK subscription's migration record intact.
 Reinstalling the package restores saved model picks only for unowned
 providers. One ownership snapshot supplies an SDK login lookup and its
 account labels.
+Community relists of saved picks check SDK ownership before preparing
+changes and again at publication under the Community source lock. This
+covers background relists, sign-out and explicit model refresh.
 `TestSubscriptionOwnershipGuardsLegacyMigrationLifecycle` and
 `TestSDKAdoptedRetiredSubscriptionGUIAndMoveEndpoints` cover the provider and
 HTTP paths, including a transfer holding the source lock.

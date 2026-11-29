@@ -17,6 +17,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"time"
@@ -66,7 +67,7 @@ func KeepPluginsListed(ctx context.Context) {
 		if err != nil {
 			log.Printf("listing the plugins' models again: %s (the last lists stay)", err)
 		} else if now != nil {
-			for id, gone := range dropGonePluginPicks(before, now) {
+			for id, gone := range dropGonePluginPicksContext(ctx, before, now) {
 				log.Printf("%s: %v left its plugin's list, and its picks until it lists them again", id, gone)
 				next = relistSoon
 			}
@@ -80,6 +81,10 @@ func KeepPluginsListed(ctx context.Context) {
 // it, those that fell back left out: their list wasn't read. A model the
 // user lists as another id is there under that one, as a pick is.
 func pluginListedIDs(ps []plugin.Provider) map[string]map[string]bool {
+	return pluginListedIDsAndSources(ps, nil)
+}
+
+func pluginListedIDsAndSources(ps []plugin.Provider, sources map[string][]string) map[string]map[string]bool {
 	out := map[string]map[string]bool{}
 	for _, p := range ps {
 		if p.FellBack || len(p.Models) == 0 {
@@ -90,7 +95,11 @@ func pluginListedIDs(ps []plugin.Provider) map[string]map[string]bool {
 			ids[m.ID] = true
 		}
 		// picks are of the ids the user lists them by (SetModelID)
-		out[PluginID(p.ID)] = modelIDsOf(PluginID(p.ID)).ids(ids)
+		id := PluginID(p.ID)
+		out[id] = modelIDsOf(id).ids(ids)
+		if sources != nil && p.ID != "" && !slices.Contains(sources[id], p.ID) {
+			sources[id] = append(sources[id], p.ID)
+		}
 	}
 	return out
 }
@@ -109,24 +118,84 @@ func init() {
 	})
 }
 
+var beforePluginPickCommit func(publicID string)
+
 // dropGonePluginPicks takes out of each plugin provider's picks the
 // models before listed and now doesn't, and answers them by provider. A
 // pick neither listed was typed in by hand, and stays.
 func dropGonePluginPicks(before, now []plugin.Provider) map[string][]string {
-	was, is := pluginListedIDs(before), pluginListedIDs(now)
+	return dropGonePluginPicksContext(context.Background(), before, now)
+}
+
+func dropGonePluginPicksContext(ctx context.Context, before, now []plugin.Provider) map[string][]string {
 	out := map[string][]string{}
+	if len(now) == 0 || ctx.Err() != nil {
+		return out
+	}
+	sources := map[string][]string{}
+	is := pluginListedIDsAndSources(now, sources)
+	if len(is) == 0 {
+		return out
+	}
+	owners := currentSubscriptionOwners(ctx)
+	if owners.err != nil {
+		return out
+	}
 	// by what is listed now: not listed now, or fell back, nothing is known
 	// gone; listed now and not before, a pick set aside may come back
-	for id, n := range is {
-		dropped, err := dropGonePicks(id, was[id], n)
+	var eligible []string
+	for id := range is {
+		if !owners.blocksPluginPicks(id, sources[id]) {
+			eligible = append(eligible, id)
+		}
+	}
+	if len(eligible) == 0 {
+		return out
+	}
+	slices.Sort(eligible)
+	was := pluginListedIDs(before)
+	for _, id := range eligible {
+		idSources := sources[id]
+		dropped, err := dropGonePicksChecked(id, was[id], is[id], func(f file) error {
+			if beforePluginPickCommit != nil {
+				beforePluginPickCommit(id)
+			}
+			if err := publishPluginPicks(ctx, id, idSources, f); err != nil {
+				return err
+			}
+			finishProviderStore(f)
+			return nil
+		})
 		if err != nil {
-			log.Println(id + ": " + err.Error())
+			if !errors.Is(err, errSubscriptionOwnerChanged) && !errors.Is(err, context.Canceled) {
+				log.Println(id + ": " + err.Error())
+			}
+			continue
 		}
 		if len(dropped) > 0 {
 			out[id] = dropped
 		}
 	}
 	return out
+}
+
+func publishPluginPicks(ctx context.Context, publicID string, sources []string, f file) error {
+	release, err := plugin.GuardCommunitySubscriptionPackage(ctx, sources)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return publishProvidersWith(f, func(write providerWrite) error {
+		return write(func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if currentSubscriptionOwners(ctx).blocksPluginPicks(publicID, sources) {
+				return errSubscriptionOwnerChanged
+			}
+			return nil
+		})
+	})
 }
 
 // keptListed is what the next relist compares with: now's lists, and for

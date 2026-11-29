@@ -417,7 +417,7 @@ func (p Provider) refetch(ctx context.Context) ([]catalog.Model, []string, map[s
 		if err != nil {
 			return ms, nil, nil, err
 		}
-		return ms, dropGonePluginPicks(before, plugin.Cached())[p.ID], nil, nil
+		return ms, dropGonePluginPicksContext(ctx, before, plugin.Cached())[p.ID], nil, nil
 	}
 	if p.Account != nil || p.DecideOnly() {
 		ms, err := p.fetch(ctx)
@@ -545,6 +545,10 @@ func liveIDs(id string) map[string]bool {
 // not forgotten, and those of its Delisted now has go back among the picks
 // (relistPicks): a list that shrank for a while gives back what it took.
 func dropGonePicks(id string, before, now map[string]bool) ([]string, error) {
+	return dropGonePicksChecked(id, before, now, store)
+}
+
+func dropGonePicksChecked(id string, before, now map[string]bool, save func(file) error) ([]string, error) {
 	f, err := read()
 	if err != nil {
 		return nil, err
@@ -562,10 +566,6 @@ func dropGonePicks(id string, before, now map[string]bool) ([]string, error) {
 			kept = append(kept, m)
 		}
 	}
-	back := relistPicks(q, now)
-	if len(dropped) == 0 && !back {
-		return nil, nil
-	}
 	if len(dropped) > 0 {
 		q.Models = kept
 		for _, m := range dropped {
@@ -574,6 +574,10 @@ func dropGonePicks(id string, before, now map[string]bool) ([]string, error) {
 			}
 		}
 	}
+	back := relistPicks(q, now)
+	if len(dropped) == 0 && !back {
+		return nil, nil
+	}
 	switch {
 	case len(q.Models) > 0 || len(q.Delisted) == 0:
 		q.DelistedAt = time.Time{}
@@ -581,7 +585,7 @@ func dropGonePicks(id string, before, now map[string]bool) ([]string, error) {
 		// the last pick left now: the wait for one starts
 		q.DelistedAt = time.Now()
 	}
-	return dropped, store(f)
+	return dropped, save(f)
 }
 
 // relistPicks puts back among q's picks those of its Delisted the list now
