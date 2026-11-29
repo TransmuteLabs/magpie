@@ -804,6 +804,7 @@ type pageKey struct {
 type requestIndex struct {
 	sync.Mutex
 	root, meta, key string
+	history         sessions.CallHistory
 	chunks          map[string]*rowChunk
 	pages           map[pageKey]RequestPage
 	tick            uint64
@@ -849,6 +850,7 @@ type requestIndex struct {
 type heatPage struct {
 	page    RequestPage
 	version uint64
+	history sessions.CallHistory
 	at      time.Time
 }
 
@@ -869,8 +871,10 @@ type flightKey struct {
 	q   pageKey
 }
 type pageFlight struct {
-	done chan struct{}
-	page RequestPage
+	done    chan struct{}
+	history sessions.CallHistory
+	page    RequestPage
+	ok      bool
 }
 
 var requestCache requestIndex
@@ -1030,25 +1034,27 @@ func requestRoot() string { return Path() + "|" + catalog.CachePath() }
 func QueryPage(p Period, f Filter, offset, limit int) RequestPage {
 	for range 2 {
 		history := sessions.InspectCallHistory()
-		page := queryPageOf(p, f, offset, limit, history, history.ReadSource, true)
-		if history.Current() {
+		if page, ok := queryPageOf(p, f, offset, limit, history, history.ReadSource, true, true); ok {
 			return page
 		}
 	}
 	history := sessions.CallHistory{}
-	return queryPageOf(p, f, offset, limit, history, history.ReadSource, true)
+	page, _ := queryPageOf(p, f, offset, limit, history, history.ReadSource, false, false)
+	return page
 }
 
 // queryPage is QueryPage of the session files as readSource reads them,
 // its chunks its own.
 func queryPage(p Period, f Filter, offset, limit int, readSource func(sessions.CallSource) []sessions.Call) RequestPage {
-	return queryPageOf(p, f, offset, limit, sessions.InspectCallHistory(), readSource, false)
+	page, _ := queryPageOf(p, f, offset, limit, sessions.InspectCallHistory(), readSource, false, true)
+	return page
 }
 
 // queryPageOf is queryPage; share says readSource is the files' own
 // reader, so a chunk another query is making of a file is waited for
-// (sharedBuild).
-func queryPageOf(p Period, f Filter, offset, limit int, history sessions.CallHistory, readSource func(sessions.CallSource) []sessions.Call, share bool) (page RequestPage) {
+// (sharedBuild), and useCache says the query may read from and publish to
+// requestCache. ok reports whether history stayed current for the page.
+func queryPageOf(p Period, f Filter, offset, limit int, history sessions.CallHistory, readSource func(sessions.CallSource) []sessions.Call, share, useCache bool) (page RequestPage, ok bool) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -1067,57 +1073,65 @@ func queryPageOf(p Period, f Filter, offset, limit int, history sessions.CallHis
 	now := Clock().In(f.loc())
 	// A replacement reader remains useful to callers supplying synthetic logs.
 	if LogCalls != nil {
-		return pageFromLedgerAt(p, f, offset, limit, LedgerOfAt(p, Filter{}, now), now)
+		return pageFromLedgerAt(p, f, offset, limit, LedgerOfAt(p, Filter{}, now), now), true
 	}
 	st := readRequestStateWithHistory(now, history)
 	codexIdentities, snapshot, someShared := st.codexIdentities, st.snapshot, st.someShared
 	version, key := snapshot.version, st.key
-	idx := &requestCache
-	idx.Lock()
-	idx.keepWhileAsked()
-	idx.adopt(st)
 	q := pageKey{p, f, offset, limit, now.Format(time.DateOnly), now.Location()}
-	if page, ok := idx.pages[q]; ok {
-		idx.Unlock()
-		return page
-	}
-	if h, ok := idx.heats[q]; ok && h.version == version && time.Since(h.at) < heatFresh {
-		idx.Unlock()
-		return h.page
-	}
-	began := time.Now()
-	fk := flightKey{key, q}
-	if fl := idx.flights[fk]; fl != nil {
-		idx.Unlock()
-		<-fl.done
-		return fl.page
-	}
-	if idx.flights == nil {
-		idx.flights = map[flightKey]*pageFlight{}
-	}
-	fl := &pageFlight{done: make(chan struct{})}
-	idx.flights[fk] = fl
-	defer func() {
-		requestCache.Lock()
-		if requestCache.flights[fk] == fl {
-			delete(requestCache.flights, fk)
-		}
-		requestCache.Unlock()
-		fl.page = page
-		close(fl.done)
-	}()
-	// a rolling window's start moves with now, so its cells are never the
-	// same twice; the heatmap's sums are kept apart (heatParts)
-	var cache *partCache
 	pk := partKey{p: p, f: f, since: p.Since(now), until: p.Until(now), loc: now.Location()}
-	if p == heatmapPeriod {
-		cache = &partCache{old: idx.heatParts[pk], next: map[uint64]*chunkPart{}, pairs: idx.pairs[All], heatOld: idx.heatOld[pk], disk: heatDiskRef{root: idx.root, meta: idx.meta}}
-	} else if p.Last() == 0 {
-		cache = &partCache{old: idx.parts[pk], next: map[uint64]*chunkPart{}, pairs: idx.pairs[p], pageOld: idx.pageOld[pk], disk: heatDiskRef{root: idx.root, meta: idx.meta}}
+	var (
+		began       time.Time
+		cache       *partCache
+		shared, idx *requestIndex
+	)
+	if useCache {
+		idx = &requestCache
+		idx.Lock()
+		idx.keepWhileAsked()
+		idx.adopt(st)
+		if cached, hit := idx.pages[q]; hit {
+			idx.Unlock()
+			return cached, history.Current()
+		}
+		if h, hit := idx.heats[q]; hit && h.version == version && h.history.Same(history) && time.Since(h.at) < heatFresh {
+			idx.Unlock()
+			return h.page, history.Current()
+		}
+		began = time.Now()
+		fk := flightKey{key, q}
+		if fl := idx.flights[fk]; fl != nil && fl.history.Same(history) {
+			idx.Unlock()
+			<-fl.done
+			return fl.page, fl.ok && history.Current()
+		}
+		if idx.flights == nil {
+			idx.flights = map[flightKey]*pageFlight{}
+		}
+		fl := &pageFlight{done: make(chan struct{}), history: history}
+		idx.flights[fk] = fl
+		defer func() {
+			requestCache.Lock()
+			if requestCache.flights[fk] == fl {
+				delete(requestCache.flights, fk)
+			}
+			requestCache.Unlock()
+			fl.page, fl.ok = page, ok
+			close(fl.done)
+		}()
+		// a rolling window's start moves with now, so its cells are never the
+		// same twice; the heatmap's sums are kept apart (heatParts)
+		if p == heatmapPeriod {
+			cache = &partCache{old: idx.heatParts[pk], next: map[uint64]*chunkPart{}, pairs: idx.pairs[All], heatOld: idx.heatOld[pk], disk: heatDiskRef{root: idx.root, meta: idx.meta}}
+		} else if p.Last() == 0 {
+			cache = &partCache{old: idx.parts[pk], next: map[uint64]*chunkPart{}, pairs: idx.pairs[p], pageOld: idx.pageOld[pk], disk: heatDiskRef{root: idx.root, meta: idx.meta}}
+		}
+		shared = idx
+		idx = shared.private()
+		shared.Unlock()
+	} else {
+		idx = &requestIndex{root: st.root, meta: st.meta, key: st.key, history: history, chunks: map[string]*rowChunk{}}
 	}
-	shared := idx
-	idx = shared.private()
-	shared.Unlock()
 	var settled time.Time
 	if cache != nil {
 		settled = settledBefore(now)
@@ -1141,16 +1155,25 @@ func queryPageOf(p Period, f Filter, offset, limit int, history sessions.CallHis
 			cache.pairs = shared.lastPairs(idx, memo)
 		}
 		page = buildRequestBlocksIn(p, f, offset, limit, now, b.gateways, b.chunks, b.others, names, codexIdentities, cache)
-		if cache != nil && (p != heatmapPeriod || cache.pairsNext != nil) {
+		if useCache {
+			ok = history.Current()
+		}
+		if ok && cache != nil && (p != heatmapPeriod || cache.pairsNext != nil) {
 			shared.keepPairsFor(idx, memo, cache.pairsNext)
 		}
 	}()
 	ownStrings(reflect.ValueOf(&page).Elem())
 	b.priced.release()
+	if !useCache {
+		return page, true
+	}
+	if !ok {
+		return page, false
+	}
 	shared.Lock()
 	defer shared.Unlock()
 	if !shared.keep(idx, b.on) {
-		return page
+		return page, shared.history.Same(idx.history)
 	}
 	shared.noteBuilt(b)
 	if p == heatmapPeriod {
@@ -1182,10 +1205,10 @@ func queryPageOf(p Period, f Filter, offset, limit int, history sessions.CallHis
 		if shared.heats == nil || len(shared.heats) >= 16 {
 			shared.heats = map[pageKey]heatPage{}
 		}
-		shared.heats[q] = heatPage{page: page, version: version, at: began}
+		shared.heats[q] = heatPage{page: page, version: version, history: history, at: began}
 	}
 	shared.trim(requestCacheBytes)
-	return page
+	return page, true
 }
 
 // codexEffortOfIndex is codexModelEffort of p's Codex rows, read through
@@ -1204,6 +1227,7 @@ func codexEffortOfIndex(st requestState, p Period, now time.Time) map[string][]s
 	sums := effortSums{}
 	var next *pairMemo
 	paired := false
+	current := false
 	func() {
 		defer holdBigBuild(b.gateways, b.chunks, b.others)()
 		// the page of p just before, the warm-up's of All, paired these
@@ -1219,17 +1243,26 @@ func codexEffortOfIndex(st requestState, p Period, now time.Time) map[string][]s
 		if !effortSplit(sums, p, now, b.gateways, b.chunks, b.others, st.codexIdentities, heatDiskRef{root: st.root, meta: st.meta}, full) {
 			full().visitActors(func(r *Row) { sums.add(r) })
 		}
-		if paired {
+		current = st.history.Current()
+		if current && paired {
 			shared.keepPairsFor(idx, p, next)
 		}
 	}()
 	b.priced.release()
+	if !current {
+		return nil
+	}
 	shared.Lock()
-	if shared.keep(idx, b.on) {
+	kept := shared.keep(idx, b.on)
+	sameHistory := shared.history.Same(idx.history)
+	if kept {
 		shared.noteBuilt(b)
 		shared.trim(requestCacheBytes)
 	}
 	shared.Unlock()
+	if !kept && !sameHistory {
+		return nil
+	}
 	return sums.values()
 }
 
@@ -1460,7 +1493,7 @@ func (idx *requestIndex) lastPairs(read *requestIndex, p Period) *pairMemo {
 func (idx *requestIndex) keepPairsFor(read *requestIndex, p Period, memo *pairMemo) {
 	idx.Lock()
 	defer idx.Unlock()
-	if idx.root == read.root && idx.meta == read.meta {
+	if idx.root == read.root && idx.meta == read.meta && idx.history.Same(read.history) {
 		idx.keepPairs(p, memo)
 	}
 }
@@ -1480,6 +1513,7 @@ func (idx *requestIndex) keepPairs(p Period, memo *pairMemo) {
 func (idx *requestIndex) adopt(st requestState) {
 	if idx.root != st.root || idx.meta != st.meta {
 		idx.root, idx.meta = st.root, st.meta
+		idx.history = sessions.CallHistory{}
 		idx.chunks = map[string]*rowChunk{}
 		idx.pages = nil
 		idx.heats = nil
@@ -1489,6 +1523,11 @@ func (idx *requestIndex) adopt(st requestState) {
 		idx.pageOld = nil
 		idx.pairs = nil
 		idx.key = ""
+	}
+	if !idx.history.Same(st.history) {
+		idx.pages = map[pageKey]RequestPage{}
+		idx.heats = nil
+		idx.history = st.history
 	}
 	if idx.key != st.key {
 		idx.pages = map[pageKey]RequestPage{}
@@ -1537,7 +1576,7 @@ func (c *rowChunk) lastUse() uint64 {
 // locked.
 func (idx *requestIndex) private() *requestIndex {
 	idx.tick++
-	return &requestIndex{root: idx.root, meta: idx.meta, key: idx.key, tick: idx.tick,
+	return &requestIndex{root: idx.root, meta: idx.meta, key: idx.key, history: idx.history, tick: idx.tick,
 		chunks: maps.Clone(idx.chunks)}
 }
 
@@ -1546,7 +1585,7 @@ func (idx *requestIndex) private() *requestIndex {
 // may finish after a newer one. on are the paths read holds. idx is
 // locked.
 func (idx *requestIndex) keep(read *requestIndex, on map[string]bool) bool {
-	if idx.root != read.root || idx.meta != read.meta || idx.key != read.key {
+	if idx.root != read.root || idx.meta != read.meta || idx.key != read.key || !idx.history.Same(read.history) {
 		return false
 	}
 	for path, c := range read.chunks {

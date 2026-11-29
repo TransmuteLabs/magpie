@@ -256,6 +256,151 @@ func TestQueryPagePublishesOnlyCurrentCallHistory(t *testing.T) {
 	}
 }
 
+func TestHeatmapAndFallbackDropRevokedCallHistory(t *testing.T) {
+	const thread = "native-heat-thread"
+	seed := func(t *testing.T) string {
+		t.Helper()
+		pageHome(t)
+		all := true
+		if err := sessions.SetReads(&all, nil); err != nil {
+			t.Fatal(err)
+		}
+		now := holdClock(t, time.Date(2026, 9, 30, 12, 0, 0, 0, time.Local))
+		path := filepath.Join(sessions.CodexDir(), "sessions", "rollout-2026-09-30T10-00-00-"+thread+".jsonl")
+		writeCodexCall(t, path, thread, thread, `"cli"`, "native-response", "native-model", "high", now.Add(-time.Minute), 40, 4)
+		Append(Record{Time: now, Agent: "codex", Provider: "openai", Model: "gateway-model", Input: 10, Output: 2,
+			Status: 200, Session: "gateway-session", ResponseID: "gateway-response"})
+		return path
+	}
+	delegate := func(t *testing.T) {
+		t.Helper()
+		binding := filepath.Join(appdir.Config(), "session-source-bindings.json")
+		body, err := json.Marshal([]sessions.SessionSourceBinding{
+			{Plugin: "new-owner", Source: "history", Agent: "codex", Identity: strings.Repeat("a", 64)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(binding), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(binding, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heatTotals := func(h Heatmap) (calls, tokens int) {
+		for _, day := range h.Days {
+			calls += day.Calls
+			tokens += day.Tokens
+		}
+		return calls, tokens
+	}
+
+	t.Run("warm-delegation", func(t *testing.T) {
+		path := seed(t)
+		if calls, tokens := heatTotals(HeatmapOf(Filter{})); calls != 2 || tokens != 56 {
+			t.Fatalf("warm heatmap = %d calls / %d tokens, want 2 / 56", calls, tokens)
+		}
+		delegate(t)
+		if calls, tokens := heatTotals(HeatmapOf(Filter{})); calls != 1 || tokens != 12 {
+			t.Fatalf("delegated heatmap kept revoked calls: %d calls / %d tokens, want 1 / 12", calls, tokens)
+		}
+		requestCache.Lock()
+		leaked := requestCache.chunks[path] != nil
+		requestCache.Unlock()
+		if leaked {
+			t.Fatal("requestCache retained revoked chunk after delegation")
+		}
+	})
+
+	t.Run("warm-read-denied", func(t *testing.T) {
+		path := seed(t)
+		if calls, tokens := heatTotals(HeatmapOf(Filter{})); calls != 2 || tokens != 56 {
+			t.Fatalf("warm heatmap = %d calls / %d tokens, want 2 / 56", calls, tokens)
+		}
+		if err := sessions.SetReads(nil, map[string]bool{"codex": false}); err != nil {
+			t.Fatal(err)
+		}
+		if calls, tokens := heatTotals(HeatmapOf(Filter{})); calls != 1 || tokens != 12 {
+			t.Fatalf("denied heatmap kept revoked calls: %d calls / %d tokens, want 1 / 12", calls, tokens)
+		}
+		requestCache.Lock()
+		leaked := requestCache.chunks[path] != nil
+		requestCache.Unlock()
+		if leaked {
+			t.Fatal("requestCache retained revoked chunk after read denial")
+		}
+	})
+
+	t.Run("during-build", func(t *testing.T) {
+		path := seed(t)
+		previous := building
+		t.Cleanup(func() { building = previous })
+		building = func() {
+			building = previous
+			delegate(t)
+		}
+		if calls, tokens := heatTotals(HeatmapOf(Filter{})); calls != 1 || tokens != 12 {
+			t.Fatalf("in-flight revoked heatmap = %d calls / %d tokens, want 1 / 12", calls, tokens)
+		}
+		if calls, tokens := heatTotals(HeatmapOf(Filter{})); calls != 1 || tokens != 12 {
+			t.Fatalf("cached heatmap after in-flight revocation = %d calls / %d tokens, want 1 / 12", calls, tokens)
+		}
+		requestCache.Lock()
+		leaked := requestCache.chunks[path] != nil
+		requestCache.Unlock()
+		if leaked {
+			t.Fatal("requestCache retained revoked chunk after in-flight delegation")
+		}
+	})
+
+	t.Run("fallback-keeps-cache", func(t *testing.T) {
+		path := seed(t)
+		if page := QueryPage(All, Filter{}, 0, 100); page.Total != 2 {
+			t.Fatalf("warm page total = %d, want 2", page.Total)
+		}
+		attempts := 0
+		previous := building
+		t.Cleanup(func() { building = previous })
+		building = func() {
+			attempts++
+			switch attempts {
+			case 1:
+				if err := sessions.SetReads(nil, map[string]bool{"codex": false}); err != nil {
+					t.Fatal(err)
+				}
+			case 2:
+				building = previous
+				if err := sessions.SetReads(nil, map[string]bool{"codex": true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		page := QueryPage(Today, Filter{}, 0, 100)
+		if attempts != 2 {
+			t.Fatalf("fallback ran after %d build attempts, want 2", attempts)
+		}
+		if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ResponseID != "gateway-response" {
+			t.Fatalf("fallback page = %+v, want gateway-only", page.Rows)
+		}
+		requestCache.Lock()
+		meta := requestCache.meta
+		hasChunk := requestCache.chunks[path] != nil
+		pages := len(requestCache.pages)
+		heats := len(requestCache.heats)
+		requestCache.Unlock()
+		if !strings.Contains(meta, "|native-calls-v1:true") || !hasChunk {
+			t.Fatalf("fallback clobbered shared requestCache: meta=%q hasChunk=%v", meta, hasChunk)
+		}
+		if pages != 0 || heats != 0 {
+			t.Fatalf("fallback published stale entries into requestCache: pages=%d heats=%d", pages, heats)
+		}
+		if again := QueryPage(Today, Filter{}, 0, 100); again.Total != 2 {
+			t.Fatalf("subsequent page after fallback = %d, want 2", again.Total)
+		}
+	})
+}
+
 func TestQueryPageSourceAndIdentityInvalidation(t *testing.T) {
 	pageHome(t)
 	// QueryPage saves a copy of the account Codex is signed in to, at most

@@ -722,11 +722,7 @@ func buildEffort(e *effortEntry, st requestState, p Period, now time.Time, done 
 	if effortBuilt != nil {
 		effortBuilt()
 	}
-	value = codexEffortOfIndex(st, p, now)
-	if !st.history.Current() {
-		return nil
-	}
-	return value
+	return codexEffortOfIndex(st, p, now)
 }
 
 // codexEffortRows are the rows of ledgerOfAt(p, Filter{}, now, reader) that

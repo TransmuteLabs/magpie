@@ -334,6 +334,11 @@ Verification: `TestUsageAliasCountsTwoIdsAsOne`,
 `TestUsageFoundGroupNames`, `TestCodexEffortFoundGroupNames`,
 `TestLedgerFoundGroupNames`.
 
+The Requests, heatmap and Codex effort caches recheck native history
+ownership before publishing a rebuild or serving a cached result. A
+Requests read that cannot obtain a stable observation falls back to its
+gateway rows without changing the shared request cache.
+
 The Usage page can clear its figures (CrazyMouse_TT on X): a model's row's
 "…" has "Clear usage…", and "Clear all usage…" sits under the lists. Each
 asks first, then `POST /api/usage/clear` adds a mark to `usageCleared` in
