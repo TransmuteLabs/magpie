@@ -57,6 +57,12 @@ captures the installed version when its owner starts; comparisons, urgent
 lookups and background work use that captured version. A later change to the
 package-global version does not rebase an already running lookup.
 
+During an update restart on macOS or Linux, [the handoff package](../../internal/handoff/handoff.go)
+passes the gateway listener to the replacement process. If the launcher
+changes the case of the installed path, the offer still matches when both
+paths name the same file. A differently capitalized path to another file
+does not take the listener.
+
 ## Fork release publishing
 
 The [fork workflow](../../.github/workflows/fork-release.yml) publishes from

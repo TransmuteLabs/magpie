@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -94,5 +95,19 @@ func sameExe(a, b string) bool {
 	if r, err := filepath.EvalSymlinks(b); err == nil {
 		b = r
 	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	if !strings.EqualFold(a, b) {
+		return false
+	}
+	// LaunchServices can spell the installed bundle with different case
+	// after replacement. Case alone cannot identify a file on every disk.
+	af, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bf, err := os.Stat(b)
+	return err == nil && os.SameFile(af, bf)
 }

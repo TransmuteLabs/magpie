@@ -182,6 +182,54 @@ func TestTakeOnlyAFreshOfferForThisProgram(t *testing.T) {
 	}
 }
 
+func TestTakeUsesTheSameExecutableThroughCaseAliases(t *testing.T) {
+	asAnother(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "magpie")
+	spelling := filepath.Join(dir, "Magpie")
+	if err := os.WriteFile(exe, []byte("magpie"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(spelling); os.IsNotExist(err) {
+		// Make the second spelling reach the same inode on case-sensitive disks.
+		if err := os.Link(exe, spelling); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, acked := offerListener(t, dir, exe, listener)
+	otherDir := t.TempDir()
+	otherExe := filepath.Join(otherDir, "Magpie")
+	if err := os.WriteFile(otherExe, []byte("magpie"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readPointer(dir, otherExe); ok {
+		t.Fatal("a different installation matched the offer")
+	}
+	got, err := Take(dir, spelling, Hello{PID: 4242}, 5*time.Second)
+	if err != nil || got == nil {
+		t.Fatalf("the same executable under another case did not take the gateway: %v, %v", got, err)
+	}
+	defer got.Listener.Close()
+	if err := got.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-acked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the previous gateway did not receive the acknowledgment")
+	}
+}
+
 // Close takes the pointer away, and only while it is the Offer's own.
 func TestCloseRemovesOnlyItsPointer(t *testing.T) {
 	dir := t.TempDir()
