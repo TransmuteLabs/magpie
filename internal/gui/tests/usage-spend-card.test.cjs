@@ -182,4 +182,35 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       }
     }
   });
+
+  test(engine + ": one summary redraws spend and own-call cards once", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+    await page.route("**/*", server("en", { hidden: [] }, [], { quotas: QUOTAS, usage: USAGE }));
+    await page.goto("http://magpie.test/?view=usage");
+    await page.locator('#subscriptionUsage [data-provider="qwen"] .quota-spend').waitFor();
+
+    const next = structuredClone(USAGE);
+    next.providers[0].calls++;
+    next.accounts.push({
+      id: "deepseek", provider: "deepseek", name: "DeepSeek", ...tot(2, 600, 100, 0.002),
+      own: tot(1, 600, 100, 0.002),
+    });
+    const redraws = await page.evaluate((summary) => {
+      const cards = document.querySelector("#subscriptionUsage");
+      const observer = new MutationObserver(() => {});
+      observer.observe(cards, { childList: true });
+      try {
+        usage = summary;
+        renderUsage();
+        return observer.takeRecords().filter((record) => record.removedNodes.length > 0).length;
+      } finally {
+        observer.disconnect();
+      }
+    }, next);
+    assert.equal(redraws, 1, "the summary replaced its quota cards");
+    assert.match(await page.locator('#subscriptionUsage [data-provider="qwen"] .quota-spend').textContent(), /4 calls/);
+    assert.match(await page.locator('#subscriptionUsage [data-provider="deepseek"] .quota-own').textContent(), /1 request in this period/);
+  });
 }

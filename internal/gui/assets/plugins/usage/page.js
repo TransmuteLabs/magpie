@@ -1097,7 +1097,6 @@ function usageSum(groups) {
 function renderUsage() {
   const u = usage;
   const view = $("#view-usage");
-  redrawSpendCards();
   showUsageFolds();
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
@@ -1121,6 +1120,7 @@ function renderUsage() {
     readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
+    redrawUsageCards();
     return;
   }
   stats.classList.remove("empty");
@@ -1359,9 +1359,7 @@ function renderUsage() {
   const clear = $("#usageClear");
   clear.hidden = false;
   clear.onclick = () => clearUsage();
-  // the account cards say how many of this period's requests were
-  // magpie's own (ownLine), which they could only once the summary came
-  if (quotas && (u.accounts?.some((g) => g.own?.calls) || $("#subscriptionUsage .quota-own"))) renderQuotas();
+  redrawUsageCards();
 }
 
 // clearUsage clears the Usage page's figures, after the reader confirms:
@@ -1573,12 +1571,11 @@ function spendRow(sub) {
 const spendCalls = (g) => t(g.calls === 1 ? "{n} call" : "{n} calls", { n: fmtN(g.calls) });
 // spendText: the same in one line, for the table
 const spendText = (sub) => [fmtCost(sub.spend, sub.provider), spendCalls(sub.spend)].filter(Boolean).join(" · ");
-// the cards follow the summary: drawn again when its providers' figures
-// change, a period picked or a call made
+// Draw the spend figures and the own-call badges from the same summary.
 let spendDrawn = "";
-function redrawSpendCards() {
+function redrawUsageCards() {
   const now = JSON.stringify(usage?.providers || []);
-  if (now === spendDrawn) return;
+  if (now === spendDrawn && !usage?.accounts?.some((g) => g.own?.calls) && !$("#subscriptionUsage .quota-own")) return;
   spendDrawn = now;
   if (quotas) renderQuotas();
 }
