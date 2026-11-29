@@ -51,6 +51,7 @@ function fixture(lang, subscription = primary) {
   const flows = new Map();
   const opens = [];
   const unexpected = [];
+  const cancels = [];
   let logins = [];
   let accountName, accountAlias;
   let held, finish, linkOnly = true, reauthorize = true, legacyPage = false, pageListed = true;
@@ -89,7 +90,7 @@ function fixture(lang, subscription = primary) {
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" } });
     if (url.pathname === "/api/providers") {
-      if (failCatalogRefresh && url.searchParams.get("wait")) {
+      if (logins.length && (failCatalogRefresh === "all" || failCatalogRefresh && url.searchParams.get("wait"))) {
         return route.fulfill({ status: 503, json: { error: "Provider refresh unavailable" } });
       }
       return json(payload());
@@ -141,6 +142,7 @@ function fixture(lang, subscription = primary) {
         return route.fulfill({ status: 400, json: { error: "wrong flow" } });
       }
       if (body.operation === "cancel") {
+        cancels.push(body.flow);
         if (flow.completed) return json(flow.completed);
         flow.canceled = true;
         return json({ state: "canceled" });
@@ -183,7 +185,7 @@ function fixture(lang, subscription = primary) {
     });
     return bytes ? route.fulfill({ body: bytes, contentType }) : route.fulfill({ status: 404, body: "" });
   };
-  return { serve, starts, signouts, flows, opens, unexpected,
+  return { serve, starts, signouts, flows, opens, unexpected, cancels,
     delayStart() {
       linkOnly = false;
       let receive, release;
@@ -194,7 +196,8 @@ function fixture(lang, subscription = primary) {
     },
     complete(flow) { finish = flow; },
     loseFinishReply(persistent = false) { lostFinishReply = true; failFinishReplay = persistent; },
-    failCatalogRefresh() { failCatalogRefresh = true; },
+    allowFinishReceipt() { failFinishReplay = false; },
+    failCatalogRefresh(mode) { failCatalogRefresh = mode; },
     get finishReplays() { return finishReplays; },
     needReauthorization() {
       linkOnly = false;
@@ -233,6 +236,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.equal(await form.getByRole("button", { name: "Sign-in method" }).count(), 0);
     await form.getByText("Advanced", { exact: true }).click();
     await form.getByLabel("Project ID").waitFor();
+    await form.getByRole("button", { name: "Sign-in method" }).click();
+    await page.getByText("API key", { exact: true }).click();
+    await form.getByLabel("Provider secret").waitFor();
+    await form.getByText("Advanced", { exact: true }).click();
+    await form.getByRole("button", { name: "Sign in", exact: true }).click();
+    await form.getByLabel("Provider secret").waitFor();
+    assert.equal(ctl.starts.length, 0);
+    await form.getByRole("button", { name: "Sign-in method" }).click();
+    await page.getByText("Sign in with ZCode", { exact: true }).click();
     await form.getByText("Advanced", { exact: true }).click();
     const [start] = await Promise.all([
       page.waitForRequest((request) => request.url() === origin + signInPath && request.postDataJSON().operation === "start"),
@@ -245,10 +257,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(`${engine}: SDK sign-in shows a saved account after completion response errors`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
-    for (const issue of ["lost finish reply", "catalog refresh failure", "confirmation unavailable"]) {
+    for (const issue of ["lost finish reply", "catalog refresh failure", "provider list unavailable", "confirmation unavailable"]) {
       await t.test(issue, async (t) => {
         const ctl = fixture("en", zcode);
-        if (issue === "catalog refresh failure") ctl.failCatalogRefresh();
+        if (issue === "catalog refresh failure") ctl.failCatalogRefresh("wait");
+        else if (issue === "provider list unavailable") ctl.failCatalogRefresh("all");
         else ctl.loseFinishReply(issue === "confirmation unavailable");
         ctl.complete("flow-1");
         const context = await browser.newContext({ serviceWorkers: "block" });
@@ -262,6 +275,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator("#addSheet .signing").getByRole("button", { name: "Sign in", exact: true }).click();
         if (issue === "confirmation unavailable") {
           await page.getByText("Could not confirm sign-in", { exact: true }).waitFor();
+        } else if (issue === "provider list unavailable") {
+          await page.getByText(`${selected} signed in. The provider list could not be refreshed.`, { exact: true }).waitFor();
+          await page.locator("#addSheet").waitFor({ state: "hidden" });
         } else {
           await page.locator(`.row.provider[data-id="${zcode.id}"]`).waitFor();
           await page.getByText(`Signed in as ${selected}`, { exact: true }).waitFor();
@@ -270,8 +286,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await page.getByText("Sign-in didn't finish", { exact: true }).count(), 0);
         assert.equal(await page.getByText("Provider refresh unavailable", { exact: true }).count(), 0);
         assert.equal(ctl.starts.length, 1);
-        assert.equal(ctl.finishReplays, issue === "catalog refresh failure" ? 0 : 1);
+        assert.equal(ctl.finishReplays, issue === "lost finish reply" || issue === "confirmation unavailable" ? 1 : 0);
+        assert.deepEqual(ctl.cancels, []);
         assert.deepEqual(ctl.unexpected, []);
+        if (issue === "confirmation unavailable") {
+          ctl.allowFinishReceipt();
+          await page.locator("#addSheet .signing").getByRole("button", { name: "Try again", exact: true }).click();
+          await page.getByText(`Signed in as ${selected}`, { exact: true }).waitFor();
+          assert.equal(ctl.starts.length, 1);
+          assert.equal(ctl.finishReplays, 2);
+          assert.deepEqual(ctl.cancels, []);
+        }
       });
     }
   });

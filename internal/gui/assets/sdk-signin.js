@@ -98,6 +98,7 @@ function providerForm(sub, form, options) {
       if (sub.methods.length > 1) body.append(methods);
       body.append(fields);
       questions.append(fold);
+      questions.addEventListener("invalid", () => { fold.open = true; }, true);
     }
   } else {
     if (sub.methods.length > 1) questions.append(methods);
@@ -120,11 +121,13 @@ function providerForm(sub, form, options) {
 
   const fail = (message, unconfirmed = false) => {
     clearTimeout(timer);
-    discard(handle);
-    handle = "";
+    if (!unconfirmed) {
+      discard(handle);
+      handle = "";
+    }
     fault = {
       title: unconfirmed ? t("Could not confirm sign-in") : t("Sign-in didn't finish"),
-      message,
+      message, unconfirmed,
     };
     renderProviders();
   };
@@ -198,6 +201,11 @@ function providerForm(sub, form, options) {
       if (!account || sub.reauthorize && options.generation) {
         const again = el("button", "link", t("Try again"));
         again.onclick = async () => {
+          if (fault?.unconfirmed && handle) {
+            fault = null;
+            renderProviders();
+            return advance("finish", { flow: handle });
+          }
           try {
             providers = await api("providers");
             if (!isCurrent()) return;

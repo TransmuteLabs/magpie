@@ -98,7 +98,9 @@ supplies the label.
 
 After completion, the account appears in the existing provider catalog,
 model list and Usage. If the completion request fails, the form checks the
-same flow once for a committed receipt. When the receipt confirms the account,
+same flow once for a committed receipt. If both requests fail, Try again
+checks that flow and Cancel remains an explicit action.
+When the receipt confirms the account,
 an unavailable model list falls back to refreshing the provider list without
 waiting for discovery. Accounts disabled globally suppress SDK sign-in choices
 and their operations. See [`ProviderSignIns`](../../internal/extension/provider_signin.go),
