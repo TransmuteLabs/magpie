@@ -95,7 +95,10 @@ func SetPageOptions(spec string, opts map[string]any) error {
 	listMu.Lock()
 	defer listMu.Unlock()
 	defer listFileMu.Unlock()
-	l := Load()
+	l, err := LoadNow()
+	if err != nil {
+		return err
+	}
 	i := indexOf(l, spec)
 	if i < 0 {
 		return fmt.Errorf("no plugin %q", spec)

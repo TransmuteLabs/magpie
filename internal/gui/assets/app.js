@@ -20770,12 +20770,13 @@ async function renderSync(v) {
   };
   const btn = (label, fn, cls = "text") => { const b = el("button", cls, label); b.onclick = fn; return b; };
   const toggle = (id) => () => { syncOpen = syncOpen === id ? "" : id; renderSync(); };
-  const parts = window.syncParts = (ps) => ps.map((p) => t({ providers: "providers", settings: "settings", profiles: "profiles", agents: "agents' models", library: "library", memory: "memory", usage: "usage", signins: "sign-ins" }[p])).join(t(", "));
+  const parts = window.syncParts = (ps) => ps.map((p) => t({ providers: "providers", settings: "settings", profiles: "profiles", agents: "agents' models", library: "library", memory: "memory", usage: "usage", signins: "sign-ins", agentfiles: "agents' settings" }[p])).join(t(", "));
 
   // off: what it would keep the same, from the view's toggles (none: all on)
   const goes = ["settings", "profiles", "agents", "library", "memory"].filter((p) => v[p] !== false);
   if (v.usage) goes.push("usage");
   if (v.signIns) goes.push("signins");
+  if (v.agentFiles) goes.push("agentfiles");
   const provs = v.providers === false ? [] : [t(v.keys === false ? "providers without their API keys" : "providers with their API keys")];
   let line = t("Keeps {parts} the same on every computer", { parts: [...provs, parts(goes)].filter(Boolean).join(t(", ")) });
   const s3 = v.on && v.kind === "s3";
@@ -20808,16 +20809,9 @@ async function renderSync(v) {
     row(t("Upload this computer's setup"), t("It replaces the file on the server. That file is kept in the sync folder first."),
       btn(t("Upload…"), () => syncFile("askUpload", v.serverFile)));
   }
-  // agent fields set back here after a sync changed them (hayden4608)
-  if (v.on && v.agents !== false && v.own?.length) {
-    const fields = v.own.map((f) => t("{agent} {field}", { agent: f.agent, field: t(f.field) })).join(t(", "));
-    row(t("Kept on this computer"), t("{fields}: set back here after a sync changed them, so they stay as picked here.", { fields }),
-      btn(t("Follow the others"), async (e) => {
-        e.target.classList.add("busy");
-        renderSync(await api("davsync/follow", {}).catch((x) => ({ ...v, error: x.message })));
-        refreshAfterSync();
-      })).classList.add("wraps", "sync-own");
-  }
+  // agent fields set back here after a sync changed them (hayden4608), in
+  // syncfiles.js
+  if (v.on && v.agents !== false && v.own?.length) syncFile("askOwnRow", box.appendChild(el("div")), v);
   if (v.notice) {
     const n = v.notice, r = el("div", "row pref sync-note");
     const lines = [];

@@ -53,8 +53,8 @@ func TestWithdrawnPluginKeptForItsUsers(t *testing.T) {
 	if err := setMigration("fakeco", func(m *Migration) { m.State = MovePlugin }); err != nil {
 		t.Fatal(err)
 	}
-	if pluginListed(pkg) {
-		t.Fatal("absent maintenance fixture already lists the package")
+	if listed, err := pluginListed(pkg); err != nil || listed {
+		t.Fatalf("absent maintenance fixture: listed=%t, err=%v", listed, err)
 	}
 	keepMovedCurrent(ctx)
 	if len(said) != 0 {
