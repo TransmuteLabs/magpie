@@ -99,7 +99,21 @@ func imageJobs(body []byte) []fitJob {
 				return true
 			}
 			eachElement(parts, func(part []byte) bool {
-				kind, detail, url := gjsonMember(part, "type"), gjsonMember(part, "detail"), gjsonMember(part, "image_url")
+				if part[0] != '{' {
+					return true
+				}
+				var kind, detail, url []byte
+				eachMember(part, func(k, v []byte) bool {
+					switch {
+					case kind == nil && keyIs(k, "type"):
+						kind = v
+					case detail == nil && keyIs(k, "detail"):
+						detail = v
+					case url == nil && keyIs(k, "image_url"):
+						url = v
+					}
+					return kind == nil || detail == nil || url == nil
+				})
 				if len(url) == 0 || url[0] != '"' || gjsonStr(kind) != "input_image" {
 					return true
 				}
