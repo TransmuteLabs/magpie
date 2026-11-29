@@ -1117,8 +1117,15 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		return nil, errors.New("extension request lease is closed")
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	stop := context.AfterFunc(l.ctx, func() { cancel(errLeaseStopped) })
-	defer func() { stop(); cancel(errLeaseStopped) }()
+	defer cancel(errLeaseStopped)
+	if !validated {
+		// An acquired lease can end independently of the call. Manager.Call
+		// creates and closes its own validated lease around this call, with
+		// the same request context. Watching that lease would race the
+		// request's cancellation and could replace its cause.
+		stop := context.AfterFunc(l.ctx, func() { cancel(errLeaseStopped) })
+		defer stop()
+	}
 	m, manifest, client := l.manager, l.worker.entry.Manifest, l.client
 	id := manifest.ID
 	if scope.Plugin == "" {

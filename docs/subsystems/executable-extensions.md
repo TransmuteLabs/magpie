@@ -617,6 +617,8 @@ owned-parent checks precede the Store lock. The execution guard rechecks
 authority after waiting for a worker slot.
 Callbacks use their request deadline when reading an operation receipt.
 Final receipt collection and journal writes remain with the operation owner.
+Direct execution uses the caller's cancellation cause. An acquired lease
+can also stop a call independently when its owner closes it.
 The host persists acceptance before acknowledging it. Unexplained dispatched
 worker death is uncertain. Accepted, uncertain and completed operations are
 not automatically replayed or sent to a fallback. A known unsent call may be
