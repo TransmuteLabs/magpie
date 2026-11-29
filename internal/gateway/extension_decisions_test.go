@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -24,7 +25,7 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
-var sdk17NativeChild = flag.Bool("sdk17-native-child", false, "run the SDK 1.7 native decision fixture in this test process")
+var sdk17NativeFixture = flag.String("sdk17-native-fixture", "", "run one SDK 1.7 native decision case using this built fixture")
 
 type decisionTransport func(*http.Request) (*http.Response, error)
 
@@ -171,20 +172,35 @@ func decisionUsageRecords(test *testing.T) []usage.Record {
 func TestExtensionDecisionsSDK17(test *testing.T) {
 	for _, kind := range []string{"exec", "native"} {
 		test.Run(kind, func(test *testing.T) {
-			if kind == "native" && !*sdk17NativeChild {
-				ctx, cancel := context.WithTimeout(test.Context(), 3*time.Minute)
-				defer cancel()
-				command := proc.CommandContext(ctx, os.Args[0], "-test.run=^TestExtensionDecisionsSDK17$/^native$",
-					"-test.v", "-test.timeout=150s", "-sdk17-native-child")
-				output, err := command.CombinedOutput()
-				if err != nil {
-					test.Fatalf("isolated native decision fixture: %v\n%s", err, output)
+			var directory string
+			run := test.Run
+			if kind == "native" && *sdk17NativeFixture != "" {
+				directory = *sdk17NativeFixture
+			} else {
+				directory = buildDecisionFixture(test, kind)
+				if kind == "native" {
+					// Each case installs its own image in a fresh catalog.
+					// Start a fresh process too, since a loaded Go image
+					// can remain opaque for the lifetime of the host.
+					run = func(name string, _ func(*testing.T)) bool {
+						return test.Run(name, func(test *testing.T) {
+							parts := strings.Split(test.Name(), "/")
+							for i, part := range parts {
+								parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+							}
+							ctx, cancel := context.WithTimeout(test.Context(), 45*time.Second)
+							defer cancel()
+							command := proc.CommandContext(ctx, os.Args[0], "-test.run="+strings.Join(parts, "/"),
+								"-test.v", "-test.timeout=40s", "-sdk17-native-fixture="+directory)
+							output, err := command.CombinedOutput()
+							if err != nil || !strings.Contains(string(output), "--- PASS: "+test.Name()+" (") {
+								test.Fatalf("isolated native decision fixture: %v\n%s", err, output)
+							}
+						})
+					}
 				}
-				test.Log(string(output))
-				return
 			}
-			directory := buildDecisionFixture(test, kind)
-			test.Run("ordinary SystemOne and Decisions", func(test *testing.T) {
+			run("ordinary SystemOne and Decisions", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "")
 				observer := &fakeObserver{}
 				test.Cleanup(usage.Observe(observer))
@@ -241,7 +257,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatalf("decision model became chat: %d %s", reply.Code, reply.Body)
 				}
 			})
-			test.Run("audio follows the selected catalog", func(test *testing.T) {
+			run("audio follows the selected catalog", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "text input")
 				if err := provider.SaveGroup(provider.Group{ID: "audio", Name: "Audio",
 					Members: []string{id + "/decision"}}); err != nil {
@@ -310,7 +326,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatal("rejected audio reached a worker or appended usage")
 				}
 			})
-			test.Run("display union never authorizes an empty primary account", func(test *testing.T) {
+			run("display union never authorizes an empty primary account", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "empty")
 				if err := provider.SaveGroup(provider.Group{ID: "secondary", Name: "Secondary",
 					Members: []string{id + "/decision"}}); err != nil {
@@ -330,7 +346,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 				}
 			})
 			for _, mode := range []string{"accepted 503", "accepted error", "partial", "uncertain", "not-started"} {
-				test.Run("group/"+mode, func(test *testing.T) {
+				run("group/"+mode, func(test *testing.T) {
 					manager, id := installDecisionFixture(test, directory, mode)
 					if err := provider.SaveGroup(provider.Group{ID: "judges", Name: "Judges",
 						Routing: provider.Ordered, Members: []string{id + "/decision"}}); err != nil {
@@ -366,7 +382,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 				{name: "effort refused", intent: "bug"},
 				{name: "intent refused", effort: "high"},
 			} {
-				test.Run("partial classifier/"+mode.name, func(test *testing.T) {
+				run("partial classifier/"+mode.name, func(test *testing.T) {
 					manager, id := installDecisionFixture(test, directory, mode.name)
 					var dispatched atomic.Int32
 					backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -411,7 +427,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 				})
 			}
 			for _, mode := range []string{"accepted error", "accepted 503", "invalid answer", "effort malformed", "all refused", "nested accepted error", "deadline"} {
-				test.Run("original classifier turn/"+mode, func(test *testing.T) {
+				run("original classifier turn/"+mode, func(test *testing.T) {
 					manager, id := installDecisionFixture(test, directory, strings.TrimPrefix(mode, "nested "))
 					if mode == "deadline" {
 						previous := classifyUnit
@@ -490,7 +506,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					}
 				})
 			}
-			test.Run("calibration and main have independent usage and receipts", func(test *testing.T) {
+			run("calibration and main have independent usage and receipts", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "main nil usage")
 				server := New()
 				test.Cleanup(server.idle.stop)
@@ -516,7 +532,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatalf("classifier execution log shared usage: %+v", server.Recent())
 				}
 			})
-			test.Run("calibration completion does not fence a not-started main", func(test *testing.T) {
+			run("calibration completion does not fence a not-started main", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "main not-started")
 				server := New()
 				test.Cleanup(server.idle.stop)
@@ -537,7 +553,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatalf("classifier reused calibration totals after safe fallback: %+v", records)
 				}
 			})
-			test.Run("event usage survives absent final usage", func(test *testing.T) {
+			run("event usage survives absent final usage", func(test *testing.T) {
 				_, id := installDecisionFixture(test, directory, "event only")
 				server := New()
 				test.Cleanup(server.idle.stop)
@@ -548,7 +564,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatalf("nil final usage erased the event snapshot: %d %+v", reply.Code, records)
 				}
 			})
-			test.Run("present zero result overrides event and raw usage", func(test *testing.T) {
+			run("present zero result overrides event and raw usage", func(test *testing.T) {
 				_, id := installDecisionFixture(test, directory, "zero result")
 				server := New()
 				test.Cleanup(server.idle.stop)
@@ -560,7 +576,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 				}
 			})
 			for _, mode := range []string{"rich usage", "rich failure", "rich nonUSD", "rich event only", "rich empty final"} {
-				test.Run(mode, func(test *testing.T) {
+				run(mode, func(test *testing.T) {
 					manager, id := installDecisionFixture(test, directory, mode)
 					observer := &fakeObserver{}
 					test.Cleanup(usage.Observe(observer))
@@ -639,7 +655,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					}
 				})
 			}
-			test.Run("translation failure after completion is terminal", func(test *testing.T) {
+			run("translation failure after completion is terminal", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "malformed answer")
 				server := New()
 				test.Cleanup(server.idle.stop)
@@ -651,7 +667,7 @@ func TestExtensionDecisionsSDK17(test *testing.T) {
 					test.Fatalf("completed untranslatable decision became replayable: %d %v %s", reply.Code, reply.Header(), reply.Body)
 				}
 			})
-			test.Run("native invalid JSON after completion is terminal", func(test *testing.T) {
+			run("native invalid JSON after completion is terminal", func(test *testing.T) {
 				manager, id := installDecisionFixture(test, directory, "malformed answer")
 				server := New()
 				test.Cleanup(server.idle.stop)
