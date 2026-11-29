@@ -113,6 +113,24 @@ func TestCodexOneAccountOverloadAskedAgain(t *testing.T) {
 	noneResting(t)
 }
 
+func TestCodexOneAccountOverloadWithProxyEnvelopes(t *testing.T) {
+	for _, sample := range []struct{ name, contentType, body string }{
+		{"error string", "application/json", `{"error":"temporarily unavailable"}`},
+		{"detail", "application/json", `{"detail":"temporarily unavailable"}`},
+		{"long HTML", "text/html", "<html>" + strings.Repeat("temporary proxy outage ", 55) + "</html>"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			o := &overloadedBackend{replies: []reply{{http.StatusServiceUnavailable, sample.contentType, sample.body}, {http.StatusOK, "", codexAnswer}}}
+			oneCodexAccount(t, o)
+			code, body := codexPost(t, oneAccountTurn)
+			if code != http.StatusOK || !strings.Contains(body, "hello") || o.asked() != 2 {
+				t.Fatalf("status=%d, sends=%d: %q", code, o.asked(), body)
+			}
+			noneResting(t)
+		})
+	}
+}
+
 // The ChatGPT backend's overload as it says it on a turn (#1418): a 200,
 // the frames before a reply, then server_is_overloaded. Codex doesn't ask
 // again for it; held while it has only those frames, the turn is asked

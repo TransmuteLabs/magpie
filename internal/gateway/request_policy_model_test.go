@@ -112,9 +112,6 @@ func TestSharedPolicyLegacyEmptyBusyEnvelopeStillRetries(t *testing.T) {
 		`{"error":{}}`,
 		`{"error":{"code":"busy"}}`,
 		`{"error":{"code":null,"type":"server_error","message":"temporarily unavailable"}}`,
-		`{"error":"temporarily unavailable"}`,
-		`{"detail":"temporarily unavailable"}`,
-		"<html>" + strings.Repeat("temporary proxy outage ", 55) + "</html>",
 	} {
 		t.Run(body, func(t *testing.T) {
 			fresh(t)

@@ -1151,7 +1151,7 @@ func (s *Server) videoStatus(ctx context.Context, p provider.Provider, vendorID 
 
 // videosCreate starts a video and answers with its id.
 func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
-	extensionContext, extensionAttempt := provider.WithExtensionAttempt(withRequestPolicy(r.Context()))
+	extensionContext, extensionAttempt := provider.WithExtensionAttempt(r.Context())
 	r = r.WithContext(extensionContext)
 	inputBody, admitted := s.requestBody(w, r, provider.Chat)
 	if !admitted {
