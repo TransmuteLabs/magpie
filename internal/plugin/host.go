@@ -1356,6 +1356,7 @@ func startOn(ctx context.Context, bun string, installedOnly bool) (*host, bool, 
 	if catalogPath == "" {
 		catalogPath = catalog.CachePath()
 	}
+	opts := settings.Load().PluginOptions
 	err = h.call(ictx, "init", map[string]any{
 		"authPath":      h.authPath,
 		"modelsDevPath": catalogPath,
@@ -1363,7 +1364,7 @@ func startOn(ctx context.Context, bun string, installedOnly bool) (*host, bool, 
 		"directory":     settings.Dir(),
 		"config":        l.Config,
 		"prefer":        l.Prefer,
-		"options":       settings.Load().PluginOptions,
+		"options":       opts,
 		"plugins":       items,
 		"loadMillis":    pluginLoadWait.Milliseconds(),
 		"listMillis":    pluginListWait.Milliseconds(),
@@ -1380,6 +1381,7 @@ func startOn(ctx context.Context, bun string, installedOnly bool) (*host, bool, 
 		return nil, crashed, fmt.Errorf("starting plugins: %w", err)
 	}
 	h.loaded = res.Plugins
+	noteHanded(opts)
 	noteTools(res.Plugins)
 	noteSearches(res.Plugins)
 	for _, p := range res.Plugins {

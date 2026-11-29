@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -292,12 +293,75 @@ func SetProviderOptions(ctx context.Context) error {
 		forgetProviders()
 		return nil
 	}
-	defer forgetProviders()
 	options, _, err := settings.PluginOptionsNow()
 	if err != nil {
+		forgetProviders()
 		return err
 	}
-	return Call(ctx, "setProviderOptions", map[string]any{"options": options}, nil)
+	return setProviderOptions(ctx, options)
+}
+
+func setProviderOptions(ctx context.Context, options map[string]map[string]bool) error {
+	defer forgetProviders()
+	err := Call(ctx, "setProviderOptions", map[string]any{"options": options}, nil)
+	if err == nil {
+		noteHanded(options)
+	}
+	return err
+}
+
+// handedOpts are the user's option values the running host was last
+// handed by init or setProviderOptions. The snapshots are read-only.
+var handedOpts struct {
+	sync.Mutex
+	values map[string]map[string]bool
+	set    bool
+}
+
+func noteHanded(opts map[string]map[string]bool) {
+	handedOpts.Lock()
+	handedOpts.values, handedOpts.set = opts, true
+	handedOpts.Unlock()
+}
+
+// noticeOptions hands the running host the user's option values when
+// settings.json has others than it was handed. `magpie plugin options` in
+// a terminal writes them from another process, whose host (if any) isn't
+// this one's, so the running plugin went on with the old values until it
+// was restarted (jjaychen1e, plugins#1402); the window's switch hands them
+// over itself (POST /api/settings/plugin-option). An unreadable
+// settings.json is no change: its values are unknown, not none. With no
+// host up, the next one reads them at its init. The host's lock is waited
+// for only when the values differ. It says whether the host was handed
+// new values.
+func noticeOptions(ctx context.Context) bool {
+	handedOpts.Lock()
+	set, was := handedOpts.set, handedOpts.values
+	handedOpts.Unlock()
+	if !set {
+		return false
+	}
+	options, _, err := settings.PluginOptionsNow()
+	if err != nil || maps.EqualFunc(options, was, maps.Equal) {
+		return false
+	}
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := hostMu.LockCtx(c); err != nil {
+		return false
+	}
+	running := current != nil && current.alive()
+	hostMu.Unlock()
+	if !running {
+		// unless a host started since, and recorded its own
+		handedOpts.Lock()
+		if maps.EqualFunc(handedOpts.values, was, maps.Equal) {
+			handedOpts.values, handedOpts.set = nil, false
+		}
+		handedOpts.Unlock()
+		return false
+	}
+	return setProviderOptions(c, options) == nil
 }
 
 // Account is one account a provider is signed in to: Key is where
