@@ -645,7 +645,7 @@ function renderAgents() {
       if (f.menu) b.title = f.options.map((o) => `${o.label}: ${o.note}`).join("\n");
       b.append(el("span", "v" + (f.value || f.custom ? "" : " empty"), shown));
       if (f.value && opt?.fast) b.append(fastTag(opt.ultra));
-      if (f.value && opt?.ref) { b.dataset.ref = opt.ref; const g = loadTag(loadOf(opt.ref)); if (g) b.append(g); }
+      if (f.value && opt?.ref) { b.dataset.ref = opt.ref; b.dataset.agent = a.id || ""; if (opt.tag) b.append(modelTag(opt.tag)); const g = loadTag(loadOf(opt.ref, a.id)); if (g) b.append(g); }
       const c = el("span", "chev");
       c.append(svg(CHEV, 11, 1.7));
       b.append(c);
@@ -4117,8 +4117,10 @@ const SUB_MODEL = "subagent model";
 // opened row (kimisub.js), never squares
 const kimiSub = (a) => kindOf(a) === "kimi" && !a.native && ["model", "pool", "effort"].every((name) => a.fields.some((f) => f.key === "subagent_" + name && f.label === "subagent " + name));
 // Pi's (pi-subagents), a tiny square no one found (yingxianyu on X): the
-// same line, its model and thinking
-const subLine = (a) => kimiSub(a) || kindOf(a) === "pi" && a.fields.some((f) => ["subagent", "subagent_effort"].includes(f.key) && (f.options.length || f.value));
+// same line, its model and thinking; Antigravity CLI's (agy.go) too, its
+// model alone (songlairui on X)
+const subLine = (a) => kimiSub(a) || /^(pi|agy)$/.test(kindOf(a)) &&
+  a.fields.some((f) => (f.key === "subagent" || kindOf(a) === "pi" && f.key === "subagent_effort") && (f.options.length || f.value));
 // Claude Code's auto mode square: the model its client-side auto mode
 // classifier runs on (CLAUDE_CODE_AUTO_MODE_MODEL); unset, Claude Code's own
 // pick, not the model's
@@ -5488,11 +5490,24 @@ function rateTag(rate = 0, was = 0) {
   return tag;
 }
 
-// loadTag: how busy its plugin says the model is now (magpie.load)
-function loadTag(n) {
+// loadTag: how busy its plugin says the model is now (magpie.load), n a
+// percent, or [least, most] over the accounts that serve it when they
+// differ (Axel Burks on Discord); each, where the editor has it, names
+// every account's in the title
+function loadTag(n, each) {
   if (n == null) return null;
-  const g = el("span", "badge ctx load", Math.round(n) + "%");
-  g.title = t("{n}% busy now, as its plugin says", { n: Math.round(n) });
+  const [lo, hi = lo] = [n].flat().map(Math.round), one = lo === hi;
+  const g = el("span", "badge ctx load", one ? lo + "%" : `${lo}–${hi}%`);
+  g.title = one ? t("{n}% busy now, as its plugin says", { n: lo }) : t("{lo}–{hi}% busy now over its accounts, as its plugin says", { lo, hi });
+  if (each?.[1]) g.title += each.map((e) => "\n" + t("{label}: {value}", { label: e.user, value: Math.round(e.load) + "%" })).join("");
+  return g;
+}
+
+// modelTag: the few words a plugin gives a model (m.tag, at most 16
+// characters, axelburks), drawn as text beside its load
+function modelTag(s) {
+  const g = el("span", "badge ctx mtag", s);
+  g.title = s;
   return g;
 }
 
@@ -5600,16 +5615,18 @@ function readLoads(rows) {
     modelLoads = l;
     for (const b of $$(".field[data-ref]")) {
       b.querySelector(".load")?.remove();
-      const g = loadTag(loadOf(b.dataset.ref));
+      const g = loadTag(loadOf(b.dataset.ref, b.dataset.agent));
       if (g) b.insertBefore(g, b.querySelector(".chev"));
     }
     if (pick?.modelPicker) { const o = pick.items?.[pick.cursor]; filter(o && ((x) => x === o)); }
   }).catch(() => { loadsRead = 0; });
 }
-// loadOf: ref's load, a model@size's its model's
-function loadOf(ref) {
+// loadOf: ref's load, a model@size's its model's; for an agent set to
+// one account of the provider (agentAccounts), that account's alone
+function loadOf(ref, agent) {
   const k = (ref || "").toLowerCase(), at = k.lastIndexOf("@");
-  return modelLoads[k] ?? (at > k.indexOf("/") + 1 ? modelLoads[k.slice(0, at)] : null);
+  const loads = modelLoads["@held"]?.[(agent || "").toLowerCase()]?.[k.slice(0, k.indexOf("/"))] || modelLoads;
+  return loads[k] ?? (at > k.indexOf("/") + 1 ? loads[k.slice(0, at)] : null);
 }
 
 // groupHead: a picker section's header; the agent's own models' says whose
@@ -5652,7 +5669,8 @@ function renderList() {
     if (ctx) words.append(ctx);
     const speed = pick.modelPicker && speedTag(o);
     if (speed) words.append(speed);
-    const busy = pick.modelPicker && loadTag(loadOf(o.ref));
+    if (pick.modelPicker && o.tag) words.append(modelTag(o.tag));
+    const busy = pick.modelPicker && loadTag(loadOf(o.ref, pick.agent?.id));
     if (busy) words.append(busy);
     // an Aside account's note: its e-mail (as is), then magpie's words
     let note = o.note && o.note !== (o.label || o.value) ? (own ? t(o.note) : asideAccount(pick.agent, pick.field) ? o.note.split(" · ").map((w) => t(w)).join(" · ") : o.note) : "";
@@ -7077,6 +7095,13 @@ function segs(items, current, onPick) {
   segsDue.push([box, (place) => (key = place || key)]);
   return box;
 }
+// segsSay: a picker whose i-th option does what words[i] says. Its row's
+// line says the picked one's, and resting on the row shows that line in a
+// card (settingshints.js), so pointing at another option showed the picked
+// one's words, not its own (coldin04 on X). The card says the words of
+// the option pointed at or focused in place of the line, or leaves the
+// line out for one with none.
+const segsSay = (box, w) => ([...box.children].forEach((b, i) => b.dataset.say = w[i] || ""), box);
 // controls placed and slid together once in the page (#5310)
 const segsDue = [];
 function segsFlush() {
@@ -10372,8 +10397,11 @@ function drawEditor(p, presetID) {
     advIn.append(label, wrap);
   }
 
-  // a Step Plan's windows are told only to a StepFun sign-in
-  if (p?.stepPlan) ed.append(...field(t("Step Plan allowances"), renderStepPlan(p.stepPlan, p.id), t("A key tells only the balance. The Step Plan's 5-hour, weekly and credit windows are told only to a StepFun sign-in: bring yours here once and magpie keeps it (for 30 days), used for nothing else.")));
+  // a Step Plan's windows are told to its key where StepFun's API tells
+  // them (keyReads), with nothing to sign in to but a sign-in kept from
+  // before, to sign out; else only to a StepFun sign-in
+  const sp = p?.stepPlan;
+  if (sp && (!sp.keyReads || sp.signedIn)) ed.append(...field(t("Step Plan allowances"), renderStepPlan(sp, p.id), !sp.keyReads && t("A key tells only the balance. The Step Plan's 5-hour, weekly and credit windows are told only to a StepFun sign-in: bring yours here once and magpie keeps it (for 30 days), used for nothing else.")));
   // a Baidu Qianfan Token Plan's to a console sign-in (qianfanplan.js), and
   // a Qwen AI platform plan's to a sign-in there (qianwenplan.js)
   if (p?.qianfanPlan) { const at = el("span"); ed.append(at); import("./qianfanplan.js").then(() => at.replaceWith(...qianfanPlanField(p)), () => {}); }
@@ -11904,7 +11932,8 @@ function renderModels(p) {
       if (free) c.append(el("span", "badge free", t("free")));
       const rate = rateTag(m.rate, m.rateWas);
       if (rate) c.append(rate);
-      const load = loadTag(m.load);
+      if (m.tag) c.append(modelTag(m.tag));
+      const load = loadTag(m.loadTo != null ? [m.load, m.loadTo] : m.load, m.loads);
       if (load) c.append(load);
       const ctx = contextTag(m.context, m.name);
       if (ctx) c.append(ctx);
@@ -12782,12 +12811,13 @@ function renderRouting(p) {
     u.title = t("Made when the provider is saved; Cancel drops it");
     return u;
   };
-  const rHint = el("div", "hint expl"), rUnsaved = unsaved();
+  const rHint = el("div", "hint expl"), rUnsaved = unsaved(), rSay = (r) => (ROUTINGS.includes(r) ? t(r[2]) : r[2]) + own(r[0]);
+  const choices = routeChoices(ROUTINGS, routingNow());
   // In turn drawn under its words, as Stays has it
   const rFig = el("div", "rot-wrap"), drawFig = () => drawRotFig(rFig, routingNow() === "rotate", affinityNow());
   const drawRouting = () => {
-    const cur = routeChoices(ROUTINGS, routingNow()).find(([id]) => id === routingNow()) || ROUTINGS[0];
-    rHint.textContent = (ROUTINGS.includes(cur) ? t(cur[2]) : cur[2]) + own(cur[0]);
+    const cur = choices.find(([id]) => id === routingNow()) || ROUTINGS[0];
+    rHint.textContent = rSay(cur);
     drawFig();
     rUnsaved.hidden = routingNow() === (p.routing || "");
     // in turn and by weight go round already
@@ -12795,7 +12825,9 @@ function renderRouting(p) {
     // each key's or account's weight shows beside it while by weight
     for (const l of document.querySelectorAll(".accts")) if (l.dataset.provider === p.id) l.classList.toggle("weighted", routingNow() === "weight"), l.onrouting?.();
   };
-  const rPick = segs(routeChoices(ROUTINGS, routingNow()).map(([id, name]) => [id, id === name ? name : t(name)]), routingNow(), (routing) => { draft.routing = routing; drawRouting(); });
+  // pointed at, each routing says its own words (coldin04 on X)
+  const rPick = segsSay(segs(choices.map(([id, name]) => [id, id === name ? name : t(name)]), routingNow(),
+    (routing) => { draft.routing = routing; drawRouting(); }), choices.map(rSay));
   const rRow = el("div", "route-pick");
   rRow.append(rPick, rUnsaved);
   const rWrap = el("div", "fld");
@@ -12805,7 +12837,7 @@ function renderRouting(p) {
     kHint.textContent = t(SINKS[sinkNow() ? 1 : 0][2]);
     kUnsaved.hidden = sinkNow() === !!p.sink;
   };
-  const kPick = segs(SINKS.map(([on, name]) => [on ? "sink" : "", t(name)]), sinkNow() ? "sink" : "", (v) => { draft.sink = v === "sink"; drawSink(); });
+  const kPick = segsSay(segs(SINKS.map(([on, name]) => [on ? "sink" : "", t(name)]), sinkNow() ? "sink" : "", (v) => { draft.sink = v === "sink"; drawSink(); }), SINKS.map((x) => t(x[2])));
   kPick.classList.add("sink-pick");
   const kRow = el("div", "route-pick");
   kRow.append(kPick, kUnsaved);
@@ -12818,7 +12850,7 @@ function renderRouting(p) {
     sUnsaved.hidden = affinityNow() === (p.affinity || "");
     drawFig();
   };
-  const sPick = segs(STAYS.map(([id, name]) => [id, t(name)]), affinityNow(), (affinity) => { draft.affinity = affinity; drawStays(); });
+  const sPick = segsSay(segs(STAYS.map(([id, name]) => [id, t(name)]), affinityNow(), (affinity) => { draft.affinity = affinity; drawStays(); }), STAYS.map((x) => t(x[2])));
   const sRow = el("div", "route-pick");
   sRow.append(sPick, sUnsaved);
   const sWrap = el("div", "fld");
@@ -13587,7 +13619,7 @@ function renderSigning(sub) {
   if (signing.state === "ghe") return window.copilotGHESheet();
   if (signing.state === "token") return window.claudeTokenSheet();
   if (signing.state === "export") return window.accountExportSheet(sub);
-  if (signing.state === "import" || signing.state === "importing" || signing.state === "imported") return renderLoginImport(sub);
+  if (signing.state === "import" || signing.state === "importing" || signing.state === "imported") return window.renderLoginImport(sub);
   if (signing.state === "method" || signing.state === "prompt" || signing.state === "key") return renderPluginAsk(sub);
   if (signing.state === "failed") {
     box.append(el("span", "mark", "!"));
@@ -14277,7 +14309,8 @@ function codexNote(cls, n, s) {
 // Accounts brought in from another tool's export: magpie checks each with
 // the vendor and says what became of it. A sign-in waiting for its address
 // is kept behind the import; that address pasted here finishes it.
-function startImport(agent, accessOnly = false) {
+async function startImport(agent, accessOnly = false) {
+  try { await import("./acctimport.js"); } catch (err) { return statusErr(err); }
   const behind = signingOpen() && signing.pasteCallback ? signing.id : signing?.behind;
   if (signingOpen() && signing.id !== behind) api("signin/" + signing.id + "/cancel", {}).catch(() => {});
   signing = { agent, state: "import", text: "", files: [], behind, accessOnly };
@@ -14317,95 +14350,6 @@ async function runImport(agent) {
     signing = { agent, state: "import", text: "", files: [], error: e.message, behind, accessOnly };
     renderProviders();
   }
-}
-
-const importStatus = { added: "Added", updated: "Updated with this sign-in", exists: "Already in magpie", failed: "Not added" };
-
-function renderLoginImport(sub) {
-  const box = el("div", "signing import");
-  const tt = el("span", "tt");
-  if (signing.state === "importing") {
-    box.append(el("span", "spinner"));
-    const say = importSay(sub.agent);
-    tt.append(el("span", "n", say.checking), el("span", "s", say.checks));
-    box.append(tt);
-    return box;
-  }
-  if (signing.state === "imported") {
-    box.append(el("span", "mark", "✓"));
-    tt.append(el("span", "n", t("Import finished")));
-    const rs = el("span", "results");
-    for (const r of signing.results || []) {
-      const row = el("span", "res " + r.status);
-      // a file that held no account is named, not passed over
-      const who = r.user || (r.file && signing.names?.[r.file - 1]) || "";
-      row.append(el("span", "u", who), el("span", "st", t(importStatus[r.status] || r.status)));
-      if (r.error) { row.title = r.error; row.append(el("span", "why", r.error)); }
-      rs.append(row);
-    }
-    tt.append(rs);
-    box.append(tt);
-    const done = el("button", "text", t("Done"));
-    done.onclick = cancelSignIn;
-    // the next batch is one click away, beside the last one's results,
-    // rather than behind Done (#2131: several Antigravity exports in a row)
-    const more = el("button", "text primary", t("Import more…"));
-    more.onclick = () => startImport(sub.agent, signing.accessOnly);
-    box.append(done, more);
-    return box;
-  }
-  box.append(el("span", "mark", "↑"));
-  const say = importSay(sub.agent);
-  tt.append(el("span", "n", say.title || t("Import {name} accounts", { name: sub.name })), el("span", "s", say.intro));
-  if (say.spent) {
-    const spent = el("span", "s", signing.accessOnly ? say.kept : say.spent);
-    tt.append(spent);
-    if (say.kept) {
-      const [ao, cb] = tick(t("Access token only"), !!signing.accessOnly);
-      ao.classList.add("import-access-only");
-      cb.onchange = () => { signing.accessOnly = cb.checked; spent.textContent = cb.checked ? say.kept : say.spent; };
-      tt.append(ao);
-    }
-  }
-  if (sub.risk) tt.append(el("span", "s", t(sub.riskNote || AGY_RISK)));
-  const area = el("textarea");
-  area.rows = 3;
-  area.spellcheck = false;
-  area.autocomplete = "off";
-  area.placeholder = t("…or paste it here");
-  area.value = signing.text || "";
-  const file = el("input");
-  file.type = "file";
-  file.multiple = true;
-  file.accept = ".json,.txt,application/json,text/plain";
-  file.hidden = true;
-  const names = el("span", "fname", signing.files.map((f) => f.name).join(", "));
-  const go = el("button", "text primary", t("Import"));
-  const ready = () => { go.disabled = !(signing.files.length || signing.text.trim()); };
-  area.oninput = () => { signing.text = area.value; ready(); };
-  file.onchange = async () => {
-    const picked = [];
-    for (const f of file.files) {
-      if (f.size > 4 << 20) { status(t("{name} is too big to be an export", { name: f.name }), "err"); continue; }
-      picked.push({ name: f.name, text: await f.text() });
-    }
-    signing.files = picked;
-    names.textContent = picked.map((f) => f.name).join(", ");
-    ready();
-  };
-  const pick = el("button", "link", t("Choose files…"));
-  pick.onclick = () => file.click();
-  const acts = el("span", "acts");
-  acts.append(pick, names, file);
-  tt.append(acts, area);
-  if (signing.error) tt.append(el("span", "s why", signing.error));
-  box.append(tt);
-  go.onclick = () => runImport(sub.agent);
-  ready();
-  const close = el("button", "text", t("Cancel"));
-  close.onclick = cancelSignIn;
-  box.append(close, go);
-  return box;
 }
 
 // Each account's allowance loads on its own and fills the rows in.
@@ -14682,18 +14626,17 @@ function accountQuota(data, user, capFor = () => 0, settable = null, prov) {
     balance.append(el("span", "aq-n", t("Balance")), el("b", "", q.balance));
     line.append(balance);
   }
-  // the three windows the tray's card draws (panelQuotaCard), a Claude
-  // Max account's weekly Fable one too (CoderMaurice on X: it was in this
-  // line's tooltip only); the rest go in its tooltip; per-model windows
-  // of a family are the family's one
-  const counted = q.windows.filter((w) => !w.unlimited);
-  const ws = familyWindows(counted);
+  // every window the account has, each with when it starts again and its
+  // own cap (Axel Burks on Discord: past the third a window was in this
+  // line's tooltip only, its reset and cap out of reach; CoderMaurice on
+  // X before him, for a Claude Max account's weekly Fable one); the line
+  // wraps. Per-model windows of a family are the family's one
+  const ws = familyWindows(q.windows.filter((w) => !w.unlimited));
   if (!ws.length) { line.append(el("span", "aq-none", t("Unlimited"))); return line; }
   if (ws.some((w) => w.members)) return poolLine(line, ws, q, capFor, settable);
-  line.title = ws.slice(3).map((w) => w.tiers ? tiersText(w) : t(w.name) + " " + quotaText(w)).join(ws !== counted ? "\n" : " · ");
-  if (q.asOf) line.title = tipLines(line.title, asOfText(q));
+  if (q.asOf) line.title = asOfText(q);
   if (q.samePlan) line.title = tipLines(line.title, t("The ChatGPT plan's windows, as Codex's sign-in to the same account reads them"));
-  for (const w of ws.slice(0, 3)) {
+  for (const w of ws) {
     const used = to100(w.used);
     const m = el("span", "aq-w" + (used >= 90 ? " full" : ""));
     const track = el("span", "aq-track");
@@ -20495,14 +20438,14 @@ function renderSettings() {
       (v) => savePrefs({ ...keep, gpuRendering: (v === "on") === gpu.auto ? null : v === "on" })));
   }
   // the display kept on too (#975)
-  $("#keepAwakeSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")], ["display", t("Screen on too")]],
-    !s.keepAwake ? "off" : s.keepAwakeDisplay ? "display" : "on",
-    (v) => savePrefs({ ...keep, keepAwake: v !== "off", keepAwakeDisplay: v === "display" })));
   // its line says what it does, index.html's data-on or data-display;
   // data-en keeps it on a language change
-  const awakeSub = $("#keepAwakeRow .sub");
-  awakeSub.dataset.en = awakeSub.dataset[s.keepAwake && s.keepAwakeDisplay ? "display" : "on"];
-  awakeSub.textContent = t(awakeSub.dataset.en);
+  const awakeSub = $("#keepAwakeRow .sub"), aw = awakeSub.dataset;
+  aw.en = aw[s.keepAwake && s.keepAwakeDisplay ? "display" : "on"];
+  awakeSub.textContent = t(aw.en);
+  $("#keepAwakeSegs").replaceChildren(segsSay(segs([["off", t("Off")], ["on", t("On")], ["display", t("Screen on too")]],
+    !s.keepAwake ? "off" : s.keepAwakeDisplay ? "display" : "on",
+    (v) => savePrefs({ ...keep, keepAwake: v !== "off", keepAwakeDisplay: v === "display" })), [t(aw.on), t(aw.on), t(aw.display)]));
   // the gateway paused (me2seeks on X): agents disconnected and nothing
   // listening, without quitting magpie (gatewaypause.go)
   $("#gatewayPauseSegs").replaceChildren(segs([["on", t("On")], ["paused", t("Paused")]], s.gatewayPaused ? "paused" : "on",
@@ -20637,17 +20580,17 @@ function renderSettings() {
   // feed. It holds for the version row's Check too, so it stays lit with
   // automatic updates off.
   const uc = ["stable", "daily"].includes(s.updateChannel) ? s.updateChannel : "every";
-  row(t("Update channel"), t(uc === "stable" ? "One version a week, out for three days first, and urgent fixes at once. What's new lists every change since yours"
-    : uc === "daily" ? "One version a day, the newest that passed its tests, and urgent fixes at once. What's new lists every change since yours" : "Every version as soon as it is out"), "",
-    segs([["every", t("Every version")], ["daily", t("Daily")], ["stable", t("Stable")]], uc,
-      (v) => savePrefs({ ...keep, updateChannel: v === "every" ? "" : v }))).classList.add("update-channel-row");
+  // pointed at, each channel says its own words (coldin04 on X)
+  const ucSay = [t("Every version as soon as it is out"), t("One version a day, the newest that passed its tests, and urgent fixes at once. What's new lists every change since yours"), t("One version a week, out for three days first, and urgent fixes at once. What's new lists every change since yours")];
+  row(t("Update channel"), ucSay[{ daily: 1, stable: 2 }[uc] | 0], "",
+    segsSay(segs([["every", t("Every version")], ["daily", t("Daily")], ["stable", t("Stable")]], uc,
+      (v) => savePrefs({ ...keep, updateChannel: v === "every" ? "" : v })), ucSay)).classList.add("update-channel-row");
   // whether a newer version found is downloaded at once, or only said to
   // be out and downloaded on a click (#2296): a metered network or a
   // proxy billed by traffic. It holds for the version row's Check too.
-  row(t("Download updates automatically"), s.noAutoDownload
-    ? t("Off: a newer version is only shown, with its size; it downloads when you click Download update. For metered networks and proxies billed by traffic")
-    : t("Downloads a newer version as soon as it is found. Turn off on a metered network or a proxy billed by traffic"), "",
-    segsOO(!s.noAutoDownload, (v) => savePrefs({ ...keep, noAutoDownload: !v }))).classList.add("update-download-row");
+  const dlSay = [t("Off: a newer version is only shown, with its size; it downloads when you click Download update. For metered networks and proxies billed by traffic"), t("Downloads a newer version as soon as it is found. Turn off on a metered network or a proxy billed by traffic")];
+  row(t("Download updates automatically"), dlSay[+!s.noAutoDownload], "",
+    segsSay(segsOO(!s.noAutoDownload, (v) => savePrefs({ ...keep, noAutoDownload: !v })), dlSay)).classList.add("update-download-row");
   row(t("Restart automatically"), s.noAutoUpdate ? t("While automatic updates are on") : t("Once an update is downloaded, restarts into it without cutting off an agent's request"), "",
     segsOO(s.autoRestart, (v) => savePrefs({ ...keep, autoRestart: v }))).classList.add("update-restart-row", ...(s.noAutoUpdate ? ["off"] : []));
   const mirror = row(t("Download source"));
@@ -20839,10 +20782,11 @@ async function renderSync(v) {
     // how often it syncs by itself, or never: a free 坚果云 account is
     // allowed only so many requests (#847)
     const every = v.auto ?? 3;
-    row(t("Sync by itself"), every ? t("Every {n} minutes while magpie runs", { n: every }) : t("Off: only Sync now syncs"),
-      segs([[0, t("Off")], [3, t("3 min")], [15, t("15 min")], [30, t("30 min")], [60, t("1 hour")]], every, async (m) => {
+    const autoSay = (n) => n ? t("Every {n} minutes while magpie runs", { n }) : t("Off: only Sync now syncs");
+    row(t("Sync by itself"), autoSay(every),
+      segsSay(segs([[0, t("Off")], [3, t("3 min")], [15, t("15 min")], [30, t("30 min")], [60, t("1 hour")]], every, async (m) => {
         renderSync(await api("davsync/auto", { minutes: m || -1 }).catch((x) => ({ ...v, error: x.message })));
-      }));
+      }), [0, 3, 15, 30, 60].map(autoSay)));
     // following the server (Ramon317317 on X)
     const follows = !!v.followServer;
     row(t("This computer"), follows
@@ -21253,9 +21197,13 @@ function renderPluginProxy(s, keep) {
   ]) {
     const v = (s[key] || "").trim();
     const cur = !v ? "auto" : v === "direct" ? "off" : v.startsWith("@") ? "saved" : "custom";
-    $("#" + key + "Sub").textContent = sub({ proxy: v.startsWith("@") ? savedProxyName(v) : proxyDisplay(v) })[cur === "auto" ? 0 : cur === "off" ? 1 : 2];
+    // each mode's own line, pointed at: Custom's with the address last
+    // set, if there is one, Saved's with the proxy it picks
+    const c = cur === "custom" ? v : (s[key + "Custom"] || "").trim(), w = (proxy) => sub({ proxy });
+    const said = { auto: w()[0], off: w()[1], custom: c && w(proxyDisplay(c))[2], saved: w(savedProxyName(cur === "saved" ? v : firstSavedRef()))[2] };
+    $("#" + key + "Sub").textContent = said[cur];
     proxyRow(s, keep, {
-      key, box: $("#" + key + "Segs"), cur, state,
+      key, box: $("#" + key + "Segs"), cur, state, said,
       modes: withSavedMode([["auto", t("Same as above")], ["off", t("Direct")], ["custom", t("Custom")]], cur === "saved"),
       again: () => renderPluginProxy(s, keep),
     });
@@ -21328,6 +21276,7 @@ function proxyRow(s, keep, o) {
   }
   if (mode === "saved") row.append(savedProxyButton(s[o.key], (v) => savePrefs({ ...keep, [o.key]: v })));
   const modes = segs(o.modes, mode, pick);
+  o.said && segsSay(modes, o.modes.map(([id]) => o.said[id]));
   // WebKit doesn't focus clicked buttons
   modes.onpointerdown = () => { picking = true; };
   for (const button of modes.querySelectorAll("button")) button.onblur = saveOnLeave;

@@ -139,26 +139,27 @@ func Latest(ctx context.Context) (*Release, error) { return LatestIn(ctx, "") }
 // Stable channel it is Stable's release (see Stable).
 func LatestIn(ctx context.Context, lang string) (*Release, error) {
 	feed := Feed()
-	return latestConfigured(ctx, feed, withChannel(withLang(feed, lang)), lang, latestAt)
+	channel := Channel()
+	return latestConfigured(ctx, feed, withChannel(withLang(feed, lang), channel), lang, channel)
 }
 
 // LatestEvery is LatestIn on every version, whatever Settings' channel:
 // what Stable's "up to date" leaves out, the newest release out.
 func LatestEvery(ctx context.Context, lang string) (*Release, error) {
 	feed := Feed()
-	return latestConfigured(ctx, feed, withLang(feed, lang), lang, latestAt)
+	return latestConfigured(ctx, feed, withLang(feed, lang), lang, "")
 }
 
-func latestConfigured(ctx context.Context, feed, address, lang string, lookup func(context.Context, string, string) (*Release, error)) (*Release, error) {
+func latestConfigured(ctx context.Context, feed, address, lang, channel string) (*Release, error) {
 	if runtime.GOOS != "darwin" {
-		return lookup(ctx, address, lang)
+		return latestAt(ctx, address, lang, channel)
 	}
 	policy, err := Signing()
 	if err != nil {
 		return nil, err
 	}
 	if policy == nil {
-		return lookup(ctx, address, lang)
+		return latestAt(ctx, address, lang, channel)
 	}
 	if feed != policy.Feed {
 		return nil, errors.New("the configured update feed differs from the local signing pin")
@@ -173,8 +174,9 @@ func latestConfigured(ctx context.Context, feed, address, lang string, lookup fu
 
 // LatestStable is the Stable channel's release, whatever Settings'
 // channel: what a fresh install compares itself with, to stay on Stable
-// when it is Stable's version (the site's Stable download). Only the site
-// knows it, so a failed feed is never answered from GitHub.
+// when it is Stable's version (the site's Stable download). The site picks
+// it; GitHub keeps a copy of the pick (fallback.go), which GitHub only
+// reads and a failed feed goes on to.
 func LatestStable(ctx context.Context) (*Release, error) {
 	feed := Feed()
 	u, err := url.Parse(feed)
@@ -184,12 +186,14 @@ func LatestStable(ctx context.Context) (*Release, error) {
 	q := u.Query()
 	q.Set("channel", settings.UpdateStable)
 	u.RawQuery = q.Encode()
-	return latestConfigured(ctx, feed, u.String(), "", latestFrom)
+	return latestConfigured(ctx, feed, u.String(), "", settings.UpdateStable)
 }
 
-func latestAt(ctx context.Context, feed, lang string) (*Release, error) {
+// latestAt is channel's release ("" every version) from feed, which asks
+// for it, or from GitHub as Settings' update source says (fallback.go).
+func latestAt(ctx context.Context, feed, lang, channel string) (*Release, error) {
 	if githubOnly() {
-		return githubLatest(ctx, lang)
+		return githubLatest(ctx, lang, channel)
 	}
 	if !fallsBack(ctx) {
 		return latestFrom(ctx, feed, lang)
@@ -206,7 +210,7 @@ func latestAt(ctx context.Context, feed, lang string) (*Release, error) {
 	if ctx.Err() != nil {
 		return nil, err
 	}
-	rel, gerr := githubLatest(ctx, lang)
+	rel, gerr := githubLatest(ctx, lang, channel)
 	if gerr != nil {
 		return nil, fmt.Errorf("%w (and GitHub: %v)", err, gerr)
 	}

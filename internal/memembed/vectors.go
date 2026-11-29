@@ -23,6 +23,10 @@ type vecs struct {
 	mu   sync.Mutex
 	path string
 	m    map[[32]byte][]float32
+	// seen is vectors.bin as last read or written here: another magpie's
+	// write (the app beside magpie serve --web) is read again when it
+	// differs
+	seen os.FileInfo
 }
 
 var store struct {
@@ -31,7 +35,8 @@ var store struct {
 	generation indexGeneration
 }
 
-// vectors is what was read for the current switch and cache directory.
+// vectors holds the current switch generation and follows writes by other
+// Magpie processes. New vectors pending publication stay in memory.
 func vectors() *vecs {
 	generation, _ := readIndexGeneration()
 	return vectorsAt(generation)
@@ -42,10 +47,26 @@ func vectorsAt(generation indexGeneration) *vecs {
 	defer store.mu.Unlock()
 	path := filepath.Join(dir(), "vectors.bin")
 	if store.v == nil || store.v.path != path || !store.generation.same(generation) {
-		store.v = &vecs{path: path, m: readVecs(path)}
+		fi, _ := os.Stat(path)
+		store.v = &vecs{path: path, m: readVecs(path), seen: fi}
 		store.generation = generation
+		return store.v
 	}
-	return store.v
+	vs := store.v
+	fi, err := os.Stat(path)
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if err != nil || vs.seen != nil && os.SameFile(fi, vs.seen) && fi.Size() == vs.seen.Size() && fi.ModTime().Equal(vs.seen.ModTime()) {
+		return vs
+	}
+	m := readVecs(path)
+	for k, v := range vs.m {
+		if _, ok := m[k]; !ok {
+			m[k] = v
+		}
+	}
+	vs.m, vs.seen = m, fi
+	return vs
 }
 
 func readVecs(path string) map[[32]byte][]float32 {
@@ -114,5 +135,14 @@ func (vs *vecs) save() error {
 	if err := os.MkdirAll(filepath.Dir(vs.path), 0o755); err != nil {
 		return err
 	}
-	return edit.WriteAtomic(vs.path, b)
+	if err := edit.WriteAtomic(vs.path, b); err != nil {
+		return err
+	}
+	fi, err := os.Stat(vs.path)
+	vs.mu.Lock()
+	if err == nil {
+		vs.seen = fi
+	}
+	vs.mu.Unlock()
+	return nil
 }

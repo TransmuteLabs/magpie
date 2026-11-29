@@ -209,9 +209,10 @@ type Settings struct {
 	// (RootSir and Sakugar_ on X: usemagpie.ai's download is slow, or
 	// github.com is the one that works). "" is automatic: usemagpie.ai,
 	// then GitHub when it can't be reached; UpdateSourceSite never goes to
-	// GitHub; UpdateSourceGitHub never to usemagpie.ai (Stable's release
-	// list excepted, which only the site has). The release is held to its
-	// signature whichever source gave it. This computer's own (KeepOwn).
+	// GitHub; UpdateSourceGitHub never to usemagpie.ai, on every channel
+	// (Stable's and Daily's pick read from the copy GitHub keeps, coldin04
+	// on X). The release is held to its signature whichever source gave
+	// it. This computer's own (KeepOwn).
 	UpdateSource string `json:"updateSource,omitempty"`
 	// Proxies are the proxies kept by name (NamedProxy); a proxy choice
 	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
@@ -1029,6 +1030,11 @@ type Settings struct {
 	// subagent tool turns on. "" leaves them on the model their lead asks
 	// for; tool-less helpers and the lead's own turns are never moved.
 	DesktopSubagentModel string `json:"desktopSubagentModel,omitempty"`
+	// AgySubagentModel is the model the gateway puts Antigravity CLI's
+	// requests for its own Gemini models on: its subagents' tiers (flash,
+	// pro, flash_lite), workflow agents and swarm workers, which name only
+	// agy's built-in models. "" leaves them on the model they ask for.
+	AgySubagentModel string `json:"agySubagentModel,omitempty"`
 	// DesktopGateway is the https:// address of this computer that Claude
 	// Desktop's profile is pointed at instead of loopback, so its built-in
 	// SSH remote sessions can reach the gateway ("" for this computer's
@@ -1301,6 +1307,13 @@ type Settings struct {
 	// gateway fits a request to them (see provider.SetModelEfforts,
 	// magpie model spec).
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	// ModelEffortOverrides are the reasoning levels the user said a model
+	// takes, by "<provider id>/<model id>", in place of the ones its
+	// vendor's list gives (#6845, #8107: a relay listing gpt-6.2-astra with
+	// none alone): the gateway fits a request to them and agents are
+	// offered them, ModelEfforts still narrowing those (see
+	// provider.SetModelSpec's ReasoningOverride).
+	ModelEffortOverrides map[string][]string `json:"modelEffortOverrides,omitempty"`
 	// ModelReasonless are the models the user said take no reasoning ask,
 	// by "<provider id>/<model id>": magpie offers them no levels and
 	// sends them no reasoning field, on any API, though their list says
@@ -1394,6 +1407,12 @@ type Settings struct {
 	// for it (kdajenks on X). Absent is the usual speed
 	// (provider.ModelTier).
 	ModelTiers map[string]string `json:"modelTiers,omitempty"`
+	// ModelFastOffered are the models the user said serve Fast (service
+	// tier "priority"), by "<provider id>/<model id>", though their
+	// vendor's list offers no tier (#8107): Codex is offered Fast on them
+	// and the tier an agent asks for is sent. It is no speed of the
+	// model's own: that is ModelTiers (provider.FastOffered).
+	ModelFastOffered map[string]bool `json:"modelFastOffered,omitempty"`
 	// ModelKinds is what the user said a model makes, by "<provider
 	// id>/<model id>": "image" or "video", for a provider set up with a
 	// base URL whose own model list doesn't say so (shen-joe, #1399).
@@ -3096,6 +3115,10 @@ func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check fun
 	s.DesktopSubagentModel = strings.TrimSpace(s.DesktopSubagentModel)
 	if s.DesktopSubagentModel != "" && !strings.Contains(s.DesktopSubagentModel, "/") {
 		return fmt.Errorf("the model for Claude Desktop's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.DesktopSubagentModel)
+	}
+	s.AgySubagentModel = strings.TrimSpace(s.AgySubagentModel)
+	if s.AgySubagentModel != "" && !strings.Contains(s.AgySubagentModel, "/") {
+		return fmt.Errorf("the model for Antigravity CLI's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.AgySubagentModel)
 	}
 	s.DshCompactModel = strings.TrimSpace(s.DshCompactModel)
 	if s.DshCompactModel != "" && !strings.Contains(s.DshCompactModel, "/") {

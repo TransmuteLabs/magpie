@@ -54,7 +54,7 @@ func sameExtensionModelAuthority(first, second json.RawMessage) bool {
 	for index, models := range catalogs {
 		normalized[index] = make([]string, len(models))
 		for position, model := range models {
-			for _, key := range []string{"label", "note", "icon", "icons", "group", "groupIcon"} {
+			for _, key := range []string{"label", "note", "icon", "icons", "group", "groupIcon", "tag"} {
 				delete(model, key)
 			}
 			raw, err := json.Marshal(model)

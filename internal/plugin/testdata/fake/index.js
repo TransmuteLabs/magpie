@@ -82,7 +82,7 @@ export const FakePlugin = async ({ client }) => ({
       models: {
         "fake-1": { name: "Fake One", limit: { context: 1000, output: 100 } },
         "fake-claude": { name: "Fake Claude", provider: { npm: "@ai-sdk/anthropic" }, modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 2000, output: 200 } },
-        "fake-gemini": { name: "Fake Gemini", provider: { npm: "@ai-sdk/google" }, reasoning: true, modalities: { input: ["text"], output: ["text"] }, limit: { context: 3000, output: 300 } },
+        "fake-gemini": { name: "Fake Gemini", tag: "  <b>Thinks</b>  ", provider: { npm: "@ai-sdk/google" }, reasoning: true, modalities: { input: ["text"], output: ["text"] }, limit: { context: 3000, output: 300 } },
       },
     }
     // $FAKE_SPLIT: a provider declared as WorkBuddy's plugin declares it,
@@ -208,6 +208,9 @@ export const FakePlugin = async ({ client }) => ({
     // $FAKE_SEARCHES: the provider's upstream searches by itself (#2027),
     // as a plugin in front of Claude's API says
     if (process.env.FAKE_SEARCHES) cfg.provider[ID].searches = true
+    // $FAKE_DEFERRED: the provider's upstream takes Claude Code's deferred
+    // tools in place, as Anthropic's API does (#7350)
+    if (process.env.FAKE_DEFERRED) cfg.provider[ID].deferredTools = true
     // $FAKE_DECIDE: the provider serves a decision API too (#1514), asked
     // at its base /systemone through the loader's fetch: fake-clef is a
     // decision model it marks, jev-9 one magpie knows by its name.
@@ -484,6 +487,11 @@ export const FakePlugin = async ({ client }) => ({
       // WorkBuddy's picker writes them
       if (p.models["fake-claude"]) Object.assign(p.models["fake-claude"], { rate: 0.5, rateWas: 1 })
       if (p.models["fake-gemini"]) p.models["fake-gemini"].rate = "x0.03"
+      // a model's tag (m.tag): fake-claude's runs over lines, with a bidi
+      // override and a zero-width space, past 16 characters; fake-1's
+      // isn't a string; fake-gemini's is its config's
+      if (p.models["fake-claude"]) p.models["fake-claude"].tag = " Long\n\tcontext \u202ewin\u200bdow, and more "
+      if (p.models["fake-1"]) p.models["fake-1"].tag = { text: "not a string" }
       if (auth?.key === "few") return { "fake-1": p.models["fake-1"] }
       // $FAKE_ZEN: a model as opencode-zen-free 0.1.3's models hook lists
       // it, its capabilities as it gives them (#1595): audio and video in,

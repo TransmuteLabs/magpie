@@ -130,6 +130,11 @@ type Model struct {
 	// (gateway Request.Tier): Codex offers it the tiers of its own entry
 	// for the same model, Fast on another GPT model.
 	OwnTier bool `json:",omitempty"`
+	// FastOffered is set on a model the user said serves Fast though its
+	// vendor's list offers no tier (provider.FastOffered, #8107): Codex is
+	// offered Fast on the entry the vendor lists it under too. Not kept
+	// with a list: it is the user's, worked out each time.
+	FastOffered bool `json:"-"`
 	// CodexFast is set on a GPT model a ChatGPT account serves itself, not
 	// through a routing group: one Codex's /fast (service_tier "priority")
 	// is asked of, which OpenCode is offered as fast variants (#2379).
@@ -167,6 +172,9 @@ type Model struct {
 	// RateWas is the rate before a discount running now, when the vendor
 	// says it: Qoder's Qwen3.8-Flash at 0× with 0.1× struck through.
 	RateWas float64 `json:",omitempty"`
+	// Tag is a plugin's own few words on the model (plugin.Model's Tag),
+	// shown beside it as written; "" is none.
+	Tag string `json:",omitempty"`
 	// Reasoning is set on a model that thinks, whether or not it takes
 	// levels: mimo-v2.6-flash thinks with a switch alone (#402).
 	Reasoning bool `json:",omitempty"`

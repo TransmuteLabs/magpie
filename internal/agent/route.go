@@ -94,7 +94,7 @@ func sameList(a, b []Option) bool {
 func sameOption(a, b Option) bool {
 	return a.Value == b.Value && a.Label == b.Label && a.Note == b.Note && a.Icon == b.Icon &&
 		slices.Equal(a.Icons, b.Icons) && a.Group == b.Group && a.GroupIcon == b.GroupIcon &&
-		a.Ref == b.Ref && a.Free == b.Free && a.Zero == b.Zero && a.Rate == b.Rate && a.RateWas == b.RateWas &&
+		a.Ref == b.Ref && a.Free == b.Free && a.Zero == b.Zero && a.Rate == b.Rate && a.RateWas == b.RateWas && a.Tag == b.Tag &&
 		a.Context == b.Context && a.Takes == b.Takes && a.Direct == b.Direct && a.Via == b.Via &&
 		a.MaxOutput == b.MaxOutput && a.DefaultEffort == b.DefaultEffort &&
 		(a.Efforts == nil) == (b.Efforts == nil) && slices.Equal(a.Efforts, b.Efforts) &&
@@ -181,6 +181,7 @@ func buildVia(agent, prefix string) []Option {
 		}
 		o.Note, o.Icon, o.Group = note, e.Provider.Icon, e.Provider.Name
 		o.Free, o.Rate, o.RateWas, o.own = e.Free, e.Rate, e.RateWas, own[e.Provider.ID]
+		o.Tag = e.Tag
 		o.sub = e.Provider.Account != nil && (e.Provider.Account.Agent != "claude" || agent == "claude")
 		if !e.Free {
 			o.Zero = e.Provider.PricedFree(set, e.Model)

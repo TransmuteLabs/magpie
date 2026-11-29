@@ -346,7 +346,7 @@ async function readsNote(host) {
   if (!r || r.asked || r.gateway || !r.found?.length || !host.isConnected) return;
   const box = el("div", "reads-note");
   const names = r.found.map((x) => x.name).join(t(", "));
-  box.append(el("p", "", t("magpie reads no agent's session files until you allow it, so {names} calls aren't counted here yet.", { names })));
+  box.append(el("p", "", t("magpie reads no agent's session files until you allow it, so {names} calls aren't counted yet.", { names })));
   const go = el("button", "text primary", t("Count {names}", { names }));
   go.type = "button";
   go.onclick = async () => {
@@ -1116,7 +1116,7 @@ function renderUsage() {
   if (empty) {
     stats.classList.add("empty");
     const none = noCallsIn(period);
-    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + t("Calls through the gateway and the calls Claude Code's and Codex's own session files record are counted here, with no provider set up.")));
+    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + t("Calls through magpie are counted here. Agents' own calls are under Requests › not through magpie.")));
     readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
@@ -2295,6 +2295,10 @@ function ledTierText(r) {
   const parts = [];
   if (r.tier_asked) parts.push(t("asked {tier}", { tier: r.tier_asked }));
   if (r.tier_sent && r.tier_sent !== r.tier_asked) parts.push(t("sent {tier}", { tier: r.tier_sent }));
+  // a fast tier that went out without it: the upstream turned it away and
+  // it was asked again at the usual speed (#8107), or its provider isn't
+  // sent tiers
+  else if (!r.tier_sent && ["priority", "ultrafast", "fast"].includes(r.tier_asked)) parts.push(t("not sent fast"));
   if (r.tier_served) parts.push(t("answered {tier}", { tier: r.tier_served }));
   return parts.join(" · ");
 }
@@ -2452,7 +2456,13 @@ function ledDetail(r, signal) {
     cx.append(el("p", "cx-none", t("What was said stays on {computer}: sync shares the usage alone.", { computer: r.computerName || r.computer })));
   } else {
     cx.append(el("p", "cx-none", t("Loading…")));
-    ledLoadContent(r).then((c) => { if (cx.isConnected) cx.replaceChildren(ledContentBox(c)); });
+    ledLoadContent(r).then((c) => {
+      if (!cx.isConnected) return;
+      cx.replaceChildren(ledContentBox(c));
+      // the conversation an agy request the gateway logged was found in:
+      // agy sends no session header (wodtroz on X)
+      if (c.session && !r.session) add("Session ID", c.session);
+    });
   }
   box.append(cx);
   detail.append(box);
@@ -2476,7 +2486,11 @@ function ledLoadContent(r) {
     // the window can hold the next calls of a quick tool loop too: the one that
     // ended nearest the request's own end is its call
     const at = r.source === "log" ? t0 : t0 + (r.ms || 0);
-    const q = new URLSearchParams({ agent: r.agent, session: r.native_session || r.session || "", from: new Date(a).toISOString(), to: new Date(b).toISOString(), at: new Date(at).toISOString() });
+    const session = r.native_session || r.session || "";
+    const q = new URLSearchParams({ agent: r.agent, session, from: new Date(a).toISOString(), to: new Date(b).toISOString(), at: new Date(at).toISOString() });
+    // a request the gateway logged with no session (agy sends none) is
+    // found by its counts, as Usage pairs it with the agent's own step
+    if (!session && r.source !== "log") for (const k of ["in", "out", "cache_read", "cache_write"]) if (r[k]) q.set(k, r[k]);
     const pending = api("usage/requests/content?" + q).catch(() => ({ found: false, why: "read" })).then((c) => {
       if (!c.found && ledContent.get(key) === pending) ledContent.delete(key);
       return c;
@@ -2487,14 +2501,19 @@ function ledLoadContent(r) {
 }
 const LED_WHY = {
   session: "No session was named with this request, so its session file can't be found",
-  agent: "magpie reads the session files of Claude Code, Claude Desktop and Codex only",
+  // the agents whose files say what was said in each request, as the server names them
+  agent: "magpie reads what was said in a request from the session files of {agents}",
+  off: "Reading this agent's session files is turned off in Settings › Privacy",
   missing: "This request isn't in the agent's session files: they may be deleted, moved, or not written yet",
   read: "The session file couldn't be read",
 };
 function ledContentBox(c) {
   const box = el("div", "cx");
   if (!c.found) {
-    box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read)));
+    const agents = new Intl.ListFormat(intlLang(), { type: "conjunction" }).format(c.readers || []);
+    box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read, { agents })));
+    // its whole conversations are read, on the Sessions page
+    if (c.why === "agent" && c.sessions) box.append(el("p", "cx-none", t("This agent's conversations are on the Sessions page")));
     return box;
   }
   for (const [name, parts] of [["Input", c.input || []], ["Output", c.output || []]]) {

@@ -380,6 +380,36 @@ func TestLinkedMemoryKeepsTheSemanticIndex(t *testing.T) {
 	}
 }
 
+// What another magpie read is seen here: the app beside magpie serve
+// --web reads a memory into vectors.bin, and serve's count has it and its
+// Index doesn't read it again. Before, vectors.bin was read once a
+// process, so serve showed 2/3 until it restarted and read the memory
+// again itself (#6113).
+func TestAnotherMagpiesVectorsRead(t *testing.T) {
+	f := sandbox(t, true)
+	save(t, "Releases go out on Tuesdays", memory.Active)
+	save(t, "Use tabs", memory.Candidate)
+	if n, err := memembed.IndexForTest(t.Context()); err != nil || n != 2 {
+		t.Fatalf("%d %v", n, err)
+	}
+	c := save(t, "The gateway listens on 3425", memory.Active)
+	semantic := memory.Semantic()
+	if st := semantic.Status(); st.Read != 2 || st.Of != 3 {
+		t.Fatalf("before the other magpie read it: %+v", st)
+	}
+	// the other magpie: what it read from the file, and the new one
+	path := filepath.Join(memembed.CacheDirForTest(), "vectors.bin")
+	if err := memembed.WritePeerVectorForTest(path, c.Text, c.Why); err != nil {
+		t.Fatal(err)
+	}
+	if st := semantic.Status(); st.Read != 3 || st.Of != 3 {
+		t.Fatalf("the other magpie's vectors unseen: %+v", st)
+	}
+	if n, err := memembed.IndexForTest(t.Context()); err != nil || n != 0 || f.calls.Load() != 2 {
+		t.Fatalf("read again what the other magpie read: %d %v, %d calls", n, err, f.calls.Load())
+	}
+}
+
 // With the model not on disk, or a switch file that can't be read, a
 // search is by words and nothing is loaded.
 func TestNotThereIsWords(t *testing.T) {

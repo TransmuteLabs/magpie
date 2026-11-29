@@ -1994,7 +1994,7 @@ The Step Plan catalogs' chat models are step-5-preview, step-3.7-flash, step-3.5
 ## Balance and Step Plan windows
 
 - **Balance.** : magpie reads `/v1/accounts` with the API key, in yuan on the China site and dollars on the international one.
-- **Step Plan windows.** : the 5-hour and weekly windows and the month's credits are told only to a sign-in on StepFun's platform, not to a key. Sign in on the platform in your own browser, run magpie's bookmarklet on that page, and paste what it copies into magpie. magpie then renews the sign-in and reads the windows itself; it is kept in stepfun-auth.json beside providers.json, readable by you alone. Two providers on one site can be two accounts, each with its own windows.
+- **Step Plan windows.** : a Step Plan key is told its plan by StepFun's usage API (`GET /step_plan/v1/usage`), so with the key added the Usage page shows the plan, its credits used and left, and when they run out, with nothing to sign in to. A plan whose windows the API doesn't tell in a form magpie reads (the old Coding Plan's 5-hour and weekly windows) is read through a sign-in on StepFun's platform instead: sign in in your own browser, run magpie's bookmarklet on that page, and paste what it copies into magpie. magpie then renews the sign-in itself; it is kept in stepfun-auth.json beside providers.json, readable by you alone.
 
 ## In each agent
 
@@ -2017,9 +2017,9 @@ A Step Plan key works only at the endpoints under step_plan; pay as you go's /v1
 
 Yes. StepFun has no Responses endpoint, so magpie converts Codex's requests to Chat Completions. Run magpie codex stepfun/step-3.7-flash.
 
-### Can magpie show the Step Plan's 5-hour and weekly windows?
+### Can magpie show what is left of my Step Plan?
 
-Yes, once the platform's sign-in is brought over: sign in on platform.stepfun.ai or .com in your browser, run magpie's bookmarklet and paste what it copies into magpie. The balance needs only the key.
+Yes. With a Step Plan key added, magpie reads the plan from StepFun's usage API with that key: the plan's name, the credits used and left, and when they run out. A plan the API doesn't tell fully is read through the platform's sign-in, brought over with magpie's bookmarklet. The balance needs only the key.
 
 The same for other providers: [Xiaomi MiMo](https://usemagpie.ai/docs/xiaomi-mimo), [Huawei Cloud MaaS](https://usemagpie.ai/docs/huaweicloud), [MiniMax](https://usemagpie.ai/docs/minimax), [GLM Coding Plan](https://usemagpie.ai/docs/glm), [Kimi](https://usemagpie.ai/docs/kimi), [DeepSeek](https://usemagpie.ai/docs/deepseek), [Qwen](https://usemagpie.ai/docs/qwen). Hit an error? See [troubleshooting](https://usemagpie.ai/docs/troubleshooting), or ask on [Discord](https://discord.gg/vGSnD3ZKQF).
 
@@ -11569,6 +11569,7 @@ provider: {
 - `free: true`: the plan serves it at no cost to its allowance. Only this flag makes a model free, and magpie never reads it from `rate`: set it from the vendor’s own word (its list marks the model free, or prices it at $0), not from a rate you worked out.
 - `rate`: the credits a request costs, as a multiple, given as a number (`0.5`) or as the vendor writes it (`"x0.5"`). `0` reads as no rate given, not as free.
 - `rateWas`: the rate before a discount that is running now.
+- `tag`: a few words of your own that tell the model apart, such as `"1M context"` or `"vision"`. Shown as written beside the model’s load, as plain text (markup is shown as typed), trimmed, at most 16 characters. One per model; a model without one shows nothing.
 
 ### When the vendor can’t be reached
 
@@ -11851,9 +11852,12 @@ export default async (input) => {
 ```
 
 - **Values..** 100 is as busy as the vendor serves at once; a vendor that queues reports past it (200 is twice that). A number below 0 counts as 0, and one past 10000 as 10000, a sanity cap. Anything else (a string, `NaN`) is dropped. Model ids match whatever their case, and `model@256k` has its model’s load unless reported itself. One call takes up to 1000 models and returns how many it took. A provider that isn’t a string, or a `loads` that isn’t an object, throws a `TypeError`.
+- **Accounts..** When a provider’s accounts differ in how busy a model is (each its own plan, permissions or pool), report for one of them with a third argument: `input.magpie.load(provider, loads, { account })`, `account` the key `input.magpie.account(provider)` gives in that account’s request. Each account keeps its own; an account with none of its own goes by the provider’s, reported without `account`. An account that isn’t one of the provider’s throws a `TypeError`. A load reported without `account` is the provider’s, even from inside one account’s request: a timer started there isn’t that account’s.
 - **Freshness..** Each model’s load counts for five minutes from the call that reported it. After that it is unknown, never 0: a plugin that stops calling leaves its models where they were. A model a call doesn’t name keeps its last load until its own five minutes run out.
-- **Where it shows..** The provider editor shows it by the model, a small grey number.
-- **Routing..** With Settings › Models › Routing › Busy models last set (Off by default; over 50, 70, 80 or 90%, or Custom… for any number from 1 to 9999, such as 150 for a vendor that queues), a model reported busier than that goes behind every other candidate a request could go to, ahead of those resting after a failure. A conversation it answered moves to the one that leads at its next turn; within a turn it stays. A model with no load known keeps its place. The Routing trace says `busy` with the load.
+- **Where it shows..** The provider editor shows it by the model, a small grey number; when the accounts on differ, the least to the most busy (18–60%), each account’s in its tooltip. The Agents page shows it by the model picked and in the model picker; an agent set to one account shows that account’s.
+- **Routing..** With Settings › Models › Routing › Busy models last set (Off by default; over 50, 70, 80 or 90%, or Custom… for any number from 1 to 9999, such as 150 for a vendor that queues), a model reported busier than that goes behind every other candidate a request could go to, ahead of those resting after a failure. A conversation it answered moves to the one that leads at its next turn; within a turn it stays. Each account is judged by its own load, else the provider’s. A model with no load known keeps its place. The Routing trace says `busy` with the load.
+
+What doesn’t change from minute to minute (a long context, a model that sees images) goes in the model’s own `tag` instead (see models), drawn beside the load in the same places.
 
 A plugin written for older hosts checks `input.magpie?.load` first, as above.
 

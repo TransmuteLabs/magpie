@@ -1619,7 +1619,7 @@ func (h *host) dispatch(m message) {
 				tell(func() { f(m.Provider, m.Account, m.Said, m.AuthEpoch) })
 			}
 		case "load":
-			noteLoads(m.Provider, m.Loads, time.Now())
+			noteLoads(m.Provider, m.Account, m.Loads, time.Now())
 		case "usage":
 			onUsageMu.Lock()
 			f := onUsage

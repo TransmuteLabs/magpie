@@ -608,9 +608,26 @@ func agyTranscript(ctx context.Context, path string, keep func([]byte) bool, spo
 	if agyRowOnly(path) {
 		return nil
 	}
-	var order []int
-	steps := map[int]agyLine{}
-	_, err := scanThinContext(ctx, path, 0, nil, nil, func(b []byte, _, _ int64) bool {
+	order, steps, err := agyStepsIn(ctx, path, keep, spokenOnly)
+	if err != nil {
+		return err
+	}
+	for _, i := range order {
+		for _, p := range agyParts(steps[i]) {
+			if !add(p.Role != "assistant", p) {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// agyStepsIn are the steps of a transcript a transcript shows (agySaid),
+// by their index, in the order each was first written; a step written
+// again is kept as it was written last.
+func agyStepsIn(ctx context.Context, path string, keep func([]byte) bool, spokenOnly bool) (order []int, steps map[int]agyLine, err error) {
+	steps = map[int]agyLine{}
+	_, err = scanThinContext(ctx, path, 0, nil, nil, func(b []byte, _, _ int64) bool {
 		said := false
 		for _, k := range agySaid {
 			if bytes.Contains(b, k) {
@@ -631,17 +648,7 @@ func agyTranscript(ctx context.Context, path string, keep func([]byte) bool, spo
 		steps[*l.Step] = l
 		return true
 	})
-	if err != nil {
-		return err
-	}
-	for _, i := range order {
-		for _, p := range agyParts(steps[i]) {
-			if !add(p.Role != "assistant", p) {
-				return nil
-			}
-		}
-	}
-	return nil
+	return order, steps, err
 }
 
 type agyDiscardString struct{}

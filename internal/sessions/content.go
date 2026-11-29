@@ -110,10 +110,16 @@ func (located LocatedCall) Content() (Content, error) {
 	if err != nil {
 		return out, err
 	}
-	if c.File == "" || c.Agent == "opencode" { // OpenCode's are rows, not lines of a file
-		return out, errNoPlace
+	switch {
+	case c.Agent == "agy":
+		if err = owner.check(ctx); err == nil {
+			err = errors.Join(agyContent(ctx, c, out.add), owner.check(ctx))
+		}
+	case c.File == "" || c.Agent == "opencode": // OpenCode's are rows, not lines of a file
+		err = errNoPlace
+	default:
+		err = owner.readParts(ctx, historyRead{span: &historySpan{from: c.From, to: c.To, message: c.Msg}}, out.add)
 	}
-	err = owner.readParts(ctx, historyRead{span: &historySpan{from: c.From, to: c.To, message: c.Msg}}, out.add)
 	if located.source != located.agent {
 		err = errors.Join(err, checkNativeHistoryOwner(ctx, located.agent))
 	}
@@ -145,6 +151,10 @@ func FindCall(agent, session string, from, to, at time.Time) (LocatedCall, bool)
 		files = distinctOf(claudeDesktopFiles(), code, wsl)
 	case "codex":
 		files = distinctOf(codexFiles(), wslFiles("codex"))
+	case "qoder", "qoder-cn":
+		files = distinctOf(ccFiles(agent, QoderDir(agent)), wslCallFiles(agent))
+	case "agy":
+		files = distinctOf(agyCallFiles(), wslCallFiles(agent))
 	}
 	var best, desktopFallback LocatedCall
 	dist := func(t time.Time) time.Duration { return max(t.Sub(at), at.Sub(t)) }

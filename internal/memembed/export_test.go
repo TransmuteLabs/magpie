@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/yetone/magpie/internal/guard"
 )
 
 var (
@@ -12,6 +14,12 @@ var (
 )
 
 func VectorCountForTest(path string) int { return len(readVecs(path)) }
+
+func WritePeerVectorForTest(path, text, why string) error {
+	peer := &vecs{path: path, m: readVecs(path)}
+	peer.m[key(text, why)] = make([]float32, guard.EmbedDim)
+	return peer.save()
+}
 
 type testEmbedder func(string) []float32
 

@@ -339,8 +339,20 @@ linked `MemoryOwner`.
   (`TestOldConversationReadOnce`). It is written through temp-and-rename
   under a file lock; an unreadable file runs nothing
   (`TestUnreadableStateRunsNothing`).
-- `Keep` runs 5 minutes after the GUI backend starts, then hourly
-  (`keepDistilling` in `internal/gui/memory_distill.go`). `Run` takes at
+- `Keep` runs 5 minutes after a backend starts, then hourly
+  (`keepDistilling`, started by `keepMemory` in
+  `internal/gui/memory_distill.go`). Every backend starts it: the app's,
+  `magpie web`'s and `magpie serve --web`'s (`startBackend`, Docker's
+  web), and plain `magpie serve`'s (`gui.KeepMemory`, Docker's default
+  and the service's); each ends it with its context, on quit, `Close` or
+  a signal. Before, only the app started it, so a headless magpie never
+  read a conversation, tidied or applied retention (#7399,
+  `TestWebBackendKeepsMemory`, `TestServeKeepsMemory`). Reading and the
+  nightly tidy run only in the magpie serving the gateway (`Keep`'s
+  `serves`): one beside it, the app beside the service, leaves them to
+  that one instead of writing "the gateway isn't served by this magpie"
+  into the state every hour (`TestKeepReadsOnlyWhereTheGatewayIsServed`);
+  retention runs in each. `Run` takes at
   most 30 conversations (`PerRun`, more than a busy hour brings) quiet for 30 minutes (`Quiet`) with at
   least two turns, and skips subagent sessions and its own agent
   (`memory`). One run at a time, in this process and across processes
@@ -383,7 +395,7 @@ linked `MemoryOwner`.
   rules and conventions to its own instruction files and docs, and drop
   what disagrees with them.
 - The request goes through the gateway this process serves
-  (`distillComplete`), as `x-api-key: magpie-memory`, so it is routed,
+  (`distillComplete`; `completeThrough` for plain serve's own), as `x-api-key: magpie-memory`, so it is routed,
   masked and counted in Usage under the agent `memory`
   (`TestDistillCompleteThroughGateway`). With no model picked it uses
   `gateway.AutoVision()`. A reasoning level picked (`State.Effort`,
@@ -515,7 +527,13 @@ meaning, since it downloads a model (~135 MB).
 - What is read: each active or candidate memory's text and why, as an
   one text, keyed by its sha256 in `vectors.bin` beside the model, once,
   and again when its text changes; vectors of texts gone are dropped
-  (`TestIndexReadsOnce`). `Keep` reads them in the backend each minute and
+  (`TestIndexReadsOnce`). A magpie reads `vectors.bin` again when
+  another has written it since (`vectors`, by the file's identity, size
+  and time), keeping what it read and hasn't written; before, it was read
+  once a process, so magpie serve --web didn't see what the app beside it
+  read until it restarted (#6113, `TestAnotherMagpiesVectorsRead`).
+  `Keep` reads them in every backend (`keepMemory`, as distilling's
+  above) each minute and
   on a nudge (`Poke`); a search reads up to 16 missing ones itself, and
   with none read yet it is by words while Keep reads. Acquiring the model
   restarts its 10-minute idle timer. Only the current idle timer can release

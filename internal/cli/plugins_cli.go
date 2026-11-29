@@ -430,6 +430,7 @@ func printInstalledExtensions(ctx context.Context, installed []extensionhost.Ins
 // @magpie-community/middleware-think-tags), stands for; a name a plugin
 // has itself, or one no plugin has, is kept as it is.
 func installedName(name string) string {
+	name = plugin.WithoutUser(name) // as plugins.json keeps it (#8194)
 	ps := plugin.Load().Plugins
 	for _, x := range ps {
 		if plugin.Name(x.Spec) == name || x.Spec == name {
@@ -445,6 +446,7 @@ func installedName(name string) string {
 }
 
 func pluginOptions(ctx context.Context, name string, set []string) error {
+	name = plugin.WithoutUser(name)
 	var e *plugin.Entry
 	ps := plugin.Load().Plugins
 	// the one added as name exactly, else the one of that package

@@ -37,7 +37,7 @@ func Bind(auto func() string, complete Complete) sdk.MemoryDistillationService {
 			return err
 		},
 		Keep: func(ctx context.Context, first, interval time.Duration) {
-			Keep(ctx, first, interval, auto, complete)
+			Keep(ctx, first, interval, auto, complete, nil)
 		},
 	}
 }
