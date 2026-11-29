@@ -89,7 +89,7 @@ func ownSecrets() ownKeyNames {
 		switch {
 		case k.Secret != "" && !Managed(k.Secret):
 			names.custom[k.Secret] = struct{}{}
-		case retiredAgentKey(k):
+		case k.RetiredAgentCredential():
 			if names.retired == nil {
 				names.retired = map[string]struct{}{}
 			}
@@ -122,7 +122,7 @@ func ownSecret(secret string, keys []Key) (string, error) {
 		if subtle.ConstantTimeCompare([]byte(secret), []byte(k.Secret)) == 1 {
 			return "", errors.New("Another gateway key already has this key")
 		}
-		if k.ID == retired && retiredAgentKey(k) {
+		if k.ID == retired && k.RetiredAgentCredential() {
 			return "", errors.New("This gateway key was retired: give the key a new value")
 		}
 	}
@@ -449,13 +449,15 @@ func List() ([]Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys = slices.DeleteFunc(keys, retiredAgentKey)
+	keys = slices.DeleteFunc(keys, Key.RetiredAgentCredential)
 	for i := range keys {
 		k := &keys[i]
 		if len(k.Secret) > 8 {
 			prefix := legacyLANPrefix
 			if strings.HasPrefix(k.Secret, Prefix) {
 				prefix = Prefix
+			} else if AgentCredential(k.Secret) {
+				prefix = agentCredentialPrefix
 			}
 			k.Masked = prefix + "…" + k.Secret[len(k.Secret)-6:]
 		}
@@ -640,7 +642,7 @@ func Update(action string, in Change) (string, error) {
 		}
 		keys = append(keys, Key{ID: id, Name: name, Secret: secret, ReadOnly: in.ReadOnly || in.Browser, Browser: in.Browser})
 	} else {
-		i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == in.Key && !retiredAgentKey(k) })
+		i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == in.Key && !k.RetiredAgentCredential() })
 		if i < 0 {
 			return "", errors.New("Key not found")
 		}
@@ -886,7 +888,7 @@ func Update(action string, in Change) (string, error) {
 			to := -1
 			place := 0
 			for j, key := range keys {
-				if retiredAgentKey(key) {
+				if key.RetiredAgentCredential() {
 					continue
 				}
 				if place == *in.Index {

@@ -92,4 +92,15 @@ func TestRetiredProfileCredentialsStayOutOfKeyOrder(t *testing.T) {
 	if err != nil || len(keys) != 2 || keys[1].ID != id {
 		t.Fatal("retirement record changed visible key order", err)
 	}
+	providerKeys, err := ProviderKeys("fixture", nil)
+	if err != nil || len(providerKeys) != 2 {
+		t.Errorf("provider editor listed a retirement record: %d entries, %v", len(providerKeys), err)
+	}
+	retired := retiredAgentKeyID(old)
+	if err := SetProviderKeys("fixture", nil, []string{retired}, []string{"peer"}, nil); err == nil {
+		t.Error("provider editor accepted a retirement record")
+	}
+	if err := ScopeBrowser(retired); err == nil {
+		t.Error("browser scoping accepted a retirement record")
+	}
 }

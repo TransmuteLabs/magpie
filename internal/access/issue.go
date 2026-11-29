@@ -37,7 +37,10 @@ const expiredKept = time.Hour
 
 // Refused is why Check turned away a key it knows. The gateway says it
 // with a 401 on every route, from this computer too.
-type Refused struct{ Why string }
+type Refused struct {
+	Why          string
+	AgentProfile bool
+}
 
 func (r *Refused) Error() string { return r.Why }
 
@@ -250,8 +253,8 @@ func Check(secret string) (Identity, error) {
 	i := slices.IndexFunc(keys, func(k Key) bool { return subtle.ConstantTimeCompare([]byte(secret), []byte(k.Secret)) == 1 })
 	if i < 0 {
 		id := retiredAgentKeyID(secret)
-		if slices.ContainsFunc(keys, func(k Key) bool { return k.ID == id && retiredAgentKey(k) }) {
-			return Identity{}, &Refused{Why: "the managed profile gateway key was retired"}
+		if slices.ContainsFunc(keys, func(k Key) bool { return k.ID == id && k.RetiredAgentCredential() }) {
+			return Identity{}, &Refused{Why: "the managed profile gateway key was retired", AgentProfile: true}
 		}
 		// A read-only config directory may prevent the first store write. Never
 		// fall back after either durable marker exists, or to a revoked mirror.
@@ -266,7 +269,7 @@ func Check(secret string) (Identity, error) {
 	k := keys[i]
 	if k.Off {
 		if strings.HasPrefix(k.ID, managedAgentKeyPrefix) {
-			return Identity{}, &Refused{Why: "the managed profile gateway key is disabled"}
+			return Identity{}, &Refused{Why: "the managed profile gateway key is disabled", AgentProfile: true}
 		}
 		return Identity{}, errUnknown
 	}
@@ -323,7 +326,7 @@ func ScopeBrowser(id string) error {
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == id })
+	i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == id && !k.RetiredAgentCredential() })
 	if i < 0 {
 		return ErrNoKey
 	}

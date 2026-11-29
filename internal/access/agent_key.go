@@ -31,7 +31,9 @@ func retiredAgentKeyID(secret string) string {
 	return retiredAgentKeyPrefix + hex.EncodeToString(digest[:])
 }
 
-func retiredAgentKey(key Key) bool {
+// RetiredAgentCredential marks a stored fingerprint that is only used to
+// refuse an old profile credential.
+func (key Key) RetiredAgentCredential() bool {
 	return key.Secret == "" && key.Off && strings.HasPrefix(key.ID, retiredAgentKeyPrefix)
 }
 

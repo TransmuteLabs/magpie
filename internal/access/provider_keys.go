@@ -95,7 +95,7 @@ func keptGroups(gs []GroupRef, among func(GroupRef) bool) []string {
 // MCP servers only (NoModels) and a key issued under another (bounded by
 // it, short-lived) are left out.
 func modelKey(k Key) bool {
-	return !k.ReadOnly && !k.Browser && k.Issuer == "" && k.Expires.IsZero() && !slices.Equal(k.Models, []string{NoModels})
+	return !k.RetiredAgentCredential() && !k.ReadOnly && !k.Browser && k.Issuer == "" && k.Expires.IsZero() && !slices.Equal(k.Models, []string{NoModels})
 }
 
 // ownEntry: the model entry names provider pid by its id, "<pid>/…".

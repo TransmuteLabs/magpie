@@ -1516,7 +1516,8 @@ func keepUnseenGatewayKeys(remote *backup.Bundle, local backup.Bundle) {
 		seen[k.ID], seen[k.Secret] = true, true
 	}
 	for _, k := range *local.GatewayKeys {
-		if k.LAN || k.Secret == "" || seen[k.ID] || seen[k.Secret] {
+		if k.LAN || seen[k.ID] || (k.Secret == "" && !k.RetiredAgentCredential()) ||
+			(k.Secret != "" && seen[k.Secret]) {
 			continue
 		}
 		*remote.GatewayKeys = append(*remote.GatewayKeys, k)

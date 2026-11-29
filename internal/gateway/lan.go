@@ -25,8 +25,7 @@ import (
 )
 
 // The gateway accepts named caller keys locally and, while shared or on the
-// network, remotely. Loopback clients may still use any token, including a
-// stale named key.
+// network, remotely. Loopback clients may use ordinary placeholder tokens.
 
 // listenAddr is where the gateway listens: every interface while it is
 // shared, on its port, else its address. A host MAGPIE_ADDR names itself
@@ -805,10 +804,13 @@ func callerGuard(next http.Handler) http.Handler {
 
 func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	var who access.Identity
-	ok, strict := false, false
+	ok := false
+	profileToken := ""
 	var refused *access.Refused
 	for _, k := range callerKeys(r) {
-		strict = strict || access.AgentCredential(k)
+		if profileToken == "" && access.AgentCredential(k) {
+			profileToken = k
+		}
 		var err error
 		if who, err = access.Check(k); err == nil {
 			ok = true
@@ -818,15 +820,9 @@ func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool
 			errors.As(err, &refused)
 		}
 	}
-	if !ok && refused != nil {
-		// A refused scoped credential does not become an unkeyed caller.
-		log.Printf("refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, refused.Why)
-		writeError(w, provider.Chat, http.StatusUnauthorized, refused.Why)
-		return r, false
-	}
 	remote := !ok && !local(r)
-	if !ok && (remote || strict) {
-		if remote {
+	if !ok && (remote || profileToken != "" || refused != nil) {
+		if remote && (refused == nil || refused.AgentProfile) {
 			if over, retry := tooManyAuthFails(); over {
 				// Bound the rate of answers to wrong keys on the network.
 				w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
@@ -834,7 +830,14 @@ func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool
 				return r, false
 			}
 		}
-		msg := refusedKey(callerKey(r))
+		key := callerKey(r)
+		if profileToken != "" {
+			key = profileToken
+		}
+		msg := refusedKey(key)
+		if refused != nil {
+			msg = refused.Why
+		}
 		log.Printf("refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, msg)
 		writeError(w, provider.Chat, http.StatusUnauthorized, msg)
 		return r, false

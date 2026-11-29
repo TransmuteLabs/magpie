@@ -2,8 +2,10 @@ package davsync
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/access"
@@ -95,6 +97,25 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const retired = "fixture-retired-profile-key"
+	owner := strings.Repeat("f", 64)
+	if _, _, err := access.SetAgentKey(owner, "Desktop", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{retired, ""} {
+		if _, err := access.Update("rotate-key", access.Change{Key: "agent-" + owner, Secret: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staysRetired := func(where string) {
+		t.Helper()
+		_, err := access.Check(retired)
+		var refused *access.Refused
+		if !access.Named(retired) || !errors.As(err, &refused) {
+			t.Errorf("%s lost the profile credential retirement", where)
+		}
+	}
+	staysRetired("before joining")
 	if err := Configure(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +126,7 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 	if _, ok := access.Authenticate(own); !ok {
 		t.Error("joining the folder destroyed this computer's own named key value")
 	}
+	staysRetired("joining computer")
 	if _, ok := access.Authenticate(defaultB.Secret); !ok {
 		t.Error("joining did not bring the folder's default key in")
 	}
@@ -122,6 +144,7 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 	if _, ok := access.Authenticate(own); !ok {
 		t.Error("computer B did not receive computer A's key")
 	}
+	staysRetired("existing computer")
 
 	// A key removed after the join still goes from every computer.
 	use(a)
