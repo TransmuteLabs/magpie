@@ -4246,6 +4246,10 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		rec := &recorder{header: http.Header{}, status: 200}
 		ctx, attempt := provider.WithExtensionAttempt(r.Context())
 		outcome := s.serve(rec, r.WithContext(ctx), provider.Responses, b)
+		if clientCanceledExtensionOutcome(client, outcome) {
+			rec.status = usage.StatusCanceled
+			return rec, compactResult{}, context.Canceled
+		}
 		var res compactResult
 		var err error
 		if rec.status < 400 {
@@ -4278,6 +4282,9 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		writeVendorError(w, provider.Responses, rec.status, compactFailed(who, rec.status, msg), rec.body.Bytes())
 	}
 	stopped := func(rec *recorder) bool {
+		if rec.status == usage.StatusCanceled && context.Cause(client) == context.Canceled {
+			return true
+		}
 		if rec.status < 400 || rec.header.Get("X-Should-Retry") != "false" {
 			return false
 		}

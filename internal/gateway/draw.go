@@ -980,8 +980,8 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			m := tries[i]
 			call.Provider, model = m.Provider.ID, m.Model
 			drew, out, code, capBack, err = s.drawOnAccounts(ctx, memberOn(r, g, m), m.Provider, m.Model, d)
-			if outcome := extensionSideOutcome(w, extensionAttempt, err != nil || code >= 400); outcome != nil {
-				code, err = http.StatusConflict, outcome
+			if status, outcome := extensionSideOutcome(r.Context(), w, extensionAttempt, err != nil || code >= 400); outcome != nil {
+				code, err = status, outcome
 				break
 			}
 			if refusal := extensionAttempt.FinalRefusal(); refusal != nil {
@@ -1804,6 +1804,10 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 	// when the operation has become terminal, including a completed HTTP error.
 	defer func() {
 		if outcome := provider.ExtensionOutcome(ctx, failure != nil || code >= 400); outcome != nil {
+			if clientCanceledExtensionOutcome(ctx, outcome) {
+				code, failure = usage.StatusCanceled, errors.New(usage.AgentCanceled)
+				return
+			}
 			code, failure = http.StatusConflict, errors.Join(failure, outcome)
 		}
 	}()
@@ -2759,6 +2763,9 @@ func (s *Server) eachDrawing(ctx context.Context, p provider.Provider, n int, as
 	}
 	// An accepted failed child fences the whole request even if a sibling drew.
 	if outcome := provider.ExtensionOutcome(ctx, firstErr != nil); outcome != nil {
+		if clientCanceledExtensionOutcome(ctx, outcome) {
+			return out, usage.StatusCanceled, errors.New(usage.AgentCanceled)
+		}
 		return out, http.StatusConflict, outcome
 	}
 	// some images drawn is an answer; none, the first failure

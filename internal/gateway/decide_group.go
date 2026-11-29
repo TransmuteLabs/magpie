@@ -356,6 +356,12 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		} else if status >= 400 {
 			outcome = decisionFailure(errors.New(provider.APIError(b, http.StatusText(status))), d.attempt)
 		}
+		if clientCanceledExtensionOutcome(r.Context(), outcome) {
+			call.Status, call.Error = canceled(r.Context())
+			tried(call.Status, call.Error, failCanceled, nil, used)
+			note(at, c, used, call.Status, false)
+			return
+		}
 		terminal := terminalExtensionError(outcome)
 		if terminal {
 			status, err, last = http.StatusConflict, outcome, true

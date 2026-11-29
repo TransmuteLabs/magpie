@@ -3577,6 +3577,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	if ruleReq != nil && g.Ruled() {
 		hit = ruleFor(ruleAt, g, ms, ruleReq, agent, ask, "")
 		if hit != nil && hit.terminal != nil {
+			if clientCanceledExtensionOutcome(r.Context(), hit.terminal) {
+				call.Status, call.Error = canceled(r.Context())
+				turnedAway()
+				return
+			}
 			call.Status, call.Error = http.StatusConflict, hit.terminal.Error()
 			decisionFailureHeaders(w.Header(), hit.terminal)
 			writeError(w, from, call.Status, call.Error)
@@ -3993,6 +3998,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		nested, nestedAt, cands, pl = s.nestedRules(ruleAt, ruleReq, agent, ask, ruled, cands, pl, aff, picked)
 		for _, classified := range nested {
 			if classified.Rule != nil && classified.Rule.terminal != nil {
+				if clientCanceledExtensionOutcome(r.Context(), classified.Rule.terminal) {
+					call.Status, call.Error = canceled(r.Context())
+					turnedAway()
+					return
+				}
 				call.Status, call.Error = http.StatusConflict, classified.Rule.terminal.Error()
 				decisionFailureHeaders(w.Header(), classified.Rule.terminal)
 				writeError(w, from, call.Status, call.Error)
@@ -8254,10 +8264,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if res.StatusCode == http.StatusBadRequest && (proto == provider.Chat || proto == provider.Gemini) && (signaturesReach(p, proto, upstream) || proto == provider.Chat && bodyHasBytes(body, thoughtSignatureField)) {
 		// a signature Google won't take (signatureRefused), one given
 		// before magpie noted whose it was: asked again once without
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if signatureRefused.Match(b) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if canReplay && signatureRefused.Match(b) {
 			bare := geminiBodySignatures(body, p.ID, false)
 			if proto == provider.Chat {
 				bare = chatCallSignatures(body, geminiCompat(p.VendorHost(), upstream), p.ID, false)
@@ -8276,14 +8284,12 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// magpie brought back naming nothing — or, for a conversation the
 		// client replayed whole itself, the ids it echoes taken out
 		// (#6320). Asked again once, and only with a body that differs.
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
+		b, canReplay := readRetryRefusal(r.Context(), res)
 		next := body
 		switch {
-		case proto == provider.Responses && prevForeign(res.StatusCode, b):
+		case canReplay && proto == provider.Responses && prevForeign(res.StatusCode, b):
 			next = prevElsewhere(r, p, asSent, true)
-		case delta && prevRefused(res.StatusCode, b):
+		case canReplay && delta && prevRefused(res.StatusCode, b):
 			next = sentWhole
 			if remote == nil && prevRelay(p) {
 				prevDeltaIgnored(p, "turned away a turn")
@@ -8338,10 +8344,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if !badRequest(res.StatusCode) || bodyFormat(proto, body) == nil {
 			break
 		}
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if !refusesFormat(res.StatusCode, b) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if !canReplay || !refusesFormat(res.StatusCode, b) {
 			break
 		}
 		nb, ok := formatInBody(proto, body, object)
@@ -8365,10 +8369,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// undeclared_tools.go): asked once more with a stub declared for each
 	// such tool, and so from then on
 	if badRequest(res.StatusCode) && s.fits(p.ID, historyToolsRefused, proto) {
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if nb, names, toolless := withHistoryTools(proto, body); len(names) > 0 && refusesHistoryTools(b, names, toolless) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if nb, names, toolless := withHistoryTools(proto, body); canReplay && len(names) > 0 && refusesHistoryTools(b, names, toolless) {
 			body = nb
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(body), r.Header); err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
@@ -8383,9 +8385,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// the optional ones it named, and not sent them again once that works
 	var refused []string
 	for proto != provider.Anthropic && badRequest(res.StatusCode) {
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if !canReplay {
+			break
+		}
 		if searchAsSent && searchRefusal(res.StatusCode, b) {
 			// a client's tool search turned away where it went as it came
 			// (searchesAsSent): asked once more with it as a function, and
@@ -8616,10 +8619,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// A model can refuse reasoning turned off. If it names its levels,
 		// or Gemini the level it hasn't, try its lowest, and from then on;
 		// if OpenRouter requires reasoning, leave the level to it.
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if gemini := geminiRefusedLevel(b) != ""; (e == "none" || e == "minimal") && (effortLevelsNamed.Match(b) || gemini) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if gemini := geminiRefusedLevel(b) != ""; canReplay && (e == "none" || e == "minimal") && (effortLevelsNamed.Match(b) || gemini) {
 			refused := offRefused(model)
 			if gemini || otherOffNamed[e].Match(b) {
 				// the level turned away, not reasoning off: AI Studio
@@ -8632,7 +8633,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(withBodyEffort(proto, body, onEffort(p, model))), r.Header); err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
 			}
-		} else if proto == provider.Chat && mandatoryReasoning.Match(b) {
+		} else if canReplay && proto == provider.Chat && mandatoryReasoning.Match(b) {
 			if nb, ok := withoutReasoningOff(body); ok {
 				offRetried = true
 				if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(nb), r.Header); err != nil {
@@ -8647,10 +8648,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// cybercaius on Discord): asked again once at its lowest, low
 		// where its levels aren't known. Only that refusal: any other 400
 		// goes back as it came
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if needsReasoning(e, b) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if canReplay && needsReasoning(e, b) {
 			if offEffort(e) {
 				s.markUnfit(p.ID, offRefused(model), proto)
 			}
@@ -8662,18 +8661,14 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if proto == provider.Chat && res.StatusCode == http.StatusBadRequest && bodyEffort(proto, body) != "none" {
 		// tools with reasoning refused on chat, and no Responses API to
 		// take them to: asked again without reasoning (#176)
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if toolsWithoutEffort.Match(b) && !s.servesElsewhere(p, model, proto) && !s.turnedAway(p, model, "none", proto) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if canReplay && toolsWithoutEffort.Match(b) && !s.servesElsewhere(p, model, proto) && !s.turnedAway(p, model, "none", proto) {
 			off, err := s.forward(r.Context(), p, proto, path, p.Prepare(withBodyEffort(proto, body, "none")), r.Header)
 			if err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
 			}
-			ob, _ := io.ReadAll(io.LimitReader(off.Body, 1<<20))
-			off.Body.Close()
-			off.Body = io.NopCloser(bytes.NewReader(ob))
-			if off.StatusCode == http.StatusBadRequest && effortLevelsNamed.Match(ob) {
+			ob, canReplay := readRetryRefusal(r.Context(), off)
+			if canReplay && off.StatusCode == http.StatusBadRequest && effortLevelsNamed.Match(ob) {
 				// none refused too, naming the levels the model takes
 				// (#2670): remembered, and not asked again, and the tools
 				// refusal is the answer, which wrongEndpoint reads: no
@@ -8690,21 +8685,19 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if proto == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
 		// a model that always thinks refuses thinking turned off: asked
 		// again with it left to the model, and so from then on
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
+		b, canReplay := readRetryRefusal(r.Context(), res)
 		// Sonnet 5.5 by a name thinkingOffAsTaken doesn't know asks for
 		// between_tools in place of disabled (#1454)
-		if nb, ok := withBetweenTools(body); ok && asksBetweenTools.Match(b) {
+		if nb, ok := withBetweenTools(body); canReplay && ok && asksBetweenTools.Match(b) {
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
 			}
-		} else if nb, ok := withoutThinkingOff(body); ok && refusesThinkingOff(b) {
+		} else if nb, ok := withoutThinkingOff(body); canReplay && ok && refusesThinkingOff(b) {
 			s.markUnfit(p.ID, offRefused(model), proto)
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
 			}
-		} else if nb, ok := withThinkingEnabled(body); ok && thinkingNeededRefusal.Match(b) {
+		} else if nb, ok := withThinkingEnabled(body); canReplay && ok && thinkingNeededRefusal.Match(b) {
 			// thinking left out or off, turned away by an upstream that
 			// takes the model only thinking (Claude Desktop's check, a
 			// title): asked again thinking at the least budget, and so
@@ -8713,7 +8706,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, p.Name+": "+err.Error()), err.Error(), true
 			}
-		} else if nb, ok := withoutSampling(body); ok && samplingDeprecated.Match(b) {
+		} else if nb, ok := withoutSampling(body); canReplay && ok && samplingDeprecated.Match(b) {
 			// a Claude by a name samplingAsTaken doesn't know refusing
 			// temperature, top_p or top_k (#1454)
 			if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(nb), r.Header); err != nil {
@@ -8726,7 +8719,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		res.Body.Close()
 		msg := explained(p, model, res, b)
-		canReplay := provider.ExtensionOutcome(r.Context(), true) == nil && provider.FinalRequestRefusal(r.Context()) == nil
+		canReplay := extensionAllowsWireRetry(r.Context())
 		if canReplay && s.noChannelElsewhere(p, model, proto, res.StatusCode, b) &&
 			s.markEndpointRefusal(p, model, proto, res, b) {
 			u.RequestID = ""
@@ -9943,10 +9936,8 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			// its errors are the client's (errors=pass): not asked again
 			return res, to, nil
 		}
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if provider.ExtensionOutcome(fctx, true) != nil || provider.FinalRequestRefusal(fctx) != nil {
+		b, canReplay := readRetryRefusal(fctx, res)
+		if !canReplay {
 			return res, to, nil
 		}
 		if filledOutput && outputFieldRefused(res.StatusCode, b) {
@@ -10971,7 +10962,8 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 	// a failure after it, which rested the account (#3274). Nothing has
 	// reached the client yet, so it is told the refusal, as it would be
 	// with nothing said
-	if col.err != "" && !saidAnything(col.res.Parts) && thinkingNeededRefusal.MatchString(col.err) && s.fits(p.ID, thinkingNeeded(model), actual) {
+	if col.err != "" && !saidAnything(col.res.Parts) && thinkingNeededRefusal.MatchString(col.err) &&
+		extensionAllowsWireRetry(r.Context()) && s.fits(p.ID, thinkingNeeded(model), actual) {
 		// the refusal of a request sent no thinking, carried in the
 		// stream rather than as a 400 (forwardTranslated asks again for
 		// that one): remembered, and asked once more, thinking

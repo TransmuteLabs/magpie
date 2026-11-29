@@ -26,6 +26,7 @@ type extensionResponseHead struct {
 	headers     sdk.HeadersEvent
 	err         error
 	observation *requestpolicy.Observation
+	resultOnly  bool
 }
 
 type extensionResponseKey struct{}
@@ -195,6 +196,35 @@ func (body *extensionResponseBody) noteUsage(usage *sdk.Usage) {
 		return
 	}
 	body.usage = usage.Clone()
+}
+
+type extensionEmptyResponseBody struct{ *extensionResponseBody }
+
+func (extensionEmptyResponseBody) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (body *extensionResponseBody) awaitHead(head <-chan extensionResponseHead) (extensionResponseHead, error) {
+	select {
+	case value := <-head:
+		if value.err != nil {
+			body.Close()
+			return extensionResponseHead{}, value.err
+		}
+		return value, nil
+	case <-body.ctx.Done():
+		body.Close()
+		// Close joins Execute. Only a validated final result with no
+		// response events can still be returned after the pipe is closed.
+		if body.completedReceipt.Load() {
+			select {
+			case value := <-head:
+				if value.resultOnly {
+					return value, nil
+				}
+			default:
+			}
+		}
+		return extensionResponseHead{}, body.ctx.Err()
+	}
 }
 
 func (binding *extensionAccount) execute(request *http.Request) (*http.Response, error) {
@@ -449,48 +479,46 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 				return
 			}
 			seenHead = true
-			head <- extensionResponseHead{headers: sdk.HeadersEvent{
+			head <- extensionResponseHead{resultOnly: true, headers: sdk.HeadersEvent{
 				Status: result.Status, Headers: result.Headers, SentModel: result.SentModel,
 			}}
 		}
 		finish(nil)
 	}()
-	select {
-	case value := <-head:
-		if value.err != nil {
-			responseBody.Close()
-			return nil, value.err
-		}
-		headers := value.headers.Headers.Clone()
-		if headers == nil {
-			headers = http.Header{}
-		}
-		headers.Del("Content-Length")
-		headers.Del("Content-Encoding")
-		for name := range headers {
-			if strings.EqualFold(name, SentModelHeader) {
-				delete(headers, name)
-			}
-		}
-		if model := value.headers.SentModel; len(model) <= 200 &&
-			!strings.ContainsFunc(model, func(char rune) bool {
-				return unicode.IsSpace(char) || unicode.IsControl(char) || char == unicode.ReplacementChar
-			}) {
-			responseBody.sentModel = model
-		}
-		responseContext := context.WithValue(request.Context(), extensionResponseKey{}, responseBody)
-		if value.observation != nil {
-			responseContext = context.WithValue(responseContext, extensionRefusalResponseKey{}, *value.observation)
-		}
-		return &http.Response{StatusCode: value.headers.Status,
-			Status: fmt.Sprintf("%d %s", value.headers.Status, http.StatusText(value.headers.Status)),
-			Header: headers, Body: responseBody,
-			Request: request.WithContext(responseContext), ContentLength: -1,
-			Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1}, nil
-	case <-ctx.Done():
-		responseBody.Close()
-		return nil, ctx.Err()
+	value, err := responseBody.awaitHead(head)
+	if err != nil {
+		return nil, err
 	}
+	headers = value.headers.Headers.Clone()
+	if headers == nil {
+		headers = http.Header{}
+	}
+	headers.Del("Content-Length")
+	headers.Del("Content-Encoding")
+	for name := range headers {
+		if strings.EqualFold(name, SentModelHeader) {
+			delete(headers, name)
+		}
+	}
+	if model := value.headers.SentModel; len(model) <= 200 &&
+		!strings.ContainsFunc(model, func(char rune) bool {
+			return unicode.IsSpace(char) || unicode.IsControl(char) || char == unicode.ReplacementChar
+		}) {
+		responseBody.sentModel = model
+	}
+	responseContext := context.WithValue(request.Context(), extensionResponseKey{}, responseBody)
+	if value.observation != nil {
+		responseContext = context.WithValue(responseContext, extensionRefusalResponseKey{}, *value.observation)
+	}
+	var responseReader io.ReadCloser = responseBody
+	if value.resultOnly {
+		responseReader = extensionEmptyResponseBody{responseBody}
+	}
+	return &http.Response{StatusCode: value.headers.Status,
+		Status: fmt.Sprintf("%d %s", value.headers.Status, http.StatusText(value.headers.Status)),
+		Header: headers, Body: responseReader,
+		Request: request.WithContext(responseContext), ContentLength: -1,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1}, nil
 }
 
 func slicesContainProtocol(descriptor sdk.ProviderDescriptor, protocol string) bool {

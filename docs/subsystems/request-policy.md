@@ -40,6 +40,11 @@ share that budget across accounts and group members, including creation delegate
 by MCP tools. Retrieval closes each refused routing attempt before a wait or
 handoff, so the final trace reflects the real dispatch order.
 
+Chat protocol adapters check the SDK outcome after closing an error
+response, before changing their compatibility cache or retrying another
+wire shape. A completed or accepted operation keeps its execution fence
+even if the error happens to match an ordinary compatibility retry.
+
 `providers` maps canonical provider IDs to the same options. `models` and
 `windows` within defaults/provider options override limits for exact model and
 adapter window IDs. No new routing mode is introduced. Smart, order and other

@@ -39,6 +39,13 @@ func main(){
   req,_:=http.NewRequestWithContext(ctx,"POST",auth.URL,bytes.NewReader(body));res,err:=http.DefaultClient.Do(req);if err!=nil{return nil,err}
   raw,err:=io.ReadAll(res.Body);res.Body.Close();if err!=nil{return nil,err}
   var reply map[string]any;if err:=json.Unmarshal(raw,&reply);err!=nil{return nil,err}
+  if reply["waitForCancel"]==true {
+   if err:=stream.Emit(ctx,"accepted",sdk.AcceptedEvent{OperationID:call.Scope.Operation});err!=nil{return nil,err}
+   req,err:=http.NewRequestWithContext(ctx,"POST",auth.URL+"?accepted=1",bytes.NewReader(body));if err!=nil{return nil,err}
+   res,err:=http.DefaultClient.Do(req);if err!=nil{return nil,err}
+   res.Body.Close()
+   return nil,ctx.Err()
+  }
   if status,ok:=reply["notStartedStatus"].(float64);ok{
    return sdk.ExecuteResult{Status:int(status),Outcome:"not-started"},nil
   }
@@ -631,6 +638,125 @@ func TestFinalRefusalGroupCanLeaveSpentProvider(t *testing.T) {
 	response := requestPolicyFront(t, `{"model":"budget-group","messages":[{"role":"user","content":"hello"}]}`)
 	if response.Code != 200 || first.Load() != 1 || second.n != 1 {
 		t.Fatalf("status=%d sends=(%d,%d) body=%s", response.Code, first.Load(), second.n, response.Body.String())
+	}
+}
+
+func TestCompletedSDKThinkingRefusalDoesNotChangeCompatibility(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var sends atomic.Int32
+			const failure = `{"type":"error","error":{"type":"invalid_request_error","message":"thinking.type must be enabled"}}`
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				wire := failure
+				if status == http.StatusOK {
+					wire = "event: error\ndata: " + failure + "\n\n"
+				}
+				json.NewEncoder(w).Encode(map[string]any{"status": status, "wireBody": wire, "outcome": "accepted"})
+			}, func(m *sdk.Manifest) {
+				p := &m.Providers[0]
+				p.Protocols = []protocolext.Protocol{"anthropic"}
+				p.Models = []sdk.Model{{ID: "free", Protocols: p.Protocols}}
+			})
+			server := New()
+			t.Cleanup(server.idle.stop)
+			path := "/v1/messages"
+			request := `{"model":"` + id + `/free","max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`
+			if status == http.StatusOK {
+				path = "/v1/chat/completions"
+			}
+			response := mediaFixtureCall(server.Front(), http.MethodPost, path, request)
+			if response.Code != http.StatusConflict || sends.Load() != 1 {
+				t.Fatalf("refusal status=%d sends=%d, response=%s", response.Code, sends.Load(), response.Body)
+			}
+			if !server.fits(id, thinkingNeeded("free"), provider.Anthropic) {
+				t.Error("completed SDK refusal changed the model's thinking compatibility")
+			}
+		})
+	}
+}
+
+func TestAcceptedSDKCompactionAndEmbeddingsStopAsCanceled(t *testing.T) {
+	ready := make(chan struct{}, 1)
+	var sends atomic.Int32
+	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("accepted") == "1" {
+			var input struct{ Operation string }
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+				return
+			}
+			current, err := extensionhost.Default().Store().Operation("fixture.policy", input.Operation)
+			if err != nil || current.State != "accepted" {
+				t.Errorf("cancellation did not reach an accepted operation: %q, %v", current.State, err)
+			}
+			select {
+			case ready <- struct{}{}:
+			case <-r.Context().Done():
+				return
+			}
+			<-r.Context().Done()
+			return
+		}
+		sends.Add(1)
+		json.NewEncoder(w).Encode(map[string]bool{"waitForCancel": true})
+	}, func(m *sdk.Manifest) {
+		p := &m.Providers[0]
+		p.Protocols = []protocolext.Protocol{"responses", "chat"}
+		p.Operations = []sdk.ProviderOperation{sdk.OperationEmbeddings}
+		p.Models = []sdk.Model{
+			{ID: "summarizer", Protocols: []protocolext.Protocol{"responses"}},
+			{ID: "vector", Kind: "embedding", Operations: []sdk.ProviderOperation{sdk.OperationEmbeddings}},
+		}
+	})
+	server := New()
+	t.Cleanup(server.idle.stop)
+	front := server.Front()
+	const key = "canceled-compaction"
+	run := func(path, body string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		joined := make(chan struct{})
+		go func() {
+			defer close(joined)
+			select {
+			case <-ready:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		response := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:54321"
+		request.Header.Set("Content-Type", "application/json")
+		front.ServeHTTP(response, request)
+		<-joined
+		if ctx.Err() != context.Canceled || response.Code == http.StatusConflict ||
+			response.Header().Get("X-Should-Retry") != "" {
+			t.Errorf("%s returned %d, headers %v, error %v after client cancel: %s",
+				path, response.Code, response.Header(), ctx.Err(), response.Body)
+		}
+	}
+	for range compactFailsMost {
+		run("/v1/responses/compact", `{"model":"`+id+`/summarizer","prompt_cache_key":"`+key+`","input":"remember this"}`)
+	}
+	if _, held := server.compactFails.held(id+"/summarizer\x00"+key, "summarizer"); held {
+		t.Error("canceled summaries made a conversation ineligible to compact")
+	}
+	run("/v1/embeddings", `{"model":"`+id+`/vector","input":"hello"}`)
+	if route := lastRoute(server); route.Status != usage.StatusCanceled || !route.Canceled {
+		t.Errorf("embedding route was not canceled: %+v", route)
+	}
+	var records []usage.Record
+	usage.Visit(time.Time{}, func(record usage.Record) { records = append(records, record) })
+	if len(records) != compactFailsMost+1 || sends.Load() != compactFailsMost+1 {
+		t.Fatalf("dispatches=%d Usage rows=%d, want %d each", sends.Load(), len(records), compactFailsMost+1)
+	}
+	for _, record := range records {
+		if !record.Canceled() || record.Failed() || record.ErrType != usage.CanceledErrType {
+			t.Errorf("canceled SDK operation recorded as failure: %+v", record)
+		}
 	}
 }
 

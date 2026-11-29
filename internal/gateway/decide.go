@@ -642,7 +642,10 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 	err = decisionFailure(err, d.attempt)
 	var observation usage.UpstreamFailure
 	refusal := d.attempt.FinalRefusal()
-	if terminalExtensionError(err) {
+	clientCanceled := clientCanceledExtensionOutcome(ctx, err)
+	if clientCanceled {
+		status = usage.StatusCanceled
+	} else if terminalExtensionError(err) {
 		status = http.StatusConflict
 	} else if refusal != nil {
 		status = policyStatus(refusal)
@@ -654,7 +657,9 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 	record.Agent, record.Kind = usage.AgentOf(RouterAgent), "routing"
 	record.Rejected = policyRejected
 	record.UpstreamFailure = observation
-	if err != nil {
+	if clientCanceled {
+		failedWith(&record, status, usage.AgentCanceled, usage.CanceledErrType)
+	} else if err != nil {
 		failedWith(&record, status, err.Error(), used.ErrType)
 	}
 	if d.sent != nil {

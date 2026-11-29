@@ -1297,9 +1297,12 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		at := time.Now()
 		v, code, err = s.startVideo(ctx, memberOn(r, g, m), m.Provider, m.Model, f)
 		p, call.Provider = v.p, v.p.ID
+		status, outcome := extensionSideOutcome(r.Context(), w, extensionAttempt, err != nil || code >= 400)
+		if outcome != nil {
+			code, err = status, outcome
+		}
 		side.tryAt(candidateOf(v.p, m.Model), at)(code, err)
-		if outcome := extensionSideOutcome(w, extensionAttempt, err != nil || code >= 400); outcome != nil {
-			code, err = http.StatusConflict, outcome
+		if outcome != nil {
 			break
 		}
 		if refusal := extensionAttempt.FinalRefusal(); refusal != nil {

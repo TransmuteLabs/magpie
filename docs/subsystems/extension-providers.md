@@ -396,6 +396,12 @@ disconnects later. A decoded terminal response still waits for its durable
 receipt. A completed execution with a successful response keeps its Usage.
 A failed downstream write that precedes request cancellation remains a
 transport failure unless the provider call has observed a client stop.
+If a validated unary result arrives while the transport joins cancellation,
+its status and Usage survive. That rule applies only to a result without
+response events. A closed response stream cannot be reconstructed from its
+receipt. Accepted calls canceled during compaction, media or decisions keep
+the cancellation in routing and Usage, and do not consume the compaction
+failure budget.
 
 `StartExtensionAuth`, `FinishExtensionAuth`, `RefreshExtensionAuth` and
 `LogoutExtensionAuth` use the installed authentication contract. Completed

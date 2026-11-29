@@ -329,9 +329,9 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			defer cancel() // once the answer is copied
 		}
 		call.Millis = time.Since(start).Milliseconds()
-		noReplay := extensionSideOutcome(w, extensionAttempt, err != nil || code >= 400)
+		status, noReplay := extensionSideOutcome(r.Context(), w, extensionAttempt, err != nil || code >= 400)
 		if noReplay != nil {
-			code, err = http.StatusConflict, noReplay
+			code, err = status, noReplay
 		}
 		if refusal := extensionAttempt.FinalRefusal(); noReplay == nil && refusal != nil {
 			next := nextPolicyCandidate(r.Context(), tries, i+1)
@@ -379,8 +379,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			if cut != nil {
 				code, err = http.StatusBadGateway, fmt.Errorf("the answer was cut off: %w", cut)
 			}
-			if outcome := extensionSideOutcome(w, extensionAttempt, err != nil); outcome != nil {
-				code, err = http.StatusConflict, outcome
+			if status, outcome := extensionSideOutcome(r.Context(), w, extensionAttempt, err != nil); outcome != nil {
+				code, err = status, outcome
 			}
 		}
 		tried(code, err)

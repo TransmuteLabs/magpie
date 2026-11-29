@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	extensionhost "github.com/yetone/magpie/internal/extension"
@@ -33,6 +35,19 @@ func terminalExtensionError(err error) bool {
 
 func terminalExtensionOutcome(outcome string) bool {
 	return outcome == "accepted" || outcome == "uncertain" || outcome == "completed"
+}
+
+func extensionAllowsWireRetry(ctx context.Context) bool {
+	return provider.ExtensionOutcome(ctx, true) == nil && provider.FinalRequestRefusal(ctx) == nil
+}
+
+// Read through the refusal and join its receipt before interpreting the
+// body as permission to try a different request shape.
+func readRetryRefusal(ctx context.Context, res *http.Response) ([]byte, bool) {
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	res.Body.Close()
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	return body, extensionAllowsWireRetry(ctx)
 }
 
 var errGatewayAttemptStopped = errors.New("gateway stopped its upstream attempt")
@@ -103,10 +118,13 @@ func sharedClassifierError(err error) error {
 	return err
 }
 
-func extensionSideOutcome(writer http.ResponseWriter, attempt *provider.ExtensionAttempt, failed bool) error {
+func extensionSideOutcome(ctx context.Context, writer http.ResponseWriter, attempt *provider.ExtensionAttempt, failed bool) (int, error) {
 	outcome := attempt.Outcome(failed)
 	if outcome == nil {
-		return nil
+		return 0, nil
+	}
+	if clientCanceledExtensionOutcome(ctx, outcome) {
+		return usage.StatusCanceled, errors.New(usage.AgentCanceled)
 	}
 	module, operation := attempt.Operation()
 	writer.Header().Set("X-Should-Retry", "false")
@@ -114,7 +132,7 @@ func extensionSideOutcome(writer http.ResponseWriter, attempt *provider.Extensio
 		writer.Header().Set("X-Magpie-Operation", operation)
 		writer.Header().Set("X-Magpie-Extension", module)
 	}
-	return fmt.Errorf("%w; automatic replay stopped; inspect the operation before retrying", outcome)
+	return http.StatusConflict, fmt.Errorf("%w; automatic replay stopped; inspect the operation before retrying", outcome)
 }
 
 func extensionOperationFailure(writer http.ResponseWriter, alive *keptAlive, protocol provider.Protocol, model string, streaming bool, outcome error, attempt *provider.ExtensionAttempt) (int, string) {

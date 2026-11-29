@@ -45,6 +45,55 @@ func TestExtensionProviderTerminalCloseKeepsCompletedReceiptAfterProtocolRejecti
 	}
 }
 
+func TestExtensionProviderCanceledHeadPreservesOnlyCompletedUnaryResult(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		resultOnly, complete bool
+		wantResponse         bool
+	}{
+		{name: "completed result", resultOnly: true, complete: true, wantResponse: true},
+		{name: "incomplete result", resultOnly: true},
+		{name: "stream with completed receipt", complete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			joining := make(chan struct{})
+			head := make(chan extensionResponseHead, 1)
+			reader, writer := io.Pipe()
+			body := &extensionResponseBody{
+				PipeReader: reader, ctx: ctx, done: make(chan struct{}),
+				cancel: func(error) { close(joining) },
+			}
+			go func() {
+				defer close(body.done)
+				<-joining
+				body.noteUsage(&sdk.Usage{InputTokens: 13, OutputTokens: 6})
+				body.completedReceipt.Store(tc.complete)
+				head <- extensionResponseHead{headers: sdk.HeadersEvent{Status: http.StatusNoContent}, resultOnly: tc.resultOnly}
+				writer.Close()
+			}()
+			value, err := body.awaitHead(head)
+			if !tc.wantResponse {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("unusable response returned status %d, error %v", value.headers.Status, err)
+				}
+				return
+			}
+			if err != nil || value.headers.Status != http.StatusNoContent {
+				t.Fatalf("completed response status %d, error %v", value.headers.Status, err)
+			}
+			empty := extensionEmptyResponseBody{body}
+			if raw, err := io.ReadAll(empty); err != nil || len(raw) != 0 {
+				t.Fatalf("body of completed unary response: %q, %v", raw, err)
+			}
+			if used := empty.ExtensionUsage(); used == nil || used.InputTokens != 13 || used.OutputTokens != 6 {
+				t.Fatalf("completed response lost Usage: %+v", used)
+			}
+		})
+	}
+}
+
 func checkExtensionTerminalClose(test *testing.T, protocol, mode string) {
 	test.Helper()
 	host := fixtureExtensionProvider(test, true)
