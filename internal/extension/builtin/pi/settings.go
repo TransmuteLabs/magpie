@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	SettingsFile = "settings.json"
-	CatalogFile  = "models.json"
+	SettingsFile     = "settings.json"
+	CatalogFile      = "models.json"
+	SubagentModelKey = "subagents.defaultModel"
 )
 
 var thinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -58,39 +59,16 @@ func Scope(raw string) []string {
 }
 
 func PlanModel(model string, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
-	fileCount := 1
 	if model == "" {
-		fileCount = 2
+		return PlanModelReset(false, settings)
 	}
-	if len(settings.Files) != fileCount || settings.Files[0].Path != SettingsFile ||
-		fileCount == 2 && settings.Files[1].Path != CatalogFile {
-		return sdk.AgentPlan{}, errors.New("Pi model action requires settings and, on reset, the catalog")
+	if len(settings.Files) != 1 || settings.Files[0].Path != SettingsFile {
+		return sdk.AgentPlan{}, errors.New("Pi model action requires a settings snapshot")
 	}
 	file := settings.Files[0]
 	current := parseSettings(file.Body)
 	patterns := Scope(current.Get("enabledModels").Raw)
 	var plan sdk.AgentPlan
-	if model == "" {
-		remove := []string{"defaultProvider", "defaultModel"}
-		var set []edit.KV
-		kept := slices.DeleteFunc(slices.Clone(patterns), func(pattern string) bool {
-			return !strings.ContainsAny(pattern, "*?[") && strings.HasPrefix(strings.ToLower(pattern), "magpie/")
-		})
-		if len(kept) != len(patterns) {
-			if len(kept) == 0 {
-				remove = append(remove, "enabledModels")
-			} else {
-				set = append(set, edit.KV{Path: "enabledModels", Value: kept})
-			}
-		}
-		if err := patch(&plan, file, set, remove); err != nil {
-			return sdk.AgentPlan{}, err
-		}
-		if err := patch(&plan, settings.Files[1], nil, []string{"providers.magpie"}); err != nil {
-			return sdk.AgentPlan{}, err
-		}
-		return plan, nil
-	}
 	provider, id, ok := strings.Cut(model, "/")
 	if !ok || provider == "" || id == "" {
 		return sdk.AgentPlan{}, fmt.Errorf("expected provider/model, got %q", model)
@@ -101,6 +79,38 @@ func PlanModel(model string, settings sdk.ActionSettings) (sdk.AgentPlan, error)
 	}
 	if err := patch(&plan, file, set, nil); err != nil {
 		return sdk.AgentPlan{}, err
+	}
+	return plan, nil
+}
+
+func PlanModelReset(keepCatalog bool, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+	if len(settings.Files) != 2 || settings.Files[0].Path != SettingsFile || settings.Files[1].Path != CatalogFile {
+		return sdk.AgentPlan{}, errors.New("Pi model reset requires settings and catalog snapshots")
+	}
+	file := settings.Files[0]
+	remove := []string{"defaultProvider", "defaultModel"}
+	var set []edit.KV
+	if !keepCatalog {
+		patterns := Scope(parseSettings(file.Body).Get("enabledModels").Raw)
+		kept := slices.DeleteFunc(slices.Clone(patterns), func(pattern string) bool {
+			return !strings.ContainsAny(pattern, "*?[") && strings.HasPrefix(strings.ToLower(pattern), "magpie/")
+		})
+		if len(kept) != len(patterns) {
+			if len(kept) == 0 {
+				remove = append(remove, "enabledModels")
+			} else {
+				set = append(set, edit.KV{Path: "enabledModels", Value: kept})
+			}
+		}
+	}
+	var plan sdk.AgentPlan
+	if err := patch(&plan, file, set, remove); err != nil {
+		return sdk.AgentPlan{}, err
+	}
+	if !keepCatalog {
+		if err := patch(&plan, settings.Files[1], nil, []string{"providers.magpie"}); err != nil {
+			return sdk.AgentPlan{}, err
+		}
 	}
 	return plan, nil
 }

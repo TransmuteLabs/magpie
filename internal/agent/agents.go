@@ -1778,6 +1778,20 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	// the user's two files as they were before magpie's first write, put
 	// back byte for byte by Disconnect where it leaves them saying the same
 	before := beforeMagpie{at.key(id + ".before.absent"), []string{path, modelsPath}}
+	takePreimages := func(preimages []sdk.ActionSettingFile) {
+		if len(preimages) != 0 {
+			before.takeFrom(func(file string) ([]byte, error) {
+				snapshot := preimages[0]
+				if file == modelsPath {
+					snapshot = preimages[1]
+				}
+				if !snapshot.Exists {
+					return nil, fs.ErrNotExist
+				}
+				return snapshot.Body, nil
+			})
+		}
+	}
 	pickCatalog := func(value string) error {
 		updates := map[string]string{}
 		live := viaExt()
@@ -1788,8 +1802,10 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		var preimages []sdk.ActionSettingFile
 		err := applyPiPlan(id, dir, renderExtension, value, func(model string, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
 			config, catalog := settings.Files[0], settings.Files[1]
+			current := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(config.Body)))
 			if !gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(catalog.Body)), "providers."+magpieID).Exists() &&
-				gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(config.Body)), "defaultProvider").String() != magpieID {
+				current.Get("defaultProvider").String() != magpieID &&
+				(id != "pi" || !piOnMagpie(current.Get(piSubagentKey).String())) {
 				preimages = settings.Files
 			}
 			if live {
@@ -1805,18 +1821,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		if err != nil {
 			return err
 		}
-		if len(preimages) != 0 {
-			before.takeFrom(func(file string) ([]byte, error) {
-				snapshot := preimages[0]
-				if file == modelsPath {
-					snapshot = preimages[1]
-				}
-				if !snapshot.Exists {
-					return nil, fs.ErrNotExist
-				}
-				return snapshot.Body, nil
-			})
-		}
+		takePreimages(preimages)
 		if len(updates) != 0 {
 			stash(updates)
 		}
@@ -1827,6 +1832,9 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	var telemetry *Telemetry
 	if id == "pi" {
 		telemetry = piTelemetry(at, path)
+	}
+	options := func(cur string) []Option {
+		return withVia(ownOptionsFrom(piRegistry(id), auth, cur), id, magpieID+"/")
 	}
 	a := &Agent{
 		Telemetry: telemetry,
@@ -1896,7 +1904,12 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				Get: startup,
 				Set: func(v string) error {
 					if v == "" {
-						if err := applyPiPlan(id, dir, renderExtension, v, builtinpi.PlanModel, settingsFile, catalogFile); err != nil {
+						reset := func(_ string, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+							config := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(settings.Files[0].Body)))
+							keep := id == "pi" && piOnMagpie(config.Get(piSubagentKey).String())
+							return builtinpi.PlanModelReset(keep, settings)
+						}
+						if err := applyPiPlan(id, dir, renderExtension, v, reset, settingsFile, catalogFile); err != nil {
 							return err
 						}
 						forget(gone)
@@ -1907,9 +1920,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					}
 					return extension.ApplyLinkedAgentPlan(v, builtinpi.PlanModel, settingsFile)
 				},
-				Options: func(cur map[string]string) []Option {
-					return withVia(ownOptionsFrom(piRegistry(id), auth, cur["model"]), id, magpieID+"/")
-				},
+				Options: func(cur map[string]string) []Option { return options(cur["model"]) },
 			},
 			{
 				// Pi's startup thinking level, the same list its /thinking offers;
@@ -1944,8 +1955,75 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			},
 		},
 	}
-	// the protocol it asks magpie's models on (pi_protocol.go)
 	if id == "pi" {
+		was, made := at.key(id+".subagent.was"), at.key(id+".subagent.made")
+		pickSubagent := func(value string) error {
+			live := viaExt()
+			files := []extension.LinkedActionFile{settingsFile, catalogFile}
+			if live {
+				files = append(files, backupFile)
+			}
+			var preimages []sdk.ActionSettingFile
+			var clearSaved bool
+			updates := map[string]string{}
+			err := applyPiPlan(id, dir, renderExtension, value, func(model string, snapshots sdk.ActionSettings) (sdk.AgentPlan, error) {
+				config, catalog := snapshots.Files[0], snapshots.Files[1]
+				if piMagpieSettings(config.Body) != live {
+					return sdk.AgentPlan{}, extension.ErrActionChanged
+				}
+				current := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(config.Body)))
+				wasVia := piOnMagpie(current.Get(piSubagentKey).String())
+				if model == "" && wasVia {
+					model = unstash(was)
+				}
+				nextVia := piOnMagpie(model)
+				selection := builtinpi.SubagentSelection{Model: model, RemoveSection: model == "" && unstash(made) == "1"}
+				if nextVia && !wasVia {
+					updates[was] = current.Get(piSubagentKey).String()
+					if !current.Get("subagents").Exists() {
+						updates[made] = "1"
+					}
+				}
+				clearSaved = !nextVia
+				if nextVia && !wasVia && current.Get("defaultProvider").String() != magpieID &&
+					!gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(catalog.Body)), "providers."+magpieID).Exists() {
+					preimages = snapshots.Files[:2]
+				}
+				var native sdk.AgentPlan
+				switch {
+				case live && (nextVia || wasVia):
+					var err error
+					native, err = livePlan(builtinpi.LiveCatalog{}, snapshots)
+					if err != nil {
+						return sdk.AgentPlan{}, err
+					}
+				case nextVia:
+					selection.Refresh = func(current string) any {
+						return piBlockKept(modelsPath, current, block(), false, updates)
+					}
+				case wasVia:
+					selection.DropCatalog = current.Get("defaultProvider").String() != magpieID
+				}
+				plan, err := builtinpi.PlanSubagent(selection, sdk.ActionSettings{Files: snapshots.Files[:2]})
+				if err != nil {
+					return sdk.AgentPlan{}, err
+				}
+				plan.Files = append(native.Files, plan.Files...)
+				return plan, nil
+			}, files...)
+			if err != nil {
+				return err
+			}
+			takePreimages(preimages)
+			if clearSaved {
+				forget(was, made)
+			}
+			if len(updates) != 0 {
+				stash(updates)
+			}
+			return nil
+		}
+		a.Fields = append(a.Fields, piSubagentField(dir, path, pickSubagent, options))
 		a.Fields = append(a.Fields, piProtocolField(at, modelsPath, func(chosen string) error {
 			return pickPiProtocol(at, dir, modelsPath, key, viaExt, renderExtension, chosen)
 		}, viaExt))

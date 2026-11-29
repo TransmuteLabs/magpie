@@ -12,6 +12,52 @@ type CatalogSelection struct {
 	Refresh func(current string) any
 }
 
+type SubagentSelection struct {
+	Model         string
+	RemoveSection bool
+	Refresh       func(current string) any
+	DropCatalog   bool
+}
+
+func PlanSubagent(options SubagentSelection, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+	files := settings.Files
+	if len(files) != 2 || files[0].Path != SettingsFile || files[1].Path != CatalogFile {
+		return sdk.AgentPlan{}, errors.New("Pi subagent selection requires settings and catalog snapshots")
+	}
+	const key = "providers.magpie"
+	var plan sdk.AgentPlan
+	if options.Refresh != nil {
+		current := parseSettings(files[1].Body).Get(key)
+		value := options.Refresh(current.Raw)
+		if !edit.SameJSON(current.Raw, value) {
+			if err := patch(&plan, files[1], []edit.KV{{Path: key, Value: value}}, nil); err != nil {
+				return sdk.AgentPlan{}, err
+			}
+		}
+	} else if options.DropCatalog {
+		if err := patch(&plan, files[1], nil, []string{key}); err != nil {
+			return sdk.AgentPlan{}, err
+		}
+	}
+	var set []edit.KV
+	var remove []string
+	if options.Model != "" {
+		set = []edit.KV{{Path: SubagentModelKey, Value: options.Model}}
+	} else {
+		remove = []string{SubagentModelKey}
+		subagents := parseSettings(files[0].Body).Get("subagents")
+		entries := subagents.Map()
+		if options.RemoveSection && subagents.IsObject() &&
+			(len(entries) == 0 || len(entries) == 1 && entries["defaultModel"].Exists()) {
+			remove = []string{"subagents"}
+		}
+	}
+	if err := patch(&plan, files[0], set, remove); err != nil {
+		return sdk.AgentPlan{}, err
+	}
+	return plan, nil
+}
+
 const CatalogBackupFile = "models.json.before-pi-magpie"
 
 type LiveCatalog struct {

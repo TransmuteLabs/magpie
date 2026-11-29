@@ -147,6 +147,8 @@ without a price stays unpriced. `TestPricedByDottedWindow` and its price
 precedence tests guard this fallback; `TestMythosPricedAsItsFable` covers
 it through the provider's maker and list prices.
 
+The provider editor's Test models, a model's right-click Test and `magpie provider test` draw a Copilot model listed with an image capability at the account's `/images/generations`, as the gateway draws it (`drawsOnImages` in [`test.go`](../../internal/provider/test.go); #5377). The saved image list (`catalog.LiveDrawers`) decides which models draw, including a name that does not say image; chat models keep their chat endpoint. The test sends one image of "a dot", with low quality for GPT Image, through the account's usual signing; a failed image request keeps that API's error and is not retried as a chat request.
+
 ## Remote magpie
 
 The `remote-magpie` preset is of its own kind, `KindRemote` (`remote`), not
@@ -890,6 +892,44 @@ commit ownership are described in [GUI app shell](gui-shell.md#provider-editor-p
 first publication and failed-side retention. `TestPreviewKeyRotatedSaveUsesActualSlotIdentity`
 covers the actual replacement reply and subsequent persisted picks and settings.
 
+### Plan model catalogs
+
+Volcengine's Coding and Agent Plan regions read `volcengine-coding-plan`
+before `volcengine`; its paid API reads `volcengine` alone. Alibaba's four
+Token Plan presets read the China or international `alibaba-token-plan`
+catalog before `alibaba`. These catalogs supply the model's inputs, window,
+output limit and reasoning metadata through `Available` and `Exposed`
+(#7571). Without a fetched list, the documented list is the plan's whole
+offer: the catalogs describe its models and add none, since they also list
+paid-only models and older ones the plan's docs no longer name. The
+documented models take their plan catalog's limits before all-provider
+defaults, while the region's explicit image-input declarations and a
+fetched list's own limits stay authoritative. This applies only while the
+catalog list is the selected preset region's default; a user's replacement
+catalog list offers its own models without the preset's documented list.
+Tencent Cloud's plan regions read no catalog: their lists are Tencent's
+11-25 tables, and models.dev's `tencent-token-plan` spells some of the same
+models otherwise (`glm-5-3` for `glm-5.3`).
+
+The zero-rate membership catalogs of Volcengine, MiniMax, Alibaba, Tencent's
+former Coding Plan, Kuae, SCnet and Umans are excluded from price lookup,
+including when a user names a catalog themselves. The API catalog or the
+model's maker supplies a price instead; with neither, it stays unknown.
+Tencent's Token Plan catalog has actual nonzero token prices and remains
+a price source when a user names it. User-set catalogs and prices win as
+before. MiniMax's existing presets still read its paid catalog: they have
+no separate plan region that can safely select its plan catalog. No
+presets are added for vendors that only have a models.dev catalog.
+
+`TestPlanRegionCatalogMetadata`, `TestPlanRegionCatalogBoundaries` and
+`TestPlanCatalogZeroPricesAreNotModelPrices` exercise these rules against
+saved models.dev records, without fetching a live catalog.
+`TestPlanCatalogKeepsDocumentedFallback` checks that the documented list is
+all a plan offers. `TestPlanCatalogFallbackUsesOwnLimits` and
+`TestPlanCatalogLiveLimitsStayAuthoritative` cover differing plan and
+all-provider limits, explicit region input declarations and fetched limits.
+`TestPlanCatalogUserOverrideOffersOnlyItsModels` covers a user replacing
+the region's catalog list, including with another plan's catalog.
 
 ## Verification
 
