@@ -102,3 +102,165 @@ func TestCodexGatewaySignInKeepsTheAppOnTheGateway(t *testing.T) {
 		t.Fatalf("sign-in read back %q", got)
 	}
 }
+
+func TestCodexLoginPickUpdatesStaleProviderAuthAndKeepsModel(t *testing.T) {
+	const chatGPTAuth = `{"tokens":{"access_token":"x","id_token":"x.e30.x"}}`
+	flag := func(t *testing.T, cfg string) string {
+		t.Helper()
+		i := strings.Index(cfg, "[model_providers.magpie]")
+		if i < 0 {
+			t.Fatalf("no magpie provider table:\n%s", cfg)
+		}
+		rest := cfg[i+1:]
+		if j := strings.Index(rest, "\n["); j >= 0 {
+			rest = rest[:j]
+		}
+		for _, l := range strings.Split(rest, "\n") {
+			if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "requires_openai_auth" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+
+	t.Run("joined_empty_model", func(t *testing.T) {
+		home, read := codexHome(t, chatGPTAuth, "")
+		cx := codex(home)
+		if _, err := cx.ConnectHow(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg := read(); flag(t, cfg) != "true" || cx.Fields[0].Get() != "" {
+			t.Fatalf("initial joined state: model=%q\n%s", cx.Fields[0].Get(), cfg)
+		}
+		if err := cx.Pick("login", "gateway"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := read()
+		if flag(t, cfg) != "" {
+			t.Fatalf("gateway pick left stale requires_openai_auth:\n%s", cfg)
+		}
+		if got := cx.Fields[0].Get(); got != "" || strings.Contains(cfg, "model =") {
+			t.Fatalf("gateway pick changed empty model to %q:\n%s", got, cfg)
+		}
+		if !strings.Contains(cfg, "openai_base_url") {
+			t.Fatalf("gateway pick dropped openai_base_url:\n%s", cfg)
+		}
+		if c := cx.Check(); c != "" {
+			t.Fatal(c)
+		}
+		if err := cx.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg = read(); flag(t, cfg) != "" || cx.Fields[0].Get() != "" {
+			t.Fatalf("sync changed gateway empty-model state: model=%q\n%s", cx.Fields[0].Get(), cfg)
+		}
+		if err := cx.Pick("login", "api"); err != nil {
+			t.Fatal(err)
+		}
+		if cfg = read(); flag(t, cfg) != "true" || cx.Fields[0].Get() != "" {
+			t.Fatalf("api pick state: model=%q\n%s", cx.Fields[0].Get(), cfg)
+		}
+		if c := cx.Check(); c != "" {
+			t.Fatal(c)
+		}
+	})
+
+	t.Run("joined_unserved_model", func(t *testing.T) {
+		home, read := codexHome(t, chatGPTAuth, "model = \"gpt-5.5\"\n")
+		cx := codex(home)
+		if _, err := cx.ConnectHow(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg := read(); flag(t, cfg) != "true" || cx.Fields[0].Get() != "gpt-5.5" {
+			t.Fatalf("initial joined state: model=%q\n%s", cx.Fields[0].Get(), cfg)
+		}
+		if err := cx.Pick("login", "gateway"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := read()
+		if flag(t, cfg) != "" {
+			t.Fatalf("gateway pick left stale requires_openai_auth:\n%s", cfg)
+		}
+		if got := cx.Fields[0].Get(); got != "gpt-5.5" || !strings.Contains(cfg, `model = "gpt-5.5"`) || strings.Contains(cfg, "fake/m1") {
+			t.Fatalf("gateway pick changed unserved model to %q:\n%s", got, cfg)
+		}
+		if c := cx.Check(); c != "" {
+			t.Fatal(c)
+		}
+		if err := cx.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg = read(); flag(t, cfg) != "" || cx.Fields[0].Get() != "gpt-5.5" {
+			t.Fatalf("sync changed gateway unserved-model state: model=%q\n%s", cx.Fields[0].Get(), cfg)
+		}
+		if err := cx.Pick("login", "api"); err != nil {
+			t.Fatal(err)
+		}
+		if cfg = read(); flag(t, cfg) != "true" || cx.Fields[0].Get() != "gpt-5.5" {
+			t.Fatalf("api pick state: model=%q\n%s", cx.Fields[0].Get(), cfg)
+		}
+	})
+
+	t.Run("provider_empty_model", func(t *testing.T) {
+		home, read := codexHome(t, chatGPTAuth, "")
+		cx := codex(home)
+		if err := cx.Pick("login", "api"); err != nil {
+			t.Fatal(err)
+		}
+		if err := cx.Fields[0].Set("fake/m1"); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(home, ".codex", "config.toml")
+		before := read()
+		trimmed := strings.Replace(before, "model = \"fake/m1\"\n", "", 1)
+		if trimmed == before {
+			t.Fatalf("expected model line in config:\n%s", before)
+		}
+		if err := os.WriteFile(cfgPath, []byte(trimmed), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if cfg := read(); flag(t, cfg) != "true" || cx.Fields[0].Get() != "" || codexNoAccount() {
+			t.Fatalf("initial provider state: model=%q noAccount=%v\n%s", cx.Fields[0].Get(), codexNoAccount(), cfg)
+		}
+		if err := cx.Pick("login", "gateway"); err != nil {
+			t.Fatal(err)
+		}
+		if cfg := read(); flag(t, cfg) != "" || !codexNoAccount() || cx.Fields[0].Get() != "" || !strings.Contains(cfg, `model_provider = "magpie"`) {
+			t.Fatalf("gateway pick in provider mode: model=%q noAccount=%v\n%s", cx.Fields[0].Get(), codexNoAccount(), cfg)
+		}
+		if c := cx.Check(); c != "" {
+			t.Fatal(c)
+		}
+		if err := cx.Pick("login", "api"); err != nil {
+			t.Fatal(err)
+		}
+		if cfg := read(); flag(t, cfg) != "true" || codexNoAccount() || cx.Fields[0].Get() != "" {
+			t.Fatalf("api pick in provider mode: model=%q noAccount=%v\n%s", cx.Fields[0].Get(), codexNoAccount(), cfg)
+		}
+		if c := cx.Check(); c != "" {
+			t.Fatal(c)
+		}
+	})
+
+	t.Run("invalid_config_rolls_back_stash", func(t *testing.T) {
+		home, read := codexHome(t, chatGPTAuth, "")
+		cx := codex(home)
+		if err := cx.Pick("login", "api"); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(home, ".codex", "config.toml")
+		const broken = "[model_providers.magpie\n"
+		if err := os.WriteFile(cfgPath, []byte(broken), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := cx.Pick("login", "gateway"); err == nil {
+			t.Fatal("expected error on invalid config.toml, got nil")
+		}
+		if got := cx.Field("login").Get(); got != "api" {
+			t.Fatalf("login stash after failed pick = %q, want api", got)
+		}
+		if got := read(); got != broken {
+			t.Fatalf("config changed on failed pick:\n%s", got)
+		}
+	})
+}

@@ -771,12 +771,15 @@ func codexGlobalIn(at place) *Agent {
 		}
 		return signedIn && !codexUsedUp(), true
 	}
-	putProvider := func() error {
+	writeProvider := func() error {
 		want, known := openaiAuth()
-		if err := planCodexGlobalProvider(path, builtincodex.GlobalProviderOptions{
+		return planCodexGlobalProvider(path, builtincodex.GlobalProviderOptions{
 			BaseURL: at.v1(), Token: keptBearerToken(builtincodex.ProviderTablePath),
 			OpenAIAuth: want, OpenAIAuthKnown: known,
-		}); err != nil {
+		})
+	}
+	putProvider := func() error {
+		if err := writeProvider(); err != nil {
 			return err
 		}
 		return asyncCompaction(true)
@@ -2270,7 +2273,7 @@ func codexGlobalIn(at place) *Agent {
 			// room again: requires_openai_auth follows (openaiAuth), on a
 			// table an older magpie wrote too
 			if authStale() {
-				if err := putProvider(); err != nil {
+				if err := writeProvider(); err != nil {
 					return err
 				}
 			}
@@ -2639,11 +2642,18 @@ func codexGlobalIn(at place) *Agent {
 				// set("") leaves it.
 				Key: "login", Label: "sign-in", Quiet: true,
 				Get: func() string { return stashShared()[at.key("codex.login")] },
-				Set: func(v string) error {
+				Set: func(v string) (err error) {
 					if v != "" && v != "api" && v != codexGatewayLogin && v != "chatgpt" {
 						return fmt.Errorf("sign-in is api, gateway, chatgpt or empty (ChatGPT), not %q", v)
 					}
-					stash(map[string]string{at.key("codex.login"): v})
+					key := at.key("codex.login")
+					prev := stashShared()[key]
+					stash(map[string]string{key: v})
+					defer func() {
+						if err != nil {
+							stash(map[string]string{key: prev})
+						}
+					}()
 					m := get("model")
 					own := stashShared()[at.key("codex.out_own")]
 					switch {
@@ -2652,20 +2662,28 @@ func codexGlobalIn(at place) *Agent {
 						// ending a takeover (Keep on ChatGPT): put back the
 						// own model it replaced, whether codex/<model> or a
 						// stand-in model
-						return set(own)
+						err = set(own)
 					case !codexAPILogin(v) && !out() && codexOwnOf(m) != "":
 						// back beside the sign-in, Codex's own model goes to
 						// OpenAI itself again, not by a hop through magpie
-						return set(codexOwnOf(m))
+						err = set(codexOwnOf(m))
 					case isMagpie(m):
-						return set(m)
+						err = set(m)
 					case codexAPILogin(v) && codexOwnViaMagpie(m) != "":
 						// magpie API on one of Codex's own models: wired as
 						// for magpie's, so its models are in Codex's picker
-						return set(m)
+						err = set(m)
 					case v == "":
-						_, err := takeOverOwn(m)
+						_, err = takeOverOwn(m)
+					}
+					if err != nil {
 						return err
+					}
+					if _, err = edit.GetTOMLTable(path, "model_providers."+magpieID); err != nil {
+						return err
+					}
+					if authStale() {
+						return writeProvider()
 					}
 					return nil
 				},
