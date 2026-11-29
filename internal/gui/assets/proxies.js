@@ -175,7 +175,7 @@ function proxyFormRow(done) {
     let id = f.id;
     writingPrefs(api("proxies/save", b, (h) => { id = h.get("X-Magpie-Proxy") || id; }))
       .then((ns) => done(ns, id))
-      .catch((e) => { f.busy = false; f.err = e.proxy ? proxyWhy(e.proxy) : t(e.message); renderSettings(); });
+      .catch((e) => { f.busy = false; if (e.saved) { proxyForm = null; statusTErr(e); } else f.err = e.proxy ? proxyWhy(e.proxy) : t(e.message); renderSettings(); });
   };
   cancel.onclick = () => { proxyForm = null; renderSettings(); };
   for (const x of [name, url, user, pass]) {

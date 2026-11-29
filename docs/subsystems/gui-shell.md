@@ -81,9 +81,11 @@ only its settings through the authority owner, retaining its own agent fields,
 notices, connection result, changes and Library data. Raw state never replaces
 the enriched Settings snapshot. If a Settings write succeeds but its final
 catalog observation fails, the handler acknowledges the write and the owner
-reads the enriched Settings again. A failed refresh leaves the previous
-projection visible with a saved warning. The next whole-form save first
-reads the current Settings so its unchanged fields include earlier saved
+reads the enriched Settings again. The acknowledgement preserves the
+operation's own fields, including port and search-key results, rekey and
+telemetry notices, and the issued certificate path. A failed refresh leaves
+the previous projection visible with a saved warning. The next whole-form
+save first reads the current Settings so its unchanged fields include earlier saved
 choices. Cancellation reaches the authority read, and accepted POSTs are
 never replayed.
 

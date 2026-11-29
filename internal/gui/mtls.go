@@ -101,8 +101,19 @@ func mtlsRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		_ = w.OpenFolder(dir) // saved either way; the path is in the answer
-		st := settingsState()
-		st.MTLSSaved = tilde(dir)
+		saved := tilde(dir)
+		st, ok, canceled := prepareSettingsState(r, isWeb(w))
+		if canceled {
+			return
+		}
+		if !ok {
+			writeJSON(rw, struct {
+				Saved     bool   `json:"saved"`
+				MTLSSaved string `json:"mtlsSaved,omitempty"`
+			}{Saved: true, MTLSSaved: saved})
+			return
+		}
+		st.MTLSSaved = saved
 		writeJSON(rw, st)
 	})
 	mux.HandleFunc("POST /api/settings/mtls/revoke", func(rw http.ResponseWriter, r *http.Request) {

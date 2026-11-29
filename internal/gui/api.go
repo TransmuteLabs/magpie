@@ -853,6 +853,10 @@ type searchFailedJSON struct {
 // it. A var for the tests: the real one asks the user's own system.
 var loginState = autostart.Enabled
 
+// rekeyAgents updates agents pointed at the gateway after sharing changes.
+// A var for the tests so they can observe a refusal without touching hosts.
+var rekeyAgents = agent.Rekey
+
 // codexRunWindow is a model and the window magpie tells Codex it has.
 type codexRunWindow struct {
 	Model  string `json:"model"`
@@ -934,24 +938,35 @@ func settingsState() settingsJSON {
 	return state
 }
 
-func writeSettingsState(rw http.ResponseWriter, r *http.Request, web bool) {
+func prepareSettingsState(r *http.Request, web bool) (settingsJSON, bool, bool) {
 	ctx := r.Context()
 	s, consistent := settingsStateContext(ctx, true)
 	if ctx.Err() != nil {
-		return
+		return settingsJSON{}, false, true
 	}
 	if !consistent {
+		return settingsJSON{}, false, false
+	}
+	if web {
+		s.GPURendering = nil
+	} else {
+		s.GPU = gpuRow()
+	}
+	return s, true, false
+}
+
+func writeSettingsState(rw http.ResponseWriter, r *http.Request, web bool) {
+	s, ok, canceled := prepareSettingsState(r, web)
+	if canceled {
+		return
+	}
+	if !ok {
 		if r.Method == http.MethodPost {
 			writeJSON(rw, map[string]bool{"saved": true})
 		} else {
 			http.Error(rw, "model catalog changed while preparing Settings", http.StatusServiceUnavailable)
 		}
 		return
-	}
-	if web {
-		s.GPURendering = nil
-	} else {
-		s.GPU = gpuRow()
 	}
 	writeJSON(rw, s)
 }
@@ -2062,19 +2077,29 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		var out struct {
-			settingsJSON
-			Refused string `json:"refused,omitempty"`
-		}
+		var refused string
 		if err := agent.SetTelemetryAll(in.Off); err != nil {
 			if settings.Shared().AgentTelemetryOff != in.Off {
 				fail(rw, err)
 				return
 			}
-			out.Refused = err.Error()
+			refused = err.Error()
 		}
-		out.settingsJSON = settingsState()
-		writeJSON(rw, out)
+		s, ok, canceled := prepareSettingsState(r, isWeb(w))
+		if canceled {
+			return
+		}
+		if !ok {
+			writeJSON(rw, struct {
+				Saved   bool   `json:"saved"`
+				Refused string `json:"refused,omitempty"`
+			}{Saved: true, Refused: refused})
+			return
+		}
+		writeJSON(rw, struct {
+			settingsJSON
+			Refused string `json:"refused,omitempty"`
+		}{settingsJSON: s, Refused: refused})
 	})
 	// whether agents' sign-ins are read and served as subscriptions
 	// (#1535): saved, the accounts read before are forgotten at once
@@ -3075,10 +3100,22 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 		}
-		out := settingsState()
-		if _, err := agent.Rekey(on); err != nil {
-			out.Rekeyed = err.Error()
+		var rekeyed string
+		if _, err := rekeyAgents(on); err != nil {
+			rekeyed = err.Error()
 		}
+		out, ok, canceled := prepareSettingsState(r, isWeb(w))
+		if canceled {
+			return
+		}
+		if !ok {
+			writeJSON(rw, struct {
+				Saved   bool   `json:"saved"`
+				Rekeyed string `json:"rekeyed,omitempty"`
+			}{Saved: true, Rekeyed: rekeyed})
+			return
+		}
+		out.Rekeyed = rekeyed
 		writeJSON(rw, out)
 	})
 	// the web pages that may call the gateway from a browser (#1051), as
@@ -3151,7 +3188,15 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, map[string]any{"settings": settingsState(), "port": res})
+		s, ok, canceled := prepareSettingsState(r, isWeb(w))
+		if canceled {
+			return
+		}
+		if !ok {
+			writeJSON(rw, map[string]any{"saved": true, "port": res})
+			return
+		}
+		writeJSON(rw, map[string]any{"settings": s, "port": res})
 	})
 	// the user's own masking rules, all of them each time: set on their own,
 	// so a pattern that doesn't compile is said and the rest are kept (#195)
@@ -3478,7 +3523,15 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, map[string]any{"settings": settingsState(), "added": added, "had": had})
+		s, ok, canceled := prepareSettingsState(r, isWeb(w))
+		if canceled {
+			return
+		}
+		if !ok {
+			writeJSON(rw, map[string]any{"saved": true, "added": added, "had": had})
+			return
+		}
+		writeJSON(rw, map[string]any{"settings": s, "added": added, "had": had})
 	})
 	// a search API's saved key, for its row's Show button (OnurBen on
 	// Discord); like a provider's, it never leaves this machine

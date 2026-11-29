@@ -32,7 +32,7 @@ function renderSearch(s, keep) {
   };
   const set = (body, done) => writingPrefs(api("settings/search-api", body))
     .then((ns) => { prefs = ns; searchDraft.err = ""; done?.(); renderSettings(); status(t("Saved"), "ok", 1500); })
-    .catch((e) => { searchDraft.err = e.message; status(e.message, "err"); renderSettings(); });
+    .catch((e) => { if (e.saved) { searchDraft.err = ""; done?.(); } else searchDraft.err = e.message; statusErr(e); renderSettings(); });
   const vendors = s.searchVendors || [];
   const d = searchDraft;
   if (!vendors.some((v) => v.id === d.vendor)) d.vendor = vendors[0]?.id || "";
@@ -306,7 +306,7 @@ function searchKeysRow(s, a, row, set) {
     (v) => set({ vendor: a.vendor, pick: v || "turns" })));
   const keys = (body, said) => writingPrefs(api("settings/search-keys", { vendor: a.vendor, ...body }))
     .then((r) => { prefs = r.settings; searchKeyAdding = null; renderSettings(); status(said?.(r) || t("Saved"), "ok", 1500); })
-    .catch((e) => { status(e.message, "err"); renderSettings(); });
+    .catch((e) => { if (e.saved) searchKeyAdding = null; statusErr(e); renderSettings(); });
   const list = el("div", "accts keys search-key-list");
   const seenAs = [a.key, a.url].join(" ");
   const ask = (fresh) => {

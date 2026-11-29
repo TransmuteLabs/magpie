@@ -886,7 +886,7 @@ function maskBlocked(r) {
       (prefs ? Promise.resolve() : loadSettings())
         .then(() => writingPrefs(api("settings/redact-actions", { actions: { ...(prefs.redactActions || {}), ...Object.fromEntries(kinds.map((k) => [k, "mask"])) } })))
         .then((ns) => { prefs = ns; if (state) state.settings = ns; b.textContent = t("Masked from now on"); status(t("Saved"), "ok", 1500); })
-        .catch((e) => { b.disabled = false; status(t(e.message), "err"); });
+        .catch((e) => { b.disabled = false; statusTErr(e); });
     };
     tools.append(b);
   }
@@ -959,7 +959,7 @@ function maskValueMenu(anchor, x, o) {
     { name: "Never mask", icon: EYE, off: !!why, why, run: () => {
       writingPrefs(api("masking/allow", { p: x.p }))
         .then((ns) => { prefs = ns; if (state) state.settings = ns; status(t("Sent as written in new messages; earlier ones stay masked, so the cache still holds"), "ok"); })
-        .catch((e) => status(t(e.message), "err"));
+        .catch(statusTErr);
     } },
   ]);
 }

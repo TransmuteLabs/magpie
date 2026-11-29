@@ -363,7 +363,7 @@ function renderGatewayLan() {
     gatewayLanBusy = true;
     writingPrefs(api("settings/lan", { on: v === "on" }))
       .then((ns) => { prefs = ns; if (ns.rekeyed) status(ns.rekeyed, "err"); })
-      .catch((e) => status(t(e.message), "err"))
+      .catch(statusTErr)
       .then(() => loadProviders().catch(() => {}))
       .finally(() => {
         gatewayLanBusy = false;

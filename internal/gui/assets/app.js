@@ -136,8 +136,9 @@ function prefState(path) {
   return ["state", "set", "sync", "agents/rescan", "settings/desktop-isolated", "settings/desktop-isolated-claude"].includes(path) ||
     /^(agents\/(connect|restart|disconnect|disconnect-offline|keep|reapply|stage|telemetry)\/[^/]+|profile\/(save|use|delete|rename))$/.test(path);
 }
-function prefShape(path) {
-  if (["agents/arrange", "agents/here", "usage/arrange", "plugin-pages/arrange", "tune/apply", "tune/undo", "tune/takeover", "settings/archive", "sessions/reads"].includes(path)) return "owned";
+function prefShape(path, body) {
+  if ((path === "settings/claude-cache" || path === "settings/claude-attribution") && body?.agent) return "";
+  if (["agents/arrange", "agents/here", "usage/arrange", "plugin-pages/arrange", "tune/apply", "tune/undo", "tune/takeover", "settings/archive", "settings/https", "sessions/reads"].includes(path)) return "owned";
   if (prefState(path)) return "state";
   if (path === "settings/port" || path === "settings/search-keys") return "settings";
   return path === "settings" || path.startsWith("settings/") && prefSettingsRoutes.has(path.slice(9)) ||
@@ -170,6 +171,7 @@ async function prefDeliver(data, since, signal) {
     result.stale = false;
   }
   const next = result.shape === "settings" ? { ...result.data, settings: prefSnapshot } : { ...prefSnapshot };
+  if (result.shape === "settings" && result.data?.saved === true && !Object.hasOwn(result.data, "settings")) delete next.saved;
   if (result.shape === "full") for (const key of ["refused", "rekeyed", "mtlsSaved"]) {
     if (Object.hasOwn(result.data, key)) next[key] = result.data[key];
   }
@@ -177,7 +179,7 @@ async function prefDeliver(data, since, signal) {
   return next;
 }
 async function api(path, body, heads, signal) {
-  const shape = body === undefined ? "" : prefShape(path);
+  const shape = body === undefined ? "" : prefShape(path, body);
   if (!shape) {
     const since = prefsWrites, read = ++prefRead;
     const data = await apiRequest(path, body, heads, signal);
@@ -196,7 +198,7 @@ async function api(path, body, heads, signal) {
     try { data = await apiRequest(path, body, heads, signal); accepted = true; }
     finally { prefVersion++; }
     if (shape === "owned" || shape === "state" && !request.overlap) return data;
-    const stale = request.overlap || shape === "full" && data?.saved === true;
+    const stale = request.overlap || data?.saved === true && (shape === "full" || shape === "settings" && !Object.hasOwn(data, "settings"));
     const snapshot = shape === "settings" ? data.settings : data, read = ++prefRead;
     if (!stale && read > prefReadAt) {
       prefSnapshot = { ...snapshot }; prefReadAt = read;
@@ -2062,7 +2064,7 @@ async function hideGuide() {
   } catch (err) {
     guideBusy = "";
     guideRedraw();
-    status(t(err.message), "err");
+    statusTErr(err);
   }
 }
 
@@ -2091,7 +2093,7 @@ function agSwitchLine(cls, on, say, hint, go) {
       renderAgents();
     } catch (err) {
       b.disabled = false;
-      status(t(err.message), "err");
+      statusTErr(err);
     }
   };
   return l;
@@ -21400,7 +21402,7 @@ function renderGitHubToken(s) {
   box.append(r);
   const set = (token) => writingPrefs(api("settings/github-token", { token }))
     .then((ns) => { prefs = ns; githubTokenErr = githubTokenDraft = ""; renderSettings(); status(t("Saved"), "ok", 1500); })
-    .catch((e) => { githubTokenErr = t(e.message); statusTErr(e); renderSettings(); });
+    .catch((e) => { if (e.saved) githubTokenErr = githubTokenDraft = ""; else githubTokenErr = t(e.message); statusTErr(e); renderSettings(); });
   const why = t("The library checks skills for updates with it: GitHub allows 5,000 requests an hour with a token, 60 without. It also installs skills from private repositories it can read; for public ones it needs no scopes.");
   if (s.githubTokenFrom === "settings") {
     sub.textContent = sub.title = s.githubTokenRefused ? t("GitHub refused this token: it may have expired or been revoked. Requests go without one (60 an hour) until it is replaced.") : why;
@@ -22574,7 +22576,7 @@ function renderRedactRules(s, row) {
   const rules = s.redactRules || [];
   const set = (next, done) => writingPrefs(api("settings/redact-rules", { rules: next }))
     .then((ns) => { prefs = ns; ruleDraft.err = ""; done?.(); renderSettings(); status(t("Saved"), "ok", 1500); })
-    .catch((e) => { ruleDraft.err = e.message; statusErr(e); renderSettings(); });
+    .catch((e) => { if (e.saved) { ruleDraft.err = ""; done?.(); } else ruleDraft.err = e.message; statusErr(e); renderSettings(); });
   const d = ruleDraft;
   const kind = input(d.kind, "API_KEY");
   const match = input(d.match, d.by === "prefix" ? "oc_sk_" : "oc_sk_[A-Za-z0-9]{20,}");
@@ -23051,7 +23053,7 @@ function checkinAccountRows(s, by) {
         prefs = await writingPrefs(api("settings/checkin-account", { key: a.key, on: v === "on" }));
         state.settings = prefs;
       } catch (err) {
-        status(t(err.message), "err");
+        statusTErr(err);
       }
       renderSettings();
     }));

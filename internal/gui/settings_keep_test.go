@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,9 +14,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/autostart"
 	"github.com/yetone/magpie/internal/extension"
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/requestpolicy"
@@ -584,6 +587,435 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 				t.Fatalf("desktop POST %s: %d %s", tc.path, deskReply.Code, deskReply.Body)
 			}
 			if !tc.shown(deskGot) || !strings.Contains(deskReply.Body.String(), env) || !strings.Contains(deskReply.Body.String(), `"gpuRendering":true`) {
+				t.Fatalf("desktop POST %s omitted desktop GPU settings: %s", tc.path, deskReply.Body)
+			}
+		})
+	}
+}
+
+func TestSettingsSpecializedEnvelopeEndpointsFollowPublicationContract(t *testing.T) {
+	var rekeyCalls int
+	cases := []struct {
+		name       string
+		path       string
+		setup      func(*testing.T, string)
+		body       func(string) string
+		checkSaved func(*testing.T, string)
+		checkAck   func(*testing.T, []byte)
+		checkFull  func(*testing.T, string, []byte)
+	}{
+		{
+			name: "agent-telemetry",
+			path: "/api/settings/agent-telemetry",
+			setup: func(t *testing.T, home string) {
+				codexDir := filepath.Join(home, ".codex")
+				if err := os.MkdirAll(filepath.Join(codexDir, "packages", "standalone"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte("[analytics]\nenabled = true\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			body: func(string) string { return `{"off":true}` },
+			checkSaved: func(t *testing.T, phase string) {
+				if !settings.Load().AgentTelemetryOff {
+					t.Fatalf("phase %s did not persist agentTelemetryOff", phase)
+				}
+			},
+			checkAck: func(t *testing.T, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("decode ack: %v (%s)", err, body)
+				}
+				refused, _ := raw["refused"].(string)
+				if len(raw) != 2 || raw["saved"] != true || !strings.Contains(refused, "Codex") {
+					t.Fatalf("agent-telemetry ack = %s, want saved + Codex refusal only", body)
+				}
+			},
+			checkFull: func(t *testing.T, phase string, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("phase %s decode raw: %v (%s)", phase, err, body)
+				}
+				if _, hasSaved := raw["saved"]; hasSaved {
+					t.Fatalf("phase %s full reply leaked saved key: %s", phase, body)
+				}
+				var got struct {
+					settingsJSON
+					Refused string `json:"refused"`
+				}
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatalf("phase %s decode full: %v (%s)", phase, err, body)
+				}
+				if !got.AgentTelemetryOff || !strings.Contains(got.Refused, "Codex") {
+					t.Fatalf("phase %s full reply = %s, want agentTelemetryOff + Codex refusal", phase, body)
+				}
+			},
+		},
+		{
+			name: "lan",
+			path: "/api/settings/lan",
+			setup: func(t *testing.T, _ string) {
+				rekeyCalls = 0
+				previousRekey := rekeyAgents
+				rekeyAgents = func([]*agent.Agent) ([]string, error) {
+					rekeyCalls++
+					return nil, errors.New("fixture rekey refused")
+				}
+				t.Cleanup(func() { rekeyAgents = previousRekey })
+			},
+			body: func(phase string) string {
+				if phase == "canceled" || phase == "web" {
+					return `{"on":true}`
+				}
+				return `{"on":false}`
+			},
+			checkSaved: func(t *testing.T, phase string) {
+				wantOn := phase == "canceled" || phase == "web"
+				wantCalls := map[string]int{"canceled": 1, "ack": 2, "web": 3, "desktop": 4}[phase]
+				if got := settings.Load().LAN; got != wantOn {
+					t.Fatalf("phase %s persisted lan = %v, want %v", phase, got, wantOn)
+				}
+				if rekeyCalls != wantCalls {
+					t.Fatalf("phase %s rekey calls = %d, want %d", phase, rekeyCalls, wantCalls)
+				}
+			},
+			checkAck: func(t *testing.T, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("decode ack: %v (%s)", err, body)
+				}
+				if len(raw) != 2 || raw["saved"] != true || raw["rekeyed"] != "fixture rekey refused" {
+					t.Fatalf("lan ack = %s, want saved + rekeyed only", body)
+				}
+			},
+			checkFull: func(t *testing.T, phase string, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("phase %s decode raw: %v (%s)", phase, err, body)
+				}
+				if _, hasSaved := raw["saved"]; hasSaved {
+					t.Fatalf("phase %s full reply leaked saved key: %s", phase, body)
+				}
+				var got settingsJSON
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatalf("phase %s decode full: %v (%s)", phase, err, body)
+				}
+				wantOn := phase == "web"
+				if got.LAN != wantOn || got.Rekeyed != "fixture rekey refused" {
+					t.Fatalf("phase %s full reply = %s, want lan=%v + rekeyed diagnostic", phase, body, wantOn)
+				}
+			},
+		},
+		{
+			name: "mtls/issue",
+			path: "/api/settings/mtls/issue",
+			setup: func(t *testing.T, home string) {
+				if err := os.MkdirAll(filepath.Join(home, "Downloads"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := settings.SetMTLS(true); err != nil {
+					t.Fatal(err)
+				}
+			},
+			body: func(phase string) string { return `{"name":"` + phase + `-dev"}` },
+			checkSaved: func(t *testing.T, phase string) {
+				wantName := phase + "-dev"
+				list, err := gateway.MTLSStore().List()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range list {
+					if c.Name == wantName {
+						return
+					}
+				}
+				t.Fatalf("phase %s did not persist client cert %q: %+v", phase, wantName, list)
+			},
+			checkAck: func(t *testing.T, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("decode ack: %v (%s)", err, body)
+				}
+				savedPath, _ := raw["mtlsSaved"].(string)
+				if len(raw) != 2 || raw["saved"] != true || !strings.Contains(savedPath, "magpie-ack-dev") {
+					t.Fatalf("mtls/issue ack = %s, want saved + mtlsSaved only", body)
+				}
+			},
+			checkFull: func(t *testing.T, phase string, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("phase %s decode raw: %v (%s)", phase, err, body)
+				}
+				if _, hasSaved := raw["saved"]; hasSaved {
+					t.Fatalf("phase %s full reply leaked saved key: %s", phase, body)
+				}
+				var got settingsJSON
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatalf("phase %s decode full: %v (%s)", phase, err, body)
+				}
+				wantName := phase + "-dev"
+				found := false
+				for _, c := range got.MTLSCerts {
+					if c.Name == wantName {
+						found = true
+						break
+					}
+				}
+				if !found || !strings.Contains(got.MTLSSaved, "magpie-"+wantName) {
+					t.Fatalf("phase %s full reply = %s, want issued cert %q + mtlsSaved", phase, body, wantName)
+				}
+			},
+		},
+		{
+			name: "port",
+			path: "/api/settings/port",
+			body: func(phase string) string {
+				if phase == "canceled" || phase == "web" {
+					return `{"port":3425}`
+				}
+				return `{"port":0}`
+			},
+			checkSaved: func(t *testing.T, phase string) {
+				wantPort := 0
+				if phase == "canceled" || phase == "web" {
+					wantPort = settings.DefaultPort
+				}
+				if got := settings.Load().Port; got != wantPort {
+					t.Fatalf("phase %s persisted port = %d, want %d", phase, got, wantPort)
+				}
+			},
+			checkAck: func(t *testing.T, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("decode ack: %v (%s)", err, body)
+				}
+				if _, hasSettings := raw["settings"]; hasSettings || len(raw) != 2 || raw["saved"] != true {
+					t.Fatalf("port ack = %s, want saved + port without settings", body)
+				}
+				var got struct {
+					Saved bool     `json:"saved"`
+					Port  portJSON `json:"port"`
+				}
+				if err := json.Unmarshal(body, &got); err != nil || !got.Saved || got.Port.Port != settings.DefaultPort {
+					t.Fatalf("port ack payload = %s, want saved + port %d", body, settings.DefaultPort)
+				}
+			},
+			checkFull: func(t *testing.T, phase string, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("phase %s decode raw: %v (%s)", phase, err, body)
+				}
+				if _, hasSaved := raw["saved"]; hasSaved || len(raw) != 2 {
+					t.Fatalf("phase %s full reply = %s, want settings + port only", phase, body)
+				}
+				var got struct {
+					Settings settingsJSON `json:"settings"`
+					Port     portJSON     `json:"port"`
+				}
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatalf("phase %s decode full: %v (%s)", phase, err, body)
+				}
+				wantPort := 0
+				if phase == "web" {
+					wantPort = settings.DefaultPort
+				}
+				if got.Port.Port != settings.DefaultPort || got.Settings.Port != wantPort {
+					t.Fatalf("phase %s full reply = %s, want port=%d settings.port=%d", phase, body, settings.DefaultPort, wantPort)
+				}
+			},
+		},
+		{
+			name: "search-keys",
+			path: "/api/settings/search-keys",
+			setup: func(t *testing.T, _ string) {
+				if err := provider.SetSearchAPI(provider.SearchAPI{Vendor: "tavily", Key: "tvly-seed"}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			body: func(phase string) string {
+				return `{"vendor":"tavily","add":"tvly-seed\ntvly-` + phase + `"}`
+			},
+			checkSaved: func(t *testing.T, phase string) {
+				wantKeys := map[string]int{"canceled": 2, "ack": 3, "web": 4, "desktop": 5}[phase]
+				gotKeys := 0
+				for _, a := range provider.StoredSearchAPIs() {
+					if a.Vendor == "tavily" {
+						gotKeys = len(a.Keys())
+					}
+				}
+				if gotKeys != wantKeys {
+					t.Fatalf("phase %s persisted %d tavily keys, want %d", phase, gotKeys, wantKeys)
+				}
+			},
+			checkAck: func(t *testing.T, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("decode ack: %v (%s)", err, body)
+				}
+				if _, hasSettings := raw["settings"]; hasSettings || len(raw) != 3 || raw["saved"] != true {
+					t.Fatalf("search-keys ack = %s, want saved + added + had without settings", body)
+				}
+				var got struct {
+					Saved      bool `json:"saved"`
+					Added, Had int
+				}
+				if err := json.Unmarshal(body, &got); err != nil || !got.Saved || got.Added != 1 || got.Had != 1 {
+					t.Fatalf("search-keys ack payload = %s, want saved + added=1 had=1", body)
+				}
+			},
+			checkFull: func(t *testing.T, phase string, body []byte) {
+				var raw map[string]any
+				if err := json.Unmarshal(body, &raw); err != nil {
+					t.Fatalf("phase %s decode raw: %v (%s)", phase, err, body)
+				}
+				if _, hasSaved := raw["saved"]; hasSaved || len(raw) != 3 {
+					t.Fatalf("phase %s full reply = %s, want settings + added + had only", phase, body)
+				}
+				var got struct {
+					Settings   settingsJSON `json:"settings"`
+					Added, Had int
+				}
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatalf("phase %s decode full: %v (%s)", phase, err, body)
+				}
+				wantKeys := map[string]int{"web": 4, "desktop": 5}[phase]
+				gotKeys := 0
+				for _, a := range got.Settings.SearchAPIs {
+					if a.Vendor == "tavily" {
+						gotKeys = a.Keys
+					}
+				}
+				if got.Added != 1 || got.Had != 1 || gotKeys != wantKeys {
+					t.Fatalf("phase %s full reply = %s, want added=1 had=1 keys=%d", phase, body, wantKeys)
+				}
+			},
+		},
+	}
+
+	const env = "WEBKIT_DISABLE_COMPOSITING_MODE=0"
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := sandboxHome(t)
+			t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+			t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+			t.Setenv("MAGPIE_NO_ACCOUNTS", "1")
+			t.Setenv("MAGPIE_PLUGIN_MARKET", "off")
+			t.Setenv("MAGPIE_ADDR", "")
+			t.Setenv("CODEX_HOME", "")
+
+			if err := provider.Save(provider.Provider{
+				ID:        "fixture-search",
+				Name:      "Settings search fixture",
+				Responses: "https://api.openai.com/v1",
+				Key:       "fixture",
+				Models:    []string{"gpt-5-mini"},
+				ListOff:   true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.setup != nil {
+				tc.setup(t, home)
+			}
+			picksPath := filepath.Join(filepath.Dir(provider.Path()), "auto-picks.json")
+			if err := os.WriteFile(picksPath, []byte(`{"seeded":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			provider.Changed()
+			t.Cleanup(provider.Changed)
+
+			previousServer := served.Swap(nil)
+			t.Cleanup(func() { served.Store(previousServer) })
+			previousLogin := loginState
+			t.Cleanup(func() { loginState = previousLogin })
+			oldRun := webkitRun
+			webkitRun = &webkitRunInfo{Auto: false, GPU: true, User: []string{env}}
+			t.Cleanup(func() { webkitRun = oldRun })
+
+			desktop := Handler(folderOnly{}, nil)
+			browser := Handler(appWebHost{webHost{}, nil}, nil)
+
+			// 1. Canceled request skips response body and auto-picks settlement while keeping persisted state.
+			reqCtx, cancel := context.WithCancel(t.Context())
+			loginState = func() autostart.State {
+				loginState = previousLogin
+				cancel()
+				return autostart.Off
+			}
+			canceled := do(desktop, httptest.NewRequestWithContext(reqCtx, http.MethodPost, tc.path, strings.NewReader(tc.body("canceled"))))
+			if canceled.Body.Len() != 0 {
+				t.Fatalf("canceled POST %s wrote body %q", tc.path, canceled.Body.String())
+			}
+			tc.checkSaved(t, "canceled")
+			picksRaw, err := os.ReadFile(picksPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var picks struct {
+				Search string `json:"searcher"`
+			}
+			if err := json.Unmarshal(picksRaw, &picks); err != nil {
+				t.Fatal(err)
+			}
+			if picks.Search != "" {
+				t.Fatalf("canceled POST %s settled auto-picks: %+v", tc.path, picks)
+			}
+
+			// 2. Unavailable account authority returns the specialized acknowledgment without publishing an unchecked snapshot.
+			catalog := extension.CatalogPath()
+			if err := os.MkdirAll(filepath.Dir(catalog), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(catalog, []byte(`[]`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			private := filepath.Join(filepath.Dir(catalog), "private")
+			if err := os.WriteFile(private, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ackReply := do(desktop, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body("ack"))))
+			if ackReply.Code != http.StatusOK {
+				t.Fatalf("POST %s without account authority = %d %s, want 200", tc.path, ackReply.Code, ackReply.Body)
+			}
+			tc.checkSaved(t, "ack")
+			tc.checkAck(t, ackReply.Body.Bytes())
+			picksRaw, err = os.ReadFile(picksPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(picksRaw, &picks); err != nil {
+				t.Fatal(err)
+			}
+			if picks.Search != "" {
+				t.Fatalf("unavailable-authority POST %s settled auto-picks: %+v", tc.path, picks)
+			}
+			if err := os.Remove(private); err != nil {
+				t.Fatal(err)
+			}
+
+			// 3. Browser responses omit desktop GPU settings while desktop responses keep them.
+			gpuOn := true
+			cur := settings.Load()
+			cur.GPURendering = &gpuOn
+			if err := settings.Save(cur); err != nil {
+				t.Fatal(err)
+			}
+			webReply := do(browser, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body("web"))))
+			if webReply.Code != http.StatusOK {
+				t.Fatalf("browser POST %s: %d %s", tc.path, webReply.Code, webReply.Body)
+			}
+			tc.checkSaved(t, "web")
+			tc.checkFull(t, "web", webReply.Body.Bytes())
+			if strings.Contains(webReply.Body.String(), env) || strings.Contains(webReply.Body.String(), `"gpuRendering"`) {
+				t.Fatalf("browser POST %s exposed desktop GPU settings: %s", tc.path, webReply.Body)
+			}
+			deskReply := do(desktop, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body("desktop"))))
+			if deskReply.Code != http.StatusOK {
+				t.Fatalf("desktop POST %s: %d %s", tc.path, deskReply.Code, deskReply.Body)
+			}
+			tc.checkSaved(t, "desktop")
+			tc.checkFull(t, "desktop", deskReply.Body.Bytes())
+			if !strings.Contains(deskReply.Body.String(), env) || !strings.Contains(deskReply.Body.String(), `"gpuRendering":true`) {
 				t.Fatalf("desktop POST %s omitted desktop GPU settings: %s", tc.path, deskReply.Body)
 			}
 		})

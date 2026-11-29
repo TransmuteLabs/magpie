@@ -71,7 +71,7 @@ function renderPort(s) {
         if (providers) loadProviders().catch(() => {});
         renderSettings();
       })
-      .catch((e) => { d.value = field.value; d.err = portSays(e.message); status(d.err, "err"); renderSettings(); });
+      .catch((e) => { if (e.saved) { portDraft = { value: null, err: "" }; statusErr({ message: portSays(e.message), saved: true }); } else { d.value = field.value; d.err = portSays(e.message); status(d.err, "err"); } renderSettings(); });
   };
   field.oninput = () => { d.value = field.value; };
   field.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") save.onclick(); if (e.key === "Escape") { portDraft = { value: null, err: "" }; renderPort(s); } };
@@ -94,7 +94,7 @@ function renderBareIds(s) {
   const now = !s.bareModelIDs ? "off" : s.bareModelIDsOnly ? "only" : "on";
   $("#bareIdsSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")], ["only", t("Only")]], now, (v) =>
     writingPrefs(api("settings/bare-ids", { on: v !== "off", only: v === "only" })).then((ns) => { prefs = state.settings = ns; renderSettings(); })
-      .catch((e) => { status(t(e.message), "err"); renderSettings(); })));
+      .catch(settingsErr)));
 }
 
 // renderBusyLoad, in Settings › Models › Routing with the other rows on
@@ -107,7 +107,7 @@ const BUSY_CUSTOM = -1;
 function renderBusyLoad(s) {
   const at = s.busyLoad || 0, sub = $("#busyLoadRow .sub"), d = busyDraft;
   const put = (n) => writingPrefs(api("settings/busy-load", { at: n })).then((ns) => { busyDraft = null; prefs = state.settings = ns; renderSettings(); })
-    .catch((e) => { status(t(e.message), "err"); renderSettings(); });
+    .catch((e) => { if (e.saved) busyDraft = null; settingsErr(e); });
   sub.dataset.en ??= sub.textContent; // its English, as translateStatic keeps it
   sub.classList.toggle("err", !!d?.err);
   sub.textContent = d ? d.err || t("A load is in percent, as the plugin reports it: 100 is all its vendor serves at once, and past 100 requests queue (200 is twice that). Type 1 to 9999") : t(sub.dataset.en);
@@ -167,7 +167,7 @@ function renderContextCap(s) {
     field.disabled = true;
     writingPrefs(api("settings/context-cap", { at })).finally(() => { contextCapPending = false; })
       .then(async (ns) => { prefs = state.settings = await prefDeliver(ns); renderSettings(); })
-      .catch((e) => { status(t(e.message), "err"); renderSettings(); });
+      .catch(settingsErr);
   };
   field.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") field.blur(); if (e.key === "Escape") { field.value = s.contextCap ? contextsText({ "*": s.contextCap }) : ""; field.blur(); } };
   field.onchange = save;
@@ -189,7 +189,7 @@ function renderContextCap(s) {
         mode.disabled = true;
         writingPrefs(api("settings/context-cap-mode", { all: v === "all" })).finally(() => { contextCapModePending = false; })
           .then(async (ns) => { prefs = state.settings = await prefDeliver(ns); renderSettings(); })
-          .catch((er) => { status(t(er.message), "err"); renderSettings(); });
+          .catch(settingsErr);
       },
       "Longest context holds", "context-cap-menu");
   };
@@ -220,7 +220,7 @@ function renderCORS(s) {
   const d = corsDraft;
   const set = (next, done) => writingPrefs(api("settings/cors", { origins: next }))
     .then((ns) => { prefs = ns; d.err = ""; done?.(); renderSettings(); status(t("Saved"), "ok", 1500); })
-    .catch((e) => { d.err = corsSays(e.message); status(d.err, "err"); renderSettings(); });
+    .catch((e) => { if (e.saved) { d.err = ""; done?.(); statusErr({ message: corsSays(e.message), saved: true }); } else { d.err = corsSays(e.message); status(d.err, "err"); } renderSettings(); });
   const field = input(d.value, "http://localhost:3000");
   field.className = "words rule-match";
   field.setAttribute("aria-label", t("Web page origin"));
@@ -293,10 +293,18 @@ function renderAllow(s) {
   const set = (next, done) => writingPrefs(api("settings/allowips", { ips: next }))
     .then((ns) => { prefs = ns; d.err = d.addr = ""; d.tried = null; done?.(); renderSettings(); status(t("Saved"), "ok", 1500); })
     .catch((e) => {
-      d.err = allowSays(e.message);
-      d.addr = /shut out (\S+), the address/.exec(e.message)?.[1] || "";
-      d.tried = d.addr ? { next, done } : null;
-      status(d.err, "err"); renderSettings();
+      if (e.saved) {
+        d.err = d.addr = "";
+        d.tried = null;
+        done?.();
+        statusErr({ message: allowSays(e.message), saved: true });
+      } else {
+        d.err = allowSays(e.message);
+        d.addr = /shut out (\S+), the address/.exec(e.message)?.[1] || "";
+        d.tried = d.addr ? { next, done } : null;
+        status(d.err, "err");
+      }
+      renderSettings();
     });
   const r = el("div", "row pref rule-row");
   const who = el("div", "who");
@@ -371,7 +379,7 @@ function renderMTLS(s) {
       prefs = ns; d.err = ""; done?.(); renderSettings();
       if (ns.mtlsSaved) status(t("Saved to {path}", { path: ns.mtlsSaved }), "ok", 4000);
     })
-    .catch((e) => { d.err = mtlsSays(e.message); status(d.err, "err"); renderSettings(); });
+    .catch((e) => { if (e.saved) { d.err = ""; done?.(); statusErr({ message: mtlsSays(e.message), saved: true }); } else { d.err = mtlsSays(e.message); status(d.err, "err"); } renderSettings(); });
   const row = (cls, name, sub, ...tools) => {
     const r = el("div", "row pref " + cls);
     const who = el("div", "who");
@@ -669,7 +677,7 @@ function renderLAN(s) {
     api("providers").then((r) => renderSideGw(r?.gateway), () => {});
     if (ns.rekeyed) status(ns.rekeyed, "err");
   })
-    .catch((e) => { status(t(e.message), "err"); renderSettings(); });
+    .catch(settingsErr);
   // MAGPIE_ADDR on the network (Docker's image, a service that carried
   // it) listens there whatever the switch says: the row says it is on, and
   // what turns it off (rael_tao on X: Off, and still [::] after a restart)
@@ -745,7 +753,7 @@ function renderJoin(s, box) {
   const d = joinDraft;
   const set = (password) => writingPrefs(api("settings/join", { password }))
     .then((ns) => { prefs = ns; joinDraft = { value: "", err: "" }; renderSettings(); status(t("Saved"), "ok", 1500); })
-    .catch((e) => { d.err = t(e.message); status(d.err, "err"); renderSettings(); });
+    .catch((e) => { if (e.saved) joinDraft = { value: "", err: "" }; else d.err = t(e.message); settingsErr(e); });
   const r = el("div", "row pref rule-row join-row");
   const who = el("div", "who");
   who.append(el("div", "name", t("Join with a password")),

@@ -20,7 +20,7 @@ window.desktopTwinBtn = function (a) {
       status(t("Open Claude Magpie from Applications"), "ok");
     } catch (err) {
       renderAgents();
-      status(t(err.message), "err");
+      statusTErr(err);
     }
   };
   return b;
