@@ -379,3 +379,57 @@ func TestBiliPIDesktopThroughPrefix(t *testing.T) {
 		t.Fatalf("ran %v", f.runs)
 	}
 }
+
+func TestPIDesktopMCPBlockedPath(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		blockerRel string
+		wantSkills bool
+	}{
+		{name: "agents_dir_is_file", blockerRel: ".agents", wantSkills: false},
+		{name: "servers_dir_is_file", blockerRel: filepath.Join(".agents", "servers"), wantSkills: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := sandbox(t)
+			piDesktopHere(t, h)
+			blocker := filepath.Join(h, tc.blockerRel)
+			write(t, blocker, "blocker\n")
+
+			tg := targetByID("pi-desktop")
+			if tg == nil {
+				t.Fatal("pi-desktop target missing while instructions are open")
+			}
+			if tg.MCP != nil {
+				t.Fatalf("blocked MCP target left open: %+v", tg.MCP)
+			}
+			if (tg.Skills != "") != tc.wantSkills {
+				t.Fatalf("skills = %q, want open=%v", tg.Skills, tc.wantSkills)
+			}
+
+			srv := Server{Name: "fs", Transport: "stdio", Command: "npx", Args: []string{"-y", "@mcp/fs"}, Agents: []string{"pi-desktop"}}
+			ok(t)(SaveServer("", srv))
+			ok(t)(Sync())
+			if got := read(t, blocker); got != "blocker\n" {
+				t.Fatalf("blocker changed: %q", got)
+			}
+
+			v, err := Read(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(v.Servers, func(s ServerView) bool { return s.Name == "fs" }) {
+				t.Fatalf("saved server missing from Read(nil): %+v", v.Servers)
+			}
+			if i := slices.IndexFunc(v.Agents, func(a AgentView) bool { return a.ID == "pi-desktop" }); i < 0 || v.Agents[i].MCP != "" {
+				t.Fatalf("Read(nil) pi-desktop agent view: %+v", v.Agents)
+			}
+
+			if !tc.wantSkills {
+				write(t, filepath.Join(h, ".pi", "agent", "CLAUDE.md"), "# mine\n")
+				if tg := targetByID("pi-desktop"); tg != nil {
+					t.Fatalf("pi-desktop target stayed open with all slots blocked: %+v", tg)
+				}
+			}
+		})
+	}
+}

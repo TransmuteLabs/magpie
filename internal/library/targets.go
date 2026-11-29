@@ -1326,7 +1326,8 @@ func (t *Target) open() bool {
 	if t.Instructions != "" && agent.Taken(filepath.Dir(t.Instructions)) {
 		t.Instructions, t.Override, t.Note, t.Profile = "", "", "", false
 	}
-	if t.MCP != nil && slices.ContainsFunc(t.MCP.files(), func(p string) bool { return agent.Taken(filepath.Dir(p)) }) {
+	if t.MCP != nil && ((t.MCP.Format == fmtPIDesktop && agent.Taken(t.MCP.Path)) ||
+		slices.ContainsFunc(t.MCP.files(), func(p string) bool { return agent.Taken(filepath.Dir(p)) })) {
 		t.MCP, t.MCPVia = nil, ""
 	}
 	if t.Skills != "" && agent.Taken(t.Skills) {
