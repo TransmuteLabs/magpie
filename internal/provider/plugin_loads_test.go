@@ -2,8 +2,11 @@ package provider
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,8 +106,42 @@ func TestModelLoadSpansOverAccounts(t *testing.T) {
 	if v, ok := got["acme/b"].(float64); !ok || v != 70 {
 		t.Fatalf("/api/model-loads acme/b = %#v; want 70", got["acme/b"])
 	}
+	// each account's by the same refs, for the Agents page's and the
+	// picker's title (Axel Burks on Discord), a lone account's too
+	each, _ := got["@each"].(map[string][]AccountLoad)
+	if !slices.Equal(each["acme/a"], []AccountLoad{{User: one, Load: 50}, {User: two, Load: 10}}) || !slices.Equal(each["acme/b"], []AccountLoad{{User: one, Load: 70}}) {
+		t.Fatalf("/api/model-loads @each = %#v; want acme/a %s 50 and %s 10, acme/b %s 70", got["@each"], one, two, one)
+	}
 	if _, ok := got["@held"]; ok {
 		t.Fatalf("@held with no agent held: %#v", got["@held"])
+	}
+}
+
+// A model one account alone serves names that account under its load,
+// as two do (Axel Burks on Discord: account1: 28%), with no time in it
+// for a poll to see change; a provider whose accounts aren't listed
+// names none.
+func TestModelLoadNamesALoneAccount(t *testing.T) {
+	loadsAcme(t)
+	now := time.Now()
+	plugin.NoteAccountLoadsForTest("acme", "acme", map[string]float64{"b": 28}, now)
+	p, err := Find("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := p.ModelLoadSpans(now)("b")
+	if !ok {
+		t.Fatal("b has no load")
+	}
+	named := s.Named()
+	if one := acmeUser(t, "acme"); len(named) != 1 || named[0].User != one || named[0].Load != 28 {
+		t.Fatalf("b names %+v; want %s's 28 alone", named, one)
+	}
+	if b, _ := json.Marshal(named); strings.Contains(string(b), `"at"`) {
+		t.Fatalf("named loads carry a time: %s", b)
+	}
+	if got := (LoadSpan{Lo: 5, Hi: 5, Each: []AccountLoad{{Load: 5, At: now}}}).Named(); got != nil {
+		t.Fatalf("an unnamed provider's figure names %+v", got)
 	}
 }
 
@@ -126,10 +163,49 @@ func TestModelLoadsHeldAgent(t *testing.T) {
 	if v, ok := held["claude"]["acme"]["acme/a"].(float64); !ok || v != 10 {
 		t.Fatalf("claude's acme/a = %#v; want two's 10", held["claude"]["acme"])
 	}
+	// its title names the account it is held to, that one alone
+	two := acmeUser(t, "acme#2")
+	if each, _ := held["claude"]["acme"]["@each"].(map[string][]AccountLoad); !slices.Equal(each["acme/a"], []AccountLoad{{User: two, Load: 10}}) {
+		t.Fatalf("claude's acme @each = %#v; want %s's 10 alone", held["claude"]["acme"]["@each"], two)
+	}
 	if _, ok := held["codex"]; ok {
 		t.Fatal("an agent not held has a figure of its own")
 	}
 	if v, ok := got["acme/a"].([2]float64); !ok || v != [2]float64{10, 50} {
 		t.Fatalf("acme/a = %#v; want [10 50]", got["acme/a"])
+	}
+}
+
+// A tag a plugin gave a model while it runs (magpie.tag) reaches the
+// pages by the model's ref with no load reported at all, by the id the
+// user lists it by too, and the editor reads it by either (Axel Burks on
+// Discord); one not listed yet is kept by its own id for when it is.
+func TestModelLoadsCarryTags(t *testing.T) {
+	loadsAcme(t)
+	plugin.ForgetTags()
+	t.Cleanup(plugin.ForgetTags)
+	fast, none := "fast", ""
+	plugin.NoteTagsForTest("acme", map[string]*string{"a": &fast, "B": &none, "soon": &fast})
+	setID(t, "acme/a", "alpha")
+	got, _ := ModelLoads(time.Now())["@tags"].(map[string]string)
+	if want := map[string]string{"acme/a": "fast", "acme/alpha": "fast", "acme/b": "", "acme/soon": "fast"}; !maps.Equal(got, want) {
+		t.Fatalf("@tags = %#v; want %#v", got, want)
+	}
+	p, err := Find("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag, ok := p.PluginTag("alpha"); !ok || tag != "fast" {
+		t.Fatalf("PluginTag(alpha) = %q, %v; want its own a's fast", tag, ok)
+	}
+	if tag, ok := p.PluginTag("b"); !ok || tag != "" {
+		t.Fatalf("PluginTag(b) = %q, %v; want none, given", tag, ok)
+	}
+	if _, ok := p.PluginTag("c"); ok {
+		t.Fatal("a model given no tag has one")
+	}
+	plugin.ForgetTags()
+	if _, ok := ModelLoads(time.Now())["@tags"]; ok {
+		t.Fatal("@tags with none given")
 	}
 }

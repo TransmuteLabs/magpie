@@ -368,6 +368,17 @@ tag and not the browser's. Chromium and WebKit, at 1100px and 390px.
 `TestDatesFollowGUILanguage` (Go, run in CI) fails on any formatting call in
 the assets given no locale, `[]` or `undefined`.
 
+`codex-scope.test.cjs` checks Codex's "applies to" on the window's opened,
+connected Codex row (wendy94ji1 on X): the row, its picker and the status
+line say All of Codex and codex -p magpie only in the page's language, the
+pick posts the scope and the status line says to start `codex -p magpie`,
+and a refusal is said in the page's language. Chromium and WebKit, in
+English, Chinese, Traditional Chinese, Japanese and German; the API is faked.
+
+```sh
+node --test internal/gui/tests/codex-scope.test.cjs
+```
+
 `agent-disconnect-preview.test.cjs` checks the disconnect confirmation's
 file previews fill the body instead of the editor's label column. omp and
 Codex previews, restored values, expanding hidden lines, scrolling, Cancel,
@@ -2357,6 +2368,13 @@ failed assertions. These browser checks run through `make test-ui`, separately
 from `make test` (which is Go only) and from the UI preview workflow (which
 only records screenshots).
 The Test workflow does not run this suite.
+
+`quota-refresh-plan-balance.test.cjs` refreshes an Ollama Cloud key whose
+plan and credits are two cards of one account (one key, and two named keys),
+alone and with an older whole-page read landing under it, and checks that the
+page keeps one card a key, each card replaced by its own reading, in English
+and Chinese on Chromium and WebKit. `MAGPIE_QUOTA_ASSETS` points it at an
+older asset directory to see it fail. The API is faked.
 
 `quota-refresh-order.test.cjs`, `usage-stale-answer.test.cjs` and
 `providers-fetching-retry.test.cjs` use Node's VM and need no browser. Set

@@ -142,7 +142,7 @@ function prefShape(path, body) {
   if (prefState(path)) return "state";
   if (path === "settings/port" || path === "settings/search-keys") return "settings";
   return path === "settings" || path.startsWith("settings/") && prefSettingsRoutes.has(path.slice(9)) ||
-    ["proxies/save", "proxies/delete", "masking/allow", "appearance/wallpaper"].includes(path) ? "full" : "";
+    ["proxies/save", "proxies/delete", "masking/allow", "masking/import", "appearance/wallpaper"].includes(path) ? "full" : "";
 }
 async function readPrefSnapshot(signal) {
   let version, read, snapshot;
@@ -630,9 +630,9 @@ function renderAgents() {
     const extras = el("span", "extras-cell");
     const fieldBtn = (f, cls) => {
       const b = el("button", "field " + cls);
-      const opt = optionFor(f, f.value);
+      const opt = ownOpt(f, optionFor(f, f.value));
       b.title = claudePicks(a, f) && !f.value ? t("{label}: {value}", { label: t(f.label), value: t(AUTO_MODE_UNSET) }) + "\n" + t(CLAUDE_PICKS)
-        : t("{label}: {value}", { label: t(f.label), value: f.value || t("agent default") }) + (opt?.note ? ` · ${opt.note}` : "");
+        : t("{label}: {value}", { label: t(f.label), value: (ownWords(f) && opt?.label) || f.value || t("agent default") }) + (opt?.note ? ` · ${opt.note}` : "");
       if (f.value && opt?.direct) b.title += "\n" + directSaid(a, opt);
       const effort = f.key === "effort" || f.label === "effort" || f.label === "thinking" || TIER_EFFORTS.includes(f.label) || f.label === SUB_EFFORT;
       if (opt?.icon || opt?.icons?.length) b.append(optionIcon(opt));
@@ -645,7 +645,7 @@ function renderAgents() {
       if (f.menu) b.title = f.options.map((o) => `${o.label}: ${o.note}`).join("\n");
       b.append(el("span", "v" + (f.value || f.custom ? "" : " empty"), shown));
       if (f.value && opt?.fast) b.append(fastTag(opt.ultra));
-      if (f.value && opt?.ref) { b.dataset.ref = opt.ref; b.dataset.agent = a.id || ""; if (opt.tag) b.append(modelTag(opt.tag)); const g = loadTag(loadOf(opt.ref, a.id)); if (g) b.append(g); }
+      if (f.value && opt?.ref) { b.dataset.ref = opt.ref; b.dataset.agent = a.id || ""; b.listedTag = opt.tag; const mt = modelTag(tagFor(opt.ref, opt.tag)); if (mt) b.append(mt); const g = loadTag(...loadOf(opt.ref, a.id)); if (g) b.append(g); }
       const c = el("span", "chev");
       c.append(svg(CHEV, 11, 1.7));
       b.append(c);
@@ -4152,6 +4152,11 @@ const hermesBot = (f) => f.key.startsWith("profile:");
 // Pi's protocol, the api magpie's models are asked on (pi_protocol.go): a
 // row of its own in the opened row, not a control on the row
 const protocolField = (f) => f.label === "protocol";
+// a field whose choices are magpie's own words, not model names (Codex's
+// sign-in, a protocol, Codex's applies to): said in the page's language,
+// where applies to read "All of Codex" in English (wendy94ji1 on X)
+const ownWords = (f) => f.label === "sign-in" || f.label === "applies to" || protocolField(f);
+const ownOpt = (f, o) => o && ownWords(f) ? { ...o, label: t(o.label), note: t(o.note) } : o;
 const codexRowed = (a, f) => a.id === "codex" && !gatewayMode && (f.label === SUB_MODEL || f.label === MEMORIES);
 // Lead's pick ("") takes the model the lead names; Same as the lead holds
 // every subagent to the lead's own (cleverpigo on X)
@@ -5502,20 +5507,21 @@ function rateTag(rate = 0, was = 0) {
 
 // loadTag: how busy its plugin says the model is now (magpie.load), n a
 // percent, or [least, most] over the accounts that serve it when they
-// differ (Axel Burks on Discord); each, where the editor has it, names
-// every account's in the title
+// differ (Axel Burks on Discord); each (models[].loads, or
+// /api/model-loads' @each) names every account's in the title
 function loadTag(n, each) {
   if (n == null) return null;
   const [lo, hi = lo] = [n].flat().map(Math.round), one = lo === hi;
   const g = el("span", "badge ctx load", one ? lo + "%" : `${lo}–${hi}%`);
   g.title = one ? t("{n}% busy now, as its plugin says", { n: lo }) : t("{lo}–{hi}% busy now over its accounts, as its plugin says", { lo, hi });
-  if (each?.[1]) g.title += each.map((e) => "\n" + t("{label}: {value}", { label: e.user, value: Math.round(e.load) + "%" })).join("");
+  if (each?.[0]) g.title += each.map((e) => "\n" + t("{label}: {value}", { label: e.user, value: Math.round(e.load) + "%" })).join("");
   return g;
 }
 
 // modelTag: the few words a plugin gives a model (m.tag, at most 16
-// characters, axelburks), drawn as text beside its load
+// characters, axelburks), drawn as text beside its load; none for none
 function modelTag(s) {
+  if (!s) return null;
   const g = el("span", "badge ctx mtag", s);
   g.title = s;
   return g;
@@ -5615,28 +5621,43 @@ function speedTag(o) {
 }
 
 // modelLoads: by ref lowercased, read every 30s at most (axelburks)
-let modelLoads = {}, loadsRead = 0;
+// and the tags plugins changed ("@tags"), which the provider editor's
+// models draw again by (editorModels) once a read came back (loadsSeen)
+let modelLoads = {}, loadsRead = 0, editorModels = null, loadsSeen = false;
 function readLoads(rows) {
-  if (Date.now() - loadsRead < 3e4 || (rows && !$(".field[data-ref]"))) return;
+  const ed = editorModels?.chips.isConnected && editorModels;
+  if (Date.now() - loadsRead < 3e4 || (rows && !$(".field[data-ref]") && !ed)) return;
   loadsRead = Date.now();
   api("model-loads").then((l) => {
     l ||= {};
+    loadsSeen = true;
     if (JSON.stringify(l) === JSON.stringify(modelLoads)) return;
+    const tagsWere = JSON.stringify(modelLoads["@tags"]);
     modelLoads = l;
     for (const b of $$(".field[data-ref]")) {
-      b.querySelector(".load")?.remove();
-      const g = loadTag(loadOf(b.dataset.ref, b.dataset.agent));
-      if (g) b.insertBefore(g, b.querySelector(".chev"));
+      for (const x of b.querySelectorAll(".mtag, .load")) x.remove();
+      const chev = b.querySelector(".chev"), mt = modelTag(tagFor(b.dataset.ref, b.listedTag)), g = loadTag(...loadOf(b.dataset.ref, b.dataset.agent));
+      if (mt) b.insertBefore(mt, chev);
+      if (g) b.insertBefore(g, chev);
     }
+    if (ed && JSON.stringify(l["@tags"]) !== tagsWere) ed.draw();
     if (pick?.modelPicker) { const o = pick.items?.[pick.cursor]; filter(o && ((x) => x === o)); }
   }).catch(() => { loadsRead = 0; });
 }
-// loadOf: ref's load, a model@size's its model's; for an agent set to
-// one account of the provider (agentAccounts), that account's alone
+// loadOf: ref's load and each account's ("@each"), a model@size's its
+// model's; for an agent set to one account of the provider
+// (agentAccounts), that account's alone
 function loadOf(ref, agent) {
-  const k = (ref || "").toLowerCase(), at = k.lastIndexOf("@");
-  const loads = modelLoads["@held"]?.[(agent || "").toLowerCase()]?.[k.slice(0, k.indexOf("/"))] || modelLoads;
-  return loads[k] ?? (at > k.indexOf("/") + 1 ? loads[k.slice(0, at)] : null);
+  let k = (ref || "").toLowerCase();
+  const at = k.lastIndexOf("@"), loads = modelLoads["@held"]?.[(agent || "").toLowerCase()]?.[k.slice(0, k.indexOf("/"))] || modelLoads;
+  if (loads[k] == null && at > k.indexOf("/") + 1) k = k.slice(0, at);
+  return [loads[k], loads["@each"]?.[k]];
+}
+// tagFor: ref's tag as its plugin gave it since it listed it ("@tags",
+// magpie.tag; "" for none), a model@size's its model's, else listed's
+function tagFor(ref, listed) {
+  const tags = modelLoads["@tags"] || {}, k = (ref || "").toLowerCase(), at = k.lastIndexOf("@");
+  return tags[k] ?? (at > k.indexOf("/") + 1 ? tags[k.slice(0, at)] : null) ?? listed;
 }
 
 // groupHead: a picker section's header; the agent's own models' says whose
@@ -5668,7 +5689,7 @@ function renderList() {
     if (hasIcons) li.append(optionIcon(o));
     const words = el("span", "option-words");
     // a choice of magpie's own (Codex's sign-in) reads in the page's language
-    const own = pick.field.label === "sign-in" || protocolField(pick.field);
+    const own = ownWords(pick.field);
     words.append(el("span", "v", own ? t(o.label || o.value) : o.label || o.value));
     const tell = tellTag(o.tell);
     if (tell) words.append(tell);
@@ -5679,8 +5700,9 @@ function renderList() {
     if (ctx) words.append(ctx);
     const speed = pick.modelPicker && speedTag(o);
     if (speed) words.append(speed);
-    if (pick.modelPicker && o.tag) words.append(modelTag(o.tag));
-    const busy = pick.modelPicker && loadTag(loadOf(o.ref, pick.agent?.id));
+    const mt = pick.modelPicker && modelTag(tagFor(o.ref, o.tag));
+    if (mt) words.append(mt);
+    const busy = pick.modelPicker && loadTag(...loadOf(o.ref, pick.agent?.id));
     if (busy) words.append(busy);
     // an Aside account's note: its e-mail (as is), then magpie's words
     let note = o.note && o.note !== (o.label || o.value) ? (own ? t(o.note) : asideAccount(pick.agent, pick.field) ? o.note.split(" · ").map((w) => t(w)).join(" · ") : o.note) : "";
@@ -6013,7 +6035,7 @@ async function setPick(agent, field, value, opt) {
     state = next;
     renderAgents();
     flash();
-    const shown = opt?.label || value;
+    const shown = ownOpt(field, opt)?.label || value;
     if (state.notice) status(withNotice(`${agent.name} → ${shown}`, state.notice), "warn", 9000);
     else if (leaving && value === "") status(t(agent.id === "reasonix" ? "{agent} no longer goes through magpie; its own settings are back" : "{agent} no longer goes through magpie · on its own default", { agent: agent.name }), "ok", 6000);
     else if (opt?.direct) status(`${agent.name} ${t(field.label)} → ${shown} · ${t("straight to {vendor}, not through magpie", { vendor: opt.direct })}`, "ok", 6000);
@@ -6024,7 +6046,9 @@ async function setPick(agent, field, value, opt) {
       field.value = was;
       renderAgents();
     }
-    statusErr(e);
+    // magpie's refusal in the page's language (Codex's applies to while
+    // only its base URL is routed)
+    statusTErr(e);
   }
 }
 
@@ -6847,7 +6871,7 @@ function renderExcluded() {
       quiet.onclick = () => providerAction("quiet", { id: x.provider });
       const out = el("button", "link", t("Sign out"));
       out.title = t("magpie signs out the accounts it keeps for {name}; adding it again signs in afresh", { name: x.agentName });
-      out.onclick = () => askForgetAccount(x);
+      out.onclick = () => forgetAsk("askForgetAccount", x);
       r.lastChild.append(" ", back, " · ", quiet, " · ", out);
     }
     // an agent signed out here (a banned account logged out, say) lists
@@ -6863,111 +6887,16 @@ function renderExcluded() {
     if (x.signedOut && x.users?.length) {
       const rm = el("button", "link", t("Remove"));
       rm.title = t("magpie forgets the accounts it saved; {agent}'s own files are left as they are", { agent: x.agentName });
-      rm.onclick = () => askForgetSaved(x);
+      rm.onclick = () => forgetAsk("askForgetSaved", x);
       r.lastChild.append(x.retry ? " · " : " ", rm);
     }
     box.append(r);
   }
 }
 
-// askForgetSaved asks before magpie drops the accounts it saved of an agent
-// signed out here, as a reset asks; it forgets only magpie's copies, never
-// the agent's own files or keychain. It is the reset's dialog, so the
-// backdrop and Escape close it the same way.
-function askForgetSaved(x) {
-  const ed = el("div", "editor forget-ask");
-  const head = el("div", "ehead");
-  head.append(icon(x.agentIcon), el("b", "", t(x.users.length === 1 ? "Remove {agent}'s saved account?" : "Remove {agent}'s {n} saved accounts?", { agent: x.agentName, n: x.users.length })));
-  ed.append(head);
-  ed.append(el("p", "lib-confirm", t("magpie forgets its copy of {users}. {agent}'s own files and sign-in, and the account itself, are left as they are.", { users: x.users.join(", "), agent: x.agentName })));
-  const bar = el("div", "bar");
-  const go = el("button", "text primary danger-fill", t("Remove"));
-  go.onclick = async (e) => {
-    e.stopPropagation();
-    go.disabled = true;
-    go.classList.add("busy");
-    for (const [i, user] of x.users.entries()) {
-      const last = i === x.users.length - 1;
-      if (!await accountAction("login/forget", { agent: x.agent, user }, last ? t("{user} removed", { user: x.users.join(", ") }) : "", true)) {
-        go.disabled = false;
-        go.classList.remove("busy");
-        return;
-      }
-    }
-    closeConfirmAsk();
-  };
-  const cancel = el("button", "text", t("Cancel"));
-  cancel.onclick = cancelAsk;
-  bar.append(el("span", "grow"), cancel, go);
-  ed.append(bar);
-  confirmAsk = ed;
-  openModal(ed);
-  $("#modal").classList.add("lib");
-  cancel.focus();
-}
-
-// askForgetAccount asks before magpie signs a removed account out for
-// good: what magpie keeps of its sign-ins goes, so adding it again signs in
-// afresh rather than bringing the old account back (#694). The vendor's
-// account itself is left as it is.
-function askForgetAccount(x) {
-  const ed = el("div", "editor forget-ask");
-  const head = el("div", "ehead");
-  head.append(icon(x.agentIcon), el("b", "", t("Sign {name} out of magpie?", { name: x.agentName })));
-  ed.append(head);
-  ed.append(el("p", "lib-confirm", t("magpie signs out the accounts it keeps for {name} and forgets them; adding {name} again signs in afresh. The account itself is left as it is.", { name: x.agentName })));
-  // the one Codex is signed in to goes last, and Codex with it (ForgetLogin)
-  if (x.agent === "codex") ed.append(el("p", "lib-confirm", t("Codex itself is signed out too, as codex logout does.")));
-  const bar = el("div", "bar");
-  const go = el("button", "text primary danger-fill", t("Sign out"));
-  go.onclick = async (e) => {
-    e.stopPropagation();
-    go.disabled = true;
-    go.classList.add("busy");
-    // failed, the ask stays with the error in it rather than close over it
-    // (#874: the error showed for a blink as the ask closed)
-    if (await providerAction("forget", { id: x.provider, ownerRevision: x.ownerRevision }, t("{name} signed out", { name: x.agentName }))) closeConfirmAsk();
-    else go.disabled = false;
-  };
-  const cancel = el("button", "text", t("Cancel"));
-  cancel.onclick = cancelAsk;
-  bar.append(el("span", "grow"), cancel, go);
-  ed.append(bar);
-  confirmAsk = ed;
-  openModal(ed);
-  $("#modal").classList.add("lib");
-  cancel.focus(NO_SCROLL);
-}
-
-// askSignOutLogin asks before Codex is signed out of its only account, as
-// codex logout does: its sign-in file goes and magpie forgets the account.
-// It is the reset's dialog, so the backdrop and Escape close it the same way,
-// back to the provider's editor it was asked from.
-function askSignOutLogin(a, l) {
-  const ed = el("div", "editor forget-ask");
-  const head = el("div", "ehead");
-  head.append(icon(a.agentIcon), el("b", "", t("Sign {agent} out of {user}?", { agent: a.agentName, user: l.user })));
-  ed.append(head);
-  ed.append(el("p", "lib-confirm", t("{agent} is signed out, as codex logout does, and magpie forgets the account. Sign in again to use it; an open {agent} may need quitting and opening again. The account itself is left as it is.", { agent: a.agentName })));
-  const bar = el("div", "bar");
-  const go = el("button", "text primary danger-fill", t("Sign out"));
-  go.onclick = async (e) => {
-    e.stopPropagation();
-    go.disabled = true;
-    go.classList.add("busy");
-    if (await accountAction("login/forget", { agent: a.agent, user: l.user }, t("{agent} signed out of {user}", { agent: a.agentName, user: l.user }), true)) closeConfirmAsk();
-    else go.disabled = false;
-  };
-  const cancel = el("button", "text", t("Cancel"));
-  cancel.onclick = cancelAsk;
-  bar.append(el("span", "grow"), cancel, go);
-  ed.append(bar);
-  ed.back = renderProviders; // the provider's editor it was asked from
-  confirmAsk = ed;
-  openModal(ed);
-  $("#modal").classList.add("lib");
-  cancel.focus(NO_SCROLL);
-}
+// askForgetSaved, askForgetAccount and askSignOutLogin are in forgetask.js,
+// imported when one of them is asked.
+const forgetAsk = (k, ...a) => import("./forgetask.js").then((m) => m[k](...a), statusErr);
 
 // accountPlan is the account's chip: its vendor and plan, the plan alone
 // when it already names the vendor (a plugin's own "Zed Pro").
@@ -7573,7 +7502,7 @@ function renderAdd() {
         back.onclick = (e) => { e.stopPropagation(); providerAction("show", { id: x.provider }, t("{name} added back", { name: x.agentName })); };
         const out = el("button", "text action danger", t("Sign out…"));
         out.title = t("magpie forgets its accounts; adding it again signs in afresh");
-        out.onclick = (e) => { e.stopPropagation(); askForgetAccount(x); };
+        out.onclick = (e) => { e.stopPropagation(); forgetAsk("askForgetAccount", x); };
         const acts = el("span", "acts");
         acts.append(back, out);
         r.append(icon(x.agentIcon), nm, acts);
@@ -11943,7 +11872,9 @@ function renderModels(p) {
       if (free) c.append(el("span", "badge free", t("free")));
       const rate = rateTag(m.rate, m.rateWas);
       if (rate) c.append(rate);
-      if (m.tag) c.append(modelTag(m.tag));
+      // before a read of loads, the tag as /api/providers had it
+      const mt = modelTag(loadsSeen ? tagFor(p.id + "/" + m.id, "tagListed" in m ? m.tagListed : m.tag) : m.tag);
+      if (mt) c.append(mt);
       const load = loadTag(m.loadTo != null ? [m.load, m.loadTo] : m.load, m.loads);
       if (load) c.append(load);
       const ctx = contextTag(m.context, m.name);
@@ -12011,6 +11942,8 @@ function renderModels(p) {
     drawLost();
     drawHiders();
   };
+  editorModels = { chips, draw }; // drawn again when a plugin changes a tag (readLoads)
+  readLoads();
   // agents whose own list (the Agents page) leaves a model out
   const hiders = (id) => (p.agents || []).filter((a) => a.hides?.includes(id)).map((a) => a.name);
   const drawHiders = () => {
@@ -14113,7 +14046,7 @@ function renderAccounts(a, p) {
         // Codex's only account: signed out, as codex logout does
         const out = el("button", "text quiet", t("Sign out"));
         out.title = t("Signs Codex out of this account, as codex logout does");
-        out.onclick = () => askSignOutLogin(a, l);
+        out.onclick = () => forgetAsk("askSignOutLogin", a, l);
         line.append(out);
       } else if (a.agent === "codex" || a.agent === "claude" && ls.some((o) => o !== l && !o.token)) {
         // switched to another first, then removed (ForgetLogin, #4532)
@@ -16520,16 +16453,18 @@ function loadQuotaHist() {
 // A whole-page reply can have left the backend before a card's refresh
 // completed. Keep each card refreshed since this read began, including a
 // card the older reply did not yet contain. A later read may replace it.
+// An account's cards go together: a plan's and its key's balance share
+// its key (Ollama Cloud's allowance and credits).
 function keepRefreshedQuotas(next, began) {
-  const kept = new Map((quotas || []).filter(q => quotaRefreshVersions.get(usageAcctKey(q)) > began).map(q => [usageAcctKey(q), q]));
+  const newer = (quotas || []).filter(q => quotaRefreshVersions.get(usageAcctKey(q)) > began), kept = new Set(newer.map(usageAcctKey));
+  const of = key => newer.filter(q => usageAcctKey(q) === key);
   const out = next.flatMap(q => {
-    const key = usageAcctKey(q), newer = kept.get(key);
-    kept.delete(key);
+    const key = usageAcctKey(q);
     // A protected key with no current card was removed or replaced by a
     // newly named account. An older response cannot bring it back.
-    return newer ? [newer] : quotaRefreshVersions.get(key) > began ? [] : [q];
+    return kept.delete(key) ? of(key) : quotaRefreshVersions.get(key) > began ? [] : [q];
   });
-  return out.concat([...kept.values()]);
+  return out.concat(...[...kept].map(of));
 }
 
 // Picked days, "2026-10-01..2026-10-07T18:00", both in, in this computer's
@@ -19064,12 +18999,17 @@ function quotaRefresh(q, then) {
     const began = quotaRefreshVersion;
     try {
       const qs = await api("usage/quotas/refresh?provider=" + encodeURIComponent(q.provider) + (q.user ? "&user=" + encodeURIComponent(q.user) : ""), {});
-      let fresh = Array.isArray(qs) && qs.find(x => usageAcctKey(x) === key);
+      // every card of the account: a plan's and its key's balance share
+      // its key, and each stays itself (@OneFrameLater on X: Ollama
+      // Cloud's refresh drew its plan in place of its credits too)
+      const read = (Array.isArray(qs) ? qs : []).filter(x => usageAcctKey(x) === key);
+      let fresh = read[0];
       if (fresh) {
         quotaRefreshVersions.set(key, ++quotaRefreshVersion);
         // only this card was read; others may be newer
-        const kept = quotas || [];
-        quotas = kept.some(x => usageAcctKey(x) === key) ? kept.map(x => usageAcctKey(x) === key ? fresh : x) : [...kept, fresh];
+        const kept = quotas || [], at = kept.findIndex(x => usageAcctKey(x) === key);
+        quotas = kept.filter(x => usageAcctKey(x) !== key);
+        quotas.splice(at < 0 ? quotas.length : at, 0, ...read);
         quotasAt = Date.now();
       } else if (Array.isArray(qs)) {
         // The account was first named by this read. Replace its provider's
@@ -21416,15 +21356,6 @@ function warmTimes(ats, at) {
   return Array.isArray(ats) ? ats : at ? [at] : [];
 }
 
-// nextWarmTime: the time a daily warm-up's + adds, 5 hours after the last
-function nextWarmTime(ats) {
-  const [h, m] = (ats[ats.length - 1] || "06:00").split(":").map(Number);
-  const pad = (n) => String(n).padStart(2, "0");
-  let at = pad((h + 5) % 24) + ":" + pad(m);
-  for (let i = 0; ats.includes(at) && i < 24; i++) at = pad(i) + ":00";
-  return at;
-}
-
 // renderWarmAt: Off, or its times of day (#1260), On at 06:00, + a time a
 // window after the last, × one away; save gets the list
 function renderWarmAt(box, sub, ats, onReset, via, save) {
@@ -21462,7 +21393,8 @@ function renderWarmAt(box, sub, ats, onReset, via, save) {
     const add = el("button", "text warm-add", "+");
     add.title = t("Add a time");
     add.setAttribute("aria-label", add.title);
-    add.onclick = () => save([...ats, nextWarmTime(ats)]);
+    // the time it adds is autoresetown.js's (nextWarmTime), out of the core
+    add.onclick = () => import("./autoresetown.js").then(() => save([...ats, nextWarmTime(ats)]), statusErr);
     box.append(list, add);
   }
   box.append(segs([["off", t("Off")], ["on", t("On")]], ats.length ? "on" : "off", (v) => save(v === "on" ? (ats.length ? ats : ["06:00"]) : [])));
@@ -23119,7 +23051,10 @@ function savePrefs(body) {
         if (state) state.settings = prefs;
         prefNeedsRead = false;
       }
-      prefs = await api("settings", { ...prefsKeep(prefs), ...change });
+      // with the zone a time of day it changes was typed in, the browser's
+      // (magpie TimeZone's, through tzshim.js): magpie on a server in UTC
+      // reads a check-in at 09:00 in UTC+8 at 09:00 there (plugins#1346)
+      prefs = await api("settings", { ...prefsKeep(prefs), ...change, clockZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
       if (state) state.settings = prefs;
     } catch (e) {
       // The save succeeded but its replacement Settings read did not.

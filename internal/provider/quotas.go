@@ -162,6 +162,9 @@ type QuotaSpan struct {
 	// account's have no reset at all (#3762).
 	RunsOutAt *time.Time `json:"runsOutAt,omitempty"`
 	RunsOut   float64    `json:"runsOut,omitempty"`
+	// Outlasts is how much of what is left outlasts the reset
+	// (QuotaWindow.Outlasts)
+	Outlasts float64 `json:"outlasts,omitempty"`
 	// Balance is how much is left in Unit, a prepaid wallet's reading
 	// (QuotaWindow.Balance, #3950): Used and Remaining are then no share.
 	Balance *float64 `json:"balance,omitempty"`
@@ -275,7 +278,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 		for _, w := range PooledWindows(q.Windows) {
 			span := QuotaSpan{Unlimited: w.Unlimited, Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, Display: w.Display, Text: w.Text, Lane: w.Lane,
 				AsOf: w.AsOf, Error: w.Error, Unknown: w.Unknown,
-				Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Balance: w.Balance,
+				Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Balance: w.Balance,
 				amountPresence: w.amountPresence,
 				Spent:          w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy}
 			if allows != nil {

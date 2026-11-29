@@ -45,6 +45,7 @@ import (
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/library"
+	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/mcpauth"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/notices"
@@ -558,6 +559,11 @@ type settingsJSON struct {
 	// (RedactRouteTo): those whose every route is set to go unmasked
 	// (gateway.MaskRoute)
 	MaskRouteModels []modelRef `json:"maskRouteModels"`
+	// every masking setting as Settings › Privacy's Copy writes it
+	// (masking.ExportText), and its fingerprint (masking.Fingerprint),
+	// which two magpies that mask alike share; "" when nothing is masked
+	MaskingSet   string `json:"maskingSet"`
+	MaskingPrint string `json:"maskingPrint"`
 	// the providers the user set to Send requests unmasked
 	// (provider.SkipsRedaction), listed in Settings › Privacy, each a way
 	// to its editor, so the switch is found from where masking is
@@ -1116,6 +1122,7 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 		s.RoutingOptions = routingOptionsContext(ctx)
 	}
 	s.JSRoutings = pluginRoutingOptions(s.RoutingOptions)
+	s.MaskingSet, s.MaskingPrint = masking.ExportText(s.Settings), masking.Fingerprint(s.Settings)
 	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
 	// Codex where its own multi_agent_v2 is on in the config magpie routes, and
 	// magpie writes nothing there — the setting is the user's to turn off
@@ -1609,6 +1616,13 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if err := a.Pick(f.Key, strings.TrimSpace(in.Value)); err != nil {
 			fail(rw, err)
 			return
+		}
+		// moved to its other wiring (Codex's applies to): the notice is
+		// that one's
+		if f.Rewire != nil {
+			if now, err := agent.Find(in.Agent); err == nil {
+				a = now
+			}
 		}
 		if !wired {
 			resumeOnWire(a)
@@ -2655,12 +2669,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// a Codex account's own daily warm-up time: "06:00", "off", or "" to
 	// follow the one for all (#957)
 	mux.HandleFunc("POST /api/settings/codex-warm-at", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ User, At string }
+		var in struct{ User, At, Zone string } // Zone: the browser's, the time's (plugins#1346)
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		if err := provider.SetCodexWarmAt(in.User, in.At); err != nil {
+		if err := provider.SetCodexWarmAt(in.User, in.At, in.Zone); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -3342,12 +3356,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	})
 	// the Bark target every alert also goes to, and the time of the daily
 	// summary (EV_John_Liu on X). A field left out stays; the key, "" takes it
-	// away. The key is written and never read back by the page.
+	// away. The key is written and never read back by the page. zone is
+	// the browser's, which the time was typed in (plugins#1346).
 	mux.HandleFunc("POST /api/settings/bark", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Server *string `json:"server"`
 			Key    *string `json:"key"`
 			Daily  *string `json:"daily"`
+			Zone   string  `json:"zone"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -3362,6 +3378,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		if in.Daily != nil {
 			s.BarkDaily = *in.Daily
+			s.SetClockZone(settings.ClockBarkDaily, in.Zone)
 		}
 		if err := settings.CheckBark(s.BarkServer, s.BarkKey, s.BarkDaily); err != nil {
 			fail(rw, err)

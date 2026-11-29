@@ -1521,7 +1521,7 @@ async function loadPlugins(list) {
     // magpie's own (OpenCode has none): the plugin's options as the user
     // set them in magpie, read when wanted, so a change reaches the
     // plugin without a restart (#2038)
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, usage: reportUsage, account: keyFor },
+    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi
@@ -2530,6 +2530,34 @@ function reportLoad(provider, loads, opts) {
   return n
 }
 
+// reportTag is magpie.tag(provider, tags): a model's tag changed while
+// the plugin runs (Axel Burks on Discord: what the vendor does now, as
+// the plugin learns it), by the model's id as the plugin lists it. tags
+// maps a model id to its whole tag, cleaned as m.tag is (tagOf; "" shows
+// none), or to null to give the model the tag it was listed with back.
+// The plugin sends the whole tag each time; nothing is added to the last.
+// A tag may come before its model is listed: it shows once the model is.
+// It stands until the plugin sends another or its host starts again, and
+// the pages show it within their next read of loads. It returns the
+// count of models taken, at most TAG_MODELS a call.
+const TAG_MODELS = 1000
+function reportTag(provider, tags) {
+  if (typeof provider !== "string" || !provider || provider.length > 200) throw new TypeError("magpie.tag: provider must be a provider id")
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new TypeError("magpie.tag: tags must map model ids to a tag, or null")
+  const out = {}
+  let n = 0
+  for (const [id, v] of Object.entries(tags)) {
+    if (n >= TAG_MODELS) break
+    if (!id || id.length > 200) continue
+    if (v === null) out[id] = null
+    else if (typeof v === "string") out[id] = tagOf(v)
+    else continue
+    n++
+  }
+  if (n) send({ event: "tag", provider, tags: out })
+  return n
+}
+
 // reportUsage is magpie.usage(provider, call): a request a plugin sent its
 // vendor on its own, outside any request magpie handed it (Devin's cache
 // keepalive ping, plugins#592), for the request log and the usage totals
@@ -3498,7 +3526,11 @@ async function load({ provider, account, proxy, providerOptions = scope.getStore
 //       Antigravity), aside? (using it up doesn't
 //       stop the account), runsOutAt? (ISO or ms: when the soonest
 //       credits left in it are lost, apart from its reset, as WorkBuddy's
-//       packages end) / runsOut? (how many are lost then), credits?
+//       packages end) / runsOut? (how many are lost then), outlasts?
+//       (how much of what is left, in unit, outlasts its reset: credits
+//       it counts that don't renew with it, as the extra credits in a
+//       total that renews with the plan's; routing takes only the rest as
+//       lost at the reset), credits?
 //       (used up, the account goes on past it on credits it holds, which
 //       its vendor spends after it, as a Kiro trial's: routing asks the
 //       provider's other accounts first; sent with aside, which a magpie
@@ -3571,6 +3603,7 @@ async function usageOf(provider, account, signal) {
       aside: !!w?.aside,
       runsOutAt: when(w?.runsOutAt),
       runsOut: Math.max(0, num(w?.runsOut)),
+      outlasts: Math.max(0, num(w?.outlasts)),
       credits: !!w?.credits,
       balance: typeof w?.balance === "number" && isFinite(w.balance) ? Math.max(0, w.balance) : null, // null: not said
     })),

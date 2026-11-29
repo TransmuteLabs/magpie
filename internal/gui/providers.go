@@ -63,11 +63,13 @@ type modelJSON struct {
 	Rate       float64 `json:"rate,omitempty"`      // the credits a request costs the subscription, as a multiple
 	RateWas    float64 `json:"rateWas,omitempty"`   // the rate before a discount running now
 	Tag        string  `json:"tag,omitempty"`       // its plugin's own few words on it (m.tag), drawn beside Load
+	TagListed  *string `json:"tagListed,omitempty"` // the tag it was listed with, when its plugin changed it since (Tag is then the changed one)
 	// Load is how busy its plugin last said the model is, a percent, when
 	// that was within plugin.LoadFresh (magpie.load); nil when unknown.
 	// Over accounts that differ it is the least busy one's, LoadTo the
-	// busiest's, and Loads each account's (Axel Burks on Discord: each
-	// account's plan, permissions and pool make its load its own)
+	// busiest's, and Loads each named account's, a lone one's too (Axel
+	// Burks on Discord: each account's plan, permissions and pool make its
+	// load its own)
 	Load   *float64               `json:"load,omitempty"`
 	LoadTo *float64               `json:"loadTo,omitempty"`
 	Loads  []provider.AccountLoad `json:"loads,omitempty"`
@@ -1443,14 +1445,17 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 		// a plugin reports a model's load by its own id, not one the user
 		// lists it by (axelburks on Discord), and by the account
 		ownID := p.OwnModelID(m.ID)
+		// the tag its plugin changed since it listed the model (magpie.tag)
+		if tag, ok := p.PluginTag(m.ID); ok {
+			listed := j.Tag
+			j.Tag, j.TagListed = tag, &listed
+		}
 		if s, ok := loadSpan(m.ID); ok {
 			j.Load = &s.Lo
 			if s.Hi != s.Lo {
 				j.LoadTo = &s.Hi
 			}
-			if len(s.Each) > 1 {
-				j.Loads = s.Each
-			}
+			j.Loads = s.Named()
 		}
 		if i := slices.IndexFunc(most, func(c catalog.Model) bool { return c.ID == m.ID }); j.Max == 0 && i >= 0 {
 			j.Max = most[i].MaxContext

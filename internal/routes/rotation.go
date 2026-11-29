@@ -21,6 +21,7 @@ var rotation = [...]struct {
 	{provider.Drain, "Until used up", Strategy{Exact: true}, (*Catalog).drain},
 	{provider.PaceDrain, "Before expiry, one by one", Strategy{ByUse: true, Exact: true}, (*Catalog).paceDrain},
 	{provider.FreeExpiring, "Free quota by expiry", FreeExpiring, nil},
+	{provider.FreeCheapest, "Free, then cheapest", FreeCheapest, nil},
 	{provider.SmallFirst, "Small context first", SmallFirst, nil},
 }
 

@@ -15,7 +15,7 @@ function page(m = "window") {
   const context = vm.createContext({ Date, performance, setTimeout });
   vm.runInContext(`
     let quotas = [], quotasAt = 0, quotasKept = false, quotaHist = [], quotasAskedAt = 0, view = "usage";
-    const state = null, panelAccts = null;
+    const state = null, panelAccts = null; // no agents read: the panel asks for no account rows
     const mode = ${JSON.stringify(m)}; // the tray panel ("panel") also keeps each reading (#3160)
     const saved = [], localStorage = { setItem: (k, v) => saved.push([k, v]), getItem: () => null };
     const requests = [], errors = [];
@@ -36,7 +36,7 @@ function page(m = "window") {
       return new Promise((resolve, reject) => requests.push({ path, resolve, reject }));
     }
     ${sourceSection(source, "let quotasLoading =", "function periodDays(")}
-    ${sourceSection(source, "const quotaRefreshing =", "const everyModel =")}
+    ${sourceSection(source, "const quotaRefreshing =", "// familyQuota:")}
     globalThis.p = {
       requests, errors,
       seed: x => { quotas = x; },

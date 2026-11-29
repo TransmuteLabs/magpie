@@ -19,6 +19,7 @@ import (
 	"github.com/yetone/magpie/internal/autostart"
 	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/requestpolicy"
@@ -307,6 +308,10 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.GPURendering = &gpuOn // Settings > General's Advanced › GPU rendering, sent by that row alone
 	// Settings > Usage's Bark row has its own route (settings/bark)
 	was.BarkServer, was.BarkKey, was.BarkDaily = "https://bark.example.com", "kept", "21:30"
+	// the zones Bark's and an account's own time were set in, by their own
+	// routes (plugins#1346); a theme save sends the browser's zone and
+	// changes neither time
+	was.ClockZones = map[string]string{settings.ClockBarkDaily: "Asia/Tokyo", settings.ClockCodexWarmOf("me@example.com"): "America/New_York"}
 	// and Telegram and Discord theirs (settings/alert-channels)
 	was.TelegramToken, was.TelegramChat, was.DiscordWebhook = "1:kept", "12345", "https://discord.com/api/webhooks/1/kept"
 	// the Routing groups page's defaults for every group (groups/defaults)
@@ -430,6 +435,13 @@ func TestGPURenderingSettingsAreDesktopOnly(t *testing.T) {
 }
 
 func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
+	maskingBody, err := json.Marshal(map[string]string{
+		"text": masking.ExportText(settings.Settings{RedactWords: []string{"fixture-mask"}}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	maskSaved := func(s settings.Settings) bool { return reflect.DeepEqual(s.RedactWords, []string{"fixture-mask"}) }
 	cases := []struct {
 		name  string
 		path  string
@@ -438,6 +450,15 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 		saved func(settings.Settings) bool
 		shown func(settingsJSON) bool
 	}{
+		{
+			name:  "masking-import",
+			path:  "/api/masking/import",
+			body:  string(maskingBody),
+			saved: maskSaved,
+			shown: func(s settingsJSON) bool {
+				return maskSaved(s.Settings) && strings.Contains(s.MaskingSet, "fixture-mask")
+			},
+		},
 		{
 			name:  "agent-compact-pct",
 			path:  "/api/settings/agent-compact-pct",
