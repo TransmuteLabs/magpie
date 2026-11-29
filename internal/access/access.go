@@ -539,7 +539,7 @@ func Export() ([]Key, error) {
 func Restore(keys []Key) error {
 	mu.Lock()
 	defer mu.Unlock()
-	return save(slices.Clone(keys))
+	return save(DiscardRetiredCredentials(slices.Clone(keys)))
 }
 
 func random(n int) (string, error) {
@@ -1017,7 +1017,7 @@ func On(id string) bool {
 		}
 	}
 	if secret := legacyLANSecret(keys); secret != "" {
-		return legacyLANKey(secret).ID == id
+		return legacyLANKey(secret).ID == id && !credentialRetired(keys, secret)
 	}
 	return false
 }

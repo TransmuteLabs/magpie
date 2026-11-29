@@ -62,7 +62,8 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 		return ids
 	}
 
-	// Computer B configures sync first, holding sharing's default key alone.
+	// Computer B configures sync first, with sharing's default key and
+	// an older profile key record.
 	use(b)
 	if err := access.ConfigureLAN(true, false); err != nil {
 		t.Fatal(err)
@@ -75,6 +76,10 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 		t.Fatalf("fixture: computer B holds %d keys, want the default alone", len(keysB))
 	}
 	defaultB := keysB[0]
+	const retired = "fixture-retired-profile-key"
+	if _, err := access.Update("add-key", access.Change{Name: "Old profile copy", Secret: retired}); err != nil {
+		t.Fatal(err)
+	}
 	if err := Configure(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -93,11 +98,17 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture: the added gateway key does not authenticate")
 	}
+	group := access.AccountGroup{ID: "laptop", Name: "Laptop accounts", Accounts: []string{"fixture/selected"}}
+	if err := access.RestoreGroups([]access.AccountGroup{group}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := access.Update("accounts-key", access.Change{Key: who.KeyID, Accounts: []string{"@" + group.ID}}); err != nil {
+		t.Fatal(err)
+	}
 	own, err := access.Update("add-key", access.Change{Name: "Own", Secret: "fixture-own-client-key"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const retired = "fixture-retired-profile-key"
 	owner := strings.Repeat("f", 64)
 	if _, _, err := access.SetAgentKey(owner, "Desktop", true); err != nil {
 		t.Fatal(err)
@@ -131,6 +142,14 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 		t.Error("joining did not bring the folder's default key in")
 	}
 	got := remote()
+	if got.AccountGroups == nil || !slices.ContainsFunc(*got.AccountGroups, func(g access.AccountGroup) bool {
+		return g.ID == group.ID && slices.Equal(g.Accounts, group.Accounts)
+	}) {
+		t.Error("the store pushed after the join lost the laptop's account group")
+	}
+	if got.GatewayKeys != nil && slices.ContainsFunc(*got.GatewayKeys, func(k access.Key) bool { return k.Secret == retired }) {
+		t.Error("the store pushed after the join retained a stale profile credential")
+	}
 	ids := storeIDs(got)
 	for _, want := range []string{defaultB.ID, who.KeyID} {
 		if !slices.Contains(ids, want) {
@@ -145,6 +164,9 @@ func TestGatewayKeysJoinKeepsUnseenKeys(t *testing.T) {
 		t.Error("computer B did not receive computer A's key")
 	}
 	staysRetired("existing computer")
+	if who, ok := access.Authenticate(laptop); !ok || !slices.Equal(who.Accounts, group.Accounts) {
+		t.Error("computer B did not receive the laptop's account scope")
+	}
 
 	// A key removed after the join still goes from every computer.
 	use(a)

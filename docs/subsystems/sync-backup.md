@@ -275,6 +275,11 @@ it does, and take it back.
   `syncOnce`): the server's comes here, this computer's kept in the sync
   folder, and an `unset` one on the server leaves this computer's
   (`TestSyncPartTurnedBackOn`).
+- **Gateway keys on first join.** A joining computer can contribute keys
+  and their account groups. The server's copy wins for an existing ID.
+  A managed credential's retirement on either computer takes precedence
+  over a stale copy of its key. The joined snapshot is used both locally
+  and for upload.
 - **Preview.** `syncOnce` with a `*Plan` runs the same merge and returns
   before any write, here or on the server. A part's plan says `in`, `up`,
   `same` or `off`, whether it replaces a change made here (`replaces`), and

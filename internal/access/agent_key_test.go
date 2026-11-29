@@ -1,10 +1,46 @@
 package access
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRetiredProfileCredentialOverridesStaleRecord(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	stale := Key{ID: "fixture-stale", Secret: "fixture-previous-profile-value"}
+	peer := Key{ID: "fixture-peer", Secret: "fixture-independent-value"}
+	marker := Key{ID: retiredAgentKeyID(stale.Secret), Off: true}
+	if err := Restore([]Key{stale, peer}); err != nil {
+		t.Fatal(err)
+	}
+	who, err := Check(stale.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An older store can still contain both records.
+	if err := save([]Key{stale, peer, marker}); err != nil {
+		t.Fatal(err)
+	}
+	var refused *Refused
+	if _, err := Check(stale.Secret); !errors.As(err, &refused) || !refused.AgentProfile {
+		t.Errorf("retired profile was not refused: %v", err)
+	}
+	if Current(who) || On(stale.ID) {
+		t.Error("previously admitted profile remains current after retirement")
+	}
+	if _, err := Check(peer.Secret); err != nil {
+		t.Errorf("retirement denied an unrelated gateway key: %v", err)
+	}
+	if err := Restore([]Key{stale, peer, marker}); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := Export()
+	if err != nil || len(keys) != 2 || keys[0].ID != peer.ID || keys[1].ID != marker.ID {
+		t.Errorf("restored store did not keep only the peer and retirement: %v", err)
+	}
+}
 
 func TestAgentKeyLifecycleKeepsUserPolicy(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

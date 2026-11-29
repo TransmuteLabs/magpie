@@ -37,6 +37,42 @@ func (key Key) RetiredAgentCredential() bool {
 	return key.Secret == "" && key.Off && strings.HasPrefix(key.ID, retiredAgentKeyPrefix)
 }
 
+func credentialRetired(keys []Key, secret string) bool {
+	var id string
+	for _, key := range keys {
+		if !key.RetiredAgentCredential() {
+			continue
+		}
+		if id == "" {
+			id = retiredAgentKeyID(secret)
+		}
+		if key.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// DiscardRetiredCredentials removes stale copies of retired profile keys
+// from an owned slice, retaining their retirement records.
+func DiscardRetiredCredentials(keys []Key) []Key {
+	var retired map[string]bool
+	for _, key := range keys {
+		if key.RetiredAgentCredential() {
+			if retired == nil {
+				retired = make(map[string]bool)
+			}
+			retired[key.ID] = true
+		}
+	}
+	if len(retired) == 0 {
+		return keys
+	}
+	return slices.DeleteFunc(keys, func(k Key) bool {
+		return k.Secret != "" && retired[retiredAgentKeyID(k.Secret)]
+	})
+}
+
 // A legacy or user-chosen profile credential cannot be identified by its
 // prefix. Keep only its fingerprint in the same write that retires it.
 func retireAgentKey(keys []Key, secret string) []Key {

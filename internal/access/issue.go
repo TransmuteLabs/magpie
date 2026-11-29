@@ -251,11 +251,10 @@ func Check(secret string) (Identity, error) {
 		return Identity{}, errUnknown
 	}
 	i := slices.IndexFunc(keys, func(k Key) bool { return subtle.ConstantTimeCompare([]byte(secret), []byte(k.Secret)) == 1 })
+	if (i < 0 || keys[i].Off) && credentialRetired(keys, secret) {
+		return Identity{}, retiredAgentRefusal()
+	}
 	if i < 0 {
-		id := retiredAgentKeyID(secret)
-		if slices.ContainsFunc(keys, func(k Key) bool { return k.ID == id && k.RetiredAgentCredential() }) {
-			return Identity{}, &Refused{Why: "the managed profile gateway key was retired", AgentProfile: true}
-		}
 		// A read-only config directory may prevent the first store write. Never
 		// fall back after either durable marker exists, or to a revoked mirror.
 		if legacy := legacyLANSecret(keys); legacy != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(legacy)) == 1 {
@@ -343,6 +342,9 @@ func ScopeBrowser(id string) error {
 
 // identityOf is who k is, folded into its issuer when it has one.
 func identityOf(k Key, keys []Key, now time.Time) (Identity, error) {
+	if credentialRetired(keys, k.Secret) {
+		return Identity{}, retiredAgentRefusal()
+	}
 	// the account groups the key names, as they are now (LeiWang_2000
 	// on X): read once, for the key and its issuer
 	var groups []AccountGroup
@@ -371,7 +373,7 @@ func identityOf(k Key, keys []Key, now time.Time) (Identity, error) {
 		return who, nil
 	}
 	j := slices.IndexFunc(keys, func(p Key) bool { return p.ID == k.Issuer })
-	if j < 0 || keys[j].Off || keys[j].Secret == "" || keys[j].expired(now) {
+	if j < 0 || keys[j].Off || keys[j].Secret == "" || keys[j].expired(now) || credentialRetired(keys, keys[j].Secret) {
 		return Identity{}, &Refused{Why: fmt.Sprintf("the gateway key %q was issued under a key that is no longer enabled, so it no longer works", k.Name)}
 	}
 	p := keys[j]
@@ -405,6 +407,10 @@ func identityOf(k Key, keys []Key, now time.Time) (Identity, error) {
 	}
 	who.Issuer = &Identity{KeyID: p.ID, KeyName: p.Name, Limit: p.Limit, More: p.More, MCP: p.MCP, MaxConcurrency: p.MaxConcurrency}
 	return who, nil
+}
+
+func retiredAgentRefusal() *Refused {
+	return &Refused{Why: "the managed profile gateway key was retired", AgentProfile: true}
 }
 
 // covered: every model the entry m names is one of patterns' (none:

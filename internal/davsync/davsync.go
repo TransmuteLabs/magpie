@@ -1504,6 +1504,7 @@ func leftOut(l *library.Bundle) []string {
 // them replaced — credentials the folder never held a chance to revoke. A
 // key the folder holds by id or by value is the folder's, and its copy
 // wins; the default key (LAN) follows the folder's settings either way.
+// A retirement on either side wins over a stale copy of that credential.
 // This runs on the first sync alone: afterwards absence from a store this
 // computer has seen means a removal, which must go from every computer.
 func keepUnseenGatewayKeys(remote *backup.Bundle, local backup.Bundle) {
@@ -1519,21 +1520,24 @@ func keepUnseenGatewayKeys(remote *backup.Bundle, local backup.Bundle) {
 			}
 		}
 	}
-	if local.GatewayKeys == nil || len(*local.GatewayKeys) == 0 || remote.GatewayKeys == nil {
+	if remote.GatewayKeys == nil {
 		return
 	}
-	seen := map[string]bool{}
-	for _, k := range *remote.GatewayKeys {
-		seen[k.ID], seen[k.Secret] = true, true
-	}
-	for _, k := range *local.GatewayKeys {
-		if k.LAN || seen[k.ID] || (k.Secret == "" && !k.RetiredAgentCredential()) ||
-			(k.Secret != "" && seen[k.Secret]) {
-			continue
+	if local.GatewayKeys != nil && len(*local.GatewayKeys) > 0 {
+		seen := map[string]bool{}
+		for _, k := range *remote.GatewayKeys {
+			seen[k.ID], seen[k.Secret] = true, true
 		}
-		*remote.GatewayKeys = append(*remote.GatewayKeys, k)
-		seen[k.ID], seen[k.Secret] = true, true
+		for _, k := range *local.GatewayKeys {
+			if k.LAN || seen[k.ID] || (k.Secret == "" && !k.RetiredAgentCredential()) ||
+				(k.Secret != "" && seen[k.Secret]) {
+				continue
+			}
+			*remote.GatewayKeys = append(*remote.GatewayKeys, k)
+			seen[k.ID], seen[k.Secret] = true, true
+		}
 	}
+	*remote.GatewayKeys = access.DiscardRetiredCredentials(*remote.GatewayKeys)
 }
 
 // syncOnce syncs once. With pv, it is a preview: the server's file is
@@ -1854,6 +1858,7 @@ func syncOnce(ctx context.Context, c Config, st *state, pv *Plan) error {
 		case rc && !lc:
 			if first && p == "settings" {
 				keepUnseenGatewayKeys(&remote, local)
+				merged.GatewayKeys, merged.AccountGroups = remote.GatewayKeys, remote.AccountGroups
 			}
 			bringIn = append(bringIn, p)
 			if first {
