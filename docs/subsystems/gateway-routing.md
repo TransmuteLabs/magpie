@@ -2089,7 +2089,14 @@ when the key expires (a Responses WebSocket) is refused at its next turn is
 untested. An expired key is kept an hour for
 that message, then `access.Prune` removes it (every 10 minutes while the
 gateway serves, and on each issue), with the keys of an issuer that is
-gone. A turned-off key on loopback is unchanged: it reads as no key.
+gone. A turned-off ordinary key on loopback reads as no key. A managed
+agent profile's key is refused on loopback when disabled, rotated or
+removed. New generated profile keys use a dedicated namespace. On
+rotation or removal, older generated and user-chosen profile credentials
+leave only a fingerprint in the key store, committed with the key change.
+The current profile key keeps its model and account policy across
+rotation. See [`agent_key.go`](../../internal/access/agent_key.go) and
+`TestManagedProfileKeyRevocationOnLoopback`.
 
 `TestIssuedKeyExpiresOnEveryRoute`, `TestKeysEndpointWhoMayIssue` and
 `TestIssuedKeysSpendTheirIssuersLimit` in

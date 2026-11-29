@@ -805,9 +805,10 @@ func callerGuard(next http.Handler) http.Handler {
 
 func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	var who access.Identity
-	ok := false
+	ok, strict := false, false
 	var refused *access.Refused
 	for _, k := range callerKeys(r) {
+		strict = strict || access.AgentCredential(k)
 		var err error
 		if who, err = access.Check(k); err == nil {
 			ok = true
@@ -818,22 +819,20 @@ func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool
 		}
 	}
 	if !ok && refused != nil {
-		// an expired key, or one its issuer no longer lets in, is told so
-		// on every route, from this computer too: a sandbox's agent on
-		// loopback holding a key that has run out is not let on as one
-		// with no key, which would hand it everything its key held it from
+		// A refused scoped credential does not become an unkeyed caller.
 		log.Printf("refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, refused.Why)
 		writeError(w, provider.Chat, http.StatusUnauthorized, refused.Why)
 		return r, false
 	}
-	if !ok && !local(r) {
-		if over, retry := tooManyAuthFails(); over {
-			// A flood of wrong keys: stop answering each one (no 401 oracle,
-			// no unbounded work) until the bucket refills. A valid key never
-			// reaches here, so a real caller is not held.
-			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-			writeError(w, provider.Chat, http.StatusTooManyRequests, "too many failed authentications; slow down and send an enabled magpie gateway key")
-			return r, false
+	remote := !ok && !local(r)
+	if !ok && (remote || strict) {
+		if remote {
+			if over, retry := tooManyAuthFails(); over {
+				// Bound the rate of answers to wrong keys on the network.
+				w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+				writeError(w, provider.Chat, http.StatusTooManyRequests, "too many failed authentications; slow down and send an enabled magpie gateway key")
+				return r, false
+			}
 		}
 		msg := refusedKey(callerKey(r))
 		log.Printf("refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, msg)
@@ -922,9 +921,8 @@ func callerKey(r *http.Request) string {
 // x-api-key by a client with no token set) is passed over, and a client
 // that sends two different values — a stale or placeholder token in
 // Authorization (ANTHROPIC_AUTH_TOKEN left at magpie), the key in x-api-key
-// — is let in by whichever is an enabled gateway key. Loopback takes any
-// token, so this mattered only from another computer, which was refused
-// what this one was answered (悠悠哥 on Discord: a client's model list from
+// — is let in by whichever is an enabled gateway key. Ordinary placeholder
+// tokens are tolerated on loopback (悠悠哥 on Discord: a client's model list from
 // magpie shared on a NAS failed, from magpie on 127.0.0.1 it came).
 func callerKeys(r *http.Request) []string {
 	var out []string

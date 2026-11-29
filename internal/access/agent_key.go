@@ -2,6 +2,7 @@ package access
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,39 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-const managedAgentKeyPrefix = "agent-"
+const (
+	managedAgentKeyPrefix = "agent-"
+	agentCredentialPrefix = "sk-magpie-agent-"
+	retiredAgentKeyPrefix = "retired-agent-"
+)
+
+// AgentCredential reports whether a credential was generated for a managed
+// profile. Its namespace requires authentication even after the key is gone.
+func AgentCredential(secret string) bool {
+	return strings.HasPrefix(secret, agentCredentialPrefix)
+}
+
+func retiredAgentKeyID(secret string) string {
+	digest := sha256.Sum256([]byte(secret))
+	return retiredAgentKeyPrefix + hex.EncodeToString(digest[:])
+}
+
+func retiredAgentKey(key Key) bool {
+	return key.Secret == "" && key.Off && strings.HasPrefix(key.ID, retiredAgentKeyPrefix)
+}
+
+// A legacy or user-chosen profile credential cannot be identified by its
+// prefix. Keep only its fingerprint in the same write that retires it.
+func retireAgentKey(keys []Key, secret string) []Key {
+	if secret == "" || AgentCredential(secret) {
+		return keys
+	}
+	id := retiredAgentKeyID(secret)
+	if slices.ContainsFunc(keys, func(k Key) bool { return k.ID == id }) {
+		return keys
+	}
+	return append(keys, Key{ID: id, Off: true})
+}
 
 func managedAgentKeyID(owner string) (string, error) {
 	digest, err := hex.DecodeString(owner)
@@ -93,7 +126,7 @@ func SetAgentKey(owner, name string, enabled bool) (string, func() error, error)
 		if err != nil {
 			return "", nil, err
 		}
-		after = Key{ID: id, Name: name, Secret: Prefix + token, MCP: []string{NoMCP}}
+		after = Key{ID: id, Name: name, Secret: agentCredentialPrefix + token, MCP: []string{NoMCP}}
 		keys = append(keys, after)
 	} else {
 		before = keys[index]

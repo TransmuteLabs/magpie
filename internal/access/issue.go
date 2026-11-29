@@ -35,9 +35,8 @@ const (
 // that magpie doesn't know it; Prune removes it after that.
 const expiredKept = time.Hour
 
-// Refused is why Check turned away a key it knows: expired, or bounded by
-// an issuer that no longer lets it in. The gateway says it with a 401 on
-// every route, from this computer too.
+// Refused is why Check turned away a key it knows. The gateway says it
+// with a 401 on every route, from this computer too.
 type Refused struct{ Why string }
 
 func (r *Refused) Error() string { return r.Why }
@@ -240,8 +239,7 @@ func prune(keys []Key, now time.Time) ([]Key, int) {
 	return kept, len(keys) - len(kept)
 }
 
-// Check is Authenticate with why a key it knows is turned away: a
-// *Refused for one expired or whose issuer no longer lets it in.
+// Check is Authenticate with why a key it knows is turned away.
 func Check(secret string) (Identity, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -251,6 +249,10 @@ func Check(secret string) (Identity, error) {
 	}
 	i := slices.IndexFunc(keys, func(k Key) bool { return subtle.ConstantTimeCompare([]byte(secret), []byte(k.Secret)) == 1 })
 	if i < 0 {
+		id := retiredAgentKeyID(secret)
+		if slices.ContainsFunc(keys, func(k Key) bool { return k.ID == id && retiredAgentKey(k) }) {
+			return Identity{}, &Refused{Why: "the managed profile gateway key was retired"}
+		}
 		// A read-only config directory may prevent the first store write. Never
 		// fall back after either durable marker exists, or to a revoked mirror.
 		if legacy := legacyLANSecret(keys); legacy != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(legacy)) == 1 {
@@ -263,6 +265,9 @@ func Check(secret string) (Identity, error) {
 	}
 	k := keys[i]
 	if k.Off {
+		if strings.HasPrefix(k.ID, managedAgentKeyPrefix) {
+			return Identity{}, &Refused{Why: "the managed profile gateway key is disabled"}
+		}
 		return Identity{}, errUnknown
 	}
 	now := Now()

@@ -43,6 +43,79 @@ func TestLoopbackRemainsPermissive(t *testing.T) {
 	}
 }
 
+func TestManagedProfileKeyRevocationOnLoopback(t *testing.T) {
+	fresh(t)
+	owner := strings.Repeat("a", 64)
+	id := "agent-" + owner
+	h := lanGuard(New().Handler())
+	check := func(step, key string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: status %d, want %d", step, w.Code, want)
+		}
+	}
+	rotate := func(value string) string {
+		t.Helper()
+		key, err := access.Update("rotate-key", access.Change{Key: id, Secret: value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	set := func(enabled bool) string {
+		t.Helper()
+		key, _, err := access.SetAgentKey(owner, "Devin Desktop", enabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	// Existing installations used the same generated form as ordinary keys.
+	legacy := access.Prefix + strings.Repeat("b", 48)
+	models := []string{"fixture/allowed"}
+	if err := access.Restore([]access.Key{{ID: id, Name: "Devin Desktop", Secret: legacy, Models: models}}); err != nil {
+		t.Fatal(err)
+	}
+	check("current legacy key", legacy, http.StatusOK)
+	check("fallback without a named key", Token, http.StatusOK)
+	generated := rotate("")
+	check("rotated legacy key", legacy, http.StatusUnauthorized)
+	check("current generated key", generated, http.StatusOK)
+	if who, ok := access.Authenticate(generated); !ok || who.KeyID != id || len(who.Models) != 1 || who.Models[0] != models[0] {
+		t.Fatal("rotation changed the managed key's model policy")
+	}
+	custom := rotate("a-private-desktop-test-key")
+	check("rotated generated key", generated, http.StatusUnauthorized)
+	check("current custom key", custom, http.StatusOK)
+	set(false)
+	check("disconnected custom key", custom, http.StatusUnauthorized)
+	if set(true) != custom {
+		t.Fatal("reconnect changed the credential")
+	}
+	check("reconnected custom key", custom, http.StatusOK)
+	latest := rotate("")
+	check("rotated custom key", custom, http.StatusUnauthorized)
+	set(false)
+	check("disconnected generated key", latest, http.StatusUnauthorized)
+	if _, err := access.Update("remove-key", access.Change{Key: id}); err != nil {
+		t.Fatal(err)
+	}
+	check("removed managed key", latest, http.StatusUnauthorized)
+	newKey := set(true)
+	check("new managed key", newKey, http.StatusOK)
+	check("previous managed key stays revoked", latest, http.StatusUnauthorized)
+	custom = rotate("another-private-desktop-test-key")
+	if _, err := access.Update("remove-key", access.Change{Key: id}); err != nil {
+		t.Fatal(err)
+	}
+	check("removed custom key", custom, http.StatusUnauthorized)
+}
+
 // A gateway MAGPIE_ADDR puts on the network without sharing it (the Docker
 // image) takes another machine's request only with an enabled gateway key,
 // however the key is sent; before, it took any token from anyone.

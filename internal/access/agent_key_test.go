@@ -67,3 +67,29 @@ func TestAgentKeyLifecycleKeepsUserPolicy(t *testing.T) {
 		t.Fatal("rollback lost the user's current key")
 	}
 }
+
+func TestRetiredProfileCredentialsStayOutOfKeyOrder(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	id := "agent-" + strings.Repeat("a", 64)
+	old := "old-private-desktop-key"
+	if err := Restore([]Key{{ID: id, Name: "Desktop", Secret: old}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Update("rotate-key", Change{Key: id, Secret: "new-private-desktop-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Update("add-key", Change{Name: "Separate key", Secret: old}); err == nil {
+		t.Fatal("a retired credential was reissued")
+	}
+	if _, err := Update("add-key", Change{Name: "Separate key"}); err != nil {
+		t.Fatal(err)
+	}
+	last := 1
+	if _, err := Update("move-key", Change{Key: id, Index: &last}); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := List()
+	if err != nil || len(keys) != 2 || keys[1].ID != id {
+		t.Fatal("retirement record changed visible key order", err)
+	}
+}

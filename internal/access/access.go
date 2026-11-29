@@ -45,43 +45,59 @@ func Named(secret string) bool {
 		return false
 	}
 	own := ownSecrets()
-	_, ok := own[secret]
+	if _, ok := own.custom[secret]; ok {
+		return true
+	}
+	if len(own.retired) == 0 {
+		return false
+	}
+	_, ok := own.retired[retiredAgentKeyID(secret)]
 	return ok
 }
 
-// own caches the key store's own-value secrets by the file's size and
-// time, so a request from this computer doesn't read it each time.
-var own struct {
-	sync.Mutex
-	size    int64
-	mod     int64
-	secrets map[string]struct{}
+type ownKeyNames struct {
+	custom, retired map[string]struct{}
 }
 
-func ownSecrets() map[string]struct{} {
+// own caches custom secrets and retired profile fingerprints by the file's
+// size and time, so a request from this computer doesn't read it each time.
+var own struct {
+	sync.Mutex
+	size  int64
+	mod   int64
+	names ownKeyNames
+}
+
+func ownSecrets() ownKeyNames {
 	fi, err := os.Stat(Path())
 	if err != nil {
-		return nil
+		return ownKeyNames{}
 	}
 	own.Lock()
 	defer own.Unlock()
-	if own.secrets != nil && own.size == fi.Size() && own.mod == fi.ModTime().UnixNano() {
-		return own.secrets
+	if own.names.custom != nil && own.size == fi.Size() && own.mod == fi.ModTime().UnixNano() {
+		return own.names
 	}
 	mu.Lock()
 	keys, err := load()
 	mu.Unlock()
 	if err != nil {
-		return nil // unknown: tried again on the next request
+		return ownKeyNames{} // unknown: tried again on the next request
 	}
-	m := map[string]struct{}{}
+	names := ownKeyNames{custom: map[string]struct{}{}}
 	for _, k := range keys {
-		if k.Secret != "" && !Managed(k.Secret) {
-			m[k.Secret] = struct{}{}
+		switch {
+		case k.Secret != "" && !Managed(k.Secret):
+			names.custom[k.Secret] = struct{}{}
+		case retiredAgentKey(k):
+			if names.retired == nil {
+				names.retired = map[string]struct{}{}
+			}
+			names.retired[k.ID] = struct{}{}
 		}
 	}
-	own.size, own.mod, own.secrets = fi.Size(), fi.ModTime().UnixNano(), m
-	return m
+	own.size, own.mod, own.names = fi.Size(), fi.ModTime().UnixNano(), names
+	return names
 }
 
 // ownSecret checks a key value a user brings (one their clients already
@@ -101,9 +117,13 @@ func ownSecret(secret string, keys []Key) (string, error) {
 	if strings.HasPrefix(secret, legacyLANPrefix) {
 		return "", errors.New("A key of your own can't start with sk-magpie-: leave the key empty and magpie makes one")
 	}
+	retired := retiredAgentKeyID(secret)
 	for _, k := range keys {
 		if subtle.ConstantTimeCompare([]byte(secret), []byte(k.Secret)) == 1 {
 			return "", errors.New("Another gateway key already has this key")
+		}
+		if k.ID == retired && retiredAgentKey(k) {
+			return "", errors.New("This gateway key was retired: give the key a new value")
 		}
 	}
 	if upstreamKey(secret) {
@@ -429,6 +449,7 @@ func List() ([]Key, error) {
 	if err != nil {
 		return nil, err
 	}
+	keys = slices.DeleteFunc(keys, retiredAgentKey)
 	for i := range keys {
 		k := &keys[i]
 		if len(k.Secret) > 8 {
@@ -619,7 +640,7 @@ func Update(action string, in Change) (string, error) {
 		}
 		keys = append(keys, Key{ID: id, Name: name, Secret: secret, ReadOnly: in.ReadOnly || in.Browser, Browser: in.Browser})
 	} else {
-		i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == in.Key })
+		i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == in.Key && !retiredAgentKey(k) })
 		if i < 0 {
 			return "", errors.New("Key not found")
 		}
@@ -627,7 +648,8 @@ func Update(action string, in Change) (string, error) {
 		if defaultKey {
 			keys[i].LAN = true
 		}
-		if strings.HasPrefix(keys[i].ID, managedAgentKeyPrefix) {
+		managed := strings.HasPrefix(keys[i].ID, managedAgentKeyPrefix)
+		if managed {
 			switch {
 			case action == "issuer-key" && in.Issues, action == "access-key" && in.ReadOnly,
 				action == "admin-key" && in.Admin != "", action == "memory-key" && in.Memory:
@@ -649,6 +671,12 @@ func Update(action string, in Change) (string, error) {
 					return "", err
 				}
 				secret = Prefix + token
+				if managed {
+					secret = agentCredentialPrefix + token
+				}
+			}
+			if managed && keys[i].Secret != secret {
+				keys = retireAgentKey(keys, keys[i].Secret)
 			}
 			keys[i].Secret = secret
 		case "rename-key":
@@ -844,16 +872,34 @@ func Update(action string, in Change) (string, error) {
 				k.Off = true
 				mirror = &k
 			}
+			if managed {
+				keys = retireAgentKey(keys, keys[i].Secret)
+			}
 			keys = slices.Delete(keys, i, i+1)
 		case "move-key":
 			// the keys are listed in the order they are kept in, which the
 			// user sets by dragging one (alextjy on Discord); nothing else
 			// about the key changes
-			if in.Index == nil || *in.Index < 0 || *in.Index >= len(keys) {
+			if in.Index == nil || *in.Index < 0 {
+				return "", errors.New("There is no such place in the list of keys")
+			}
+			to := -1
+			place := 0
+			for j, key := range keys {
+				if retiredAgentKey(key) {
+					continue
+				}
+				if place == *in.Index {
+					to = j
+					break
+				}
+				place++
+			}
+			if to < 0 {
 				return "", errors.New("There is no such place in the list of keys")
 			}
 			k := keys[i]
-			keys = slices.Insert(slices.Delete(keys, i, i+1), *in.Index, k)
+			keys = slices.Insert(slices.Delete(keys, i, i+1), to, k)
 		case "copy-key":
 			return keys[i].Secret, nil
 		default:
