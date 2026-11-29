@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/yetone/magpie/internal/guard"
+	"github.com/yetone/magpie/internal/pii/guard"
 )
 
 var (

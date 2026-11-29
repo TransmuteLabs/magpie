@@ -105,21 +105,24 @@ func agyTranscriptOf(id string) string {
 // cache write, as the gateway's do; one that counts the read in its input is
 // matched with that taken out (usage's localMatchTokens).
 func FindAgyStep(end time.Time, tokens Tokens) (LocatedCall, bool) {
+	ctx := context.Background()
 	if tokens.Input+tokens.Output+tokens.CacheRead+tokens.CacheWrite == 0 ||
-		checkNativeHistoryOwner(context.Background(), "agy") != nil {
+		checkNativeHistoryOwner(ctx, "agy") != nil {
 		return LocatedCall{}, false
 	}
 	var found Call
 	n := 0
-	for _, c := range callsFor(end.Add(-AgyStepLongest-time.Minute), "", "agy") {
-		if c.Agent != "agy" || end.Before(c.Time.Add(-2*time.Second)) || end.After(c.Time.Add(AgyStepLongest)) || !agyTokensMatch(c.Tokens, tokens) {
-			continue
+	files := allowed(distinctOf(agyCallFiles(), wslCallFiles("agy")))
+	visitCalls(files, end.Add(-AgyStepLongest-time.Minute), func(_ string, c Call) {
+		if n <= 1 && c.Agent == "agy" && !end.Before(c.Time.Add(-2*time.Second)) &&
+			!end.After(c.Time.Add(AgyStepLongest)) && agyTokensMatch(c.Tokens, tokens) {
+			found, n = c, n+1
 		}
-		if found, n = c, n+1; n > 1 {
-			return LocatedCall{}, false
-		}
+	})
+	if n != 1 || checkNativeHistoryOwner(ctx, "agy") != nil {
+		return LocatedCall{}, false
 	}
-	return LocatedCall{Call: found, source: "agy", agent: "agy"}, n == 1
+	return LocatedCall{Call: found, source: "agy", agent: "agy"}, true
 }
 
 // agyTokensMatch says a step's counts are a gateway record's, as usage's
