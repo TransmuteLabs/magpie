@@ -145,14 +145,20 @@ func (snapshot historyPublication) native(agent string) bool {
 		(snapshot.view == nil || !snapshot.view.owners[agent] && !snapshot.view.agents[agent])
 }
 
-func publishNativeTitles(agent string, read func() map[string]string) map[string]string {
+func publishNativeTitles(agent string, read func() map[string]string, aliases ...string) map[string]string {
 	ctx := context.Background()
 	snapshot, err := inspectHistoryPublication(ctx)
-	if err == nil && snapshot.native(agent) {
-		result := read()
-		if snapshot.current(ctx) {
-			return result
+	if err != nil || !snapshot.native(agent) {
+		return map[string]string{}
+	}
+	for _, alias := range aliases {
+		if !snapshot.native(alias) {
+			return map[string]string{}
 		}
+	}
+	result := read()
+	if snapshot.current(ctx) {
+		return result
 	}
 	return map[string]string{}
 }

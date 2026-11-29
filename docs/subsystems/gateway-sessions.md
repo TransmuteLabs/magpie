@@ -936,6 +936,10 @@ Discord). Verification: `TestCountedCountsTheWholeFile`,
 `TestSessionTranscriptCountsEveryTurn`; browser
 `sessions-talk-turns.test.cjs`.
 
+PI-Desktop's title store can name gateway sessions attributed to either
+`pi-desktop` or the legacy `pi` identity. Its native reader checks both
+identities' history consent and ownership in the same publication snapshot.
+
 A gateway session without a saved Desktop name is titled by what it was
 first asked (YOU on Discord), not its `ses_…` id: `sessions.GatewayTitle` reads the first 8 complete turns of
 the oldest recorded file of it in the 7 days kept, takes the first user text

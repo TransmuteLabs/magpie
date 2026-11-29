@@ -122,7 +122,9 @@ func PIDesktopTitles(ids []string) map[string]string {
 	if len(ids) == 0 {
 		return map[string]string{}
 	}
-	return publishNativeTitles("pi", func() map[string]string { return readPIDesktopTitles(ids) })
+	// The same store names both new PI-Desktop sessions and older ones
+	// whose gateway calls were attributed to Pi.
+	return publishNativeTitles("pi-desktop", func() map[string]string { return readPIDesktopTitles(ids) }, "pi")
 }
 
 func readPIDesktopTitles(ids []string) map[string]string {

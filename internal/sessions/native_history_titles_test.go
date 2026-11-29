@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yetone/magpie/internal/settings"
 )
 
 func TestNativeHistoryDelegationGuardsAuxiliaryTitles(t *testing.T) {
-	for _, mode := range []string{"native", "delegated", "delegated-stale"} {
+	for _, mode := range []string{"native", "delegated", "delegated-stale", "pi-desktop-off"} {
 		t.Run(mode, func(t *testing.T) {
 			setup(t)
 			data := t.TempDir()
@@ -50,6 +52,21 @@ func TestNativeHistoryDelegationGuardsAuxiliaryTitles(t *testing.T) {
 				t.Fatal("native fixture did not provide all auxiliary titles", got)
 			}
 			if mode == "native" {
+				return
+			}
+			if mode == "pi-desktop-off" {
+				if err := settings.SetSessionReads(func(*settings.SessionReads) *settings.SessionReads {
+					return &settings.SessionReads{Asked: true, All: true, Agents: map[string]bool{"pi-desktop": false}}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := PIDesktopTitles([]string{"pi-session"}); len(got) != 0 {
+					t.Error("direct Pi Desktop title lookup ignored its read preference", got)
+				}
+				got := Titles(keys)
+				if len(got) != 2 || got[keys[0]] == "" || got[keys[3]] == "" {
+					t.Error("only the shared Pi Desktop source should be suppressed", got)
+				}
 				return
 			}
 			bindings := []SessionSourceBinding{}
