@@ -422,6 +422,17 @@ with one on names no routing, and the mode paragraph says how to get one
 (`LONE`). The header is drawn again when the groups come in (`headOf`).
 See `routing-mode-goes.test.cjs`.
 
+### Routing group editor's member logos
+
+A group's editor (`.rt-gedit` in
+[`plugins/routing/client.js`](../../internal/gui/assets/plugins/routing/client.js))
+draws each member's logo in a slot of its own (`.rt-mrow > .lg`). When a
+member is itself a group of several providers, its logo is a stack
+(`groupIcons` longer than one), and then the list is `.rt-mstacks`: every
+member's slot is the widest stack's 68px, so the names start in one column,
+as on the groups' cards (#4549). A list of single logos keeps them at their
+own width. See `group-member-stack-width.test.cjs`.
+
 ### Routing key and account folds
 
 Three or more API keys, or three or more accounts, of one provider standing
@@ -627,6 +638,13 @@ No account is named in it, and each account stays below it as it was.
 There is no switch: it is additive, and the figure follows used or left
 with the rest. See `usage-merge.test.cjs` (the merge) and
 `usage-all-accounts.test.cjs` (the three places).
+
+In the tray panel each account's card says its own counted allowance
+under its rings (`.pq-own`, `quotaText` as the strip uses it): a window
+with a `limit` (WorkBuddy's credits) gets a line, used or left as the
+rest, named by its window when the card has several; a window with a
+share only keeps its ring alone. The line wraps in a narrow panel
+(#7946, SkyeBeFreeman; `usage-all-accounts.test.cjs`).
 
 Below the strip each account of a card with several is a card of its own
 inside the provider's (`.subscription-acct`, a box on `--card-2` with a
@@ -1159,7 +1177,10 @@ the actual editor reorder that exposed it.
 - `Settings -> Sync and backup` and `/api/davsync/{action}` configure and run encrypted WebDAV, S3 or GitHub setup sync. They share the CLI's operations and expose credential presence, never the secrets. State, merge, failure and compatibility behavior are described in [Sync and backup](sync-backup.md).
 
 `openModal` makes the background inert when an editor opens fresh, leaving
-confirmations and menus interactive through redraws. `closeModal` releases
+confirmations and menus interactive through redraws. The status pill
+(`#status`) stays live too, while the rest of its footer is inert, so a
+long failure of Test models can be scrolled and copied over the editor
+(`modalBackground`; #8115, huige233; `status-long.test.cjs`). `closeModal` releases
 that background as soon as the close animation starts, so clicks reach the
 page while the editor fades away. Opening an editor during that animation
 protects the background again. `ux-safety.test.cjs` checks these transitions.
