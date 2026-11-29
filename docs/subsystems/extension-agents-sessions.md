@@ -309,7 +309,9 @@ Legacy agentplug Env keeps its existing placeholder behavior.
 
 SDK 1.23 lets an agent declare a package-relative `launch.executable`.
 Magpie checks that file against the active installed package before starting
-it. An agent that omits the field still resolves its command through PATH.
+it. A connected agent's `env` and `run` commands check the binding and
+packaged executable without starting a module worker in the CLI process.
+An agent that omits the field still resolves its command through PATH.
 
 A packaged, fieldless launch can also declare `launch.managedProfile`.
 During Connect, Magpie asks the installed launcher to prepare its private

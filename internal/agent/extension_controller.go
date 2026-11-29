@@ -756,14 +756,25 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return start
 			}
 			var packagedPath string
-			host, err := acquireAgentRuntime(ctx, controller.host, item.Plugin, desc)
-			if host != nil {
+			var host *extensionAgentRuntime
+			if controller.hasPackagedExecutable() {
+				// A packaged launcher starts directly. Its module worker belongs
+				// to the process serving the gateway, not this launch command.
+				host, err = inspectAgentRuntime(ctx, controller.host, item.Plugin, desc)
+			} else {
+				host, err = acquireAgentRuntime(ctx, controller.host, item.Plugin, desc)
+				if err == nil {
+					host.lease.Close()
+				}
+			}
+			if err == nil {
 				if host.entry.Revision != record.PackageRevision || host.config != record.ConfigVersion {
 					err = errors.New("agent module changed; sync or reconnect before launching it")
 				} else if controller.hasPackagedExecutable() {
-					packagedPath, err = host.manager.AgentExecutablePath(ctx, host.entry, desc)
+					if err = sdk.CheckCompatibility(host.entry.Manifest); err == nil {
+						packagedPath, err = host.manager.AgentExecutable(ctx, host.entry, desc)
+					}
 				}
-				host.lease.Close()
 			}
 			if err == nil && record.Phase != "owned" {
 				err = errors.New("agent binding transition is incomplete")

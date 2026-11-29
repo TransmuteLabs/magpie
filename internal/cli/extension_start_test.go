@@ -205,22 +205,37 @@ func TestSDKPackagedExecutableCLIUsesVerifiedPathWithoutPATHLookup(t *testing.T)
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX launcher")
 	}
+	const childCommand = "MAGPIE_CLI_TEST_PACKAGED_COMMAND"
+	if command := os.Getenv(childCommand); command != "" {
+		if err := run([]string{"sdk-pkg-alias", command}); err != nil {
+			t.Fatalf("fresh CLI %s: %v", command, err)
+		}
+		return
+	}
 	helpHome(t)
 	t.Setenv("SDK_PKG_URL", "own-account")
 	source := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin/go"), "build", "-mod=readonly", "-p=1", "-o",
-		filepath.Join(source, "worker"), "../extension/testdata/actionworker")
+		filepath.Join(source, "actionworker"), "../extension/testdata/actionworker")
 	build.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v\n%s", err, output)
+	}
+	// Refuse a second process's startup without changing the installed package.
+	worker := []byte(`#!/bin/sh
+if [ "$LANG" = "magpie-test-refuse-worker" ]; then exit 83; fi
+exec ./actionworker
+`)
+	if err := os.WriteFile(filepath.Join(source, "worker"), worker, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	launcher := filepath.Join(source, "bin", "sdk-pkg-launcher")
 	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nprintf 'started=%s\\n' \"$SDK_PKG_URL\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	manifest := sdk.Manifest{
@@ -292,6 +307,22 @@ func TestSDKPackagedExecutableCLIUsesVerifiedPathWithoutPATHLookup(t *testing.T)
 	}
 	if _, err := a.ConnectHow(); err != nil {
 		t.Fatal(err)
+	}
+	for _, command := range []string{"env", "run"} {
+		t.Run("fresh "+command, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSDKPackagedExecutableCLIUsesVerifiedPathWithoutPATHLookup$")
+			child.Env = append(os.Environ(), childCommand+"="+command, "LANG=magpie-test-refuse-worker")
+			out, err := child.CombinedOutput()
+			want := "active=1\nSDK_PKG_URL=http://127.0.0.1:"
+			if command == "run" {
+				want = "started=http://127.0.0.1:"
+			}
+			if err != nil || !strings.Contains(string(out), want) {
+				t.Fatalf("fresh %s with an unavailable worker: %v\n%s", command, err, out)
+			}
+		})
 	}
 	if _, err := runOut(t, "sdk-pkg-alias", "run", "hello"); err != nil ||
 		calls != 2 || execPath != wantPath ||
