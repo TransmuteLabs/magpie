@@ -90,6 +90,8 @@ func envFile(t *Target) (string, string) {
 		return "", fmt.Sprintf("%s has no setting for variables magpie can write", t.Agent.Name)
 	case t.Agent.WSL != "":
 		return "", fmt.Sprintf("magpie gives variables only to agents on this computer, not yet to %s in WSL", t.Agent.Name)
+	case t.customSDK:
+		return "", customSDKNo(t.Agent.Name, "variables")
 	case t.Agent.ID == "claude":
 		return filepath.Join(claudeDir(), "settings.json"), ""
 	case t.Agent.ID == "pi":

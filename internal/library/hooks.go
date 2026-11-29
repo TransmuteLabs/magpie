@@ -354,6 +354,9 @@ func hookSpecFor(t *Target) (*hookSpec, string) {
 	if t.Agent.WSL != "" {
 		return nil, wslNoHooks(t.Agent)
 	}
+	if t.customSDK && t.Agent.ID != "grok-app" && slices.Contains(hookAgents, t.Agent.ID) {
+		return nil, customSDKNo(t.Agent.Name, "hooks")
+	}
 	switch t.Agent.ID {
 	case "claude":
 		return claudeHookSpec(filepath.Join(claudeDir(), "settings.json")), ""

@@ -139,6 +139,9 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 	if a.WSL != "" {
 		return nil, wslNoSubagents
 	}
+	if t.customSDK && slices.Contains(SubagentAgents, a.ID) {
+		return nil, customSDKNo(a.Name, "subagents")
+	}
 	md := func(dir string, keys func(s *Subagent, skills, mcp []string) [][2]string) *subagentSpec {
 		return &subagentSpec{dir: dir, ext: ".md", render: func(s *Subagent, skills, mcp []string) []byte {
 			return frontmatter(keys(s, skills, mcp), s.Prompt)

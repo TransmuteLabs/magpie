@@ -52,7 +52,7 @@ var dshHookEvents = []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "
 // pwsh, read, write, edit and str_replace_editor (dsh-agent's tool names),
 // and the bridge reads a matcher of names joined by | as exact names.
 func dshHookSpec(t *Target) (*hookSpec, string) {
-	if t.MCP == nil || filepath.Base(t.MCP.Path) != "cordis.patch.yml" {
+	if t.MCP == nil || t.MCP.Format != fmtDsh || filepath.Base(t.MCP.Path) != "cordis.patch.yml" {
 		return nil, "DeepSeek Harness has no profile yet: start dsh once, and hooks can be given to it"
 	}
 	return &hookSpec{

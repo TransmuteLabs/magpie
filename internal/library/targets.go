@@ -89,6 +89,10 @@ type Target struct {
 	customSDK bool
 }
 
+func customSDKNo(name, what string) string {
+	return fmt.Sprintf("%s uses custom SDK Library paths, so magpie doesn't write %s into its base config", name, what)
+}
+
 // unreached says whether t's folder can't be opened, and, once in res,
 // why.
 func (r *Result) unreached(t *Target) bool {

@@ -87,6 +87,9 @@ func ruleSpecOf(t *Target) (*ruleSpec, string) {
 	}
 	switch a.ID {
 	case "claude":
+		if t.customSDK {
+			return nil, customSDKNo(a.Name, "rules")
+		}
 		return &ruleSpec{dir: filepath.Join(claudeDir(), "rules"), paths: true, render: func(r *Rule) []byte {
 			if len(r.Paths) == 0 {
 				return plainRule(r.Body)
@@ -94,12 +97,19 @@ func ruleSpecOf(t *Target) (*ruleSpec, string) {
 			return frontmatter([][2]string{{"paths", yamlList(r.Paths)}}, r.Body)
 		}}, ""
 	case "cline":
+		if t.customSDK {
+			return nil, customSDKNo(a.Name, "rules")
+		}
 		return &ruleSpec{dir: filepath.Join(a.Dir, "rules"), render: func(r *Rule) []byte { return plainRule(r.Body) }}, ""
 	case "kiro-cli":
 		// beside the AGENTS.md magpie gives it its instructions in
-		dir := filepath.Join(home(), ".kiro", "steering")
+		var dir string
 		if t.Instructions != "" {
 			dir = filepath.Dir(t.Instructions)
+		} else if t.customSDK {
+			return nil, customSDKNo(a.Name, "rules")
+		} else {
+			dir = filepath.Join(home(), ".kiro", "steering")
 		}
 		return &ruleSpec{dir: dir, paths: true, render: func(r *Rule) []byte {
 			if len(r.Paths) == 0 {

@@ -127,6 +127,11 @@ a key issued before a profile change cannot act on another file. The
 built-in Grok App file adopts a matching legacy record and saves its path.
 A custom SDK profile preserves pathless records for the built-in target.
 
+An SDK profile with explicit Library paths uses those paths for supported
+writes. Library refuses hooks, variables, rules, slash commands and
+subagents that would otherwise fall back to the base agent's config.
+Profiles that inherit their Library target keep the built-in behavior.
+
 Named omp profiles (`omp#<name>`, including `PI_CONFIG_DIR` roots and WSL profiles found by the distro probe) each have a Library target rooted at that profile's `agent/` folder: `AGENTS.md`, `mcp.json` and `skills/`. Skills go into `~/.agents/skills` instead of receiving a profile-local link when that profile's omp version is at least 11.0.0; an unknown version keeps the older profile-local link. WSL profile targets use the version probed inside that distro and never the Windows omp binary. `TestOmpProfilesGetTheirOwnLibrary` and `TestWSLOmpProfilesGetTheirOwnLibraryTarget` cover profile isolation and version selection.
 
 When a gateway model is picked for external summaries, `setBiliSettings`

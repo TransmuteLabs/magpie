@@ -27,7 +27,7 @@ import (
 //     folder a build does keep its data in is that build's Codex's, and
 //     is left as it is.
 func (l *Library) cindyLeftovers(t *Target, b *backups, res *Result) {
-	if t.Agent == nil || t.Agent.ID != "cindy" || res.unreached(t) {
+	if t.Agent == nil || t.Agent.ID != "cindy" || t.customSDK || res.unreached(t) {
 		return
 	}
 	a := l.applied("cindy")

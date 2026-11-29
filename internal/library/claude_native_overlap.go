@@ -174,7 +174,7 @@ func (l *Library) projectClaudeNatives(p *Project) map[string]string {
 // claudeCode is whether t is Claude Code on this computer, whose settings
 // claudeSettings reads.
 func claudeCode(t *Target) bool {
-	return t != nil && t.Agent != nil && t.Agent.ID == "claude" && t.Agent.WSL == ""
+	return t != nil && t.Agent != nil && t.Agent.ID == "claude" && t.Agent.WSL == "" && !t.customSDK
 }
 
 // claudeAside takes Claude Code out of the agents of every part of the

@@ -102,6 +102,9 @@ func commandSpecOf(t *Target) (*commandSpec, string) {
 	if a.WSL != "" {
 		return nil, wslNoCommands
 	}
+	if t.customSDK && a.ID != "codex" && slices.Contains(CommandAgents, a.ID) {
+		return nil, customSDKNo(a.Name, "slash commands")
+	}
 	md := func(dir string, body func(string) string) *commandSpec {
 		return &commandSpec{dir: dir, ext: ".md", render: func(c *Command) []byte {
 			if c.Description == "" {
