@@ -1910,7 +1910,7 @@ var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|out o
 // is too long for the model, whose "context_length_exceeded" or "exceeds
 // the maximum" holds quotaWords' "exceeded" (#1944).
 func quotaSaid(msg string) bool {
-	return quotaWords.MatchString(msg) && !tooLong(http.StatusBadRequest, msg)
+	return quotaWords.MatchString(msg) && !tooLong(http.StatusBadRequest, msg) && !strings.Contains(msg, claudeTUIErrLead)
 }
 
 // unservedWords are how a vendor says the model isn't one it serves this
@@ -2308,6 +2308,11 @@ func retryable(status int, body []byte) bool {
 	case overflowed(status, body):
 		// a conversation too long for the model is as long on every
 		// account of it: the agent is told, and compacts
+		return false
+	case status == http.StatusBadRequest && bodyHas(body, claudeTUIErrLead):
+		// a tuiRefusal (400) is the same on every account: words quoted
+		// from Claude Code's TUI screen (such as "5-hour usage limit")
+		// must not make the fallback ask the next account
 		return false
 	case status == 401, status == 402, status == 403, status == 404, status == 408, status == 429, status >= 500:
 		return true
@@ -3012,6 +3017,8 @@ type holdWriter struct {
 	// ended there
 	loop   *loopGuard
 	looped string
+	// the user's conversation language, kept across a reasoning re-ask
+	loopLang string
 	// reask, when the try's reply can be asked again in place
 	// (streamTranslated), is told of a loop first, and says whether the
 	// reply is asked again instead of ended: the guard then reads the
@@ -3234,7 +3241,7 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 // answer: its loop was said as it came, unless the model's reasoning is
 // held for a refusal, and then it goes now.
 func (h *holdWriter) cutLoop(b []byte, t loopTrip) (int, error) {
-	msg := t.message()
+	msg := t.message(h.loopLang)
 	if h.passing {
 		h.sent(b)
 		h.w.Write(b)
@@ -5056,6 +5063,7 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 				FunctionCall     any    `json:"function_call"`
 				ReasoningContent string `json:"reasoning_content"`
 				Reasoning        string `json:"reasoning"`
+				ReasoningText    string `json:"reasoning_text"`
 			} `json:"message"`
 		} `json:"choices"`
 		// Responses'
@@ -5121,7 +5129,8 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 		empty = true
 		for _, c := range v.Choices {
 			m := c.Message
-			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 || m.FunctionCall != nil || m.ReasoningContent != "" || m.Reasoning != "" {
+			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 || m.FunctionCall != nil ||
+				m.ReasoningContent != "" || m.Reasoning != "" || m.ReasoningText != "" {
 				empty = false
 			}
 		}
@@ -5307,7 +5316,7 @@ func textStatus(msg string) int {
 // again. Said by a magpie this one relays to (a LAN peer) too, they are
 // no failure of the account that answered (#4855).
 func magpieSaid(msg string) bool {
-	return strings.Contains(msg, loopGuardSaid) || strings.Contains(msg, emptyReply) || strings.Contains(msg, reloopedError)
+	return loopGuardMessage(msg) || strings.Contains(msg, emptyReply) || strings.Contains(msg, reloopedError)
 }
 
 // streamStatus is the status an error in a stream stands for, as a vendor
@@ -5315,6 +5324,11 @@ func magpieSaid(msg string) bool {
 func streamStatus(msg string) int {
 	l := strings.ToLower(msg)
 	switch {
+	case strings.Contains(msg, claudeTUIErrLead):
+		// magpie's own TUI refusal/startup error relayed in a stream is
+		// never an upstream quota, credit, or rate-limit refusal even
+		// when the quoted screen mentions a usage limit
+		return http.StatusBadGateway
 	case tooLong(http.StatusBadRequest, msg):
 		// before the quota words: the ChatGPT backend's response.failed
 		// for a Codex conversation past the model's window says

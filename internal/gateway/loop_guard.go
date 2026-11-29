@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"hash/fnv"
 	"sort"
 	"strings"
@@ -85,32 +84,6 @@ type loopTrip struct {
 	runOn bool
 }
 
-// message is what the agent and the logs are told.
-func (t loopTrip) message() string {
-	what := "text"
-	if t.reasoning {
-		what = "reasoning"
-	}
-	quoted := make([]string, 0, 6)
-	for i, u := range t.units {
-		if i == 6 {
-			quoted = append(quoted, "…")
-			break
-		}
-		quoted = append(quoted, fmt.Sprintf("%q", u))
-	}
-	if t.runOn {
-		return fmt.Sprintf(loopGuardSaid+": the model's %s was stuck in a loop, its last %d characters the same over and over without a break (%s), and would have run on to its output limit. Ask again, or set Settings › Models › Replies › Stop looping replies off",
-			what, t.window, strings.Join(quoted, " "))
-	}
-	return fmt.Sprintf(loopGuardSaid+": the model's %s was stuck in a loop, its last %d lines and sentences all among the same %d (%s), and would have run on to its output limit. Ask again, or set Settings › Models › Replies › Stop looping replies off",
-		what, t.window, len(t.units), strings.Join(quoted, " "))
-}
-
-// loopGuardSaid begins what the loop guard tells the agent of a reply it
-// ended: magpie's words, not a vendor's (magpieSaid).
-const loopGuardSaid = "magpie ended this reply"
-
 // feed reads b, the next of the reply as the agent is sent it.
 func (g *loopGuard) feed(b []byte) (loopTrip, bool) {
 	g.pending = append(g.pending, b...)
@@ -170,6 +143,7 @@ func eventWords(ev []byte) (think, text string) {
 				Content          json.RawMessage `json:"content"`
 				ReasoningContent json.RawMessage `json:"reasoning_content"`
 				Reasoning        json.RawMessage `json:"reasoning"`
+				ReasoningText    json.RawMessage `json:"reasoning_text"`
 			} `json:"delta"`
 		} `json:"choices"`
 		Candidates []struct {
@@ -217,7 +191,7 @@ func eventWords(ev []byte) (think, text string) {
 	}
 	var th, tx strings.Builder
 	for _, c := range v.Choices { // Chat Completions
-		th.WriteString(cmpStr(str(c.Delta.ReasoningContent), str(c.Delta.Reasoning)))
+		th.WriteString(cmpStr(cmpStr(str(c.Delta.ReasoningContent), str(c.Delta.Reasoning)), str(c.Delta.ReasoningText)))
 		tx.WriteString(str(c.Delta.Content))
 	}
 	for _, c := range v.Candidates { // Gemini

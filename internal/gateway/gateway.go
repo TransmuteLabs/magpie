@@ -4726,6 +4726,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// a reply stuck in a loop is ended, not let run to its limit
 			// (#1359)
 			hw.loop = &loopGuard{}
+			hw.loopLang = conversationLang(from, body)
 			hw.reloop = reloops < loopReasks && !pass
 		}
 		// a member of a group in the group is timed by the innermost
@@ -11302,11 +11303,16 @@ func buildFor(p provider.Provider, proto provider.Protocol, r *Request, model st
 		c.instructionsKept = true
 		r = &c
 	}
-	if !r.videoOff && anyVideo(r) && noVideo(p.ID, model) {
+	if !r.videoOff && anyPart(r, isVideo) && noVideo(p.ID, model) {
 		// a video of an earlier turn, to a model that takes none, is told
 		// of in words (#6135)
 		c := *r
 		c.videoOff = true
+		r = &c
+	}
+	if proto == provider.Anthropic && p.IsPlugin() && anyPart(r, isAudio) && takesAudio(p.ID, model) {
+		c := *r
+		c.audioOn = true
 		r = &c
 	}
 	if proto == provider.Chat && r.signer != p.ID {

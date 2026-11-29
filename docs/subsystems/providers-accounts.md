@@ -611,6 +611,15 @@ read from its last value, without carrying facts from an earlier shape.
 `TestFetchNonObjectModalities` and `TestFetchModalitiesShapes` exercise the
 list through its HTTP reader.
 
+The provider editor's icon lookups and picture uploads belong to the editor
+that started them (`iconPicker` in [app.js](../../internal/gui/assets/app.js)).
+Saving does not wait for the site's automatic icon lookup. Once the editor
+has closed or been replaced, a late result or error is discarded; it cannot
+change another provider's icon (#7635, wlndysky). A typed image URL still
+finishes before Save. The Built-in icons list beyond the presets' is
+`providericons.js`, loaded the first time the button is pressed.
+See [icon-url.test.cjs](../../internal/gui/tests/icon-url.test.cjs).
+
 An allowance deliberately not requested (a saved Claude account outside
 its card refresh, or allowances set to *When I ask*) can use the last
 reading with `readDeferred: true`. `AsOf` and `ReadAt` still date that
@@ -635,6 +644,15 @@ balance/credit exhaustion 429s don't receive the rate-limit backoff.
 [`balance_probe.go`](../../internal/provider/balance_probe.go),
 `TestKeyBalancesBackOffAfter429` and
 `TestBalanceProbe429IsNotRememberedAsNoBalance`.
+
+An AiHubMix key with no limit has no balance of its own:
+`/dashboard/billing/remain` answers it `-1` of AiHubMix's units, or now
+`100000000` dollars (GoodbyeAntwerpBlue, #7434). Both are read as "no
+limit", not an amount, and the card asks for the account's management key
+(AiHubMix → Developer → Management Key) in the provider's *Account
+balance*, which reads the account's balance at `/api/user/self`. Zero and
+the values beside the sentinel are balances.
+[`readAiHubMix`](../../internal/provider/balance.go), `TestReadAiHubMix`.
 
 Allowance readings are kept by provider, lowercased account and window in
 `quota-history.json` ([`quota_history.go`](../../internal/provider/quota_history.go)),
