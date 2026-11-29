@@ -1236,6 +1236,7 @@ func (u *updater) restartStaged(web, window bool, view string, bySelf bool) bool
 		notRestarted(err)
 		return false
 	}
+	restartArranged.Store(true)
 	return true
 }
 

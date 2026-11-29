@@ -32,6 +32,7 @@ func TestRestartStartsMagpieAgain(t *testing.T) {
 		bundleOf, executable, relaunchBinary, handsOver = oldBundle, oldExe, oldRelaunch, oldHands
 		updates = oldUpdates
 		webReexec.Store(false)
+		restartArranged.Store(false)
 	})
 	updates = &updater{}
 	bundleOf = func() string { return "" }

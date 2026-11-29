@@ -14,6 +14,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"slices"
@@ -43,6 +44,8 @@ type pluginCheckinAcct struct {
 	card   string
 	do     func(context.Context) WorkBuddyCheckin
 }
+
+var pluginAccountCheckin = plugin.AccountCheckin
 
 // pluginCheckinKey is a plugin sign-in's entry in plugin-checkin.json and
 // settings.CheckinOff: the provider and the key plugin-auth.json keeps the
@@ -89,10 +92,18 @@ func pluginCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 			acct := l.acct.Key
 			id := pp.ID
 			p.accounts = append(p.accounts, pluginCheckinAcct{User: l.User, On: l.On, key: pluginCheckinKey(id, acct), legacy: pluginCheckinLegacyKey(id, l.acct), card: card,
-				do: func(ctx context.Context) WorkBuddyCheckin {
-					c, err := plugin.AccountCheckin(ctx, id, acct)
+				do: func(round context.Context) WorkBuddyCheckin {
+					ctx, cancel := withCheckinBudget(round)
+					defer cancel()
+					if err := ctx.Err(); err != nil {
+						return checkinRequestFailed(round, err)
+					}
+					c, err := pluginAccountCheckin(ctx, id, acct)
 					if err != nil {
-						return checkinRequestFailed(ctx, err)
+						if errors.Is(err, round.Err()) {
+							return WorkBuddyCheckin{}
+						}
+						return checkinBudgetFailed(round, ctx, err)
 					}
 					r := WorkBuddyCheckin{Outcome: c.Outcome, Credit: c.Credit, Streak: c.Streak, Msg: c.Message}
 					// the vendor's own day turns then (Qoder's 10:00
@@ -274,6 +285,8 @@ type pluginCheckiner struct {
 }
 
 func (c pluginCheckiner) clock() time.Time { return c.now() }
+
+func (pluginCheckiner) checkinRoundUnbounded() {}
 
 func (c pluginCheckiner) checkinNow(ctx context.Context, soon bool) []WorkBuddyCheckin {
 	if discoveryOff() {

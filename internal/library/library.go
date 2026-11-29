@@ -230,6 +230,10 @@ func (a *Applied) empty() bool {
 
 var mu lock // one change at a time, from the page or the CLI's process
 
+// savedMu guards only the saved bytes, so the gateway can read them while
+// a sync holds mu to write an agent's files, including slow WSL folders
+var savedMu sync.RWMutex
+
 // lock is a mutex that counts the times it was taken, for Sync to tell
 // whether anything held it between two of its steps.
 type lock struct {
@@ -247,9 +251,11 @@ func Dir() string { return filepath.Join(settings.Dir(), "library") }
 
 func path() string { return filepath.Join(settings.Dir(), "library.json") }
 
-func load() (*Library, error) {
+func readSaved() (*Library, error) {
 	l := &Library{}
+	savedMu.RLock()
 	b, err := edit.Read(path())
+	savedMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
@@ -257,6 +263,14 @@ func load() (*Library, error) {
 		if err := json.Unmarshal(b, l); err != nil {
 			return nil, fmt.Errorf("%s: %w", path(), err)
 		}
+	}
+	return l, nil
+}
+
+func load() (*Library, error) {
+	l, err := readSaved()
+	if err != nil {
+		return nil, err
 	}
 	if l.Applied == nil {
 		l.Applied = map[string]*Applied{}
@@ -331,22 +345,34 @@ func (l *Library) saveWithPublication(lockPublication func() (func(), error)) er
 	if err := l.reshapedCopy(); err != nil {
 		return fmt.Errorf("keeping %s before writing it in magpie's shape: %w", path(), err)
 	}
-	var check func() error
-	if lockPublication != nil {
-		var release func()
-		defer func() {
-			if release != nil {
-				release()
-			}
-		}()
-		check = func() error {
-			if release != nil {
-				return nil
-			}
-			var err error
-			release, err = lockPublication()
-			return err
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
 		}
+	}()
+	check := func() error {
+		if release != nil {
+			return nil
+		}
+		var unlockPublication func()
+		if lockPublication != nil {
+			var err error
+			unlockPublication, err = lockPublication()
+			if err != nil {
+				return err
+			}
+		}
+		// Readers of the saved Library stay independent of the authority
+		// check and of any sync work outside the file publication.
+		savedMu.Lock()
+		release = func() {
+			savedMu.Unlock()
+			if unlockPublication != nil {
+				unlockPublication()
+			}
+		}
+		return nil
 	}
 	return edit.WriteAtomicChecked(path(), append(b, '\n'), check, nil)
 }
