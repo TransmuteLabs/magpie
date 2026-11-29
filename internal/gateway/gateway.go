@@ -6128,6 +6128,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			small, smallW = elsewhereWeighed(small, smallW, c)
 			last = i == len(cands)-1
 		}
+		if !hw.passing && !hw.refused && hw.failed() && imageSizeLimitRefused(hw.code(), hw.errBody()) {
+			// the image is over this model's size cap (#7870): the
+			// provider's other accounts hold the same cap for that model,
+			// so none of them is sent it; another member is asked, and
+			// nobody rests (restAfterMarked)
+			cands = append(cands[:i+1:i+1], notMates(cands[i+1:], c)...)
+			busyNow = slices.DeleteFunc(busyNow, func(b busyTry) bool { return b.c.p.ID == c.p.ID && b.c.model == c.model })
+			last = i == len(cands)-1
+		}
 		if wait, ok := passingForCandidate(r.Context(), c, hw.code(), hw.header, hw.errBody(), planAgain); ok && !protected && !last && !hw.passing && !hw.turnedAway && hw.failed() && qwenPlanBusy(c.p, hw.code(), hw.errBody()) && !kept.tooQuiet(wait) && !kept.outlives(wait) && admitRequestRetry(r.Context(), c.p.ID, wait) {
 			// the Qwen Token Plan turned the request away for its
 			// concurrency, its quota far from used (pelikanade on X): the
@@ -11572,6 +11581,9 @@ func render(proto provider.Protocol, res Result, r *Request) []byte {
 	case provider.Responses:
 		return renderResponses(res, model, r.Namespaced)
 	case provider.Gemini:
+		if r.hideThoughts {
+			res.Parts = slices.DeleteFunc(slices.Clone(res.Parts), func(p Part) bool { return p.Kind == Thinking })
+		}
 		return renderGemini(res, model)
 	}
 	return renderAnthropic(res, model)
