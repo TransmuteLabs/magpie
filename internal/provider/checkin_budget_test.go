@@ -64,7 +64,7 @@ func TestPluginCheckinOwnBudgetLetsBothAccountsFinishPastRound(t *testing.T) {
 }
 
 func TestPluginCheckinParentCancellationAfterRoundStopsNextAccount(t *testing.T) {
-	pluginCheckinBudgetFixture(t, "cancel-a", "cancel-b")
+	pluginCheckinBudgetFixture(t, "cancel-a", "cancel-b", "cancel-c")
 	old := pluginAccountCheckin
 	var calls int
 	pluginAccountCheckin = func(ctx context.Context, _, _ string) (plugin.Checkin, error) {
@@ -88,8 +88,8 @@ func TestPluginCheckinParentCancellationAfterRoundStopsNextAccount(t *testing.T)
 		var loop wbCheckinLoop
 		c := pluginCheckiner{now: func() time.Time { return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC) }}
 		rs := loop.tick(parent, c)
-		if len(rs) != 2 || rs[0].Outcome != CheckinClaimed || rs[1].Outcome != CheckinFailed {
-			t.Fatalf("parent cancellation after round: %+v", rs)
+		if len(rs) != 1 || rs[0].Outcome != CheckinClaimed || calls != 2 {
+			t.Fatalf("parent cancellation after round: %+v, calls=%d", rs, calls)
 		}
 	})
 }
@@ -125,6 +125,23 @@ func TestPluginCheckinBudgetSpentIsNotOffline(t *testing.T) {
 		<-ctx.Done()
 		if r := checkinBudgetFailed(round, ctx, ctx.Err()); !r.Offline {
 			t.Fatalf("the caller's deadline read as the budget's: %+v", r)
+		}
+	})
+}
+
+func TestExtensionCheckinBudgetPreservesOnlyCallerCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		round, stop := context.WithCancel(t.Context())
+		defer stop()
+		account, cancel := context.WithTimeout(round, time.Second)
+		defer cancel()
+		<-account.Done()
+		if got := extensionCheckinPreflightFailure(round, account, account.Err()); got.Outcome != CheckinFailed || got.Offline {
+			t.Fatalf("slow native check-in used the offline retry: %+v", got)
+		}
+		stop()
+		if got := extensionCheckinPreflightFailure(round, round, round.Err()); got.Outcome != "" {
+			t.Fatalf("caller cancellation replaced saved check-in history: %+v", got)
 		}
 	})
 }

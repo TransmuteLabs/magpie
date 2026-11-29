@@ -52,7 +52,8 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 		return nil
 	}
 	var providers []Provider
-	modules := map[string]extensionhost.Installed{}
+	type checkinModule struct{ revision, config string }
+	modules := map[string]checkinModule{}
 	owners := sync.OnceValue(func() extensionSubscriptionOwners { return currentSubscriptionOwners(ctx) })
 	for _, entry := range installed {
 		manifest := entry.Manifest
@@ -85,7 +86,7 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 			continue
 		}
 		providers = append(providers, discovered...)
-		modules[manifest.ID] = entry
+		modules[manifest.ID] = checkinModule{revision: entry.Revision, config: config}
 	}
 	if len(providers) == 0 {
 		return nil
@@ -104,29 +105,19 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 			accountOn[key] = extensionPolicyOn(login)
 		}
 	}
-	configs := make(map[string]string, len(modules))
 	for _, selected := range providers {
 		binding := selected.Account.extension
 		descriptor := binding.descriptor.Checkin
 		if descriptor == nil || binding.scope.Account == "" {
 			continue
 		}
-		module := modules[binding.scope.Plugin]
-		config, checked := configs[binding.scope.Plugin]
-		if !checked {
-			config, err = owner.CheckinModuleConfig(ctx, module)
-			if err != nil {
-				config = ""
-			}
-			configs[binding.scope.Plugin] = config
-		}
 		if ctx.Err() != nil {
 			return nil
 		}
-		if config == "" {
+		module := modules[binding.scope.Plugin]
+		if module.config == "" {
 			continue
 		}
-		binding.modelKey = module.Revision + "\x00" + config
 		position, found := positions[selected.ID]
 		if !found {
 			position = len(out)
@@ -137,36 +128,38 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 		out[position].accounts = append(out[position].accounts, pluginCheckinAcct{
 			User: selected.Account.User, On: !known || on,
 			key: pluginCheckinKey(selected.ID, selected.Account.User), card: selected.ID,
-			do: func(ctx context.Context) WorkBuddyCheckin {
+			do: func(round context.Context) WorkBuddyCheckin {
+				ctx, cancel := context.WithTimeout(round, extensionhost.AccountCheckinTimeout)
+				defer cancel()
 				admit := func(current context.Context) error {
 					return extensionCheckinAccountCurrent(current, binding, known)
 				}
 				if err := admit(ctx); err != nil {
-					return extensionCheckinPreflightFailure(err)
+					return extensionCheckinPreflightFailure(round, ctx, err)
 				}
 				prepared, err := binding.prepareWithRefreshPolicy(ctx, func(current context.Context, public extensionPublicIdentity) error {
 					return extensionCheckinLoginCurrent(current, public, known)
 				})
 				if err != nil {
-					return extensionCheckinPreflightFailure(err)
+					return extensionCheckinPreflightFailure(round, ctx, err)
 				}
 				scope := prepared.currentScope()
-				ctx, err = extensionNetworkContext(ctx, scope)
+				wireContext, err := extensionNetworkContext(ctx, scope)
 				if err != nil {
-					return extensionCheckinPreflightFailure(err)
+					return extensionCheckinPreflightFailure(round, ctx, err)
 				}
 				day, _ := ctx.Value(checkinDayKey{}).(string)
 				if day == "" {
 					return wbCheckinFailed(errors.New("check-in requires the ordinary owner's day"))
 				}
-				execution, err := owner.CheckinAccountWithAdmission(ctx, scope, module.Revision, config,
-					sdk.AccountCheckinRequest{Day: day, Proxy: netproxy.Choice(ctx)}, admit)
+				execution, err := owner.CheckinAccountWithAdmission(wireContext, scope, module.revision, module.config,
+					sdk.AccountCheckinRequest{Day: day, Proxy: netproxy.Choice(wireContext)}, admit)
 				receipt := execution.Receipt
 				result := WorkBuddyCheckin{}
 				if err != nil && execution.Result == nil && (receipt.Scope.Operation == "" || receipt.State == "not-started") {
-					result = extensionCheckinPreflightFailure(err)
+					result = extensionCheckinPreflightFailure(round, ctx, err)
 				} else if err != nil {
-					result = wbCheckinFailed(err)
+					result = checkinBudgetFailed(round, ctx, err)
 				} else if execution.Result == nil {
 					result = wbCheckinFailed(errors.New("check-in returned no validated result"))
 				} else {
@@ -193,15 +186,15 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 	return out
 }
 
-func extensionCheckinPreflightFailure(err error) WorkBuddyCheckin {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return WorkBuddyCheckin{}
+func extensionCheckinPreflightFailure(round, ctx context.Context, err error) WorkBuddyCheckin {
+	if roundErr := round.Err(); roundErr != nil {
+		var rpc *sdk.Error
+		if errors.Is(err, roundErr) ||
+			errors.As(err, &rpc) && rpc != nil && (rpc.Code == "canceled" || rpc.Code == "deadline") {
+			return WorkBuddyCheckin{}
+		}
 	}
-	var rpc *sdk.Error
-	if errors.As(err, &rpc) && rpc != nil && (rpc.Code == "canceled" || rpc.Code == "deadline") {
-		return WorkBuddyCheckin{}
-	}
-	return wbCheckinFailed(err)
+	return checkinBudgetFailed(round, ctx, err)
 }
 
 func extensionCheckinAccountCurrent(ctx context.Context, binding *extensionAccount, requirePolicy bool) error {

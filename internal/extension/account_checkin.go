@@ -57,6 +57,9 @@ type checkinAdmission struct {
 	check func(context.Context) error
 }
 
+// AccountCheckinTimeout bounds a native check-in, including preparation.
+const AccountCheckinTimeout = 30 * time.Second
+
 func (m *Manager) CheckinAccountWithAdmission(ctx context.Context, scope sdk.Scope, revision, config string, request sdk.AccountCheckinRequest,
 	admit func(context.Context) error,
 ) (CheckinExecution, error) {
@@ -68,7 +71,7 @@ func (m *Manager) CheckinAccountWithAdmission(ctx context.Context, scope sdk.Sco
 	if err := netproxy.Held(ctx); err != nil {
 		return CheckinExecution{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, AccountCheckinTimeout)
 	defer cancel()
 	if admit != nil {
 		if err := admit(ctx); err != nil {
