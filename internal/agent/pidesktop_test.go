@@ -653,6 +653,9 @@ func TestPIDesktopThrough(t *testing.T) {
 	if u := PIDesktopURL(a); u != lane+gw {
 		t.Fatalf("url %q", u)
 	}
+	if check := a.Check(); check != "" {
+		t.Fatalf("PI-Desktop behind billion-context: %s", check)
+	}
 	if err := a.Sync(); err != nil {
 		t.Fatal(err)
 	}

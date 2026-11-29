@@ -37,6 +37,11 @@ func TestBiliChainIsStillMagpie(t *testing.T) {
 	const lane = "http://127.0.0.1:18787/bili/"
 	var agents []*Agent
 	for _, a := range All() {
+		// This fixture rewrites text files. TestPIDesktopThrough covers the
+		// same lane through PI-Desktop's SQLite provider row.
+		if a.ID == "pi-desktop" {
+			continue
+		}
 		if a.Check == nil || a.Launch != nil || a.WSL != "" || a.Native != nil || a.ID == "alma" || a.ID == "shelley" || a.ID == "cursorlocal" {
 			continue
 		}
