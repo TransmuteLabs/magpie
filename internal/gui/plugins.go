@@ -89,10 +89,20 @@ func pluginIcon(pp plugin.Provider) string {
 }
 
 func pluginSubs() []pluginSubJSON {
+	return pluginSubsContext(context.Background())
+}
+
+func pluginSubsContext(ctx context.Context) []pluginSubJSON {
 	out := []pluginSubJSON{}
+	if ctx.Err() != nil {
+		return out
+	}
 	chosen := settings.Load().PluginOptions
 	for _, pp := range plugin.Cached() {
-		if provider.CommunitySubscriptionOwned(pp.ID) {
+		if ctx.Err() != nil {
+			return []pluginSubJSON{}
+		}
+		if provider.CommunitySubscriptionOwnedContext(ctx, pp.ID) {
 			continue
 		}
 		var opts []pluginOptionJSON

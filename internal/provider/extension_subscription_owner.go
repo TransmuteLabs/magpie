@@ -77,7 +77,11 @@ func (owners extensionSubscriptionOwners) identity(scope sdk.Scope) extensionPub
 }
 
 func ExtensionPublicProvider(module, providerID string) (id, ownerRevision string, visible bool) {
-	identity := heldSubscriptionOwners().identity(sdk.Scope{Plugin: module, Provider: providerID})
+	return ExtensionPublicProviderContext(context.Background(), module, providerID)
+}
+
+func ExtensionPublicProviderContext(ctx context.Context, module, providerID string) (id, ownerRevision string, visible bool) {
+	identity := heldSubscriptionOwnersContext(ctx).identity(sdk.Scope{Plugin: module, Provider: providerID})
 	return identity.provider, identity.revision, identity.visible
 }
 

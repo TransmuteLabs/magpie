@@ -2142,7 +2142,14 @@ type Listing struct{ Available, Exposed, Newest []catalog.Model }
 
 // Listing is p's Listing, built afresh.
 func (p Provider) Listing() Listing {
-	avail := p.Available()
+	return p.listingContext(context.Background())
+}
+
+func (p Provider) listingContext(ctx context.Context) Listing {
+	avail := p.AvailableContext(ctx)
+	if ctx.Err() != nil {
+		return Listing{}
+	}
 	return Listing{avail, p.ExposedOf(avail), p.NewestInFamily(avail)}
 }
 
@@ -2152,9 +2159,14 @@ func (p Provider) Listing() Listing {
 // of each family again, 9 MB a poll in a real setup. What it gives is
 // shared, so read only.
 func KeptListing(p Provider) Listing {
-	return keptOf("listing:"+p.ID, func() Listing {
+	return KeptListingContext(context.Background(), p)
+}
+
+// KeptListingContext allows the request to cancel a cold listing build.
+func KeptListingContext(ctx context.Context, p Provider) Listing {
+	return keptOfContext(ctx, "listing:"+p.ID, func() Listing {
 		listingsBuilt.Add(1)
-		l := p.Listing()
+		l := p.listingContext(ctx)
 		return Listing{slices.Clip(l.Available), slices.Clip(l.Exposed), slices.Clip(l.Newest)}
 	})
 }
@@ -4060,10 +4072,26 @@ func appendListedEntries(out, entries []Entry, kept map[string][]string, keep fu
 // Providers page reads only these, on every poll, and a whole Catalog
 // was ~0.3 MB of each poll's garbage with real accounts.
 func CatalogGroups() ([]Entry, int) {
-	entries := providerEntries()
-	groups := slices.Clone(groupEntries(entries))
+	return CatalogGroupsContext(context.Background())
+}
+
+func CatalogGroupsContext(ctx context.Context) ([]Entry, int) {
+	if ctx.Err() != nil {
+		return nil, 0
+	}
+	entries := providerEntriesContext(ctx)
+	if ctx.Err() != nil {
+		return nil, 0
+	}
+	groups := slices.Clone(groupEntriesContext(ctx, entries))
+	if ctx.Err() != nil {
+		return nil, 0
+	}
 	n := len(groups)
-	kept := unlistedByGroups(entries)
+	kept := unlistedByGroupsContext(ctx, entries)
+	if ctx.Err() != nil {
+		return nil, 0
+	}
 	for _, e := range entries {
 		if !e.Provider.Unlisted && len(kept[e.ID]) == 0 {
 			n++
@@ -4170,12 +4198,24 @@ func GroupStandIns() []GroupStandIn {
 // back for agents is still left out by them.
 // Held as MemberGroups is: shared, only for reading.
 func GroupKept() map[string][]string {
-	return heldFrom("group-kept", providerEntries(), groupKeptIn)
+	return GroupKeptContext(context.Background())
 }
 
-func groupKeptIn(entries []Entry) map[string][]string {
-	kept := unlistedByGroups(entries)
-	if len(kept) == 0 {
+func GroupKeptContext(ctx context.Context) map[string][]string {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return heldFromContext(ctx, "group-kept", providerEntriesContext(ctx), func(entries []Entry) map[string][]string {
+		return groupKeptInContext(ctx, entries)
+	})
+}
+
+func groupKeptInContext(ctx context.Context, entries []Entry) map[string][]string {
+	if ctx.Err() != nil {
+		return nil
+	}
+	kept := unlistedByGroupsContext(ctx, entries)
+	if len(kept) == 0 || ctx.Err() != nil {
 		return nil
 	}
 	out := map[string][]string{}

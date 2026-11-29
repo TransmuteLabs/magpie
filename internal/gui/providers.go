@@ -684,7 +684,11 @@ type accountJSON struct {
 // of them again for it: with the owner's config 58 MB of the 1.4 GB a
 // magpie allocated over 20 window polls.
 func agentNamed(q string) (*agent.Agent, error) {
-	return agent.FindIn(heldAgents(), q)
+	return agentNamedContext(context.Background(), q)
+}
+
+func agentNamedContext(ctx context.Context, q string) (*agent.Agent, error) {
+	return agent.FindIn(heldAgentsContext(ctx), q)
 }
 
 // heldAgents is agent.All, built once while a request holds it: the
@@ -702,12 +706,16 @@ func heldAgentsContext(ctx context.Context) []*agent.Agent {
 // provider's for a plugin's sign-in, whose agent is "plugin" (#694 listed a
 // removed Qoder as "plugin", with no logo).
 func accountLabel(p provider.Provider) (name, icon string) {
+	return accountLabelContext(context.Background(), p)
+}
+
+func accountLabelContext(ctx context.Context, p provider.Provider) (name, icon string) {
 	a := p.Account
 	if a == nil {
 		return p.Name, p.Icon
 	}
 	if scope, ok := p.ExtensionScope(); ok {
-		return p.Name, sdkProviderIcon(scope.Plugin)
+		return p.Name, sdkProviderIconContext(ctx, scope.Plugin)
 	}
 	name, icon = a.Agent, "generic"
 	if a.Agent == "factory" {
@@ -719,7 +727,7 @@ func accountLabel(p provider.Provider) (name, icon string) {
 	} else if a.Agent == provider.ChatGPTAPIID {
 		// a ChatGPT plan through OpenAI's API, not Codex's backend
 		name, icon = "ChatGPT API", "openai"
-	} else if ag, err := agentNamed(a.Agent); err == nil {
+	} else if ag, err := agentNamedContext(ctx, a.Agent); err == nil {
 		name, icon = ag.Name, ag.Icon
 	} else if a.Agent == "cursor" {
 		// a Cursor subscription is served by the gateway, not an agent magpie configures
@@ -1091,6 +1099,13 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 }
 
 func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []agentUse, desktop map[string]string, logins func(string) []provider.Login) providerJSON {
+	return providerInfoWithLoginsContext(context.Background(), p, ls, agents, desktop, logins)
+}
+
+func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls provider.Listing, agents []agentUse, desktop map[string]string, logins func(string) []provider.Login) providerJSON {
+	if ctx.Err() != nil {
+		return providerJSON{}
+	}
 	avail := ls.Available
 	if p.IsExtension() {
 		avail = catalog.Chat(avail)
@@ -1109,12 +1124,14 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 	}
 	var ownerRevision string
 	if scope, ok := p.ExtensionScope(); ok {
-		_, ownerRevision, _ = provider.ExtensionPublicProvider(scope.Plugin, scope.Provider)
-		options, err := extensionProviderOptions().ProviderOptions(context.Background(), scope.Plugin, scope.Provider)
-		if err != nil {
-			out.ExtensionOptionsError = err.Error()
-		} else if options != nil {
-			out.ExtensionOptions = &extensionProviderOptionsJSON{ProviderOptionsSnapshot: options, OwnerRevision: ownerRevision}
+		_, ownerRevision, _ = provider.ExtensionPublicProviderContext(ctx, scope.Plugin, scope.Provider)
+		if ctx.Err() == nil {
+			options, err := extensionProviderOptions().ProviderOptions(ctx, scope.Plugin, scope.Provider)
+			if err != nil {
+				out.ExtensionOptionsError = err.Error()
+			} else if options != nil {
+				out.ExtensionOptions = &extensionProviderOptionsJSON{ProviderOptionsSnapshot: options, OwnerRevision: ownerRevision}
+			}
 		}
 	}
 	if p.Account != nil && p.Account.Agent == p.ID {
@@ -1202,7 +1219,7 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 		}
 	}
 	retired := provider.BuiltinRetired(p.ID)
-	if !p.IsExtension() && (retired || provider.Movable(p.ID)) && !provider.CommunitySubscriptionOwned(p.ID) {
+	if !p.IsExtension() && (retired || provider.Movable(p.ID)) && !provider.CommunitySubscriptionOwnedContext(ctx, p.ID) {
 		if retired {
 			// only its plugin's row is listed now: built-in accounts not moved
 			// yet are providersJSON.Unmoved's
@@ -1276,10 +1293,10 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 			out.KeyList[i].Balance = &e
 		}
 	}
-	if !out.Key.Set && p.Ready() {
+	if !out.Key.Set && out.Ready {
 		out.Key.Optional = true
 	}
-	for id, gs := range provider.MemberGroups() {
+	for id, gs := range provider.MemberGroupsContext(ctx) {
 		if m, ok := strings.CutPrefix(id, p.ID+"/"); ok {
 			if out.Groups == nil {
 				out.Groups = map[string][]string{}
@@ -1287,7 +1304,7 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 			out.Groups[m] = gs
 		}
 	}
-	for id, gs := range provider.GroupKept() {
+	for id, gs := range provider.GroupKeptContext(ctx) {
 		if m, ok := strings.CutPrefix(id, p.ID+"/"); ok {
 			if out.KeptBy == nil {
 				out.KeptBy = map[string][]string{}
@@ -1297,7 +1314,7 @@ func providerInfoWithLogins(p provider.Provider, ls provider.Listing, agents []a
 	}
 	if a := p.Account; a != nil {
 		out.Account = &accountJSON{Account: *a, Agent: a.Agent, OwnerRevision: ownerRevision}
-		out.Account.Name, out.Account.Icon = accountLabel(p)
+		out.Account.Name, out.Account.Icon = accountLabelContext(ctx, p)
 		out.Account.Logins = logins(a.Agent)
 		for _, login := range out.Account.Logins {
 			if name := login.ExtensionAccountName(); name != "" {
@@ -1706,22 +1723,26 @@ func providersState() providersJSON {
 }
 
 func providersStateContext(ctx context.Context) providersJSON {
+	if ctx.Err() != nil {
+		return providersJSON{}
+	}
 	// an account signed in since start-up is listed with its vendor's
 	// models, not magpie's own list of them (#204): asked behind the page,
 	// which is told so and asks again, never waited for (#541)
 	provider.FetchNewBehind(8 * time.Second)
-	agents := agent.DetectedIn(heldAgents())
+	agents := agent.DetectedIn(heldAgentsContext(ctx))
 	s := providersJSON{Providers: []providerJSON{}, Presets: []presetJSON{}, Excluded: []excludedJSON{}}
-	s.RoutingOptions = routingOptions()
+	s.RoutingOptions = routingOptionsContext(ctx)
 	s.OnPlugins = provider.OnPlugins()
 	s.Movable = provider.MovableIDs()
+	communityOwned := func(id string) bool { return provider.CommunitySubscriptionOwnedContext(ctx, id) }
 	for _, id := range s.Movable {
-		if provider.CommunitySubscriptionOwned(id) {
+		if communityOwned(id) {
 			s.SDKOwnedSubscriptions = append(s.SDKOwnedSubscriptions, id)
 		}
 	}
-	s.Movable = slices.DeleteFunc(s.Movable, provider.CommunitySubscriptionOwned)
-	s.OnPlugins = slices.DeleteFunc(s.OnPlugins, provider.CommunitySubscriptionOwned)
+	s.Movable = slices.DeleteFunc(s.Movable, communityOwned)
+	s.OnPlugins = slices.DeleteFunc(s.OnPlugins, communityOwned)
 	// a retired built-in whose plugin is installed is the plugin's, moved
 	// or not: the add sheet signs in to it through the plugin alone
 	for _, id := range s.Movable {
@@ -1753,8 +1774,11 @@ func providersStateContext(ctx context.Context) providersJSON {
 	if err := provider.FileError(); err != nil {
 		s.FileError = err.Error()
 	}
+	if ctx.Err() != nil {
+		return s
+	}
 	hidden := map[string]provider.Provider{}
-	for _, p := range provider.Hidden() {
+	for _, p := range provider.HiddenContext(ctx) {
 		hidden[p.ID] = p
 	}
 	for _, x := range provider.Excluded() {
@@ -1762,22 +1786,28 @@ func providersStateContext(ctx context.Context) providersJSON {
 		if p, ok := hidden[x.Provider]; ok && x.Provider != "" {
 			// a removed account as its row was named: a plugin's by the
 			// provider it signs in to, not its agent "plugin" (#694)
-			e.Name, e.Icon = accountLabel(p)
+			e.Name, e.Icon = accountLabelContext(ctx, p)
 			if scope, ok := p.ExtensionScope(); ok {
-				_, e.OwnerRevision, _ = provider.ExtensionPublicProvider(scope.Plugin, scope.Provider)
+				_, e.OwnerRevision, _ = provider.ExtensionPublicProviderContext(ctx, scope.Plugin, scope.Provider)
 			}
-		} else if a, err := agentNamed(x.Agent); err == nil {
+		} else if a, err := agentNamedContext(ctx, x.Agent); err == nil {
 			e.Name, e.Icon = a.Name, a.Icon
 		}
 		s.Excluded = append(s.Excluded, e)
 	}
-	findGroup := groupsOnce(provider.GroupFinder())
+	if ctx.Err() != nil {
+		return s
+	}
+	findGroup := groupsOnce(provider.GroupFinderContext(ctx))
 	uses := agentUses(agents, findGroup)
 	desktop := desktopNumbers(uses)
 	have := map[string]bool{}
 	var remoteMCP map[string]bool // read once, at the first Remote magpie
 	var connects map[string]bool  // the same
-	all := provider.All()
+	all := provider.AllContext(ctx)
+	if ctx.Err() != nil {
+		return s
+	}
 	extensionLogins := sync.OnceValue(func() map[string][]provider.Login {
 		return provider.ExtensionLoginsByProvider(ctx)
 	})
@@ -1797,13 +1827,16 @@ func providersStateContext(ctx context.Context) providersJSON {
 	partners, presets := provider.Partners(), provider.Presets()
 	s.Presets = make([]presetJSON, 0, len(partners)+len(presets))
 	for _, p := range all {
+		if ctx.Err() != nil {
+			return s
+		}
 		// a preset is added once any provider is its, whatever its id
 		have[p.ID], have[p.Preset] = true, true
 		logins := provider.Logins
 		if p.IsExtension() {
 			logins = sdkLogins
 		}
-		info := providerInfoWithLogins(p, provider.KeptListing(p), uses, desktop, logins)
+		info := providerInfoWithLoginsContext(ctx, p, provider.KeptListingContext(ctx, p), uses, desktop, logins)
 		if p.IsRemoteMagpie() {
 			if remoteMCP == nil {
 				remoteMCP = library.RemoteMCPOn()
@@ -1832,7 +1865,10 @@ func providersStateContext(ctx context.Context) providersJSON {
 	for _, pa := range provider.PluginPartners() {
 		s.PluginPartners = append(s.PluginPartners, pluginPartnerJSON{ID: pa.ID, Name: pa.Name, Plugin: pa.Plugin, Icon: pa.Icon, Notes: pa.Notes, Langs: pa.Langs, Website: pa.Website, SiteHost: pa.SiteHost})
 	}
-	cat, models := provider.CatalogGroups()
+	if ctx.Err() != nil {
+		return s
+	}
+	cat, models := provider.CatalogGroupsContext(ctx)
 	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: models, Calls: []gateway.Call{}, Groups: []gwGroupJSON{}}
 	s.Gateway.LAN = settings.Shared().LAN || s.Gateway.OnNetwork
 	if s.Gateway.LAN {
@@ -1891,8 +1927,11 @@ func providersStateContext(ctx context.Context) providersJSON {
 	s.CodexDaemon = provider.CodexDaemonStale()
 	s.CodexApp = provider.CodexAppStale()
 	s.CodexProjects = provider.CodexAppProjectsShort()
-	s.Plugins = pluginSubs()
-	s.SDKSubscriptions = extensionSubscriptions()
+	if ctx.Err() != nil {
+		return s
+	}
+	s.Plugins = pluginSubsContext(ctx)
+	s.SDKSubscriptions = extensionSubscriptionsContext(ctx)
 	s.Fetching = provider.FetchingNew()
 	return s
 }
@@ -1976,6 +2015,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		writeJSON(rw, map[string]any{"vendors": upstream.Wait(4*time.Second, ids...), "providers": of})
 	})
 	mux.HandleFunc("GET /api/providers", func(rw http.ResponseWriter, r *http.Request) {
+		if r.Context().Err() != nil {
+			return
+		}
 		// ?wait: an account just signed in opens in the editor with its
 		// vendor's list, worth the wait there (#204)
 		if r.URL.Query().Has("wait") {

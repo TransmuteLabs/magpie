@@ -24,25 +24,30 @@ type extensionSubscriptionJSON struct {
 	Reauthorize   bool                   `json:"reauthorize,omitempty"`
 }
 
-func sdkProviderIcon(module string) string {
-	return provider.Held("sdk-provider-icon:"+module, func() string {
-		ctx := context.Background()
+func sdkProviderIconContext(ctx context.Context, module string) string {
+	if ctx.Err() != nil {
+		return "generic"
+	}
+	return cmp.Or(provider.HeldContext(ctx, "sdk-provider-icon:"+module, func() string {
 		host := extension.Default()
 		entry, err := host.ActiveModule(ctx, module)
 		if err != nil {
 			return "generic"
 		}
 		return cmp.Or(sdkPluginIcon(host.PluginPresentation(ctx, entry).Icon), "generic")
-	})
+	}), "generic")
 }
 
-func extensionSubscriptions() []extensionSubscriptionJSON {
-	if settings.AccountDiscoveryOff() {
+func extensionSubscriptionsContext(ctx context.Context) []extensionSubscriptionJSON {
+	if ctx.Err() != nil || settings.AccountDiscoveryOff() {
 		return nil
 	}
 	var out []extensionSubscriptionJSON
-	for _, item := range extension.Default().ProviderSignIns(context.Background()) {
-		id, owner, visible := provider.ExtensionPublicProvider(item.Module, item.Provider)
+	for _, item := range extension.Default().ProviderSignIns(ctx) {
+		if ctx.Err() != nil {
+			return nil
+		}
+		id, owner, visible := provider.ExtensionPublicProviderContext(ctx, item.Module, item.Provider)
 		if !visible {
 			continue
 		}
@@ -53,13 +58,16 @@ func extensionSubscriptions() []extensionSubscriptionJSON {
 			continue
 		}
 		row := extensionSubscriptionJSON{
-			ID: id, Name: item.Name, Icon: sdkProviderIcon(item.Module), Revision: item.Revision, OwnerRevision: owner,
+			ID: id, Name: item.Name, Icon: sdkProviderIconContext(ctx, item.Module), Revision: item.Revision, OwnerRevision: owner,
 			Methods: methods, Reauthorize: item.Binding.Reauthorize,
 		}
 		if item.Page {
 			row.Page = extensionPageKey(item.Module)
 		}
 		out = append(out, row)
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	slices.SortFunc(out, func(a, b extensionSubscriptionJSON) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
@@ -82,7 +90,7 @@ func extensionProviderSignInRoute(mux *http.ServeMux) {
 		if !settings.AccountDiscoveryOff() && in.Revision != "" {
 			host := extension.Default()
 			for _, target := range host.ProviderSignIns(r.Context()) {
-				id, owner, visible := provider.ExtensionPublicProvider(target.Module, target.Provider)
+				id, owner, visible := provider.ExtensionPublicProviderContext(r.Context(), target.Module, target.Provider)
 				if !visible || in.Revision != target.Revision || in.ID != id || in.OwnerRevision != owner {
 					continue
 				}

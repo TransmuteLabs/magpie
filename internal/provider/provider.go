@@ -1392,6 +1392,13 @@ func accountSettings(a, pk Provider) Provider {
 // file is read once, as parsed until it changes: a parse of it for each
 // account was 68 MB of the Providers page's 1.4 GB in twenty loads.
 func Hidden() []Provider {
+	return HiddenContext(context.Background())
+}
+
+func HiddenContext(ctx context.Context) []Provider {
+	if ctx.Err() != nil {
+		return nil
+	}
 	var out []Provider
 	saved := storedFile().Providers
 	// most users removed none: then no account is made at all (Accounts
@@ -1400,7 +1407,11 @@ func Hidden() []Provider {
 	if !slices.ContainsFunc(saved, func(p Provider) bool { return p.Hidden }) {
 		return nil
 	}
-	for _, a := range Accounts() {
+	accounts, _ := accountsContext(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	for _, a := range accounts {
 		for _, p := range saved {
 			if p.ID == a.ID && p.Hidden {
 				a.Quiet, a.Tucked = p.Quiet, p.Tucked

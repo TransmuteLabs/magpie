@@ -226,6 +226,11 @@ It reuses a recent inventory check only if it completed without a change in
 provider generation. An unreadable catalog leaves discovery unresolved. A
 confirmed empty snapshot satisfies a first-fetch check.
 
+The synchronous Providers response passes the HTTP request context to
+catalog, account, model listing and provider option reads. A canceled
+request discards its partial response. The separately scheduled model
+refresh still runs in the background for subsequent requests.
+
 A successful refresh of an unchanged snapshot records its time in the
 in-process cache. A cold cache uses the validated root's modification time.
 Cache namespaces use `Manager.Namespace` and distinguish
