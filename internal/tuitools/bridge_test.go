@@ -165,8 +165,17 @@ func TestBridgeBlocksErrorsAndNewTools(t *testing.T) {
 		t.Fatalf("answer = %v", m)
 	}
 	// a tool server started later reads the new tools too
-	if b2, _ := os.ReadFile(b.toolsFile()); !strings.Contains(string(b2), "WebFetch") {
-		t.Errorf("tools file = %s", b2)
+	saved, err := os.ReadFile(b.toolsFile())
+	if err != nil || !strings.Contains(string(saved), "WebFetch") {
+		t.Fatalf("tools file = %s, %v", saved, err)
+	}
+	if err := b.Answer(Result{ID: c.ID,
+		Tools: json.RawMessage(`[{"name":"LateTool","inputSchema":{"type":"object"}}]`),
+	}); err == nil {
+		t.Fatal("a late duplicate answer was accepted")
+	}
+	if after, err := os.ReadFile(b.toolsFile()); err != nil || string(after) != string(saved) {
+		t.Fatalf("rejected answer replaced the tools file: %s, %v", after, err)
 	}
 }
 

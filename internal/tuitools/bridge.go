@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/yetone/magpie/internal/steady"
 )
 
 // Call is a tool call the agent made, held until it is answered.
@@ -220,18 +222,21 @@ func (b *Bridge) Answer(r Result) error {
 		if err := json.Unmarshal(r.Tools, &res.Tools); err != nil {
 			return err
 		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	answer, ok := b.waiting[r.ID]
+	if b.ended || !ok {
+		return fmt.Errorf("no call %q is waiting", r.ID)
+	}
+	if len(r.Tools) > 0 {
 		// a tool server started again later reads them too
-		if err := os.WriteFile(b.toolsFile(), r.Tools, 0o600); err != nil {
+		if err := steady.WriteFile(b.toolsFile(), r.Tools, 0o600); err != nil {
 			return err
 		}
 	}
-	b.mu.Lock()
-	answer, ok := b.waiting[r.ID]
 	delete(b.waiting, r.ID)
-	b.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("no call %q is waiting", r.ID)
-	}
+	// The slot has one writer and the channel has room for this answer.
 	answer <- res
 	return nil
 }

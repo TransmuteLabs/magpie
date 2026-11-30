@@ -157,7 +157,9 @@ caller answers ([`internal/tuitools`](../../internal/tuitools/)).
   agent waits on it until `{"result": {"id", "content", "isError",
   "tools"}}`. A string `content` is one text block, anything else goes as
   MCP content blocks; `tools`, when set, replace the tools offered and are
-  listed to the agent before it has the result (a ToolSearch).
+  listed to the agent before it has the result (a ToolSearch). Only a
+  result for a pending call may replace the tools file. If the write
+  fails, the call stays pending so the caller can retry.
 - `{"dropped": "id"}`: the agent stopped waiting (its tool server ended).
   Calls still held when the program ends are refused.
 
