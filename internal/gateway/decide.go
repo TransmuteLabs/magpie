@@ -148,11 +148,15 @@ func jevBody(model string, intents []string, work map[string]string, prev before
 				levels[in] = w
 			}
 		}
-		qs["intent"] = map[string]any{"type": "choice", "instructions": intentAsk(prev), "criteria": criteria}
+		redo := ""
+		if k := redoKind(intents, prev); k != "" {
+			redo = " A `message` that says `previous_assistant_reply` was wrong, didn't work or missed what was asked, or asks again for something already asked, is \"" + k + "\", even when it is short."
+		}
+		qs["intent"] = map[string]any{"type": "choice", "instructions": intentAsk(prev) + redo, "criteria": criteria}
 		// One kind is no scale, and a choice of one option is no question:
 		// Clef turns it away, failing the whole call
 		if len(intents) > 1 {
-			qs["level"] = map[string]any{"type": "choice", "instructions": levelAsk(prev, work != nil), "criteria": levels}
+			qs["level"] = map[string]any{"type": "choice", "instructions": levelAsk(prev, work != nil) + redo, "criteria": levels}
 		}
 
 	}
@@ -193,6 +197,9 @@ func jevState(prev before, effort bool, text string) map[string]string {
 	if prev.Reply != "" {
 		st["previous_assistant_reply"] = prev.Reply
 	}
+	if prev.Tools != "" {
+		st["recent_tool_results"] = prev.Tools
+	}
 	return st
 }
 
@@ -220,10 +227,17 @@ func priorAsk(prev before) string {
 	if prev.Reply != "" {
 		keys = append(keys, "`previous_assistant_reply` (the assistant's last reply before it)")
 	}
+	if prev.Tools != "" {
+		keys = append(keys, "`recent_tool_results` (the assistant's latest tool calls, each with what it gave back)")
+	}
 	if len(keys) == 0 {
 		return ""
 	}
-	return " " + strings.Join(keys, " and ") + " are context only: judge the `message`, and when it is short or vague (go on, yes, fix that, 继续) judge the work it asks for in that context."
+	list := keys[0]
+	if n := len(keys); n > 1 {
+		list = strings.Join(keys[:n-1], ", ") + " and " + keys[n-1]
+	}
+	return " " + list + " are context only: judge the `message`, and when it is short or vague (go on, yes, fix that, 继续) judge the work it asks for in that context."
 }
 
 // levelAsk is intentAsk for levels, which, told what each is for, are

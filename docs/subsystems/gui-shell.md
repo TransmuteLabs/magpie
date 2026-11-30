@@ -622,6 +622,61 @@ Usage page's Overview (`window.openUsageOverview` in
 `plugins/usage/page.js`), where each account's card says it all, without
 keeping that tab as the reader's own. See `routing-acts-compact.test.cjs`.
 
+### What a routing group saved
+
+A routing group's row has one more line, under its members and plans:
+what its calls of the last 7 days cost, and how much less that is than
+the same calls on its priciest member alone ("$1.95 in 7 days, $6.30
+less than on B · dear alone"; Ramp's router.com shows its users the
+same sum). `GET /api/groups/savings` (`groupSavings` in
+`internal/gui/group_savings.go`) answers it by group id, kept a minute:
+
+- the priciest member is the one of the highest output price now, then
+  input (`pricier`), among the members with a known, non-zero price; a
+  group with fewer than two such members has no answer;
+- each call of the week (`usage.Visit`, through the ledger index) whose
+  `Requested` names the group (`savingGroupOf`: `group/<id>`, with an
+  agent's `:high` and Claude Code's `[1m]` taken off) is priced as the
+  Usage page prices it (`usage.Pricer`), list prices for a plan's calls
+  too, and again at the priciest member's price for the same tokens;
+- a try handed on, or one never sent, is not a call; a call of no known
+  price is in neither sum, only counted, and the line's tooltip says so.
+
+The page asks for it as it draws the groups, at most once a minute
+(`askSavings`), and draws them again only when the answer changed and,
+as new quotas are, no group's editor is open and no field of the section
+is in use: an answer that comes in then waits for the next draw, so
+nothing moves under the field being typed in. The tray panel draws no
+cards and never asks. `savingLine` draws nothing for a group with no priced call or less
+than a cent saved. It reads nothing but the usage ledger, so it adds
+nothing to a request. See `group_savings_test.go` and
+`routing-group-savings.test.cjs`.
+
+### How long a group's classifier keeps turns waiting
+
+Under the saving, a group with a classifier says what routing costs in
+time: "Classifier wait 1.4 s, p95 4.2 s", the median and 95th percentile
+of the turns its classifier was asked for in the last 7 days, their
+count in the tooltip (`decidingLine` in `plugins/routing/client.js`,
+from `groupJSON.deciding`, which `gateway.GroupDeciding` answers; see
+[Gateway routing](gateway-routing.md)). A routed request's "Where the
+time went" has the classifiers' wait as magpie's part before its first
+try, after Masking (`deciding(r)`: its group's and every nested group's
+`classified.ms`, an answer given before, `cached`, left out). The Usage
+page's request details split it out of "In magpie" for a group's call
+(`group/…` or `auto/…`, with a route id and 50 ms or more of magpie's
+own): `window.routeDeciding` reads the call's route once, from the
+Routing page's routes or `GET /api/gateway/route`, and a route no
+longer kept leaves "In magpie" whole. See `routing-deciding.test.cjs`.
+A ruled group's card says how often each member's answers were corrected in
+the week, beside what routing saved: each member that answered a turn by its
+model's name, with how many of its turns the next message said went wrong,
+the most answered first, and the members' whole labels in the hover
+(`correctionLine` in `plugins/routing/client.js`, from
+`groupJSON.corrections`, which `gateway.GroupCorrections` answers; see
+`gateway-routing.md`). A group with no turns counted, and one that decides
+for an agent, has no line. See `routing-corrections.test.cjs`.
+
 ### A provider's accounts together
 
 A Usage card of several accounts (not a card of keys, which has its sum)
