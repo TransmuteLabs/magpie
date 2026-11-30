@@ -3612,6 +3612,12 @@ func (h *holdWriter) scan() {
 		h.flow()
 		return
 	}
+	h.checkHeld()
+}
+
+// checkHeld applies the stream limits using the events already scanned.
+// Both Write and watch call it with h.mu held.
+func (h *holdWriter) checkHeld() {
 	if h.wantWhole {
 		return
 	}
@@ -4194,8 +4200,8 @@ func (h *holdWriter) keepQueued() func() {
 // with no first content and nothing of it sent to the agent: the stream
 // held, or no reply begun at all. And it keeps the agent of a stream alive
 // while the vendor says nothing (keepQuiet), a vendor that says nothing
-// running no scan of its own: watch runs it (onClock), for a held
-// stream's limits to pass on time. The returned func ends the watch, and
+// running no scan of its own: watch checks holding limits (onClock)
+// even while writes stop. The returned func ends the watch, and
 // returns once it has.
 func (h *holdWriter) watch() func() {
 	first := h.firstWait > 0 && h.stop != nil
@@ -4264,7 +4270,7 @@ func (h *holdWriter) watch() func() {
 	}
 }
 
-// onClock reads a held stream's limits (scan: holdThinking, holdBuffered,
+// onClock reads a held stream's limits (checkHeld: holdThinking, holdBuffered,
 // holdLead, holdLongest, holdMost, agentQuietMost) on watch's tick, not
 // only on the vendor's next write. A Gemini model that thought and then
 // went quiet was held past holdThinking with nothing sent, as a Gemini
@@ -4279,7 +4285,7 @@ func (h *holdWriter) onClock() {
 	if !h.stream || h.passing || h.whole || h.held.Len() == 0 || h.failure != 0 || h.ended || h.handedOver || h.slow || h.stuck != "" || h.looped != "" || h.relooped || h.ctx != nil && h.ctx.Err() != nil {
 		return
 	}
-	h.scan()
+	h.checkHeld()
 }
 
 // keepQuiet keeps the agent of a stream alive with SSE comments while the
