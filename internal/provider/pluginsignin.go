@@ -36,15 +36,18 @@ func StartPluginSignInWithContext(ctx context.Context, id string, method int, in
 	if settings.AccountDiscoveryOff() {
 		return SignInState{}, errAccountDiscoveryOff
 	}
-	if err := plugin.CheckCommunitySubscription(ctx, id); err != nil {
+	release, err := plugin.GuardCommunitySubscription(ctx, id)
+	if err != nil {
 		return SignInState{}, err
 	}
 	s := &signInFlow{done: make(chan struct{})}
 	if err := s.pickProxy(PluginID(id), o); err != nil {
+		release()
 		return SignInState{}, err
 	}
 	s.st = SignInState{ID: randomToken(9), Agent: PluginID(id), State: "waiting", Proxy: s.proxy}
 	cli, install := pluginCLI(ctx, id)
+	release()
 	if err := ctx.Err(); err != nil {
 		return SignInState{}, err
 	}
@@ -73,12 +76,8 @@ func StartPluginSignInWithContext(ctx context.Context, id string, method int, in
 	signIns.Unlock()
 	if install {
 		go func() {
-			err := plugin.CheckCommunitySubscription(installing, id)
+			err := InstallPluginCLI(installing, id)
 			if err == nil {
-				err = installCLI(installing, cli)
-			}
-			if err == nil {
-				forgetAccountCaches()
 				err = s.pluginBegin(installing, id, method, inputs)
 			}
 			if err != nil {
@@ -154,6 +153,11 @@ func PluginCLIMissing(id string) string {
 // InstallPluginCLI installs the CLI PluginCLIMissing names, with its
 // vendor's installer or, where that can't run, as it installs it.
 func InstallPluginCLI(ctx context.Context, id string) error {
+	release, err := plugin.GuardCommunitySubscription(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	c, ok := pluginCLI(ctx, id)
 	if err := ctx.Err(); err != nil {
 		return err

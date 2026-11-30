@@ -179,6 +179,9 @@ func pluginCmd(args []string) error {
 		}
 		// agy-cli's risk, as `accounts add` says it (WdBlink_ on X)
 		if pp, err := pluginProvider(ctx, rest[0]); err == nil {
+			if err := checkCommunityPluginLogin(ctx, pp.ID); err != nil {
+				return err
+			}
 			if err := askRisk(pp.ID); err != nil {
 				return err
 			}
@@ -679,12 +682,28 @@ var pluginSignInCLI = struct {
 	install func(ctx context.Context, id string) error
 }{provider.PluginCLIMissing, provider.InstallPluginCLI}
 
+// checkCommunityPluginLogin enforces canonical SDK subscription ownership
+// before CLI prompts or companion CLI side effects and releases the shared
+// guard immediately so interactive reads and downstream plugin calls hold
+// no duplicate lock.
+func checkCommunityPluginLogin(ctx context.Context, id string) error {
+	release, err := plugin.GuardCommunitySubscription(ctx, id)
+	if err != nil {
+		return err
+	}
+	release()
+	return nil
+}
+
 // pluginLogin signs in to a plugin's provider as OpenCode's `auth login`
 // does: the method, its questions, then a browser (and a code pasted
 // back) or a key.
 func pluginLogin(ctx context.Context, name, method string) error {
 	pp, err := pluginProvider(ctx, name)
 	if err != nil {
+		return err
+	}
+	if err := checkCommunityPluginLogin(ctx, pp.ID); err != nil {
 		return err
 	}
 	if len(pp.Methods) == 0 {
@@ -717,18 +736,29 @@ func pluginLogin(ctx context.Context, name, method string) error {
 	if pp.Methods[m].Type != "api" {
 		// the vendor's CLI it signs in with, installed first as the
 		// window's sign-in installs it (#2223: Grok Build in Docker)
-		if name := pluginSignInCLI.missing(pp.ID); name != "" {
-			fmt.Println(amber.Render("!"), name, "isn't installed here: "+pp.Name+" signs in through it. Installing it, as its vendor's installer does…")
+		release, err := plugin.GuardCommunitySubscription(ctx, pp.ID)
+		if err != nil {
+			return err
+		}
+		cliName := pluginSignInCLI.missing(pp.ID)
+		release()
+		if cliName != "" {
+			fmt.Println(amber.Render("!"), cliName, "isn't installed here: "+pp.Name+" signs in through it. Installing it, as its vendor's installer does…")
 			// through the proxy the sign-in and the provider's requests take
 			if err := pluginSignInCLI.install(provider.Via(ctx, provider.PluginID(pp.ID)), pp.ID); err != nil {
 				return err
 			}
-			fmt.Println(green.Render("✓"), name, "installed")
+			fmt.Println(green.Render("✓"), cliName, "installed")
 		}
 	}
 	inputs := map[string]string{}
 	for {
+		release, err := plugin.GuardCommunitySubscription(ctx, pp.ID)
+		if err != nil {
+			return err
+		}
 		q, err := plugin.NextPrompt(ctx, pp.ID, m, inputs)
+		release()
 		if err != nil {
 			return err
 		}
@@ -740,7 +770,12 @@ func pluginLogin(ctx context.Context, name, method string) error {
 			if err != nil {
 				return err
 			}
+			release, err := plugin.GuardCommunitySubscription(ctx, pp.ID)
+			if err != nil {
+				return err
+			}
 			msg, err := plugin.Validate(ctx, pp.ID, m, q.Key, v)
+			release()
 			if err != nil {
 				return err
 			}
@@ -757,6 +792,9 @@ func pluginLogin(ctx context.Context, name, method string) error {
 	if pp.Methods[m].Type == "api" {
 		key := ""
 		if !pp.Methods[m].NoKey() {
+			if err := checkCommunityPluginLogin(ctx, pp.ID); err != nil {
+				return err
+			}
 			var err error
 			key, err = secret("key", keyPrompt(pp.Name, pp.Methods[m]), false)
 			if err != nil {

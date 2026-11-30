@@ -44,6 +44,9 @@ account labels.
 Community relists of saved picks check SDK ownership before preparing
 changes and again at publication under the Community source lock. This
 covers background relists, sign-out and explicit model refresh.
+Community CLI login checks ownership before its prompts. Companion CLI
+installation holds the shared source lock through installation, including
+the asynchronous GUI sign-in path.
 `TestSubscriptionOwnershipGuardsLegacyMigrationLifecycle` and
 `TestSDKAdoptedRetiredSubscriptionGUIAndMoveEndpoints` cover the provider and
 HTTP paths, including a transfer holding the source lock.

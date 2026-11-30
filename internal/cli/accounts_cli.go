@@ -674,6 +674,9 @@ var agyCLI = struct {
 // account card sent a personal Google account here, and the sign-in looked
 // for a plugin of the old id).
 func addAntigravity(ctx context.Context) error {
+	if err := checkCommunityPluginLogin(ctx, provider.AgyCLIID); err != nil {
+		return err
+	}
 	if !agyCLI.installed() {
 		fmt.Println(muted.Render("Adding " + provider.AgyCLIPackage + ", which Antigravity is signed in to through…"))
 		if err := agyCLI.add(ctx); err != nil {
@@ -683,9 +686,32 @@ func addAntigravity(ctx context.Context) error {
 	return agyCLI.login(ctx, provider.AgyCLIID, "")
 }
 
+func communityLoginProvider(agentID string) (string, bool) {
+	if agentID == "antigravity" {
+		return provider.AgyCLIID, true
+	}
+	if pp, plug := provider.PluginOf(agentID); plug {
+		return pp.ID, true
+	}
+	for _, pp := range plugin.Cached() {
+		if pp.ID == agentID || provider.PluginID(pp.ID) == agentID {
+			return pp.ID, true
+		}
+	}
+	if provider.PluginServes(agentID) {
+		return agentID, true
+	}
+	return "", false
+}
+
 // addAccount signs in to one more subscription in the browser, the way the
 // window's "Add account" does.
 func addAccount(agentID string) error {
+	if id, ok := communityLoginProvider(agentID); ok {
+		if err := checkCommunityPluginLogin(context.Background(), id); err != nil {
+			return err
+		}
+	}
 	if err := askRisk(agentID); err != nil {
 		return err
 	}
