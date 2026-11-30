@@ -366,7 +366,7 @@
   let namedTimer = 0;
   function awaitNamed(tries = 0) {
     clearTimeout(namedTimer);
-    if (tries >= 60 || !mine?.plugins?.some((e) => !e.off && !e.named)) return;
+    if (tries >= 60 || !mine?.plugins?.some((e) => !e.off && !e.named && !e.sdk)) return;
     namedTimer = setTimeout(async () => {
       if (view !== "plugins") return;
       if (midway()) return awaitNamed(tries + 1);
@@ -1507,7 +1507,7 @@
     // plugin installed a moment ago has no names yet, and the page says
     // nothing rather than claiming here that it signs in to nothing magpie
     // can use, which isn't known until the answer comes (#1112)
-    else if (e.named) sub.textContent = t("Signs in to nothing magpie can use");
+    else if (e.named && !e.sdk) sub.textContent = t("Signs in to nothing magpie can use");
     if (sub.textContent) who.append(sub);
     if (e.sdk && window.pmSDKDetails) who.append(pmSDKDetails(e, gitWeb));
     if (!ask) for (const g of clashGroups(e, clashes)) who.append(clashLine(e, g, nameOfSpec));

@@ -72,7 +72,7 @@ function fixture(last = false) {
 }
 
 const suite = {
-  spec: "sdk:list-suite", ownName: "Fixture suite", icon: "opencode", version: "0.8.3",
+  spec: "sdk:list-suite", ownName: "Fixture suite", icon: "opencode", version: "0.8.3", named: true,
   isAgent: true, providers: ["Example Go", "Example Zen", "Example Public", "Unconfigured"], moved: [],
   serves: ["Example Go", "Example Zen", "Example Public", "Unconfigured"],
   panels: [{ slot: "sessions", title: "Fixture history" }],
@@ -135,9 +135,11 @@ test("Installed rows suppress unavailable SDK actions and preserve legacy sign-i
   assert.doesNotMatch(off.textContent, /not signed in|Serves|Options|Sign in/);
 
   const readOnly = row({ ...suite, sdk: { ...suite.sdk, settings: null, capabilities: ["outbound-executor"] } });
-  assert.doesNotMatch(readOnly.textContent, /signed in|Options|Sign in/);
+  assert.doesNotMatch(readOnly.textContent, /signed in|Options|Sign in|Signs in to nothing magpie can use/);
   const noGrant = row({ ...suite, providers: ["Unconfigured"], serves: [], sdk: { ...suite.sdk, settings: null, providerIDs: ["exact-sdk-private"] } });
-  assert.doesNotMatch(noGrant.textContent, /signed in|Options|Sign in/);
+  assert.doesNotMatch(noGrant.textContent, /signed in|Options|Sign in|Signs in to nothing magpie can use/);
+  const sessionOnly = row({ spec: "sdk:session-only", ownName: "Session source", version: "0.1.0", named: true, inMagpieOnly: true, providers: [], moved: [], serves: [], sdk: { api: "1.12", runtime: "native", capabilities: ["session-source"], sessions: ["fixture-sessions"] } });
+  assert.doesNotMatch(sessionOnly.textContent, /Signs in to nothing magpie can use/);
   assert.doesNotMatch(fixture(true).row(suite).textContent, /signed in|Sign in/);
 
   const legacy = row({ spec: "@fixture/legacy", providers: ["Legacy vendor"], moved: [] });

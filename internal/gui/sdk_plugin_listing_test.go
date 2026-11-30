@@ -89,7 +89,7 @@ func TestSDKPluginListingUsesFrozenPresentation(t *testing.T) {
 
 	type listingRow struct {
 		Spec, OwnName, Icon string
-		Off                 bool
+		Off, Named          bool
 		Serves              []string
 		Panels              []pluginPanelInfoJSON
 		SDK                 *struct {
@@ -118,7 +118,7 @@ func TestSDKPluginListingUsesFrozenPresentation(t *testing.T) {
 	}
 
 	row := read()
-	if row.OwnName != "Fixture suite" || row.Icon != "opencode" || !slices.Equal(row.Serves, []string{"Example Go", "Example Zen"}) {
+	if !row.Named || row.OwnName != "Fixture suite" || row.Icon != "opencode" || !slices.Equal(row.Serves, []string{"Example Go", "Example Zen"}) {
 		t.Errorf("SDK presentation: name=%q, icon=%q, serves=%v", row.OwnName, row.Icon, row.Serves)
 	}
 	if !slices.Equal(row.Panels, []pluginPanelInfoJSON{{Slot: "sessions", Title: "Fixture history"}}) {
@@ -142,7 +142,7 @@ func TestSDKPluginListingUsesFrozenPresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	row = read()
-	if !row.Off || row.OwnName != "Fixture suite" || row.Icon != "opencode" || len(row.Panels) != 1 || len(row.SDK.Settings) != 0 {
+	if !row.Off || !row.Named || row.OwnName != "Fixture suite" || row.Icon != "opencode" || len(row.Panels) != 1 || len(row.SDK.Settings) != 0 {
 		t.Errorf("disabled SDK listing: %+v", row)
 	}
 	writeFile(filepath.Join(host.Namespace(), filepath.FromSlash(entry.Directory)), "ui/package.json", `{"magpie":{"name":"Unfrozen label","icon":"openai","panels":[{"slot":"sessions","file":"index.html"}]}}`)

@@ -69,7 +69,7 @@ func sdkPluginRow(ctx context.Context, host *extension.Manager, entry extension.
 	}
 	row := pluginEntryJSON{
 		Entry:   plugin.Entry{Spec: "sdk:" + manifest.ID, Off: entry.Disabled},
-		OwnName: presentation.Name, Icon: sdkPluginIcon(presentation.Icon), Version: manifest.Version, SDK: info,
+		OwnName: presentation.Name, Icon: sdkPluginIcon(presentation.Icon), Version: manifest.Version, Named: true, SDK: info,
 		Providers: []string{}, Moved: []string{},
 		IsAgent:      len(manifest.Agents) != 0,
 		IsMiddleware: manifest.Middleware != nil, IsGateway: manifest.Hooks != nil,

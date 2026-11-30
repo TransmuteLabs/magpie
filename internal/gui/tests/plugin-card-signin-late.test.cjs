@@ -15,7 +15,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const assets = path.resolve(__dirname, "../assets");
+const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const SPEC = "github:someone/today-plugin";
 const repo = { spec: SPEC, repo: "someone/today-plugin", url: "https://github.com/someone/today-plugin", owner: "someone",
   description: "Today as a magpie provider.", stars: 2, kind: "provider" };
@@ -93,6 +93,68 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, []);
         await ctx.close();
       });
+    }
+  });
+}
+
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": an enabled SDK plugin does not trigger awaitNamed polling on Plugins", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const ctx = await browser.newContext({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(10000);
+    page.setDefaultNavigationTimeout(60000);
+    const errors = [];
+    const reads = { plugins: 0, providers: 0 };
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.addInitScript(() => { try { localStorage.setItem("magpie.pluginTab", "installed"); } catch {} });
+    await page.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      const json = (data) => route.fulfill({ json: data });
+      if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: 'window.bootPrefs = {lang:"en",theme:"light",web:false};' });
+      if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
+      if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang: "en", theme: "light" } });
+      if (url.pathname === "/api/providers") {
+        reads.providers++;
+        return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true }, plugins: [] });
+      }
+      if (url.pathname === "/api/groups") return json({ groups: [], pools: [] });
+      if (url.pathname === "/api/plugins") {
+        reads.plugins++;
+        return json({
+          bun: true, bunVersion: "1.4.3",
+          plugins: [{
+            spec: "sdk:fixture-suite", ownName: "Fixture suite", version: "0.8.3",
+            providers: ["Example Go"], moved: [], serves: ["Example Go"],
+            sdk: { api: "1.12", runtime: "native", capabilities: ["outbound-executor"], providerIDs: ["exact-sdk-go"] },
+          }],
+        });
+      }
+      if (url.pathname === "/api/plugins/listings") return json({ listings: [] });
+      if (url.pathname === "/api/plugins/github") return json({ repos: [], topic: "magpie-plugin" });
+      if (url.pathname === "/api/plugins/npm") return json({ npm: {} });
+      if (url.pathname === "/api/plugin-pages" || url.pathname === "/api/plugin-panels") return json([]);
+      if (url.pathname === "/api/plugin-pages/changes") return;
+      if (url.pathname.startsWith("/api/")) return json({});
+      if (url.hostname !== "magpie.test") return route.fulfill({ status: 404, body: "" });
+      const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
+      const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
+      try { await route.fulfill({ body: await fs.readFile(file), contentType }); } catch { await route.fulfill({ status: 404, body: "" }); }
+    });
+    try {
+      await page.goto("http://magpie.test/?view=plugins");
+      const row = page.locator("#view-plugins .pm-row", { hasText: "Fixture suite" });
+      await row.waitFor();
+      await page.waitForTimeout(200);
+      const settled = { ...reads };
+      await page.waitForTimeout(2300);
+      assert.equal(reads.plugins, settled.plugins, "enabled SDK plugin must not poll /api/plugins");
+      assert.equal(reads.providers, settled.providers, "enabled SDK plugin must not poll /api/providers");
+      assert.doesNotMatch(await row.textContent(), /Signs in to nothing magpie can use/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
     }
   });
 }
