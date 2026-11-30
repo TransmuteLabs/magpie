@@ -647,11 +647,24 @@ func (a *Agent) Wired() bool {
 // model picked in magpie in one click, both): the agent gets magpie's whole
 // list, and Disconnect puts back what it had before.
 func (a *Agent) Pick(key, v string) error {
+	return a.pick(key, v, true)
+}
+
+// PickConnected changes a picker on an already connected agent. It checks
+// the connection after taking the same mutation guard as Connect and Pick.
+func (a *Agent) PickConnected(key, v string) error {
+	return a.pick(key, v, false)
+}
+
+func (a *Agent) pick(key, v string, connect bool) error {
 	release, err := a.lockMutation()
 	if err != nil {
 		return err
 	}
 	defer release()
+	if !connect && !a.Wired() {
+		return fmt.Errorf("%s isn't connected to magpie", a.Name)
+	}
 	if a.Native != nil {
 		value, err := a.Spell(key, v)
 		if err != nil {
@@ -660,7 +673,7 @@ func (a *Agent) Pick(key, v string) error {
 		return a.Apply(key, value)
 	}
 	// the user's own setting never connects the agent to magpie
-	if f := a.Field(key); f != nil && !f.Own && !a.Wired() {
+	if f := a.Field(key); connect && f != nil && !f.Own && !a.Wired() {
 		vals := a.Values()
 		vals[key] = v
 		if v == magpieID || magpieValue(a, *f, v, vals) {

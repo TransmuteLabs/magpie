@@ -330,11 +330,10 @@ func shownField(f agent.Field) bool {
 	return !secretWord(f.Key) && (modelField(f) || effortField(f))
 }
 
-// settable: set_agent_model changes the field. The user's own settings
-// of the agent (Own), a field a pick rewires the agent by (Rewire) and one
-// with no picker are not.
+// settable: set_agent_model offers only magpie model and effort pickers.
+// Wiring choices such as Codex's scope are outside this set.
 func settable(f agent.Field) bool {
-	return shownField(f) && !f.Own && f.Rewire == nil && f.Options != nil
+	return shownField(f) && !f.Own && f.Options != nil
 }
 
 // Model is one model list_models gives.
@@ -581,7 +580,7 @@ func setAgentModel(id, key, value string) (string, error) {
 		value = spelled
 	}
 	before := f.Get()
-	if err := a.Pick(f.Key, value); err != nil {
+	if err := a.PickConnected(f.Key, value); err != nil {
 		return "", fmt.Errorf("%v: nothing was changed", err)
 	}
 	out := map[string]any{"agent": a.ID, "field": f.Key, "was": before, "now": f.Get()}

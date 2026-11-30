@@ -247,8 +247,8 @@ func TestSetAgentModel(t *testing.T) {
 	}
 }
 
-// A field the user sets in the agent itself, one a pick rewires the agent
-// by and one with no picker are never set; a secret's is never shown.
+// Settings MCP offers magpie's model and effort pickers, excluding
+// wiring choices, user-owned fields and secrets.
 func TestFieldClasses(t *testing.T) {
 	for _, c := range []struct {
 		f          agent.Field
@@ -260,6 +260,7 @@ func TestFieldClasses(t *testing.T) {
 		{agent.Field{Key: "model"}, true, false},
 		{agent.Field{Key: "api_key", Options: func(map[string]string) []agent.Option { return nil }}, false, false},
 		{agent.Field{Key: "model_provider_token"}, false, false},
+		{agent.Field{Key: "scope", Options: func(map[string]string) []agent.Option { return nil }}, false, false},
 		{agent.Field{Key: "approval_policy", Options: func(map[string]string) []agent.Option { return nil }}, false, false},
 	} {
 		if shownField(c.f) != c.shown || settable(c.f) != c.set {
