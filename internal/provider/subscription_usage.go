@@ -756,6 +756,12 @@ func perLogin(ctx context.Context, ls []Login, face cardFace) []func() Subscript
 		out = append(out, func() SubscriptionQuota {
 			q := loginReading(ctx, l).read
 			q.Name, q.Icon, q.User = face.name, face.icon, l.User
+			if q.pluginUsage != nil && len(q.Actions) > 0 {
+				q.Actions = slices.Clone(q.Actions)
+				for i := range q.Actions {
+					q.Actions[i].Ref = pluginCardActionRef(q.Provider, q.User, q.Actions[i].ID, q.pluginUsage)
+				}
+			}
 			return q
 		})
 	}
