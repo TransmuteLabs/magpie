@@ -52,8 +52,7 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 		return nil
 	}
 	var providers []Provider
-	type checkinModule struct{ revision, config string }
-	modules := map[string]checkinModule{}
+	modules := map[string]extensionhost.Installed{}
 	owners := sync.OnceValue(func() extensionSubscriptionOwners { return currentSubscriptionOwners(ctx) })
 	for _, entry := range installed {
 		manifest := entry.Manifest
@@ -86,7 +85,7 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 			continue
 		}
 		providers = append(providers, discovered...)
-		modules[manifest.ID] = checkinModule{revision: entry.Revision, config: config}
+		modules[manifest.ID] = entry
 	}
 	if len(providers) == 0 {
 		return nil
@@ -105,19 +104,29 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 			accountOn[key] = extensionPolicyOn(login)
 		}
 	}
+	configs := make(map[string]string, len(modules))
 	for _, selected := range providers {
 		binding := selected.Account.extension
 		descriptor := binding.descriptor.Checkin
 		if descriptor == nil || binding.scope.Account == "" {
 			continue
 		}
+		module := modules[binding.scope.Plugin]
+		config, checked := configs[binding.scope.Plugin]
+		if !checked {
+			current, err := owner.CheckinModuleConfig(ctx, module)
+			if err == nil {
+				config = current
+			}
+			configs[binding.scope.Plugin] = config
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
-		module := modules[binding.scope.Plugin]
-		if module.config == "" {
+		if config == "" {
 			continue
 		}
+		binding.modelKey = module.Revision + "\x00" + config
 		position, found := positions[selected.ID]
 		if !found {
 			position = len(out)
@@ -152,7 +161,7 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 				if day == "" {
 					return wbCheckinFailed(errors.New("check-in requires the ordinary owner's day"))
 				}
-				execution, err := owner.CheckinAccountWithAdmission(wireContext, scope, module.revision, module.config,
+				execution, err := owner.CheckinAccountWithAdmission(wireContext, scope, module.Revision, config,
 					sdk.AccountCheckinRequest{Day: day, Proxy: netproxy.Choice(wireContext)}, admit)
 				receipt := execution.Receipt
 				result := WorkBuddyCheckin{}
