@@ -99,9 +99,9 @@ func stashWrite(m map[string]string) error {
 	return edit.WriteAtomic(p, b)
 }
 
-func stash(kv map[string]string) {
+func stash(kv map[string]string) error {
 	if kv = genStash(kv); len(kv) == 0 {
-		return
+		return nil
 	}
 	stashMu.Lock()
 	defer stashMu.Unlock()
@@ -113,7 +113,7 @@ func stash(kv map[string]string) {
 			m[k] = v
 		}
 	}
-	stashWrite(m)
+	return stashWrite(m)
 }
 
 // forget drops stashed values without restoring them.

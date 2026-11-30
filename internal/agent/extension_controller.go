@@ -41,6 +41,7 @@ type extensionAgentPlan struct {
 	applyShell    func() error
 	quitRestore   bool
 	resumeOnStart bool
+	portRewire    bool
 }
 
 func (controller *extensionController) target() string {
@@ -300,8 +301,13 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		return extension.ErrActionChanged
 	}
 	quitKey := extensionQuitRestoredKey(key)
-	if plan.resumeOnStart && !extensionQuitRestored(prior, quitKey) {
+	if plan.resumeOnStart && !extensionQuitRestored(prior, peek(quitKey)[quitKey]) {
 		return extension.ErrActionChanged
+	}
+	if plan.portRewire {
+		if err := extension.ActionSnapshotsMatch(ctx, controller.home, prior.Applied); err != nil {
+			return err
+		}
 	}
 	if prior.Revision == 0 {
 		legacy, err := extensionLegacyAgentOwner(controller.item.Plugin, controller.item.Agent.ID)
@@ -458,7 +464,9 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		}
 	}
 	if !connected && plan.quitRestore {
-		stash(map[string]string{quitKey: strconv.FormatUint(record.Revision, 10)})
+		if err := stash(map[string]string{quitKey: strconv.FormatUint(record.Revision, 10)}); err != nil {
+			return fmt.Errorf("agent was restored but could not be scheduled to reconnect: %w", err)
+		}
 	} else {
 		unstash(quitKey)
 	}
@@ -540,9 +548,9 @@ func extensionQuitRestoredKey(bindingKey string) string {
 	return extensionQuitRestoredPrefix + bindingKey
 }
 
-func extensionQuitRestored(record extensionBindingRecord, quitKey string) bool {
+func extensionQuitRestored(record extensionBindingRecord, marker string) bool {
 	return record.Phase == "disconnected" && record.Revision != 0 &&
-		stashShared()[quitKey] == strconv.FormatUint(record.Revision, 10)
+		marker == strconv.FormatUint(record.Revision, 10)
 }
 
 // newExtensionController keeps inherited launch metadata identical for ordinary
@@ -576,7 +584,8 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 		record, err := read()
 		return err == nil && record.hasOwner()
 	}
-	quitKey := extensionQuitRestoredKey(extensionBindingKey(controller.home, item.Plugin, desc.ID))
+	bindingKey := extensionBindingKey(controller.home, item.Plugin, desc.ID)
+	quitKey := extensionQuitRestoredKey(bindingKey)
 	a.extensionMetadata = &extensionAgentMetadata{plugin: item.Plugin, descriptor: desc.Clone(), base: base, owns: owned,
 		disconnected: func() bool {
 			record, err := read()
@@ -584,7 +593,7 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return false
 			}
 			if record.Phase == "disconnected" {
-				return !extensionQuitRestored(record, quitKey)
+				return !extensionQuitRestored(record, stashShared()[quitKey])
 			}
 			return controller.fileOnly() && record.Revision == 0 && !record.hasOwner() &&
 				stashShared()[desc.ID+disconnectedKey] == "1"
@@ -616,22 +625,26 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return false, nil
 			}
 			record, err := read()
-			if err != nil || record.Phase != "owned" && record.legacy == "" {
+			if err != nil || record.Phase != "owned" {
+				return false, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := extension.ActionSnapshotsMatch(ctx, controller.home, record.Applied); err != nil {
 				return false, nil
 			}
 			state := a.Native.Read()
 			if state.NeedsRecovery || state.Provider == "invalid" {
 				return false, nil
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
 			plan, err := controller.prepare(ctx, "connect", "", "")
 			if err != nil {
 				return false, err
 			}
-			if plan.before.Phase != record.Phase || plan.before.Revision != record.Revision || plan.before.legacy != record.legacy {
+			if plan.before.Phase != record.Phase || plan.before.Revision != record.Revision {
 				return false, extension.ErrActionChanged
 			}
+			plan.portRewire = true
 			return true, controller.apply(ctx, plan)
 		},
 	}
@@ -798,6 +811,9 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if revision != plan.Revision(desc.ID) {
+			if plan.actionRevision != "" || len(plan.Files) != 0 || len(plan.Settings) != 0 {
+				return extension.ErrActionChanged
+			}
 			if err := controller.checkRoot(); err != nil {
 				return err
 			}
@@ -810,11 +826,24 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			if err != nil {
 				return err
 			}
-			if !record.hasOwner() && len(plan.Files) == 0 && len(plan.Settings) == 0 {
-				unstash(quitKey)
+			if record.hasOwner() {
+				return extension.ErrActionChanged
+			}
+			if record.Phase != "disconnected" {
 				return nil
 			}
-			return extension.ErrActionChanged
+			// Advance the binding even if a concurrent stash writer loses or
+			// restores the quit marker. The old revision can never reconnect.
+			if record.Revision == ^uint64(0) {
+				return errors.New("agent binding revision exhausted")
+			}
+			ledger, err := extensionBindingRead()
+			if err != nil {
+				return err
+			}
+			record.Revision++
+			ledger.Records[bindingKey] = record
+			return extensionBindingWrite(ledger)
 		}
 		if pending != nil {
 			return controller.apply(ctx, pending)

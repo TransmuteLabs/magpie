@@ -108,9 +108,16 @@ func TestExtensionAgentRestoreOnQuitAndRewireOnStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		startPlan.resumeOnStart = true
+		quitKey := extensionQuitRestoredKey(extensionBindingKey(home, "fixture.agent", desc.ID))
+		quitMarker := peek(quitKey)[quitKey]
+		if quitMarker == "" {
+			t.Fatal("quit restore did not record the startup revision")
+		}
 		if err := a.Disconnect(); err != nil {
 			t.Fatalf("explicit Disconnect while quit-restored: %v", err)
 		}
+		// An unrelated stash writer may still have the old marker.
+		stash(map[string]string{quitKey: quitMarker})
 		if err := startController.apply(t.Context(), startPlan); !errors.Is(err, extension.ErrActionChanged) {
 			t.Fatalf("stale startup plan after explicit Disconnect: %v", err)
 		}
@@ -177,6 +184,10 @@ func TestExtensionAgentRestoreOnQuitAndRewireOnStart(t *testing.T) {
 			t.Fatalf("launch-only agent not active after connect: wired=%v start=%+v", a.Wired(), a.Start())
 		}
 
+		oldPlan, err := a.Native.Disconnect()
+		if err != nil {
+			t.Fatal(err)
+		}
 		ids, err := RestoreOnQuit(Detected())
 		if err != nil || !slices.Equal(ids, []string{"fixture-launch"}) {
 			t.Fatalf("RestoreOnQuit = %v, %v", ids, err)
@@ -187,6 +198,9 @@ func TestExtensionAgentRestoreOnQuitAndRewireOnStart(t *testing.T) {
 		}
 		if a.Wired() || a.Disconnected() || a.Start().Active {
 			t.Fatalf("after RestoreOnQuit: wired=%v disconnected=%v active=%v", a.Wired(), a.Disconnected(), a.Start().Active)
+		}
+		if err := a.Native.Execute(oldPlan); !errors.Is(err, extension.ErrActionChanged) {
+			t.Fatalf("stale launch-only Disconnect plan: %v", err)
 		}
 
 		rewired, err := RewireOnStart(All())
@@ -271,6 +285,25 @@ func TestExtensionAgentPortRewireMovesConfigAndExternalRegistry(t *testing.T) {
 		setPort(t, 3593)
 		if moved, err := Rewire([]*Agent{a}); err != nil || len(moved) != 0 || a.Wired() {
 			t.Fatalf("Rewire reconnected disconnected SDK agent: %v, %v", moved, err)
+		}
+
+		if _, err := a.ConnectHow(); err != nil {
+			t.Fatal(err)
+		}
+		on = OnGateway()
+		if !containsAgent(on, desc.ID) {
+			t.Fatal("connected file-only SDK agent cannot be captured for rewire")
+		}
+		const manual = `{"gateway":"https://own.example","model":"changed-by-user"}`
+		if err := os.WriteFile(cfgPath, []byte(manual), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setPort(t, 3594)
+		if moved, err := Rewire(on); err != nil || len(moved) != 0 {
+			t.Fatalf("Rewire changed a file manually disconnected after capture: %v, %v", moved, err)
+		}
+		if raw, err := os.ReadFile(cfgPath); err != nil || string(raw) != manual {
+			t.Fatalf("manual settings were not preserved: %v", err)
 		}
 	})
 
