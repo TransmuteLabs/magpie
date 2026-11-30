@@ -83,7 +83,7 @@ func (s *Server) ownSearch(ctx context.Context, p provider.Provider, query strin
 	if provider.KimiCodeSearch(p) != "" || wbSearches(p) {
 		// a plan's service, asked with the key itself: the one magpie's
 		// own requests are set to, if any (searchBy)
-		q, ok := ownAccountOn(p)
+		q, ok := ownAccountOnContext(ctx, p)
 		if !ok {
 			return "", nil, errOwnAccountOff(p)
 		}
@@ -110,8 +110,8 @@ func (s *Server) searchBy(ctx context.Context, p provider.Provider, model, query
 	if provider.KimiCodeSearch(p) != "" || model == codexSearchModel && codexSearches(p) {
 		// the plan's service is asked with the key itself: the one
 		// magpie's own requests are set to, if any, and none other while
-		// it is off (ownAccountOn); a model's search is held in serve
-		q, ok := ownAccountOn(p)
+		// it is off (ownAccountOnContext); a model's search is held in serve
+		q, ok := ownAccountOnContext(ctx, p)
 		if !ok {
 			return "", nil, errOwnAccountOff(p)
 		}

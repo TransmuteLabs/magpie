@@ -5,9 +5,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/yetone/magpie/internal/access"
@@ -176,10 +179,18 @@ func TestAgentAccountsRestingKeyFallsBack(t *testing.T) {
 	if keys := got(); w.Code != 403 || !strings.Contains(w.Body.String(), "is set to use") || len(keys) != 0 {
 		t.Fatalf("the agent's key off: %d %s (%v)", w.Code, w.Body.String(), keys)
 	}
-	// a key taken out holds nothing
+	// an unresolved saved ref still holds the provider fail-closed
 	p, _ = provider.Find("relay")
-	p.Keys = slices.DeleteFunc(p.Keys, func(k provider.KeyAccount) bool { return k.Key == "sk-A" })
+	p.AgentAccounts["opencode"] = "missing-ref"
 	if err := provider.Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	w = agentAsk(t, h, "opencode", "/v1/chat/completions", body)
+	if keys := got(); w.Code != 403 || len(keys) != 0 {
+		t.Fatalf("unresolved saved ref: %d %s (%v)", w.Code, w.Body.String(), keys)
+	}
+	// removing the key clears its pin in the same save
+	if err := provider.RemoveKey("relay", provider.KeyID("sk-A")); err != nil {
 		t.Fatal(err)
 	}
 	w = agentAsk(t, h, "claude", "/v1/chat/completions", body)
@@ -355,21 +366,176 @@ func TestOwnRequestsRestingKeyFallsBack(t *testing.T) {
 func TestOwnAccountOnPicksMagpiesKey(t *testing.T) {
 	agentRelay(t)
 	p, _ := provider.Find("relay")
-	if q, ok := ownAccountOn(*p); !ok || q.Key != "sk-0" {
+	if q, ok := ownAccountOnContext(t.Context(), *p); !ok || q.Key != "sk-0" {
 		t.Fatalf("unset: %v %s", ok, q.Key)
 	}
 	if err := provider.SetAgentAccount("relay", OwnAgent, provider.KeyID("sk-B")); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = provider.Find("relay")
-	if q, ok := ownAccountOn(*p); !ok || q.Key != "sk-B" {
+	if q, ok := ownAccountOnContext(t.Context(), *p); !ok || q.Key != "sk-B" {
 		t.Fatalf("set: %v %s", ok, q.Key)
 	}
 	if err := provider.SetKeyOn("relay", provider.KeyID("sk-B"), false); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = provider.Find("relay")
-	if q, ok := ownAccountOn(*p); ok {
+	if q, ok := ownAccountOnContext(t.Context(), *p); ok {
 		t.Fatalf("off: on %s", q.Key)
+	}
+}
+
+func TestAgentAccountsUnreadableIdentityFailsClosedAndFallsBack(t *testing.T) {
+	heads := twoAccounts(t)
+	var spareCalls atomic.Int32
+	spareUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		spareCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(
+			`data: {"type":"response.created","response":{"id":"r-spare","model":"gpt-5.5"}}`,
+			`data: {"type":"response.output_text.delta","delta":"from spare"}`,
+			`data: {"type":"response.completed","response":{"id":"r-spare","usage":{"input_tokens":5,"output_tokens":1}}}`))
+	}))
+	t.Cleanup(spareUp.Close)
+	if err := provider.Save(provider.Provider{
+		ID: "spare", Name: "Spare", Responses: spareUp.URL, Key: "sk-S", Models: []string{"gpt-5.5"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetAgentAccount("codex", "claude", "spare@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := provider.Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Fallback = []string{"spare/gpt-5.5"}
+	p.AgentAccounts["opencode"] = "spare@example.com" // legacy user reference
+	if err := provider.Save(*p); err != nil {
+		t.Fatal(err)
+	}
+
+	h := New().Handler()
+	body := `{"model":"codex/gpt-5.5","stream":true,"input":"ping"}`
+	for _, agent := range []string{"claude", "opencode"} {
+		*heads = nil
+		w := agentAsk(t, h, agent, "/v1/responses", body)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "from acct-2") || len(*heads) != 1 || (*heads)[0].Get("Chatgpt-Account-Id") != "acct-2" {
+			t.Fatalf("healthy %s: %d %s (heads=%d)", agent, w.Code, w.Body.String(), len(*heads))
+		}
+	}
+	if n := spareCalls.Load(); n != 0 {
+		t.Fatalf("healthy used spare %d times", n)
+	}
+
+	path := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
+	savedLogins, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	*heads = nil
+	w := agentAsk(t, h, "claude", "/v1/responses", body)
+	if n := spareCalls.Load(); w.Code != 200 || !strings.Contains(w.Body.String(), "from spare") || len(*heads) != 0 || n != 1 {
+		t.Fatalf("damaged logins with fallback: %d %s (heads=%d spare=%d)", w.Code, w.Body.String(), len(*heads), n)
+	}
+
+	if err := os.WriteFile(path, savedLogins, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = provider.Find("codex")
+	p.Fallback = nil
+	if err := provider.Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"claude", "opencode"} {
+		*heads = nil
+		w = agentAsk(t, h, agent, "/v1/responses", body)
+		if w.Code != 403 || len(*heads) != 0 {
+			t.Fatalf("damaged logins no fallback (%s): %d %s (heads=%d)", agent, w.Code, w.Body.String(), len(*heads))
+		}
+	}
+
+	if err := os.WriteFile(path, savedLogins, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	*heads = nil
+	w = agentAsk(t, h, "claude", "/v1/responses", body)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "from acct-2") || len(*heads) != 1 || (*heads)[0].Get("Chatgpt-Account-Id") != "acct-2" {
+		t.Fatalf("repaired logins: %d %s (heads=%d)", w.Code, w.Body.String(), len(*heads))
+	}
+}
+
+func TestNativeAgentAccountRefusesOffOrUnverifiedAccount(t *testing.T) {
+	fresh(t)
+	up := newVendorAPI(t)
+	saveVendor(t, provider.Provider{
+		ID: "vendor", Name: "Vendor", Chat: up.URL + "/v1", Key: "sk-0",
+		Keys: []provider.KeyAccount{{Key: "sk-A"}}, Models: []string{"m"},
+	})
+	if err := provider.SetAgentAccount("vendor", "claude", provider.KeyID("sk-A")); err != nil {
+		t.Fatal(err)
+	}
+	h := nativeServe(t)
+	ask := func() *httptest.ResponseRecorder {
+		return nativeDo(h, "POST", "http://127.0.0.1:3425"+NativePath+"vendor/v2/test", "127.0.0.1:50000", `{"ok":true}`,
+			"Authorization", "Bearer magpie-claude")
+	}
+	if rec := ask(); rec.Code != 201 || len(up.asked()) != 1 || up.asked()[0].header.Get("Authorization") != "Bearer sk-A" {
+		t.Fatalf("pinned key on: %d %s (%+v)", rec.Code, rec.Body.String(), up.asked())
+	}
+	if err := provider.SetKeyOn("vendor", provider.KeyID("sk-A"), false); err != nil {
+		t.Fatal(err)
+	}
+	if rec := ask(); rec.Code != 403 || !strings.Contains(rec.Body.String(), "is set to use") || len(up.asked()) != 1 {
+		t.Fatalf("pinned key off: %d %s (calls=%d)", rec.Code, rec.Body.String(), len(up.asked()))
+	}
+	if err := provider.RemoveKey("vendor", provider.KeyID("sk-A")); err != nil {
+		t.Fatal(err)
+	}
+	if rec := ask(); rec.Code != 201 || len(up.asked()) != 2 || up.asked()[1].header.Get("Authorization") != "Bearer sk-0" {
+		t.Fatalf("removed key released: %d %s (%+v)", rec.Code, rec.Body.String(), up.asked())
+	}
+
+	twoAccounts(t)
+	if err := provider.SetAgentAccount("codex", "claude", "spare@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := provider.Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, NativePath+"codex/test", nil)
+	req.Header.Set("Authorization", "Bearer magpie-claude")
+	if q, ok := nativeAgentAccount(req, *p); !ok || q.Account == nil || q.Account.User != "spare@example.com" {
+		t.Fatalf("healthy codex native: ok=%v user=%v", ok, q.Account)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, ok := nativeAgentAccount(req.WithContext(canceled), *p); ok {
+		t.Fatal("canceled context passed nativeAgentAccount")
+	}
+	path := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
+	savedLogins, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := nativeAgentAccount(req, *p); ok {
+		t.Fatal("damaged logins passed nativeAgentAccount")
+	}
+	if err := os.WriteFile(path, savedLogins, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if q, ok := nativeAgentAccount(req, *p); !ok || q.Account == nil || q.Account.User != "spare@example.com" {
+		t.Fatalf("repaired codex native: ok=%v user=%v", ok, q.Account)
 	}
 }

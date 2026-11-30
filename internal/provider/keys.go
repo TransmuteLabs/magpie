@@ -629,11 +629,17 @@ func RemoveKey(id, keyRef string) error {
 	if !ok {
 		return fmt.Errorf("%s has no such key", p.Name)
 	}
+	var removed KeyAccount
 	if i >= 0 {
+		removed = p.Keys[i]
 		p.Keys = append(p.Keys[:i], p.Keys[i+1:]...)
-	} else if _, ok := promote(p); !ok {
-		return errors.New("that's the only key in use; turn another on before removing it")
+	} else {
+		removed = p.first()
+		if _, ok := promote(p); !ok {
+			return errors.New("that's the only key in use; turn another on before removing it")
+		}
 	}
+	p.clearRemovedAgentAccounts(removed)
 	return Save(*p)
 }
 
@@ -651,9 +657,11 @@ func RemoveKeys(id string, refs []string) (removed int, err error) {
 		gone[r] = true
 	}
 	var kept []KeyAccount
+	var goneKeys []KeyAccount
 	for _, k := range p.Keys {
 		if gone[keyID(k.Key)] {
 			removed++
+			goneKeys = append(goneKeys, k)
 			continue
 		}
 		kept = append(kept, k)
@@ -661,6 +669,7 @@ func RemoveKeys(id string, refs []string) (removed int, err error) {
 	firstGone := p.Key != "" && gone[keyID(p.Key)]
 	if firstGone {
 		removed++
+		goneKeys = append(goneKeys, p.first())
 	}
 	if removed == 0 {
 		return 0, fmt.Errorf("%s has none of these keys", p.Name)
@@ -672,7 +681,22 @@ func RemoveKeys(id string, refs []string) (removed int, err error) {
 			return 0, errors.New("those are all the keys in use; keep one on")
 		}
 	}
+	p.clearRemovedAgentAccounts(goneKeys...)
 	return removed, Save(*p)
+}
+
+func (p *Provider) clearRemovedAgentAccounts(removed ...KeyAccount) {
+	if len(p.AgentAccounts) == 0 || len(removed) == 0 {
+		return
+	}
+	for agent, ref := range p.AgentAccounts {
+		for _, k := range removed {
+			if strings.EqualFold(ref, keyID(k.Key)) || (k.Name != "" && strings.EqualFold(ref, k.Name)) {
+				delete(p.AgentAccounts, agent)
+				break
+			}
+		}
+	}
 }
 
 // RenameKey names one of a provider's keys, "Personal", "Team".

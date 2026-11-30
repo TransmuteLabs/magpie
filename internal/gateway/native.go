@@ -107,7 +107,11 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// on the account or key its agent is set to use (agentHeld)
-	p := nativeAgentAccount(r, *found)
+	p, ok := nativeAgentAccount(r, *found)
+	if !ok {
+		fail(http.StatusForbidden, nativeAgentAccountError(holdAgent(who.agent), *found))
+		return
+	}
 	if !p.IsRemoteMagpie() && arkMedia(p) && nativeArkPath(r.Method, path) {
 		s.nativeArk(w, r, p, call, fail)
 		return

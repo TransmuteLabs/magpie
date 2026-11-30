@@ -186,11 +186,36 @@ func (who Identity) HeldToGroup(group string, accounts []string) Identity {
 // caller's key may use as well; every other provider as before. Agent is
 // set, for the error to say whose choice held the request.
 func (who Identity) HeldToAgent(agent string, accounts []string) Identity {
-	if out, ok := who.heldTo(accounts); ok {
+	if out, ok := who.heldTo(agentPinAccounts(accounts)); ok {
 		out.Agent, out.agentOnly = agent, len(who.Accounts) == 0 || who.agentOnly
 		return out
 	}
 	return who
+}
+
+// agentPinAccounts keeps positive agent pins from turning into exclusions
+// when an unresolved legacy ref starts with ExcludeMark: any such entry
+// holds its provider to heldToNone instead of opening other accounts.
+func agentPinAccounts(accounts []string) []string {
+	var out []string
+	for i, a := range accounts {
+		pid, ref, ok := strings.Cut(strings.TrimSpace(a), "/")
+		if !ok || pid == "" || !strings.HasPrefix(strings.TrimSpace(ref), ExcludeMark) {
+			if out != nil {
+				out = append(out, accounts[i])
+			}
+			continue
+		}
+		if out == nil {
+			out = make([]string, 0, len(accounts))
+			out = append(out, accounts[:i]...)
+		}
+		out = append(out, pid+"/"+heldToNone)
+	}
+	if out == nil {
+		return accounts
+	}
+	return out
 }
 
 // AgentOnly says every account who is held to is the one its agent was

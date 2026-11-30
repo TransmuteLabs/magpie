@@ -1,6 +1,9 @@
 package provider
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -63,5 +66,76 @@ func TestSetAgentAccount(t *testing.T) {
 	}
 	if got := AgentAccounts("claude"); len(got) != 0 {
 		t.Fatalf("let go: %v", got)
+	}
+}
+
+func TestAgentAccountsFailClosedWhenIdentityUnavailable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("MAGPIE_NO_ACCOUNTS", "")
+	codexSignedIn(t, home)
+	t.Cleanup(forgetAccountCaches)
+
+	path := loginsPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	healthy := []byte(`[{"agent":"codex","user":"me@example.com","id":"me-id"},{"agent":"codex","user":"spare@example.com","id":"spare-id","on":true}]`)
+	if err := os.WriteFile(path, healthy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AccountNames = map[string]string{"spare@example.com": "Spare Seat"}
+	p.AgentAccounts = map[string]string{
+		"claude":   "spare-id",
+		"codex":    "spare@example.com",
+		"opencode": "Spare Seat",
+	}
+	if err := Save(*p); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, agent := range []string{"claude", "codex", "opencode"} {
+		if got := AgentAccountsContext(t.Context(), agent); !slices.Equal(got, []string{"codex/spare-id"}) {
+			t.Fatalf("healthy %s: %v", agent, got)
+		}
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := AgentAccountsContext(canceled, "claude"); !slices.Equal(got, []string{"codex/spare-id"}) {
+		t.Fatalf("canceled: %v", got)
+	}
+
+	if err := os.WriteFile(path, []byte(`[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AgentAccountsContext(t.Context(), "claude"); !slices.Equal(got, []string{"codex/spare-id"}) {
+		t.Fatalf("damaged logins stable ref: %v", got)
+	}
+	if got := AgentAccountsContext(t.Context(), "codex"); !slices.Equal(got, []string{"codex/spare@example.com"}) {
+		t.Fatalf("damaged logins legacy ref: %v", got)
+	}
+
+	if err := os.WriteFile(path, healthy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MAGPIE_NO_ACCOUNTS", "1")
+	if got := AgentAccountsContext(t.Context(), "claude"); !slices.Equal(got, []string{"codex/spare-id"}) {
+		t.Fatalf("discovery off: %v", got)
+	}
+	t.Setenv("MAGPIE_NO_ACCOUNTS", "")
+	if err := os.WriteFile(path, []byte(`[{"agent":"codex","user":"me@example.com","id":"me-id"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AgentAccountsContext(t.Context(), "claude"); !slices.Equal(got, []string{"codex/spare-id"}) {
+		t.Fatalf("unresolved saved ref still holds provider: %v", got)
 	}
 }

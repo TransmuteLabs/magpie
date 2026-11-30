@@ -9,6 +9,7 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/memdistill"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // agentHeld holds each request of an agent set to use one account or key
@@ -33,7 +34,7 @@ func agentHeld(next http.Handler) http.Handler {
 		// magpie's own asks made while serving it (ownHeld)
 		ctx := context.WithValue(r.Context(), beforeAgentKey{}, access.Caller(r.Context()))
 		agent := holdAgent(callerOf(r).agent)
-		set := provider.AgentAccounts(agent)
+		set := provider.AgentAccountsContext(r.Context(), agent)
 		if len(set) == 0 {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -94,7 +95,7 @@ func ownAsked(r *http.Request) bool {
 // hold it), held to OwnAgent's accounts instead. With none set it is the
 // request's identity as it is.
 func ownIdentity(ctx context.Context) (access.Identity, bool) {
-	set := provider.AgentAccounts(OwnAgent)
+	set := provider.AgentAccountsContext(ctx, OwnAgent)
 	if len(set) == 0 {
 		return access.Caller(ctx), false
 	}
@@ -123,59 +124,67 @@ func ownHeld(r *http.Request) *http.Request {
 	return r.WithContext(access.WithIdentity(r.Context(), who))
 }
 
-// ownAccountOn is p on the account or key OwnAgent is set to use on it,
+// ownAccountOnContext is p on the account or key OwnAgent is set to use on it,
 // for magpie's own ask a plan's own service answers with p's key itself
 // (a Kimi Code plan's or a ChatGPT account's search): p itself when none
 // is set; false when the one set is off, so the ask goes to no other.
-func ownAccountOn(p provider.Provider) (provider.Provider, bool) {
-	return agentAccountOn(OwnAgent, p)
+func ownAccountOnContext(ctx context.Context, p provider.Provider) (provider.Provider, bool) {
+	return agentAccountOnContext(ctx, OwnAgent, p)
 }
 
 // nativeAgentAccount is p on the account or key r's agent is set to use
-// on it (agentHeld), p itself when none is set or p no longer has it.
-func nativeAgentAccount(r *http.Request, p provider.Provider) provider.Provider {
-	q, _ := agentAccountOn(holdAgent(callerOf(r).agent), p)
-	return q
+// on it (agentHeld), p itself and true when none is set, and false when
+// the pinned account or key is off or cannot be verified.
+func nativeAgentAccount(r *http.Request, p provider.Provider) (provider.Provider, bool) {
+	return agentAccountOnContext(r.Context(), holdAgent(callerOf(r).agent), p)
 }
 
-// agentAccountOn is p on the account or key agent is set to use on it,
-// and true; p itself and true when none is set or p no longer has it;
-// p and false when the one set is off.
-func agentAccountOn(agent string, p provider.Provider) (provider.Provider, bool) {
-	ref := agentRef(agent, p.ID)
-	if ref == "" || strings.EqualFold(p.AccountID(), ref) {
+// agentAccountOnContext is p on the account or key agent is set to use on it,
+// and true; p itself and true when none is set; p and false when the one
+// set is off or cannot be verified.
+func agentAccountOnContext(ctx context.Context, agent string, p provider.Provider) (provider.Provider, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ref := p.AgentAccountContext(ctx, agent)
+	if ref == "" {
 		return p, true
 	}
-	for _, k := range p.KeysOn() {
-		if strings.EqualFold(provider.KeyID(k.Key), ref) {
-			return p.WithKey(k), true
-		}
+	if ctx.Err() != nil {
+		return p, false
 	}
-	for _, a := range p.AccountsOn() {
-		if strings.EqualFold(a.Provider.AccountID(), ref) {
+	if p.Account == nil {
+		for _, k := range p.KeysOn() {
+			if strings.EqualFold(provider.KeyID(k.Key), ref) {
+				if k.Key == p.Key {
+					return p, true
+				}
+				return p.WithKey(k), true
+			}
+		}
+		return p, false
+	}
+	current := provider.CurrentAccountIDs(ctx)
+	for _, a := range p.AccountsOnContext(ctx) {
+		if id, ok := current(a.Provider); ok && id != "" && strings.EqualFold(id, ref) {
 			return a.Provider, true
 		}
 	}
 	return p, false
 }
 
-// agentRef is the account's or key's id agent is set to use on provider
-// pid, "" for none.
-func agentRef(agent, pid string) string {
-	if agent == "" {
-		return ""
-	}
-	ref := ""
-	for _, a := range provider.AgentAccounts(agent) {
-		if id, ok := strings.CutPrefix(a, pid+"/"); ok {
-			ref = id
-		}
-	}
-	return ref
-}
-
 // errOwnAccountOff is magpie's own ask of a plan's own service while the
 // account or key magpie's own requests are set to use on it is off.
 func errOwnAccountOff(p provider.Provider) error {
 	return cantServe{fmt.Errorf("%s: the account or key magpie's own requests are set to use is off (the provider's settings in magpie, Advanced, Accounts by agent)", p.Name)}
+}
+
+// nativeAgentAccountError is what /v1/native tells an agent whose pinned
+// account or key on p is off, missing, or unavailable.
+func nativeAgentAccountError(agent string, p provider.Provider) string {
+	set := usage.AgentName(agent) + " is"
+	if agent == OwnAgent {
+		set = "magpie's own requests are"
+	}
+	return fmt.Sprintf("%s: the account or key %s set to use is off or unavailable (the provider's settings in magpie, Advanced, Accounts by agent)", p.Name, set)
 }

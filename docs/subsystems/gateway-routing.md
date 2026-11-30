@@ -1100,6 +1100,10 @@ every caller does.
   vendor's error comes back as usual; with the account off it is a 403
   naming the agent and where it is set (`agentAccountsError`), and nothing
   upstream is asked.
+- A saved pin still holds its provider when the account identity cannot
+  be confirmed. Other providers remain available as fallbacks. Native
+  requests return 403 when their selected account is off or unavailable.
+  Explicitly removing a key clears that key's pins in the same save.
 - It holds alongside a gateway key's accounts and a group's: the strict
   intersection, `<provider>/\x00` when they share none of a provider.
   Then the provider serves neither, refused as a key held away from a

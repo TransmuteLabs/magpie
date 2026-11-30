@@ -1,9 +1,12 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strings"
+
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // An agent can be set to use one account or key of a provider (nb5p on
@@ -53,7 +56,10 @@ func SetAgentAccount(id, agent, ref string) error {
 // agentAccountRef is ref, an account's or key's id or name, as p's
 // AccountIDs give its id.
 func (p Provider) agentAccountRef(ref string) (string, bool) {
-	ids := p.AccountIDs()
+	return matchAccountRef(p, p.AccountIDs(), ref)
+}
+
+func matchAccountRef(p Provider, ids []AccountRef, ref string) (string, bool) {
 	for _, a := range ids {
 		if strings.EqualFold(a.ID, ref) {
 			return a.ID, true
@@ -67,25 +73,108 @@ func (p Provider) agentAccountRef(ref string) (string, bool) {
 	return "", false
 }
 
+// resolveAgentAccount maps a saved agent pin ref to a verified current id
+// via AccountIDsContext, and retains ref when current identities cannot
+// be read or do not match so callers fail closed on p while still
+// permitting fallbacks to other providers.
+func (p Provider) resolveAgentAccount(ctx context.Context, ref string) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ref
+	}
+	if p.Account != nil && !p.IsExtension() {
+		off, err := settings.AccountDiscoveryOffNow()
+		if err != nil {
+			return ref
+		}
+		if off {
+			if !p.publicAccount() && !(p.IsPlugin() && publicPlugin(*p.Account.plugin)) {
+				return ref
+			}
+		} else if _, err := readCurrentLogins(); err != nil {
+			return ref
+		}
+	}
+	if a, ok := matchAccountRef(p, p.AccountIDsContext(ctx), ref); ok {
+		return a
+	}
+	return ref
+}
+
+// AgentAccountContext is the resolved account or key id agent is set to
+// use on p, the raw saved ref when it cannot be resolved, or "" when
+// agent has no pin on p.
+func (p Provider) AgentAccountContext(ctx context.Context, agent string) string {
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	if agent == "" {
+		return ""
+	}
+	ref := savedAgentAccount(p.AgentAccounts, agent)
+	if ref == "" {
+		return ""
+	}
+	return p.resolveAgentAccount(ctx, ref)
+}
+
 // AgentAccounts is every account or key agent is set to use, one a
-// provider, as an account list keeps them ("<provider>/<id>"). One the
-// provider no longer has (a key taken out, an account signed out) holds
-// nothing: the agent uses that provider as before.
+// provider, as an account list keeps them ("<provider>/<id>"). A saved
+// reference that cannot be resolved still holds its provider fail-closed;
+// explicit RemoveKey clears a removed key's pin.
 func AgentAccounts(agent string) []string {
+	return AgentAccountsContext(context.Background(), agent)
+}
+
+// AgentAccountsContext is AgentAccounts using ctx for current account
+// identity reads, retaining any saved reference that cannot be resolved.
+func AgentAccountsContext(ctx context.Context, agent string) []string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	agent = strings.ToLower(strings.TrimSpace(agent))
 	if agent == "" || !agentAccountSaved(agent) {
 		return nil
 	}
+	if ctx.Err() != nil {
+		return savedAgentAccountEntries(agent, nil)
+	}
+	inventory := sharedProviderInventoryContext(ctx)
 	var out []string
 	seen := map[string]bool{}
-	for _, p := range sharedAll() {
+	for _, p := range inventory.providers {
 		ref := p.AgentAccounts[agent]
 		if ref == "" || seen[p.ID] {
 			continue
 		}
 		seen[p.ID] = true
-		if a, ok := p.agentAccountRef(ref); ok {
-			out = append(out, p.ID+"/"+a)
+		out = append(out, p.ID+"/"+p.resolveAgentAccount(ctx, ref))
+	}
+	out = append(out, savedAgentAccountEntries(agent, seen)...)
+	return out
+}
+
+func savedAgentAccount(m map[string]string, agent string) string {
+	for k, v := range m {
+		if v = strings.TrimSpace(v); v != "" && strings.EqualFold(strings.TrimSpace(k), agent) {
+			return v
+		}
+	}
+	return ""
+}
+
+func savedAgentAccountEntries(agent string, seen map[string]bool) []string {
+	var out []string
+	for _, sp := range storedFile().Providers {
+		if sp.ID == "" || seen[sp.ID] {
+			continue
+		}
+		if ref := savedAgentAccount(sp.AgentAccounts, agent); ref != "" {
+			if seen == nil {
+				seen = map[string]bool{}
+			}
+			seen[sp.ID] = true
+			out = append(out, sp.ID+"/"+ref)
 		}
 	}
 	return out
@@ -98,10 +187,8 @@ func AgentAccounts(agent string) []string {
 // a second build for one list (TestCodexModelListBuildsProvidersOnce).
 func agentAccountSaved(agent string) bool {
 	for _, p := range storedFile().Providers {
-		for k, v := range p.AgentAccounts {
-			if strings.TrimSpace(v) != "" && strings.EqualFold(strings.TrimSpace(k), agent) {
-				return true
-			}
+		if savedAgentAccount(p.AgentAccounts, agent) != "" {
+			return true
 		}
 	}
 	return false

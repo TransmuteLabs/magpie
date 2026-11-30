@@ -76,4 +76,17 @@ func TestHeldToAgent(t *testing.T) {
 	if len(key.Accounts) != 3 || key.Agent != "" {
 		t.Fatalf("the key's identity changed: %+v", key)
 	}
+	// an unresolved legacy pin starting with "!" must hold the provider to
+	// no account (heldToNone), never turn into an exclusion opening others
+	excl := anyone.HeldToAgent("claude", []string{"codex/!ops"})
+	if !excl.NamesProvider("codex") || excl.AllowsAccount("codex", "me@x.com") || excl.AllowsAccount("codex", "ops") || excl.AllowsAccount("codex", "!ops") || !excl.AllowsAccount("relay", "k") {
+		t.Fatalf("exclamation pin opened accounts: %v", excl.Accounts)
+	}
+	if shown := excl.ShownAccounts(); len(shown) != 0 {
+		t.Fatalf("exclamation pin shown: %v", shown)
+	}
+	keyExcl := key.HeldToAgent("claude", []string{"codex/!ops"})
+	if keyExcl.AllowsAccount("codex", "me@x.com") || !keyExcl.AllowsAccount("relay", "kA") {
+		t.Fatalf("key with exclamation pin: %v", keyExcl.Accounts)
+	}
 }

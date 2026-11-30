@@ -725,7 +725,7 @@ func (s *Server) askWaited(ctx context.Context) classifier {
 	// magpie's own requests: with those set to some accounts (OwnAgent),
 	// those hold them in place of the agent's
 	caller := access.Caller(ctx)
-	own := provider.AgentAccounts(OwnAgent)
+	own := provider.AgentAccountsContext(ctx, OwnAgent)
 	if len(own) > 0 {
 		caller = beforeAgent(ctx)
 	}
