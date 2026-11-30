@@ -451,12 +451,6 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 		return hit
 	}
-	if had && tr.turn < turn && !req.subagent {
-		// the turn before was answered, and this message says how that
-		// went: counted once, for the member that answered it (a retry of
-		// this request is the same turn, tr.turn already turn)
-		noteCorrected(g.ID, ms, tr.by, req, now)
-	}
 	// a new turn: the classifier is asked only when a rule that could be
 	// the first to match waits on its intent, or it picks the effort of a
 	// turn the agent asked to reason in. Reasoning turned off ("none",
@@ -584,11 +578,18 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 	}
 	turnRules.Lock()
-	defer turnRules.Unlock()
 	input, answered, hour, cold, by := tr.input, tr.answered, tr.hour, tr.cold, tr.by
+	recordCorrection := false
 	if cur, ok := turnRules.m[key]; ok {
+		if cur.turn > turn {
+			turnRules.Unlock()
+			return hit
+		}
 		// answered while the classifier was asked
 		input, answered, hour, cold, by = cur.input, cur.answered, cur.hour, cur.cold, cur.by
+		// Claim the transition under the same lock as the turn update so
+		// concurrent retries cannot record the previous answer again.
+		recordCorrection = cur.turn < turn && now.Sub(cur.at) <= stickKeep && !req.subagent
 	}
 	turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, ruleIntent: ruleIntent, by: by, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, cold: cold}
 	if len(turnRules.m) > 4096 {
@@ -597,6 +598,10 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 				delete(turnRules.m, k)
 			}
 		}
+	}
+	turnRules.Unlock()
+	if recordCorrection {
+		noteCorrected(g.ID, ms, by, req, now)
 	}
 	return hit
 }

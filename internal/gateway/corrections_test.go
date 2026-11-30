@@ -5,8 +5,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // A message says the reply before went wrong in each language magpie
@@ -105,5 +109,50 @@ func TestRuleNotesCorrections(t *testing.T) {
 	}
 	if n := len(corrections.week("r", now())); n != 2 {
 		t.Fatalf("%d turns", n)
+	}
+}
+
+func TestConcurrentTurnRetriesCountOneCorrection(t *testing.T) {
+	_, _, now, _ := smartRuled(t, "")
+	corrections.forget()
+	group, members, _ := provider.FindGroup("group/r")
+	user := func(text string) Message {
+		return Message{Role: "user", Parts: []Part{{Kind: Text, Text: text}}}
+	}
+	const key = "concurrent-correction-test"
+	first := user("rename the helper in parser.go")
+	ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", nil, "")
+	ruleAnswered(key, Usage{Input: 32}, 0, candidate{model: "small", rest: "a"})
+
+	entered, proceed := make(chan struct{}, 2), make(chan struct{})
+	returned := make(chan struct{}, 2)
+	ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+		entered <- struct{}{}
+		<-proceed
+		return verdict{Intent: provider.IntentHard}, nil
+	}
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Go(func() {
+			req := &Request{Messages: []Message{first, {Role: "assistant"}, user("still failing")}}
+			ruleFor(key, group, members, req, "claude", ask, "")
+			returned <- struct{}{}
+		})
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-returned:
+			close(proceed)
+			workers.Wait()
+			t.Fatal("a retry did not reach the classifier")
+		}
+	}
+	close(proceed)
+	workers.Wait()
+
+	want := []Corrected{{Member: "a/small", Turns: 1, Corrected: 1}}
+	if got := GroupCorrections("r", now()); !slices.Equal(got, want) {
+		t.Fatalf("concurrent retry corrections = %+v, want %+v", got, want)
 	}
 }
