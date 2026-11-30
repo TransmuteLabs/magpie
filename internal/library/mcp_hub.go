@@ -329,9 +329,18 @@ func hubAbouts(ss []*Server) []gateway.HubServer {
 
 // hereOnly is whether s acts as this computer's user beyond what its
 // tools' arguments say (gateway.HubServer's HereOnly): Magpie Browser and
-// another magpie's router (keepsSession), and magpie's image, memory and
-// sessions servers.
-func hereOnly(s *Server) bool { return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) }
+// another magpie's router (keepsSession), and magpie's image, memory,
+// sessions and settings servers.
+func hereOnly(s *Server) bool {
+	return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) || isSettings(s)
+}
+
+// isSettings is whether s is magpie's own settings server (`magpie mcp
+// settings`), which reads how this computer's magpie is set up and changes
+// it.
+func isSettings(s *Server) bool {
+	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "settings"
+}
 
 // isSessions is whether s is magpie's own sessions server (`magpie mcp
 // sessions`), which reads this computer's user's conversations.
@@ -879,10 +888,13 @@ func (b *backend) call(ctx context.Context, tool string, args json.RawMessage, m
 	if err != nil {
 		return nil, err
 	}
-	if note, progress := gateway.HubNoteOf(ctx); note != nil {
+	note, progress := gateway.HubNoteOf(ctx)
+	if ask := gateway.HubAskOf(ctx); note != nil || ask != nil {
 		// the agent is told what the server says of this call
-		// (mcp_hub_notes.go): asked for progress, under a token of its own
+		// (mcp_hub_notes.go): asked for progress, under a token of its
+		// own; and asked what the server asks during it
 		n := newCallNotes(note)
+		n.ctx, n.ask = ctx, ask
 		if progress {
 			if meta == nil {
 				meta = map[string]any{}
@@ -936,6 +948,8 @@ func healthErr(h ServerHealth) error {
 		s = "it starts a Chrome, and there is none where magpie runs: use Magpie Browser, or give it " + h.Detail + " for a Chrome it can reach"
 	case h.Why == "novar":
 		s = h.Detail + " isn't set where magpie runs"
+	case h.Why == "version":
+		s = "it speaks only MCP " + h.Detail + ", which magpie's router doesn't speak yet: make it direct in magpie's Library (magpie library mcp router <name> direct), so each agent connects to it itself"
 	default:
 		s = h.Detail
 	}
@@ -962,9 +976,9 @@ func dialHub(ctx context.Context, s *Server, changed func()) (hubConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := c.ask(ctx, "initialize", initParams())
+	m, err := c.ask(ctx, "initialize", hubInitParamsAt(mcpProtocol))
 	if v := versionAsked(m, mcpProtocol); err == nil && v != "" {
-		m, err = c.ask(ctx, "initialize", initParamsAt(v))
+		m, err = c.ask(ctx, "initialize", hubInitParamsAt(v))
 	}
 	if err == nil && m.Error != nil {
 		err = healthErr(*initError(m))
@@ -1105,18 +1119,9 @@ func (c *streamConn) read(b []byte, changed func()) {
 	id := bytes.TrimSpace(m.ID)
 	switch {
 	case m.Method != "" && len(id) > 0 && string(id) != "null":
-		reply := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id)}
-		if m.Method == "ping" {
-			reply["result"] = map[string]any{}
-		} else {
-			reply["error"] = map[string]any{"code": -32601, "message": "magpie's hub doesn't offer " + m.Method}
-		}
-		out, _ := json.Marshal(reply)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = c.send(ctx, out)
-		}()
+		// on a stream every reply shares, a question is the one call's
+		// waiting then
+		answerServer(&m, c.w.lone, c.send)
 	case m.Method == "notifications/tools/list_changed":
 		changed()
 	case m.Method == "notifications/progress":
@@ -1323,7 +1328,8 @@ func dialHTTP(ctx context.Context, s *Server) (*httpConn, error) {
 	if bad != nil {
 		return nil, healthErr(*bad)
 	}
-	if h := c.initialize(ctx, initializeReq()); h != nil {
+	c.hub = true
+	if h := c.initialize(ctx, c.initializeAt(1, mcpProtocol)); h != nil {
 		return nil, healthErr(*h)
 	}
 	hc := &httpConn{c: c}
@@ -1365,7 +1371,7 @@ func (h *httpConn) ask(ctx context.Context, method string, params any) (*rpcMsg,
 			h.c.mu.Unlock()
 			var again *ServerHealth
 			if same {
-				again = h.c.initialize(ctx, initializeReq())
+				again = h.c.initialize(ctx, h.c.initializeAt(1, mcpProtocol))
 			}
 			h.reopen.Unlock()
 			if again != nil {

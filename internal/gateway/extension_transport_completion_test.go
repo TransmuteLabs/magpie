@@ -206,7 +206,7 @@ func TestExtensionProtocolDecoderRecordsRejection(test *testing.T) {
 			test.Run(string(fixture.protocol)+"/"+scenario.name, func(test *testing.T) {
 				var decoding protocolDecodeState
 				decode := carryReasoning(decoderFor(provider.Provider{}, fixture.protocol, nil, &decoding),
-					provider.Chat, fixture.protocol)
+					provider.Chat, fixture.protocol, "")
 				for _, data := range scenario.data {
 					if err := decode(data, func(Event) {}); err != nil {
 						test.Fatalf("completion observation changed tolerant decoding: %v", err)

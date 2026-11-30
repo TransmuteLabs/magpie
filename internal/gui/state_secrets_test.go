@@ -11,13 +11,14 @@ import (
 // /api/state's settings, polled after nearly every click, carry none of
 // the credentials /api/settings keeps on disk: a saved proxy's password,
 // inline proxy credentials, the old LAN key, the Bark key, the GitHub
-// token, and a Telegram bot's token and a Discord webhook (gandli on X).
+// token, a Telegram bot's token, a Discord webhook and Pushover credentials.
 // Neither does the last state served at start (?last=1), which has
 // today's settings.
 func TestStateSendsNoCredentials(t *testing.T) {
 	sandboxHome(t)
 	const pass, lan, bark, gh = "hunter2-proxy-pass", "sk-magpie-statelanstatelanstatelan0123", "bark-state-key-0123", "ghp_statetokenstatetoken0123"
 	const tg, dc = "7123:state-telegram-token", "https://discord.com/api/webhooks/1/state-discord-hook"
+	const poToken, poUser = "aStatePushoverTokenForTests001", "uStatePushoverUserKeyForTest01"
 	h := Handler(nil, nil)
 	call := func(method, path, body string) string {
 		t.Helper()
@@ -39,6 +40,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	s.PluginProxyCustom = "socks5://inline-plugin:fixture-plugin@127.0.0.1:18802"
 	s.UpdateProxy = "https://inline-update:fixture-update@127.0.0.1:18803"
 	s.TelegramToken, s.TelegramChat, s.DiscordWebhook = tg, "12345", dc
+	s.PushoverToken, s.PushoverUser = poToken, poUser
 	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +50,14 @@ func TestStateSendsNoCredentials(t *testing.T) {
 		if path == "/api/state?last=1" && body == "null\n" {
 			t.Fatal("no state was kept for the next start")
 		}
-		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update"} {
+		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser} {
 			if strings.Contains(body, secret) {
 				t.Errorf("%s carries %q", path, secret)
 			}
 		}
 	}
 	after := settings.Load()
-	if len(after.Proxies) != 1 || after.Proxies[0].Pass != pass || after.LANKey != lan || after.BarkKey != bark || after.GitHubToken != gh || after.TelegramToken != tg || after.DiscordWebhook != dc {
+	if len(after.Proxies) != 1 || after.Proxies[0].Pass != pass || after.LANKey != lan || after.BarkKey != bark || after.GitHubToken != gh || after.TelegramToken != tg || after.DiscordWebhook != dc || after.PushoverToken != poToken || after.PushoverUser != poUser {
 		t.Fatal("the credentials on disk were changed")
 	}
 	if after.Proxy != saved.Proxy || after.ProxyCustom != saved.ProxyCustom ||

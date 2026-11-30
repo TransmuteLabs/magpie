@@ -210,7 +210,7 @@ func runSpecOf(name string) (runSpec, bool) {
 		spec, ok := given[name]
 		return spec, ok
 	}
-	return specOf(npxDirect(s))
+	return specOf(forSerena(npxDirect(s), "codex"))
 }
 
 type runSession struct {

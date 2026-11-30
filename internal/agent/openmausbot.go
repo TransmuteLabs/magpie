@@ -50,6 +50,9 @@ package agent
 // writes over is written again by the next, or within half a minute by
 // KeepOpenMausBotListed. One running on an older list than the file's
 // offers a Restart on its Agents row (apprestart.go), which reads it.
+//
+// Its bots' choices of model on magpie's engine are moved over when that
+// engine is OpenAI-compatible (openmausbot_bots.go).
 
 import (
 	"context"
@@ -321,7 +324,9 @@ const ombKeepEvery = 30 * time.Second
 
 // KeepOpenMausBotListed writes magpie's models into OpenMausBot's engine
 // again, while the gateway serves, when OpenMausBot wrote a list over
-// them (ombListStale). The model picked in it stays.
+// them (ombListStale). The model picked in it stays. It also moves the
+// bots' choices over to an OpenAI-compatible engine once OpenMausBot is
+// closed (ombBotsPending).
 func KeepOpenMausBotListed(ctx context.Context) { keepOMBListed(ctx, ombKeepEvery) }
 
 // keepOMBListed is KeepOpenMausBotListed at an interval the tests can
@@ -349,10 +354,16 @@ func keepOMBListed(ctx context.Context, every time.Duration) {
 func ombListedOnce() error {
 	home, _ := homes()
 	a := openMausBot(home)
-	if !a.Wired() || !ombListStale(a.Path, a.Dir) {
+	if !a.Wired() {
 		return nil
 	}
-	return synced(a.Sync)
+	if ombListStale(a.Path, a.Dir) {
+		return synced(a.Sync)
+	}
+	if ombBotsPending(a.Path, a.Dir) {
+		return ombMoveBotsIdle(a.Path, a.Dir)
+	}
+	return nil
 }
 
 func ombChange(path, dir string, intent builtinomb.SettingsIntent) error {
@@ -386,6 +397,9 @@ func ombChange(path, dir string, intent builtinomb.SettingsIntent) error {
 			stash(map[string]string{ombFleetKey: "1"})
 		}
 		forgetValues(saved)
+		if intent != builtinomb.Off {
+			return ombMoveBotsIdle(path, dir)
+		}
 	}
 	return err
 }

@@ -3707,6 +3707,22 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				fail(rw, err)
 				return
 			}
+			if strings.TrimSpace(req.Base) != "" {
+				// an API whose URL the form sent blank (the one the Base
+				// URL is typed for, which the editor leaves out) is asked
+				// at the URL typed, as a new provider's is: a saved one's
+				// URL for it is what the form is changing. Kept, it was
+				// asked whatever was typed (@roeaeor on X: every Detect
+				// asked the saved …/v1/responses)
+				for _, f := range []struct {
+					to *string
+					v  string
+				}{{&p.Chat, in.Chat}, {&p.Responses, in.Responses}, {&p.Anthropic, in.Anthropic}, {&p.Gemini, in.Gemini}} {
+					if strings.TrimSpace(f.v) == "" {
+						*f.to = ""
+					}
+				}
+			}
 			if strings.TrimSpace(in.Decide) != "" {
 				// a decision API is asked its smallest question, at
 				// POST …/systemone (#647)
@@ -4231,6 +4247,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// ChatGPT accounts kept with the file's access token only,
 			// never renewed (EastonXvii on X)
 			AccessOnly bool
+			// for an outside tool that signed an account in again
+			// (xjdata on X): the proxy this import's requests go through,
+			// kept nowhere, and the one account it may update
+			Proxy  *string
+			Target *provider.ImportTarget
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&in); err != nil {
 			fail(rw, err)
@@ -4240,17 +4261,19 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, errModuleAuthentication)
 			return
 		}
+		if (in.Proxy != nil || in.Target != nil) && in.Agent != "codex" && in.Agent != "claude" {
+			fail(rw, fmt.Errorf("a proxy or target is taken for ChatGPT and Claude accounts only, not %s", in.Agent))
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		imp := provider.ImportGoogleAccounts
 		if in.Agent == "codex" || in.Agent == "claude" {
 			// ChatGPT and Claude sign-ins: CLIProxyAPI's auth files, Codex
 			// CLI's auth.json, Claude Code's .credentials.json
-			imp = provider.ImportLogins
-			if in.AccessOnly && in.Agent == "codex" {
-				imp = func(ctx context.Context, _ string, files []string) ([]provider.ImportedAccount, error) {
-					return provider.ImportCodexAccessOnly(ctx, files)
-				}
+			imp = func(ctx context.Context, agent string, files []string) ([]provider.ImportedAccount, error) {
+				return provider.ImportLoginsWith(ctx, agent, files, provider.ImportOptions{
+					AccessOnly: in.AccessOnly && agent == "codex", Proxy: in.Proxy, Target: in.Target})
 			}
 		} else if in.Agent == "factory" {
 			// Factory API keys (fk-…), as droid takes FACTORY_API_KEY (#506)
@@ -4266,6 +4289,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		// in the sign-in's Callback URL field, finishes that sign-in: it is
 		// no account file, and never goes to the vendor as a token
 		res, rest := provider.PastedSignIns(in.Files)
+		if in.Target != nil {
+			// a targeted import takes account files only
+			res, rest = nil, in.Files
+		}
 		if len(rest) > 0 {
 			more, err := imp(ctx, in.Agent, rest)
 			if err != nil && len(res) == 0 {

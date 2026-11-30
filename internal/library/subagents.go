@@ -74,7 +74,18 @@ type Subagent struct {
 	Effort string   `json:"effort,omitempty"`
 	Skills []string `json:"skills,omitempty"`
 	MCP    []string `json:"mcp,omitempty"`
-	Agents []string `json:"agents"`
+	// Tools and Disallowed are a plugin subagent's tools: and
+	// disallowedTools: lines (#6137), the tools it may use and those it
+	// may not, given to Claude Code alone (subagent_tools.go)
+	Tools      []SubagentTool `json:"tools,omitempty"`
+	Disallowed []SubagentTool `json:"disallowedTools,omitempty"`
+	Agents     []string       `json:"agents"`
+	// tools and deny are Tools and Disallowed as the agent written to
+	// names them (renderSubagent)
+	tools, deny []string
+	// rawTools and rawDeny are the lines as the plugin wrote them, until
+	// its servers are read (pluginSubagentTools)
+	rawTools, rawDeny []string
 	// From is the file it was imported from, its Path the file's in the
 	// repository, and FromHash what it said then (subagent_import.go)
 	From     *Source `json:"from,omitempty"`
@@ -125,19 +136,41 @@ type subagentSpec struct {
 	// model; one without runs it on the model the agent picks. effort:
 	// it names the effort the subagent runs at
 	skills, mcp, model, effort bool
-	render                     func(s *Subagent, skills, mcp []string) []byte
+	// tools: it names the tools the subagent may and may not use
+	tools  bool
+	render func(s *Subagent, skills, mcp []string) []byte
 }
 
 func (sp *subagentSpec) path(name string) string { return filepath.Join(sp.dir, name+sp.ext) }
 
-// wslNoSubagents is why an agent in WSL is given no subagents, its distro
-// running or not.
-const wslNoSubagents = "magpie gives no subagents to an agent in WSL yet"
-
+// subagentSpecOf is where t's agent keeps its subagents and how it reads
+// one; nil, and why, for one magpie can't give any. An agent in a WSL
+// distro keeps them at its defaults under the distro's home, as
+// wslTargetOf's files (the distro's variables that move them aren't
+// read), opened through \\wsl.localhost; one in a folder the distro
+// couldn't resolve a link of is given none, and says why.
 func subagentSpecOf(t *Target) (*subagentSpec, string) {
 	a := t.Agent
+	kind, _, _ := strings.Cut(a.ID, "@")
+	h, claude, codex, copilot := home(), claudeDir(), codexDir(), appdir.Getenv("COPILOT_HOME")
+	var unreached error
+	at := func(elem ...string) string { return filepath.Join(elem...) }
 	if a.WSL != "" {
-		return nil, wslNoSubagents
+		if err := a.Unreached(); err != nil {
+			return nil, err.Error()
+		}
+		h, copilot = a.Home, ""
+		claude, codex = filepath.Join(h, ".claude"), filepath.Join(h, ".codex")
+		at = func(elem ...string) string {
+			o, err := agent.WSLOpen(a, filepath.Join(elem...))
+			if err != nil && unreached == nil {
+				unreached = err
+			}
+			return o
+		}
+	}
+	if copilot == "" {
+		copilot = filepath.Join(h, ".copilot")
 	}
 	if t.customSDK && slices.Contains(SubagentAgents, a.ID) {
 		return nil, customSDKNo(a.Name, "subagents")
@@ -150,10 +183,10 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 	plain := func(s *Subagent, _, _ []string) [][2]string {
 		return [][2]string{{"name", yamlStr(s.Name)}, {"description", yamlStr(s.Description)}}
 	}
-	h := home()
-	switch a.ID {
+	var sp *subagentSpec
+	switch kind {
 	case "claude":
-		sp := md(filepath.Join(claudeDir(), "agents"), func(s *Subagent, skills, mcp []string) [][2]string {
+		sp = md(at(claude, "agents"), func(s *Subagent, skills, mcp []string) [][2]string {
 			kv := plain(s, nil, nil)
 			if len(skills) > 0 {
 				kv = append(kv, [2]string{"skills", yamlList(skills)})
@@ -164,23 +197,30 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 			if s.Effort != "" {
 				kv = append(kv, [2]string{"effort", s.Effort})
 			}
+			// a plugin subagent's tools (#6137), named as Claude Code
+			// sees them here
+			if len(s.tools) > 0 {
+				kv = append(kv, [2]string{"tools", yamlList(s.tools)})
+			}
+			if len(s.deny) > 0 {
+				kv = append(kv, [2]string{"disallowedTools", yamlList(s.deny)})
+			}
 			return kv
 		})
-		sp.skills, sp.mcp, sp.effort = true, true, true
-		return sp, ""
+		sp.skills, sp.mcp, sp.effort, sp.tools = true, true, true, true
 	case "codex":
-		return &subagentSpec{dir: filepath.Join(codexDir(), "agents"), ext: ".toml", render: codexRole, model: true, effort: true}, ""
+		sp = &subagentSpec{dir: at(codex, "agents"), ext: ".toml", render: codexRole, model: true, effort: true}
 	case "opencode":
 		// named by its file; mode subagent is for the main agent to call
-		return md(filepath.Join(filepath.Dir(a.Path), "agents"), func(s *Subagent, _, _ []string) [][2]string {
+		sp = md(at(filepath.Dir(a.Path), "agents"), func(s *Subagent, _, _ []string) [][2]string {
 			return [][2]string{{"description", yamlStr(s.Description)}, {"mode", "subagent"}}
-		}), ""
+		})
 	case "gemini":
-		return md(filepath.Join(h, ".gemini", "agents"), plain), ""
+		sp = md(at(h, ".gemini", "agents"), plain)
 	case "qwen":
-		return md(filepath.Join(a.Dir, "agents"), plain), ""
+		sp = md(at(a.Dir, "agents"), plain)
 	case "droid":
-		sp := md(filepath.Join(a.Dir, "droids"), func(s *Subagent, _, mcp []string) [][2]string {
+		sp = md(at(a.Dir, "droids"), func(s *Subagent, _, mcp []string) [][2]string {
 			kv := plain(s, nil, nil)
 			if len(mcp) > 0 {
 				kv = append(kv, [2]string{"mcpServers", yamlList(mcp)})
@@ -188,21 +228,20 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 			return kv
 		})
 		sp.mcp = true
-		return sp, ""
 	case "grok":
-		return md(filepath.Join(a.Dir, "agents"), plain), ""
+		sp = md(at(a.Dir, "agents"), plain)
 	case "cursor":
-		return md(filepath.Join(h, ".cursor", "agents"), plain), ""
+		sp = md(at(h, ".cursor", "agents"), plain)
 	case "copilot":
-		d := appdir.Getenv("COPILOT_HOME")
-		if d == "" {
-			d = filepath.Join(h, ".copilot")
-		}
-		sp := md(filepath.Join(d, "agents"), plain)
+		sp = md(at(copilot, "agents"), plain)
 		sp.ext = ".agent.md"
-		return sp, ""
+	default:
+		return nil, "magpie can't give " + a.Name + " subagents: it reads none from a folder of its own"
 	}
-	return nil, "magpie can't give " + a.Name + " subagents: it reads none from a folder of its own"
+	if unreached != nil {
+		return nil, unreached.Error()
+	}
+	return sp, ""
 }
 
 // yamlStr is s as a YAML scalar: JSON's quoted string is one.
@@ -317,6 +356,11 @@ func (l *Library) renderSubagent(sp *subagentSpec, s *Subagent) []byte {
 			}
 		}
 	}
+	if sp.tools && len(s.Tools)+len(s.Disallowed) > 0 {
+		x := *s
+		x.tools, x.deny = l.subagentToolNames(s.Tools), l.subagentToolNames(s.Disallowed)
+		s = &x
+	}
 	return sp.render(s, skills, mcp)
 }
 
@@ -329,7 +373,7 @@ func (l *Library) syncSubagents(t *Target, b *backups, res *Result) {
 			want = append(want, s)
 		}
 	}
-	if len(a.Subagents) == 0 && len(want) == 0 {
+	if len(a.Subagents) == 0 && len(want) == 0 || res.unreached(t) {
 		return
 	}
 	sp, why := subagentSpecOf(t)
@@ -513,6 +557,10 @@ func SaveSubagent(old string, s Subagent) (*Result, error) {
 			// where it was imported from stays, its edits telling an
 			// import again to leave it alone
 			s.From, s.FromHash = was.From.clone(), was.FromHash
+			// a plugin subagent's tools, which the page doesn't edit
+			if s.Tools == nil && s.Disallowed == nil {
+				s.Tools, s.Disallowed = slices.Clone(was.Tools), slices.Clone(was.Disallowed)
+			}
 			if was.file() == s.file() {
 				s.FileHash = was.FileHash
 			} else {
@@ -561,6 +609,15 @@ func SubagentAgentsSet(name string, agents []string) (*Result, error) {
 	})
 }
 
+// namesSubagents says whether the library gives the agent id a subagent,
+// or holds a file of one it wrote there.
+func (l *Library) namesSubagents(id string) bool {
+	if a := l.Applied[id]; a != nil && len(a.Subagents) > 0 {
+		return true
+	}
+	return slices.ContainsFunc(l.Subagents, func(s *Subagent) bool { return slices.Contains(s.Agents, id) })
+}
+
 // RemoveSubagents takes the subagents named out of the library, and the
 // files magpie wrote of them, still as it wrote them, out of every agent.
 func RemoveSubagents(names []string) (*Result, error) {
@@ -606,6 +663,9 @@ type SubagentAgentView struct {
 	Dir string `json:"dir,omitempty"`
 	No  string `json:"no,omitempty"`
 	WSL bool   `json:"wsl,omitempty"`
+	// Asleep is its WSL distro, stopped now: what is ticked for it is
+	// written there the next time the distro runs
+	Asleep string `json:"asleep,omitempty"`
 	// Skills and MCP: its subagents take skills, servers of their own;
 	// one that doesn't uses all the agent has
 	Skills bool `json:"skills,omitempty"`
@@ -620,9 +680,9 @@ type SubagentAgentView struct {
 
 // subagentsView is the Subagents page for these agents, and those in
 // stopped WSL distros (asleep) that the page lists by what magpie last
-// knew of them (asleepView): greyed as while their distro runs, since
-// magpie gives no agent in WSL subagents yet, and nothing of theirs opened
-// (#3896, #4238).
+// knew of them (asleepView): at the folder it last saw, with nothing of
+// theirs opened (#3896); a tick for one is written there the next time
+// its distro runs (Woken).
 func (l *Library) subagentsView(targets []*Target, asleep []*agent.Agent, of func(string) map[string]string) ([]SubagentView, []SubagentAgentView) {
 	agents := []SubagentAgentView{}
 	for _, t := range targets {
@@ -637,9 +697,25 @@ func (l *Library) subagentsView(targets []*Target, asleep []*agent.Agent, of fun
 		agents = append(agents, av)
 	}
 	for _, a := range asleep {
-		if base, _, _ := strings.Cut(a.ID, "@wsl:"); slices.Contains(SubagentAgents, base) && shapeOf(a) != nil {
-			agents = append(agents, SubagentAgentView{ID: a.ID, No: wslNoSubagents, WSL: true})
+		kind, _, _ := strings.Cut(a.ID, "@")
+		if !slices.Contains(SubagentAgents, kind) {
+			continue
 		}
+		sh := shapeOf(a)
+		if sh == nil && !l.namesSubagents(a.ID) {
+			continue
+		}
+		// what its subagents take is its kind's; where they are, what the
+		// distro had when it last ran
+		sp, _ := subagentSpecOf(&Target{Agent: &agent.Agent{ID: kind}})
+		av := SubagentAgentView{ID: a.ID, WSL: true, Asleep: a.WSL}
+		if sh != nil {
+			av.Dir = sh.Subagents
+		}
+		if sp != nil {
+			av.Skills, av.MCP, av.Model, av.Effort = sp.skills, sp.mcp, sp.model, sp.effort
+		}
+		agents = append(agents, av)
 	}
 	views := []SubagentView{}
 	for _, s := range l.Subagents {

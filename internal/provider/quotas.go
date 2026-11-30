@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -119,6 +120,9 @@ type Quota struct {
 	// ResetsUsed are the Codex account's resets magpie spent, newest
 	// first, by itself or by hand (codex_resets_used.go)
 	ResetsUsed []ResetUse `json:"resetsUsed,omitempty"`
+	// Actions are the buttons a plugin's card names, which `magpie quota
+	// action` runs (SubscriptionQuota.Actions).
+	Actions []plugin.UsageAction `json:"actions,omitempty"`
 	// LastServedAt is when the account, plan or key last answered a
 	// request through the gateway, nil when it hasn't in the last 30 days
 	// (served.go); Last is on the latest of them (#570).
@@ -271,7 +275,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 	for index, q := range checked {
 		last := readings[index].LastServedAt
 		r := Quota{Provider: q.Provider, Name: q.Name, Kind: q.Kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadError: q.ReadError,
-			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, From: q.From, Alias: q.Alias, Seat: q.Seat,
+			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat,
 			LastServedAt: last, Last: last != nil && last.Equal(latest)}
 		// a pool's own windows stand in for the models' drawing on it,
 		// as the usage page shows them

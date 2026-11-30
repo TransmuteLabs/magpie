@@ -206,7 +206,9 @@ func (l *Library) syncCommands(t *Target, b *backups, res *Result) {
 			want = append(want, c)
 		}
 	}
-	if len(a.Commands) == 0 && len(want) == 0 {
+	// a plugin's, Claude Code's alone (plugin_commands.go)
+	plugins := id == "claude" && slices.ContainsFunc(l.Plugins, func(p *Plugin) bool { return len(p.Commands) > 0 })
+	if len(a.Commands) == 0 && len(want) == 0 && !plugins {
 		return
 	}
 	sp, why := commandSpecOf(t)
@@ -217,6 +219,9 @@ func (l *Library) syncCommands(t *Target, b *backups, res *Result) {
 		return
 	}
 	var files []ownFile
+	if plugins {
+		files = l.pluginCommandFiles(sp.dir, res)
+	}
 	for _, c := range want {
 		path, body, taken := takenFor(c, id, sp)
 		if body != nil {

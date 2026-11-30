@@ -109,6 +109,9 @@ func keepLastContext(ctx context.Context, q SubscriptionQuota, user string) Subs
 		e.Q.AsOf = nil
 		e.Q.ReadDeferred = false
 		e.Q.ReadError = ""
+		// a stand-in for a failed reading shows no plugin card actions:
+		// the plugin names them again on its next reading
+		e.Q.Actions = nil
 		if c.m == nil {
 			c.m = map[string]lastQuota{}
 		}

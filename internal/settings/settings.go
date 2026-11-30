@@ -943,6 +943,16 @@ type Settings struct {
 	TelegramToken  string `json:"telegramToken,omitempty"`
 	TelegramChat   string `json:"telegramChat,omitempty"`
 	DiscordWebhook string `json:"discordWebhook,omitempty"`
+	// TelegramAPI is the Bot API server Telegram's alerts go to, where
+	// api.telegram.org is blocked: a self-hosted one or a proxy to it
+	// (Hexguu on X). "" is Telegram's own. No secret, as BarkServer isn't:
+	// the token goes in the path of each request, not here.
+	TelegramAPI string `json:"telegramAPI,omitempty"`
+	// PushoverToken and PushoverUser are a Pushover application's API token
+	// and the user (or group) key it sends to (VersunPan on X): secrets
+	// both, kept as the Telegram token is.
+	PushoverToken string `json:"pushoverToken,omitempty"`
+	PushoverUser  string `json:"pushoverUser,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -3047,7 +3057,13 @@ func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check fun
 	if err := CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
 		return err
 	}
+	if err := CheckTelegramAPI(s.TelegramAPI); err != nil {
+		return err
+	}
 	if err := CheckDiscord(s.DiscordWebhook); err != nil {
+		return err
+	}
+	if err := CheckPushover(s.PushoverToken, s.PushoverUser); err != nil {
 		return err
 	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
@@ -3399,7 +3415,9 @@ func (s Settings) normal() Settings {
 	}
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
 	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)
+	s.TelegramAPI = NormalTelegramAPI(s.TelegramAPI)
 	s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook)
+	s.PushoverToken, s.PushoverUser = strings.TrimSpace(s.PushoverToken), strings.TrimSpace(s.PushoverUser)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie

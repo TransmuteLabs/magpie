@@ -21,7 +21,8 @@ const (
 	modelPrefix  = "magpie/"
 )
 
-var levels = []string{"low", "medium", "high"}
+// agy 1.5.20 accepts xhigh and max. Older versions ignore those levels.
+var levels = []string{"low", "medium", "high", "xhigh", "max"}
 
 type Model struct {
 	ID      string
