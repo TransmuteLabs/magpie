@@ -389,7 +389,7 @@ func ledger(since time.Time, f Filter, recs []Record) (rows []Row, sum Totals, a
 
 // UnknownProvider groups local session calls without claiming a supplier.
 // Recorded provider IDs and matched creator identities stay in their own fields.
-const UnknownProvider = "session-unknown"
+const UnknownProvider = provider.SessionFileProvider
 
 // logRecord is a call read from a session file, as a record: the upstream is
 // unknown, and what the file doesn't say is left out. Nothing
