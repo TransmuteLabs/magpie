@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -88,6 +89,8 @@ func TestCodexSocketMessageHeldValidation(t *testing.T) {
 	invalid := bytes.Clone(body)
 	invalid[len(invalid)-1] = ']'
 	padded := append(bytes.Clone(body), '\t')
+	wrapped := append(append([]byte(" \r\n"), body...), '\t', '\n')
+	unicodeSpace := append([]byte("\u00a0"), body...)
 	nonstream := bytes.Replace(body, []byte(`"stream":true`), []byte(`"stream":false`), 1)
 	typed := append(bytes.Clone(body[:len(body)-1]), `,"type":"response.create"}`...)
 	reused := bytes.Clone(body)
@@ -104,6 +107,7 @@ func TestCodexSocketMessageHeldValidation(t *testing.T) {
 		release      bool
 		rewriteAfter []byte
 		deferred     bool
+		skipRehash   bool
 	}{
 		{name: "exact", held: body, selected: body, want: body},
 		{name: "deferred plain", held: body, selected: body, want: body, deferred: true},
@@ -114,7 +118,9 @@ func TestCodexSocketMessageHeldValidation(t *testing.T) {
 		{name: "rewritten model", held: body, selected: rewritten, want: wantRewrite},
 		{name: "same length invalid copy", held: body, selected: invalid},
 		{name: "same address truncated", held: body, selected: body[:len(body)-1]},
-		{name: "same address trimmed", held: padded, selected: padded, want: padded[:len(padded)-1]},
+		{name: "same address trimmed", held: padded, selected: padded, want: padded[:len(padded)-1], skipRehash: true},
+		{name: "both edges trimmed", held: wrapped, selected: wrapped, want: wrapped[3 : len(wrapped)-2], skipRehash: true},
+		{name: "non-JSON space", held: unicodeSpace, selected: unicodeSpace, want: unicodeSpace[2:], memoInvalid: true},
 		{name: "released", held: body, selected: body, want: body, release: true},
 		{name: "reused address after release", held: reused, selected: reused, release: true, rewriteAfter: invalid},
 		{name: "exact negative", held: invalid, selected: invalid, memoInvalid: true},
@@ -152,12 +158,25 @@ func TestCodexSocketMessageHeldValidation(t *testing.T) {
 			} else {
 				provider.SetBody(req, test.selected)
 			}
+			var rehashed atomic.Int32
+			if test.skipRehash {
+				hook := func(data []byte) {
+					if len(data) == len(test.want) && &data[0] == &test.want[0] {
+						rehashed.Add(1)
+					}
+				}
+				validHashed.Store(&hook)
+				t.Cleanup(func() { validHashed.Store(nil) })
+			}
 			message, ok := codexSocketMessage(req)
 			if ok != (test.want != nil) || !bytes.Equal(message, test.want) {
 				t.Fatalf("message length=%d, ok=%v, want length=%d, ok=%v", len(message), ok, len(test.want), test.want != nil)
 			}
-			if ok && &message[0] != &test.selected[0] {
+			if ok && &message[0] != &bytes.TrimSpace(test.selected)[0] {
 				t.Fatal("copied selected replay bytes")
+			}
+			if n := rehashed.Load(); n != 0 {
+				t.Errorf("hashed an already verified Codex body %d times", n)
 			}
 		})
 	}

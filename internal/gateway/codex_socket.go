@@ -424,12 +424,20 @@ func codexSocketMessage(req *http.Request) ([]byte, bool) {
 	if len(body) > defaultBodyLimit {
 		return nil, false
 	}
+	lookup := body
 	body = bytes.TrimSpace(body)
-	if len(body) < 2 || body[0] != '{' ||
-		(!heldJSONKnownValid(body) && !gjson.ValidBytes(body)) {
+	if len(body) < 2 || body[0] != '{' {
 		return nil, false
 	}
-	if !topGet(body, "stream").Bool() || topGet(body, "type").Exists() {
+	// The held validation and field indexes belong to the original slice.
+	// Unheld bodies keep the existing trimmed JSON validation and lookup.
+	if !heldJSONKnownValid(lookup) {
+		if !gjson.ValidBytes(body) {
+			return nil, false
+		}
+		lookup = body
+	}
+	if !topGet(lookup, "stream").Bool() || topGet(lookup, "type").Exists() {
 		return nil, false
 	}
 	// what Codex says in a header over HTTP and in client_metadata here
