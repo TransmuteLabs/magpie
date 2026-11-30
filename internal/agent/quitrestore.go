@@ -34,7 +34,11 @@ func RestoreOnQuit(as []*Agent) (restored []string, err error) {
 		if a.Disconnected() || !a.Wired() {
 			continue
 		}
-		if e := a.Disconnect(); e != nil {
+		disconnect := a.Disconnect
+		if a.extensionMetadata != nil {
+			disconnect = a.extensionMetadata.restoreOnQuit
+		}
+		if e := disconnect(); e != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", a.Name, e))
 			continue
 		}
@@ -69,7 +73,14 @@ func RewireOnStart(all []*Agent) (rewired []string, err error) {
 		if a == nil || a.Wired() || a.Disconnected() {
 			continue
 		}
-		if _, e := a.ConnectHow(); e != nil {
+		connect := func() error {
+			_, err := a.ConnectHow()
+			return err
+		}
+		if a.extensionMetadata != nil {
+			connect = a.extensionMetadata.rewireOnStart
+		}
+		if e := connect(); e != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", a.Name, e))
 			continue
 		}

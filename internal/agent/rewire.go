@@ -19,6 +19,13 @@ import (
 func OnGateway() []*Agent {
 	var out []*Agent
 	for _, a := range All() {
+		if a.extensionMetadata != nil {
+			// For SDK agents Wired and Drift inspect the same native state.
+			if len(a.extensionMetadata.descriptor.ConfigFiles) != 0 && a.Wired() {
+				out = append(out, a)
+			}
+			continue
+		}
 		if len(a.Fields) == 0 || !a.Wired() {
 			continue
 		}
@@ -41,6 +48,10 @@ func OnGateway() []*Agent {
 func Rewire(as []*Agent) (moved []string, err error) {
 	var off []*Agent
 	for _, a := range as {
+		if a.extensionMetadata != nil {
+			off = append(off, a)
+			continue
+		}
 		if d := a.Drift(); d != nil && d.Kind == "unwired" {
 			off = append(off, a)
 		}
@@ -74,6 +85,15 @@ func Rekey(as []*Agent) (moved []string, err error) {
 // magpie, and says the names of those it set and what one failed with.
 func setAgain(as []*Agent) (moved []string, errs []error) {
 	for _, a := range as {
+		if a.extensionMetadata != nil {
+			changed, err := a.extensionMetadata.rewireOnPort()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", a.Name, err))
+			} else if changed {
+				moved = append(moved, a.Name)
+			}
+			continue
+		}
 		// set again on the old URL, an agent reads as not routed through
 		// magpie yet, and its set notes the old URL, magpie's token and
 		// model as what it had before magpie: what it really had is kept,

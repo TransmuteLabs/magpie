@@ -645,6 +645,14 @@ Detection checks the declared files or executable. Discovery itself does not
 inspect config through RPC. Inspection, plan preparation and execution each
 use bounded 15-second contexts in the ordinary adapter.
 
+With **Put agents back when quitting** enabled, Magpie restores the SDK
+agent's original config and records the completed binding revision for
+the next start. Explicit disconnect cancels the pending reconnect.
+When the gateway port changes, a connected SDK agent with declared config
+files gets the new address through its connect plan. The host checks the
+binding revision again before applying the plan. Launch-only agents take
+the current address when they start.
+
 ## Inspection, settings and plans
 
 `agent.inspect` accepts `{id, options, settings}` and returns

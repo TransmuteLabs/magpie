@@ -32,13 +32,15 @@ type extensionController struct {
 }
 
 type extensionAgentPlan struct {
-	runtime      *extensionAgentRuntime
-	action       *extension.ActionPlan
-	before       extensionBindingRecord
-	shell        *update.ShellFunctionPlan
-	intent       string
-	modelOptions json.RawMessage
-	applyShell   func() error
+	runtime       *extensionAgentRuntime
+	action        *extension.ActionPlan
+	before        extensionBindingRecord
+	shell         *update.ShellFunctionPlan
+	intent        string
+	modelOptions  json.RawMessage
+	applyShell    func() error
+	quitRestore   bool
+	resumeOnStart bool
 }
 
 func (controller *extensionController) target() string {
@@ -297,6 +299,10 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		prior.Revision == ^uint64(0) {
 		return extension.ErrActionChanged
 	}
+	quitKey := extensionQuitRestoredKey(key)
+	if plan.resumeOnStart && !extensionQuitRestored(prior, quitKey) {
+		return extension.ErrActionChanged
+	}
 	if prior.Revision == 0 {
 		legacy, err := extensionLegacyAgentOwner(controller.item.Plugin, controller.item.Agent.ID)
 		if err != nil {
@@ -447,7 +453,14 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 	if !connected {
 		// Local sign-in recovery cannot undo the registry restore or keep a
 		// disconnected launch credential active when its helper fails.
-		return controller.finishExternalRegistryDisconnect(ctx, plan.runtime)
+		if err := controller.finishExternalRegistryDisconnect(ctx, plan.runtime); err != nil {
+			return err
+		}
+	}
+	if !connected && plan.quitRestore {
+		stash(map[string]string{quitKey: strconv.FormatUint(record.Revision, 10)})
+	} else {
+		unstash(quitKey)
 	}
 	return nil
 }
@@ -517,7 +530,19 @@ func (controller *extensionController) recover(ctx context.Context, revision uin
 		}
 		return err
 	}
+	unstash(extensionQuitRestoredKey(key))
 	return nil
+}
+
+const extensionQuitRestoredPrefix = "sdk.quit_restored."
+
+func extensionQuitRestoredKey(bindingKey string) string {
+	return extensionQuitRestoredPrefix + bindingKey
+}
+
+func extensionQuitRestored(record extensionBindingRecord, quitKey string) bool {
+	return record.Phase == "disconnected" && record.Revision != 0 &&
+		stashShared()[quitKey] == strconv.FormatUint(record.Revision, 10)
 }
 
 // newExtensionController keeps inherited launch metadata identical for ordinary
@@ -551,12 +576,65 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 		record, err := read()
 		return err == nil && record.hasOwner()
 	}
+	quitKey := extensionQuitRestoredKey(extensionBindingKey(controller.home, item.Plugin, desc.ID))
 	a.extensionMetadata = &extensionAgentMetadata{plugin: item.Plugin, descriptor: desc.Clone(), base: base, owns: owned,
 		disconnected: func() bool {
 			record, err := read()
-			return err == nil && (record.Phase == "disconnected" || controller.fileOnly() &&
-				record.Revision == 0 && !record.hasOwner() && stashShared()[desc.ID+disconnectedKey] == "1")
-		}}
+			if err != nil {
+				return false
+			}
+			if record.Phase == "disconnected" {
+				return !extensionQuitRestored(record, quitKey)
+			}
+			return controller.fileOnly() && record.Revision == 0 && !record.hasOwner() &&
+				stashShared()[desc.ID+disconnectedKey] == "1"
+		},
+		restoreOnQuit: func() (err error) {
+			defer func() { a.rewired(err) }()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			plan, err := controller.prepare(ctx, "disconnect", "", "")
+			if err != nil {
+				return err
+			}
+			plan.quitRestore = true
+			return controller.apply(ctx, plan)
+		},
+		rewireOnStart: func() (err error) {
+			defer func() { a.rewired(err) }()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			plan, err := controller.prepare(ctx, "connect", "", "")
+			if err != nil {
+				return err
+			}
+			plan.resumeOnStart = true
+			return controller.apply(ctx, plan)
+		},
+		rewireOnPort: func() (bool, error) {
+			if len(desc.ConfigFiles) == 0 {
+				return false, nil
+			}
+			record, err := read()
+			if err != nil || record.Phase != "owned" && record.legacy == "" {
+				return false, nil
+			}
+			state := a.Native.Read()
+			if state.NeedsRecovery || state.Provider == "invalid" {
+				return false, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			plan, err := controller.prepare(ctx, "connect", "", "")
+			if err != nil {
+				return false, err
+			}
+			if plan.before.Phase != record.Phase || plan.before.Revision != record.Revision || plan.before.legacy != record.legacy {
+				return false, extension.ErrActionChanged
+			}
+			return true, controller.apply(ctx, plan)
+		},
+	}
 	a.detect = func() bool {
 		for _, name := range desc.ConfigFiles {
 			if isFile(filepath.Join(home, filepath.FromSlash(name))) {
@@ -717,18 +795,27 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 		if plan == nil {
 			return extension.ErrActionChanged
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 		if revision != plan.Revision(desc.ID) {
-			record, err := read()
+			if err := controller.checkRoot(); err != nil {
+				return err
+			}
+			release, err := extensionBindingLock(ctx, "", "ledger", false)
+			if err != nil {
+				return err
+			}
+			defer release()
+			record, err := controller.observe(ctx)
 			if err != nil {
 				return err
 			}
 			if !record.hasOwner() && len(plan.Files) == 0 && len(plan.Settings) == 0 {
+				unstash(quitKey)
 				return nil
 			}
 			return extension.ErrActionChanged
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		if pending != nil {
 			return controller.apply(ctx, pending)
 		}
