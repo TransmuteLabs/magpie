@@ -52,6 +52,9 @@ func ImportFactoryKeys(ctx context.Context, texts []string) ([]ImportedAccount, 
 	if discoveryOff() {
 		return nil, errAccountDiscoveryOff
 	}
+	if err := plugin.CheckCommunitySubscription(ctx, "factory"); err != nil {
+		return nil, err
+	}
 	keys := factoryKeysIn(texts)
 	if len(keys) == 0 {
 		return nil, errors.New("no Factory API keys (fk-…) in it")

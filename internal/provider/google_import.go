@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -182,6 +183,9 @@ func ImportGoogleAccounts(ctx context.Context, agent string, files []string) ([]
 	app, ok := googleAppOf(agent)
 	if !ok || agent != "antigravity" {
 		return nil, fmt.Errorf("accounts can't be imported for %s", agent)
+	}
+	if err := plugin.CheckCommunitySubscription(ctx, agent); err != nil {
+		return nil, err
 	}
 	var all []googleImport
 	for i, f := range files {

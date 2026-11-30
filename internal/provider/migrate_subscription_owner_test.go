@@ -26,6 +26,37 @@ func writeMigrateSubscriptionOwners(t *testing.T, raw []byte) {
 	}
 }
 
+func TestImportRefusesPendingOrUnreadableSubscriptionOwnership(t *testing.T) {
+	for _, id := range []string{"antigravity", "factory"} {
+		t.Run(id, func(t *testing.T) {
+			claudeHome(t)
+			call := func() error {
+				if id == "factory" {
+					_, err := ImportFactoryKeys(t.Context(), nil)
+					return err
+				}
+				_, err := ImportGoogleAccounts(t.Context(), id, nil)
+				return err
+			}
+			want := "no accounts in these files"
+			if id == "factory" {
+				want = "no Factory API keys"
+			}
+			if err := call(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("an unowned import did not reach file validation: %v", err)
+			}
+			writeMigrateSubscriptionOwners(t, marshalMigrateSubscriptionOwner(t, id, id, id, "rev-1", false, true))
+			if err := call(); err == nil || !strings.Contains(err.Error(), "transfer in progress") {
+				t.Fatalf("a pending handoff did not stop import: %v", err)
+			}
+			writeMigrateSubscriptionOwners(t, []byte("{"))
+			if err := call(); err == nil || strings.Contains(err.Error(), want) {
+				t.Fatalf("unreadable ownership did not stop import: %v", err)
+			}
+		})
+	}
+}
+
 func marshalMigrateSubscriptionOwner(t *testing.T, module, providerID, publicID, revision string, active, pending bool) []byte {
 	t.Helper()
 	row := struct {
