@@ -87,7 +87,7 @@ func TestRoutingRequestOpensItsBodies(t *testing.T) {
 	}
 	// Show request content off (llxth1 on X): the call says its bodies
 	// aren't kept, with its headers still, and the ring lets go of them
-	if err := settings.Save(settings.Settings{HideRequestText: true}); err != nil {
+	if err := settings.SaveForm(settings.Settings{HideRequestText: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	code, got := get(routes[0].ID)

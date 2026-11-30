@@ -392,7 +392,7 @@ func TestSettingsSaveFormKeepsNewerRequestTextChoice(t *testing.T) {
 	stale := settings.Defaults()
 	hidden := stale
 	hidden.HideRequestText = true
-	if err := settings.Save(hidden); err != nil {
+	if err := settings.SaveForm(hidden, true); err != nil {
 		t.Fatal(err)
 	}
 	first := settings.Load()

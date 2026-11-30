@@ -325,7 +325,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxRetries: &retries}}
 	was.GatewayBudgetPolicy = "fixture.budget/limit"
 	was.RedactRuleSet = "fixture.mask/team"
-	if err := settings.Save(was); err != nil {
+	if err := settings.SaveForm(was, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := settings.SetGatewayConversations(true); err != nil {

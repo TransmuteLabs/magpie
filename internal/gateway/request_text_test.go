@@ -66,7 +66,7 @@ func TestHiddenRequestTextIsNotKept(t *testing.T) {
 	}
 
 	// Turning it off empties both caches before the next read.
-	if err := settings.Save(settings.Settings{HideRequestText: true}); err != nil {
+	if err := settings.SaveForm(settings.Settings{HideRequestText: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	if n, ring := kept(); n != 0 || ring {
@@ -99,7 +99,7 @@ func TestHiddenRequestTextIsNotKept(t *testing.T) {
 	}
 
 	// on again: a new request is kept, the hidden ones aren't back
-	if err := settings.Save(settings.Settings{}); err != nil {
+	if err := settings.SaveForm(settings.Settings{}, true); err != nil {
 		t.Fatal(err)
 	}
 	third := ask("the third question")
@@ -113,10 +113,10 @@ func TestHiddenRequestTextIsNotKept(t *testing.T) {
 	// No reader runs while the switch is off. Work admitted under the old
 	// setting cannot publish its previews after the switch is on again.
 	before := settings.ReadRequestTextPolicy()
-	if err := settings.Save(settings.Settings{HideRequestText: true}); err != nil {
+	if err := settings.SaveForm(settings.Settings{HideRequestText: true}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.Save(settings.Settings{}); err != nil {
+	if err := settings.SaveForm(settings.Settings{}, true); err != nil {
 		t.Fatal(err)
 	}
 	s.trace.keepPromptBody(before, third, provider.Anthropic, []byte(`{"messages":[{"role":"user","content":"old body"}]}`), false, false)
@@ -180,7 +180,7 @@ func TestHiddenRequestTextStillArchived(t *testing.T) {
 	was := ArchiveBucket
 	ArchiveBucket = func() (Putter, bool) { return nil, false }
 	t.Cleanup(func() { ArchiveBucket = was })
-	if err := settings.Save(settings.Settings{RequestArchiveLocal: true, HideRequestText: true}); err != nil {
+	if err := settings.SaveForm(settings.Settings{RequestArchiveLocal: true, HideRequestText: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	s := New()

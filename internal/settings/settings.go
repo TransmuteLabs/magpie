@@ -2081,6 +2081,7 @@ func (s Settings) Compact() int {
 func (s *Settings) KeepOwn(cur Settings) {
 	s.GatewayConversations = cur.GatewayConversations
 	s.SessionReads = cur.SessionReads
+	s.RequestTextGeneration = cur.RequestTextGeneration
 	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
 	s.GPURendering = cur.GPURendering
@@ -2554,7 +2555,7 @@ func SavedAddr() string {
 }
 
 // Save validates and writes the settings, preserving current recording
-// consent and which agents' sessions may be read.
+// consent, request-preview visibility, and which agents' sessions may be read.
 func Save(s Settings) error {
 	defer lockFile()()
 	return save(s, false)
@@ -2959,7 +2960,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 }
 
 func saveOwnChecked(s Settings, recording, reads bool, check func() error) error {
-	return saveOwnPolicy(s, recording, reads, false, check)
+	return saveOwnPolicy(s, recording, reads, true, check)
 }
 
 func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check func() error) error {

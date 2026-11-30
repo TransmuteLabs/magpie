@@ -664,13 +664,13 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 				s.LANKey, s.LANKeyID = cur.LANKey, cur.LANKeyID
 			}
 		}
-		if err := settings.Save(s); err != nil {
+		if err := settings.SaveForm(s, b.Settings != nil); err != nil {
 			return r, err
 		}
 		// the groups before the keys that name them
 		if keys && b.AccountGroups != nil {
 			if err := access.RestoreGroups(*b.AccountGroups); err != nil {
-				if rollback := settings.Save(cur); rollback != nil {
+				if rollback := settings.SaveForm(cur, b.Settings != nil); rollback != nil {
 					return r, errors.Join(err, fmt.Errorf("could not restore original settings after account-group restore failed: %w", rollback))
 				}
 				return r, err
@@ -680,7 +680,7 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 			if err := access.Restore(*b.GatewayKeys); err != nil {
 				// Settings must be writable before replacing credentials. If the
 				// store refuses the write, restore their original association.
-				if rollback := settings.Save(cur); rollback != nil {
+				if rollback := settings.SaveForm(cur, b.Settings != nil); rollback != nil {
 					return r, errors.Join(err, fmt.Errorf("could not restore original settings after gateway-key restore failed: %w", rollback))
 				}
 				return r, err

@@ -98,7 +98,7 @@ func TestContextTextFromTheArchive(t *testing.T) {
 	broken()
 	// Show request content off (llxth1 on X): the card's text and reply
 	// say so, and the archive's copy isn't read for them
-	if err := settings.Save(settings.Settings{Redact: true, RedactPersonal: true, RequestArchiveLocal: true, HideRequestText: true}); err != nil {
+	if err := settings.SaveForm(settings.Settings{Redact: true, RedactPersonal: true, RequestArchiveLocal: true, HideRequestText: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	lastCall.Lock()
