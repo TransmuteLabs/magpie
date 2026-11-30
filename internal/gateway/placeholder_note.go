@@ -236,7 +236,7 @@ func withNoteResponses(body []byte) []byte {
 func withNoteGemini(body []byte) []byte {
 	key, si := "systemInstruction", gjson.Result{}
 	for _, k := range []string{"systemInstruction", "system_instruction"} {
-		if r := gjson.GetBytes(body, k); r.Exists() && (!si.Exists() || si.Type == gjson.Null) {
+		if r := topGet(body, k); r.Exists() && (!si.Exists() || si.Type == gjson.Null) {
 			key, si = k, r
 		}
 	}

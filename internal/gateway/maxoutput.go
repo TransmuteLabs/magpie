@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tidwall/gjson"
-
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -404,12 +402,16 @@ func namesReasoning(proto provider.Protocol, body []byte) bool {
 	case provider.Chat:
 		// extra_body's google.thinking_config is Gemini's own, through
 		// its OpenAI-compatible API
-		for _, k := range []string{"reasoning_effort", "thinking", "enable_thinking", "chat_template_kwargs", "reasoning", "extra_body.google.thinking_config", "thinking_config"} {
-			if gjson.GetBytes(body, k).Exists() {
+		for _, k := range []string{"reasoning_effort", "thinking", "enable_thinking", "chat_template_kwargs", "reasoning", "thinking_config"} {
+			if topGet(body, k).Exists() {
 				return true
 			}
 		}
-		return false
+		if _, raw, indexed := topRaw(body, "extra_body"); indexed && raw == nil {
+			return false
+		}
+		// The full path can find the setting in a later extra_body member.
+		return gjson.GetBytes(body, "extra_body.google.thinking_config").Exists()
 	case provider.Responses:
 		return topGet(body, "reasoning").Exists()
 	case provider.Anthropic:
@@ -432,7 +434,7 @@ func withThinkingRoom(p provider.Provider, model string, proto provider.Protocol
 	switch proto {
 	case provider.Chat:
 		field = "max_tokens"
-		if !gjson.GetBytes(body, field).Exists() {
+		if !topGet(body, field).Exists() {
 			field = "max_completion_tokens"
 		}
 	case provider.Responses:
@@ -444,7 +446,7 @@ func withThinkingRoom(p provider.Provider, model string, proto provider.Protocol
 		// which count the thoughts: its own choice
 		return body
 	}
-	n := int(gjson.GetBytes(body, field).Int())
+	n := int(topGet(body, field).Int())
 	if n <= 0 || n > thinkingRoomBelow {
 		return body
 	}

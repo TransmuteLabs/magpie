@@ -161,10 +161,11 @@ func addSystemResponses(body []byte, text string) []byte {
 func addSystemGemini(body []byte, text string) []byte {
 	part := noteJSON(map[string]any{"parts": []any{map[string]any{"text": text}}})
 	for _, key := range []string{"systemInstruction", "system_instruction"} {
-		si := gjson.GetBytes(body, key)
+		si := topGet(body, key)
 		if !si.Exists() || si.Type == gjson.Null {
 			continue
 		}
+		// The full path can find parts in a later member of the same name.
 		parts := gjson.GetBytes(body, key+".parts")
 		switch {
 		case parts.IsArray() && len(parts.Array()) > 0:
@@ -175,7 +176,7 @@ func addSystemGemini(body []byte, text string) []byte {
 		return body
 	}
 	for _, key := range []string{"systemInstruction", "system_instruction"} {
-		if si := gjson.GetBytes(body, key); si.Type == gjson.Null && si.Exists() {
+		if si := topGet(body, key); si.Type == gjson.Null && si.Exists() {
 			return spliced(body, si, part)
 		}
 	}
