@@ -102,3 +102,57 @@ func TestWSLSubagentsBehindALink(t *testing.T) {
 		t.Error("written to where the link was guessed to lead")
 	}
 }
+
+func TestWSLSubagentsShareAnOwnedNativeFile(t *testing.T) {
+	for _, remaining := range []string{"claude", wslClaude} {
+		t.Run(remaining, func(t *testing.T) {
+			_, c := wslLinked(t, "link:.claude /mnt/c/Users/me/.claude\n")
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(c, ".claude"))
+			path := filepath.Join(c, ".claude", "agents", "reviewer.md")
+			s := Subagent{Name: "reviewer", Description: "Reviews a diff", Prompt: "First prompt.", Agents: []string{wslClaude, "claude"}}
+			check := func(r *Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range r.Problems {
+					if p.What == "subagent:reviewer" {
+						t.Errorf("sync: %+v", p)
+					}
+				}
+			}
+			check(SaveSubagent("", s))
+			l := loadT(t)
+			for _, id := range s.Agents {
+				if files := l.applied(id).Subagents; len(files) != 1 || !strings.EqualFold(files[0].Path, path) {
+					t.Fatalf("%s has no record for the shared file: %v", id, files)
+				}
+			}
+			s.Prompt = "Updated prompt."
+			check(SaveSubagent(s.Name, s))
+			check(SubagentAgentsSet(s.Name, []string{remaining}))
+			body := read(t, path)
+			if !strings.Contains(body, s.Prompt) {
+				t.Errorf("remaining target has stale content: %s", body)
+			}
+			check(RemoveSubagents([]string{s.Name}))
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("last assignment removed: %v", err)
+			}
+			write(t, path, body)
+			r, err := SaveSubagent("", s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocked := 0
+			for _, p := range r.Problems {
+				if p.What == "subagent:reviewer" && strings.Contains(p.Error, "of its own") {
+					blocked++
+				}
+			}
+			if blocked != 2 || read(t, path) != body {
+				t.Fatalf("identical user file was treated as managed: %+v", r.Problems)
+			}
+		})
+	}
+}

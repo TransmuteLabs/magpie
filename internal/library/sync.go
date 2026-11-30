@@ -187,11 +187,11 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			l.syncMCP(t, b, res)
 			l.syncHooks(t, b, res)
 			l.syncEnv(t, b, res)
-			l.syncSubagents(t, b, res)
 			l.syncCommands(t, b, res)
 			l.syncRules(t, b, res)
 		})
 	}
+	steps = append(steps, func(l *Library) { l.syncSubagents(all, b, res) })
 	// an edit made in an agent's copy of a skill goes to the library first,
 	// for the others to get rather than be undone (takeEdits); one in a
 	// gone agent's copy too, before that copy is taken out

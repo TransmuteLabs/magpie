@@ -364,9 +364,8 @@ func (l *Library) renderSubagent(sp *subagentSpec, s *Subagent) []byte {
 	return sp.render(s, skills, mcp)
 }
 
-func (l *Library) syncSubagents(t *Target, b *backups, res *Result) {
+func (l *Library) subagentOutputs(t *Target, a *Applied, res *Result) []ownFile {
 	id := t.Agent.ID
-	a := l.applied(id)
 	var want []*Subagent
 	for _, s := range l.Subagents {
 		if slices.Contains(s.Agents, id) {
@@ -374,20 +373,102 @@ func (l *Library) syncSubagents(t *Target, b *backups, res *Result) {
 		}
 	}
 	if len(a.Subagents) == 0 && len(want) == 0 || res.unreached(t) {
-		return
+		return nil
 	}
 	sp, why := subagentSpecOf(t)
 	if sp == nil {
 		for _, s := range want {
 			res.fail(id, "subagent:"+s.Name, errors.New(why))
 		}
-		return
+		return nil
 	}
 	files := make([]ownFile, len(want))
 	for i, s := range want {
 		files[i] = ownFile{name: s.Name, path: sp.path(s.Name), body: func() []byte { return l.renderSubagent(sp, s) }}
 	}
-	a.Subagents = l.syncOwnFiles(t, "subagent", a.Subagents, files, b, res)
+	return files
+}
+
+// syncSubagents plans linked WSL and Windows targets together. They can
+// select the same physical file even though they have separate Applied
+// entries and can be unticked independently.
+func (l *Library) syncSubagents(all []*Target, b *backups, res *Result) {
+	type output struct {
+		target  *Target
+		applied *Applied
+		want    []ownFile
+	}
+	var outputs []output
+	var linked bool
+	for _, t := range all {
+		a := l.applied(t.Agent.ID)
+		want := l.subagentOutputs(t, a, res)
+		if want == nil {
+			continue
+		}
+		outputs = append(outputs, output{t, a, want})
+		linked = linked || t.Agent.WSL != ""
+	}
+	var shared map[string]*sharedOwnFile
+	if linked {
+		shared = map[string]*sharedOwnFile{}
+		record := func(id, path string, wanted bool, hash string) {
+			key := ownPathKey(path)
+			f := shared[key]
+			if f == nil {
+				f = &sharedOwnFile{first: id}
+				shared[key] = f
+			}
+			f.shared = f.shared || f.first != id
+			f.wanted = f.wanted || wanted
+			if hash != "" && !slices.Contains(f.prior, hash) {
+				f.prior = append(f.prior, hash)
+			}
+		}
+		for _, o := range outputs {
+			for _, f := range o.applied.Subagents {
+				record(o.target.Agent.ID, f.Path, false, f.Hash)
+			}
+			for _, f := range o.want {
+				record(o.target.Agent.ID, f.path, true, "")
+			}
+		}
+		for key, f := range shared {
+			if !f.shared {
+				delete(shared, key)
+			}
+		}
+	}
+	for _, o := range outputs {
+		o.applied.Subagents = l.syncOwnFiles(o.target, "subagent", o.applied.Subagents, o.want, b, res, shared)
+	}
+}
+
+type sharedOwnFile struct {
+	first          string
+	shared, wanted bool
+	prior          []string
+	written        string
+}
+
+func (f *sharedOwnFile) owns(hash string) bool {
+	if f == nil {
+		return false
+	}
+	if f.written != "" {
+		return f.written == hash
+	}
+	return slices.Contains(f.prior, hash)
+}
+
+// Compare output locations through directory links. The final entry itself
+// is still checked as a regular file by readOwnOutput.
+func ownPathKey(path string) string {
+	p := filepath.Join(realBelow(filepath.Dir(path)), filepath.Base(path))
+	if linkOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
 }
 
 // ownFile is a file of its own magpie wants an agent to have, for the
@@ -417,7 +498,7 @@ func readOwnOutput(path string) ([]byte, error) {
 // to rewrite or remove; a changed file or symbolic link is the user's.
 // An existing file stays user-owned even when its bytes match, except
 // for an explicit command import. It returns owned files sorted by path.
-func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want []ownFile, b *backups, res *Result) []SubagentFile {
+func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want []ownFile, b *backups, res *Result, shared map[string]*sharedOwnFile) []SubagentFile {
 	id := t.Agent.ID
 	sources := l.subagentSources()
 	had = slices.DeleteFunc(had, func(f SubagentFile) bool { return sources.contains(f.Path) })
@@ -450,8 +531,30 @@ func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want 
 		res.changed(id)
 		return true
 	}
+	sharedAt := func(path string) *sharedOwnFile {
+		if len(shared) == 0 {
+			return nil
+		}
+		return shared[ownPathKey(path)]
+	}
+	keepWanted := func(w *ownFile, cur, body []byte, f *sharedOwnFile) bool {
+		hash := subagentHash(body)
+		if f != nil && f.written != "" && f.written != hash {
+			res.fail(id, noun+":"+w.name, fmt.Errorf("another agent needs different content in %s", w.path))
+			return false
+		}
+		if !bytes.Equal(cur, body) && !write(w.name, w.path, body) {
+			return false
+		}
+		if f != nil {
+			f.written = hash
+		}
+		kept = append(kept, SubagentFile{Name: w.name, Path: w.path, Hash: hash})
+		return true
+	}
 	for _, f := range had {
 		cur, err := readOwnOutput(f.Path)
+		share := sharedAt(f.Path)
 		switch {
 		case os.IsNotExist(err):
 			// gone: written again below if it is still wanted
@@ -465,13 +568,16 @@ func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want 
 			kept = append(kept, f)
 			done[f.Path] = true
 			continue
-		case subagentHash(cur) != f.Hash:
+		case subagentHash(cur) != f.Hash && !share.owns(subagentHash(cur)):
 			// changed since magpie wrote it: the user's from now on, which
 			// the loop below says if the library still wants that name
 			continue
 		}
 		w := wanted[f.Path]
 		if w == nil {
+			if share != nil && share.wanted {
+				continue
+			}
 			if err := b.keep(id, f.Path); err != nil {
 				res.fail(id, noun+":"+f.Name, err)
 				kept = append(kept, f)
@@ -486,12 +592,9 @@ func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want 
 			continue
 		}
 		done[f.Path] = true
-		body := w.body()
-		if !bytes.Equal(cur, body) && !write(w.name, f.Path, body) {
+		if !keepWanted(w, cur, w.body(), share) && (share == nil || share.written == "") {
 			kept = append(kept, f)
-			continue
 		}
-		kept = append(kept, SubagentFile{Name: w.name, Path: f.Path, Hash: subagentHash(body)})
 	}
 	for _, w := range want {
 		if done[w.path] {
@@ -499,11 +602,12 @@ func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want 
 		}
 		_, err := os.Lstat(w.path)
 		body := w.body()
+		share := sharedAt(w.path)
 		switch {
 		case err == nil:
-			if w.take {
-				if cur, err := readOwnOutput(w.path); err == nil && bytes.Equal(cur, body) {
-					kept = append(kept, SubagentFile{Name: w.name, Path: w.path, Hash: subagentHash(body)})
+			if w.take || share != nil {
+				if cur, err := readOwnOutput(w.path); err == nil && (w.take && bytes.Equal(cur, body) || share.owns(subagentHash(cur))) {
+					keepWanted(&w, cur, body, share)
 					continue
 				}
 			}
@@ -513,11 +617,14 @@ func (l *Library) syncOwnFiles(t *Target, noun string, had []SubagentFile, want 
 			res.fail(id, noun+":"+w.name, err)
 			continue
 		default:
-			if !write(w.name, w.path, body) {
-				continue
+			if write(w.name, w.path, body) {
+				hash := subagentHash(body)
+				if share != nil {
+					share.written = hash
+				}
+				kept = append(kept, SubagentFile{Name: w.name, Path: w.path, Hash: hash})
 			}
 		}
-		kept = append(kept, SubagentFile{Name: w.name, Path: w.path, Hash: subagentHash(body)})
 	}
 	slices.SortFunc(kept, func(x, y SubagentFile) int { return strings.Compare(x.Path, y.Path) })
 	return kept
