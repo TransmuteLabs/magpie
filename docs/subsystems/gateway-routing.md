@@ -4465,6 +4465,8 @@ before any translation or a plugin's fetch, so chat, Messages, Responses,
 Gemini and a plugin's model all get it once, on the candidate that serves
 it: a fallback to another model gets that model's own, or none.
 `count_tokens` adds it too (`countOn`), so the count is of what is sent.
+For a relay, the model-name header placeholders use the same upstream
+name and effort variant as the count request body.
 
 It is only ever appended. Codex's `base_instructions`, Claude Code's
 identity block and any agent's own prompt stay first and unchanged:

@@ -1,9 +1,15 @@
 package gateway
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // A relay that lists a model once per effort, the effort in the id
@@ -52,5 +58,49 @@ func TestRelayEffortFamilySendsTheEffortsID(t *testing.T) {
 		if w := rt.Tries[len(rt.Tries)-1].Wire; w != want {
 			t.Errorf("%s: recorded wire %q, want %q", c.name, w, want)
 		}
+	}
+}
+
+func TestCountTokensHeadersNameTheSentEffortVariant(t *testing.T) {
+	fresh(t)
+	var seen asked
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		seen.add(b.Model)
+		seen.add(r.Header.Get("X-Model-Provider") + "/" + r.Header.Get("X-Model-Name"))
+		io.WriteString(w, `{"input_tokens":7}`)
+	}))
+	t.Cleanup(up.Close)
+	if err := provider.Save(provider.Provider{
+		ID: "relay", Name: "Relay", Key: "k", Anthropic: up.URL,
+		Headers: map[string]string{"X-Model-Provider": "${modelProvider}", "X-Model-Name": "${modelName}"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("relay", up.URL, []catalog.Model{
+		{ID: "vendor/model-7-low"}, {ID: "vendor/model-7-high"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(
+		`{"model":"relay/vendor/model-7","max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":30000},"messages":[{"role":"user","content":"hi"}]}`))
+	New().Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("count HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	const want = "vendor/model-7-high"
+	got := seen.all()
+	if len(got) != 2 || got[0] != want {
+		t.Fatalf("expected one count of effort variant %q, observed %v", want, got)
+	}
+	if got[1] != want {
+		t.Fatalf("model headers named %q, want sent effort variant %q", got[1], want)
 	}
 }
