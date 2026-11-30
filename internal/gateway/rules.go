@@ -332,7 +332,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		tr = turnRule{}
 		had = false
 	}
-	if had && tr.input > q.Tokens {
+	if had && (turn == 0 || tr.turn <= turn) && tr.input > q.Tokens {
 		q.Tokens = tr.input // what the vendor counted last, a floor: the conversation only grew since
 	}
 	if slices.ContainsFunc(g.Rules, provider.Rule.ByFolder) {
@@ -387,7 +387,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		// the same turn: what was decided as it began, while the group
 		// still has that rule; else nothing moves it
 		ctx := ruleMemberContexts(ms) // before the lock: it reads the catalog
-		if had {
+		if had && (tr.turn == turn || turn == 0) {
 			q.Intent = tr.intent // as the classifier said when the turn began
 		}
 		// what the turn's tools said, read before the lock, and only for a
@@ -423,24 +423,41 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		if !hit.Waits && hit.Effort != "" && !req.ThinkOff {
 			hit.Pick, hit.Wanted = tr.effort, tr.wanted
 		}
+		// The catalog and tool inspection ran outside the lock. A choice
+		// can still serve this request after it loses the right to publish.
 		cur, hasCur := turnRules.m[key]
-		live := hasCur && now.Sub(cur.at) <= stickKeep
+		writeNow := ruleClock()
+		live := hasCur && writeNow.Sub(cur.at) <= stickKeep
+		stale := had && writeNow.Sub(tr.at) > stickKeep
+		if live && cur.at.After(writeNow) {
+			writeNow = cur.at
+		}
 		if grown, ok := outgrown(g, ctx, hit, q); ok {
 			hit = grown
+			if stale {
+				return hit
+			}
 			if live {
 				if cur.turn > turn || (had && tr.turn == turn && cur.turn != turn) {
 					return hit
 				}
-				if cur.turn == turn && cur.use != "" && (ctx[cur.use] == 0 || ctx[cur.use] >= ctx[hit.Use]) {
-					return hit
+				if cur.turn == turn && cur.n >= 1 && cur.n <= len(g.Rules) && g.Rules[cur.n-1].Use == cur.use {
+					window, known := ctx[cur.use]
+					if !known {
+						known = len(membersNamed(cur.use, ms)) != 0
+					}
+					if known && (window == 0 || window >= ctx[hit.Use] || q.Tokens < window*95/100) {
+						return hit
+					}
 				}
 			}
-			next := turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, intent: q.Intent, size: size}
+			next := turnRule{turn: turn, use: hit.Use, n: hit.N, at: writeNow, size: size}
 			if live {
 				next.input, next.answered, next.hour, next.cold, next.by = cur.input, cur.answered, cur.hour, cur.cold, cur.by
 				if cur.turn == turn {
 					next.intent = cmp.Or(cur.intent, q.Intent)
-					next.effort, next.wanted, next.down = cur.effort, cur.wanted, cur.down
+					next.effort, next.wanted = cur.effort, cur.wanted
+					next.ruleIntent, next.step, next.down = cur.ruleIntent, cur.step, cur.down
 				}
 			}
 			turnRules.m[key] = next
@@ -454,8 +471,8 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			// before keeps that it was, and moves down no more
 			hit = up
 			hit.Down = tr.down
-			if live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil {
-				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, now, size
+			if !stale && live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil {
+				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, writeNow, size
 				cur.ruleIntent, cur.step = provider.IntentHard, hit.Step
 				turnRules.m[key] = cur
 			}
@@ -467,15 +484,15 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			// still move up again (stepUp); the next turn reads it as on
 			// that rule
 			hit = dn
-			if live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil && cur.down == nil {
-				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, now, size
+			if !stale && live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil && cur.down == nil {
+				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, writeNow, size
 				cur.ruleIntent, cur.down = provider.IntentEasy, hit.Down
 				turnRules.m[key] = cur
 			}
 			return hit
 		}
-		if had && !hit.Waits && live && cur.turn == tr.turn {
-			cur.at, cur.size = now, size
+		if had && !stale && !hit.Waits && live && cur.turn == tr.turn {
+			cur.at, cur.size = writeNow, size
 			turnRules.m[key] = cur
 		}
 		return hit
@@ -607,16 +624,27 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 	}
 	turnRules.Lock()
+	writeNow := ruleClock()
+	if writeNow.Sub(now) > stickKeep {
+		turnRules.Unlock()
+		return hit
+	}
 	var input int
 	var answered time.Time
 	var hour hourCache
 	var cold time.Duration
 	var by answeredBy
 	recordCorrection := false
-	if cur, ok := turnRules.m[key]; ok && now.Sub(cur.at) <= stickKeep {
-		if cur.turn > turn {
+	if cur, ok := turnRules.m[key]; ok && writeNow.Sub(cur.at) <= stickKeep {
+		// A retry that took longer to classify cannot undo a decision
+		// or tool-round transition published while it was waiting.
+		if cur.turn > turn || (cur.turn == turn &&
+			(!had || tr.turn != turn || cur.use != tr.use || cur.n != tr.n || cur.step != tr.step || cur.down != tr.down)) {
 			turnRules.Unlock()
 			return hit
+		}
+		if cur.at.After(writeNow) {
+			writeNow = cur.at
 		}
 		// answered while the classifier was asked
 		input, answered, hour, cold, by = cur.input, cur.answered, cur.hour, cur.cold, cur.by
@@ -624,17 +652,17 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		// concurrent retries cannot record the previous answer again.
 		recordCorrection = cur.turn < turn && !req.subagent
 	}
-	turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, ruleIntent: ruleIntent, by: by, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, cold: cold}
+	turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: writeNow, input: input, intent: q.Intent, ruleIntent: ruleIntent, by: by, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, cold: cold}
 	if len(turnRules.m) > 4096 {
 		for k, tr := range turnRules.m {
-			if now.Sub(tr.at) > stickKeep {
+			if writeNow.Sub(tr.at) > stickKeep {
 				delete(turnRules.m, k)
 			}
 		}
 	}
 	turnRules.Unlock()
 	if recordCorrection {
-		noteCorrected(g.ID, ms, by, req, now)
+		noteCorrected(g.ID, ms, by, req, writeNow)
 	}
 	return hit
 }
