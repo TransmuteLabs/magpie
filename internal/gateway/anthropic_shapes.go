@@ -247,7 +247,7 @@ func (s *Server) withoutRefusedShapes(p provider.Provider, body []byte) []byte {
 	if !bodyHas(body, `"display"`) && !bodyHas(body, `"output_config"`) {
 		return body
 	}
-	if d := topGet(body, "thinking").Get("display"); d.Exists() {
+	if d := gjson.GetBytes(body, "thinking.display"); d.Exists() {
 		all := !s.fits(p.ID, shapeDisplay, provider.Anthropic)
 		if all || !knownDisplay(d.String()) && !s.fits(p.ID, shapeDisplayNew, provider.Anthropic) {
 			body = withDisplay(body, all)
@@ -271,7 +271,7 @@ func (s *Server) withoutRefusedShapes(p provider.Provider, body []byte) []byte {
 // user's own fields for the provider go on after this, so a display they
 // put there themselves is sent.
 func withoutForeignDisplay(body []byte) []byte {
-	if !bodyHas(body, `"display"`) || !topGet(body, "thinking").Get("display").Exists() {
+	if !bodyHas(body, `"display"`) || !gjson.GetBytes(body, "thinking.display").Exists() {
 		return body
 	}
 	m := modelOf(body)

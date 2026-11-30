@@ -295,3 +295,20 @@ func TestMessageToolsFirstDefinitionWins(t *testing.T) {
 		t.Errorf("changed: %s", out)
 	}
 }
+
+func TestMessageToolsUseTheDecodedConversation(t *testing.T) {
+	const message = `[{"role":"system","tools":[{"type":"function","function":{"name":"fixture"}}]},{"role":"user","content":"keep this"}]`
+	for _, padding := range []int{0, validMemoMin} {
+		tail := `,"padding":"` + strings.Repeat("x", padding) + `"}`
+		for _, conversation := range []string{message, strings.Replace(message, `"tools"`, `"to\u006fls"`, 1)} {
+			body := `{"messages":[{"role":"user","content":"discard this"}],"messages":` + conversation + tail
+			out := gjson.ParseBytes(liftMessageTools([]byte(body)))
+			if got := out.Get("tools.0.function.name").String(); got != "fixture" {
+				t.Errorf("%d-byte request: lifted tool = %q", len(body), got)
+			}
+			if got := out.Get("messages.0.content").String(); got != "keep this" {
+				t.Errorf("%d-byte request: remaining message = %q", len(body), got)
+			}
+		}
+	}
+}

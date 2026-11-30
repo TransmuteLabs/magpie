@@ -107,7 +107,7 @@ func writeKeptError(w http.ResponseWriter, proto, upstream provider.Protocol, p 
 	if shape == 0 || errorShape(upstream) != shape || !json.Valid(b) {
 		return 0, false
 	}
-	said := topGet(b, "error").Get("message")
+	said := gjson.GetBytes(b, "error.message")
 	if said.Type != gjson.String || !topGet(b, "error").IsObject() {
 		return 0, false
 	}

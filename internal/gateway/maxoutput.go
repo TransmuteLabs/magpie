@@ -263,7 +263,7 @@ func namesOutput(proto provider.Protocol, body []byte) bool {
 	case provider.Anthropic:
 		return topGet(body, "max_tokens").Exists()
 	case provider.Gemini:
-		return topGet(body, "generationConfig").Get("maxOutputTokens").Exists()
+		return gjson.GetBytes(body, "generationConfig.maxOutputTokens").Exists()
 	}
 	return true
 }
@@ -413,7 +413,7 @@ func namesReasoning(proto provider.Protocol, body []byte) bool {
 	case provider.Responses:
 		return topGet(body, "reasoning").Exists()
 	case provider.Anthropic:
-		return topGet(body, "thinking").Exists() || topGet(body, "output_config").Get("effort").Exists()
+		return topGet(body, "thinking").Exists() || gjson.GetBytes(body, "output_config.effort").Exists()
 	}
 	return true
 }

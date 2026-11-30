@@ -35,7 +35,7 @@ func withThinkingEnabled(body []byte) ([]byte, bool) {
 	if !gjson.ValidBytes(body) {
 		return nil, false
 	}
-	switch topGet(body, "thinking").Get("type").String() {
+	switch gjson.GetBytes(body, "thinking.type").String() {
 	case "enabled", "adaptive":
 		return nil, false
 	}

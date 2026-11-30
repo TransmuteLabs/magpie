@@ -832,7 +832,7 @@ func codexSocketEnded(host string, size int, err error) error {
 // the reply stands for, and true when the turn is to go over HTTP
 // instead; neither for one the stream carries on with.
 func codexSocketError(req *http.Request, header http.Header, frame []byte, copilot bool) (*http.Response, bool) {
-	code := topGet(frame, "error").Get("code").String()
+	code := gjson.GetBytes(frame, "error.code").String()
 	if code == "websocket_connection_limit_reached" {
 		return nil, true
 	}

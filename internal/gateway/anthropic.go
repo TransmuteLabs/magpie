@@ -616,7 +616,7 @@ func adaptiveThinking(body []byte) []byte {
 	// made of the budget would be read first by the next magpie, and by
 	// parseAnthropicRequest, over it (a High asked as 31999 went on as max;
 	// DIYgod on X)
-	if topGet(body, "output_config").Get("effort").String() == "" && turnEffort(body) == "" {
+	if gjson.GetBytes(body, "output_config.effort").String() == "" && turnEffort(body) == "" {
 		if e := effortOfBudget(int(th.Get("budget_tokens").Int())); e != "" {
 			if e == "xhigh" {
 				e = "max" // a budget can't tell xhigh from max (budgetOf), and 4.6 has no xhigh
@@ -707,7 +707,7 @@ func thinkingOffOf(model string) thinkingOff {
 // body names none, the request path's. Any other request, other vendors'
 // models' and older Claudes' included, goes byte for byte as it came.
 func thinkingOffAsTaken(body []byte, path string) []byte {
-	t := topGet(body, "thinking").Get("type").String()
+	t := gjson.GetBytes(body, "thinking.type").String()
 	if t != "disabled" && t != "between_tools" {
 		return body
 	}
@@ -796,7 +796,7 @@ var thinkingOffRefused = lazyre.New(`(?i)thinking\.type\.disabled\W+is not suppo
 // withBetweenTools is body with its thinking turned off as Sonnet 5.5
 // asks it, at effort high at most; false when body doesn't turn it off.
 func withBetweenTools(body []byte) ([]byte, bool) {
-	if topGet(body, "thinking").Get("type").String() != "disabled" {
+	if gjson.GetBytes(body, "thinking.type").String() != "disabled" {
 		return nil, false
 	}
 	fields := map[string]any{"thinking": map[string]any{"type": "between_tools"}}

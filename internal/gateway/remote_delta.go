@@ -332,6 +332,15 @@ type remoteTurn struct {
 
 type keepTurnKey struct{}
 
+// remoteInput borrows the indexed input when it is large. Its callers use
+// the bytes only to find and hash the input items.
+func remoteInput(body []byte) []byte {
+	if _, raw, long := topRaw(body, "input"); long {
+		return raw
+	}
+	return []byte(getIn(body, "input").Raw)
+}
+
 // remoteTurnFor is the request's turn to a remote magpie, nil for one
 // whose body names a previous response itself or whose input isn't a
 // list of items: those go as they are, and aren't asked kept.
@@ -342,11 +351,11 @@ func remoteTurnFor(r *http.Request, p provider.Provider, body []byte) *remoteTur
 	if v := topGet(body, "previous_response_id"); v.Exists() && v.Type != gjson.Null {
 		return nil
 	}
-	in := topGet(body, "input")
-	if !in.IsArray() {
+	in := remoteInput(body)
+	if len(in) == 0 || in[0] != '[' {
 		return nil
 	}
-	items, ok := inputList(json.RawMessage(in.Raw))
+	items, ok := inputList(in)
 	if !ok {
 		return nil
 	}
@@ -364,7 +373,7 @@ func (t *remoteTurn) delta(body []byte) ([]byte, bool) {
 	if remoteTurns.waiting(t.route) {
 		return body, false
 	}
-	items, ok := inputList(json.RawMessage(topGet(body, "input").Raw))
+	items, ok := inputList(remoteInput(body))
 	if !ok || len(items) != len(t.sums) {
 		return body, false
 	}

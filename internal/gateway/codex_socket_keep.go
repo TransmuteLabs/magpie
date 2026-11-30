@@ -471,9 +471,10 @@ func withField(body []byte, key string, raw []byte) []byte {
 
 // codexReplyItem is a response.output_item.done frame's item's digest.
 func codexReplyItem(frame []byte) (itemSum, bool) {
-	it := topGet(frame, "item")
-	if !it.IsObject() {
+	it := getIn(frame, "item")
+	end := it.Index + len(it.Raw)
+	if !it.IsObject() || it.Index <= 0 || end > len(frame) {
 		return itemSum{}, false
 	}
-	return codexSocketItem([]byte(it.Raw))
+	return codexSocketItem(frame[it.Index:end])
 }

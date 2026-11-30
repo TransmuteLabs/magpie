@@ -7114,7 +7114,7 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		// the Chat API usable puts first, where the picture came at the
 		// model's default size (#3820); any other goes to the first API
 		// usable gives
-		if topGet(body, "generationConfig").Get("imageConfig").IsObject() {
+		if gjson.GetBytes(body, "generationConfig.imageConfig").IsObject() {
 			ownAPI = true
 		}
 	}
@@ -11270,7 +11270,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 			said += " — " + antigravityHint(request.System)
 			u.ErrType = turnedAwayErrType
 		}
-		if code := topGet(col.errSaid, "error").Get("code").String(); code != "" {
+		if code := gjson.GetBytes(col.errSaid, "error.code").String(); code != "" {
 			e, _ := json.Marshal(map[string]string{"code": code, "message": col.err})
 			if note, ok := policyRefusal(e); ok {
 				// the safety filter's: said beside the error, which loses
@@ -11983,7 +11983,7 @@ func rewriteModel(body []byte, model string) []byte {
 	if v.Type == gjson.String && v.Str == model {
 		return body
 	}
-	if v.Type != gjson.String || v.Index <= 0 || !gjson.ValidBytes(body) {
+	if v.Type != gjson.String || v.Index <= 0 || !jsonValid(body) {
 		return withFields(body, map[string]any{"model": model})
 	}
 	name, _ := json.Marshal(model)

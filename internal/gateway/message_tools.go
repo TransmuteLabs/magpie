@@ -26,16 +26,13 @@ import (
 // tools. A request with no message tools, or one that doesn't parse, is
 // as it came.
 func liftMessageTools(body []byte) []byte {
-	if !bodyHas(body, `"tools"`) {
+	if !bodyHas(body, `"tools"`) && !bodyHasJSONEscape(body, "tools") {
 		return body
 	}
-	// a message's tools are a "tools" key in the conversation: one with
-	// none is passed by a search of its bytes, not a walk of each message
-	conv := body
-	if _, v, long := topRaw(body, "messages"); long {
-		conv = v
-	}
-	if !bodyHas(conv, `"tools"`) || len(gjson.GetBytes(body, "messages.#.tools").Array()) == 0 {
+	// Match the decoded conversation, including the last messages field
+	// when a request supplies it twice.
+	conv, found, valid := topMember(body, "messages")
+	if !valid || !found || !bodyHas(conv, `"tools"`) && !bodyHasJSONEscape(conv, "tools") {
 		return body
 	}
 	var v struct {
@@ -51,6 +48,7 @@ func liftMessageTools(body []byte) []byte {
 	}
 	tools := v.Tools
 	msgs := make([]json.RawMessage, 0, len(v.Messages))
+	lifted := false
 	for _, raw := range v.Messages {
 		m := gjson.ParseBytes(raw)
 		more := m.Get("tools")
@@ -58,6 +56,7 @@ func liftMessageTools(body []byte) []byte {
 			msgs = append(msgs, raw)
 			continue
 		}
+		lifted = true
 		for _, t := range more.Array() {
 			if !t.IsObject() {
 				continue
@@ -82,6 +81,9 @@ func liftMessageTools(body []byte) []byte {
 			return body
 		}
 		msgs = append(msgs, out)
+	}
+	if !lifted {
+		return body
 	}
 	fields := map[string]any{"messages": msgs}
 	if len(tools) > 0 {

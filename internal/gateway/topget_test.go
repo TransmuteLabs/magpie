@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // TestTopGetIsGjson holds topGet to gjson.GetBytes for every top-level key
@@ -36,6 +38,16 @@ func TestTopGetIsGjson(t *testing.T) {
 					t.Errorf("body %d, %s.type: %q, gjson %q", i, k, g, w)
 				}
 			}
+		}
+	}
+}
+
+func TestNamesOutputReadsRepeatedConfigAsBefore(t *testing.T) {
+	for _, padding := range []int{0, validMemoMin} {
+		body := []byte(`{"generationConfig":{},"generationConfig":{"maxOutputTokens":42},"padding":"` +
+			strings.Repeat("x", padding) + `"}`)
+		if !namesOutput(provider.Gemini, body) {
+			t.Errorf("missed nested output limit in %d-byte request", len(body))
 		}
 	}
 }
