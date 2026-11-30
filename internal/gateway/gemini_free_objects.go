@@ -99,7 +99,7 @@ func freeObjectSpots(root gjson.Result) []freeObjectSpot {
 // geminiFreeObjects is body with each free object under its tools' roots
 // declared as a string of JSON text, for a Gemini model.
 func geminiFreeObjects(body []byte) ([]byte, map[string][][]string) {
-	tools := gjson.GetBytes(body, "tools")
+	tools := topGet(body, "tools")
 	if !tools.IsArray() || tools.Index <= 0 {
 		return body, nil
 	}

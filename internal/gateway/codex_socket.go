@@ -277,7 +277,7 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 		}
 	}
 	body, ok := codexSocketMessage(req)
-	if !ok || (copilot && !provider.CopilotSocketModel(gjson.GetBytes(body, "model").String())) {
+	if !ok || (copilot && !provider.CopilotSocketModel(topGet(body, "model").String())) {
 		returnTaken()
 		return viaHTTP()
 	}
@@ -429,7 +429,7 @@ func codexSocketMessage(req *http.Request) ([]byte, bool) {
 		(!heldJSONKnownValid(body) && !gjson.ValidBytes(body)) {
 		return nil, false
 	}
-	if !gjson.GetBytes(body, "stream").Bool() || gjson.GetBytes(body, "type").Exists() {
+	if !topGet(body, "stream").Bool() || topGet(body, "type").Exists() {
 		return nil, false
 	}
 	// what Codex says in a header over HTTP and in client_metadata here
@@ -483,7 +483,7 @@ func copilotCreate(body []byte, initiator string) []byte {
 // withoutClientMetadata is body with key gone from its client_metadata,
 // every other byte as it was, and body itself when it has no such key.
 func withoutClientMetadata(body []byte, key string) []byte {
-	cm := gjson.GetBytes(body, "client_metadata")
+	cm := topGet(body, "client_metadata")
 	if !cm.IsObject() || cm.Index <= 0 || !cm.Get(gjson.Escape(key)).Exists() {
 		return body
 	}
@@ -505,7 +505,7 @@ func withoutClientMetadata(body []byte, key string) []byte {
 // withClientMetadata is body with meta's keys set in its client_metadata,
 // every other byte as it was.
 func withClientMetadata(body []byte, meta map[string]string) ([]byte, bool) {
-	cm := gjson.GetBytes(body, "client_metadata")
+	cm := topGet(body, "client_metadata")
 	have := map[string]any{}
 	if cm.Exists() && cm.Type != gjson.Null {
 		if !cm.IsObject() || json.Unmarshal([]byte(cm.Raw), &have) != nil {
@@ -832,13 +832,13 @@ func codexSocketEnded(host string, size int, err error) error {
 // the reply stands for, and true when the turn is to go over HTTP
 // instead; neither for one the stream carries on with.
 func codexSocketError(req *http.Request, header http.Header, frame []byte, copilot bool) (*http.Response, bool) {
-	code := gjson.GetBytes(frame, "error.code").String()
+	code := topGet(frame, "error").Get("code").String()
 	if code == "websocket_connection_limit_reached" {
 		return nil, true
 	}
-	status := int(gjson.GetBytes(frame, "status").Int())
+	status := int(topGet(frame, "status").Int())
 	if status == 0 {
-		status = int(gjson.GetBytes(frame, "status_code").Int())
+		status = int(topGet(frame, "status_code").Int())
 	}
 	if status < 400 || status > 599 {
 		// Copilot's error frames name no status
@@ -856,7 +856,7 @@ func codexSocketError(req *http.Request, header http.Header, frame []byte, copil
 	}
 	h.Set("Content-Type", "application/json")
 	var b []byte
-	if e := gjson.GetBytes(frame, "error"); e.IsObject() {
+	if e := topGet(frame, "error"); e.IsObject() {
 		b = []byte(`{"error":` + e.Raw + `}`)
 	} else {
 		b = frame

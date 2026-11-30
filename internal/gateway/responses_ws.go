@@ -1572,7 +1572,7 @@ func (w *socketTurnWriter) sendHTTPError() {
 	w.ended = true
 	body := bytes.TrimSpace(w.buf.Bytes())
 	var e json.RawMessage
-	if v := gjson.GetBytes(body, "error"); v.IsObject() {
+	if v := topGet(body, "error"); v.IsObject() {
 		e = json.RawMessage(v.Raw)
 	} else {
 		msg := string(body)

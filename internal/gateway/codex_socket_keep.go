@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/tidwall/gjson"
 )
 
 // A conversation's socket to the ChatGPT backend is kept between its
@@ -139,7 +138,7 @@ func codexKeepKey(req *http.Request, body []byte) string {
 	sid, tid := req.Header.Get("Session-Id"), req.Header.Get("Thread-Id")
 	if sid == "" && tid == "" {
 		// Codex's prompt_cache_key is its thread's id
-		if sid = gjson.GetBytes(body, "prompt_cache_key").String(); sid == "" {
+		if sid = topGet(body, "prompt_cache_key").String(); sid == "" {
 			return ""
 		}
 	}
@@ -472,7 +471,7 @@ func withField(body []byte, key string, raw []byte) []byte {
 
 // codexReplyItem is a response.output_item.done frame's item's digest.
 func codexReplyItem(frame []byte) (itemSum, bool) {
-	it := gjson.GetBytes(frame, "item")
+	it := topGet(frame, "item")
 	if !it.IsObject() {
 		return itemSum{}, false
 	}
