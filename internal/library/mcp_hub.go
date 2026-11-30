@@ -339,7 +339,7 @@ func hereOnly(s *Server) bool {
 // settings`), which reads how this computer's magpie is set up and changes
 // it.
 func isSettings(s *Server) bool {
-	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "settings"
+	return len(s.Args) >= 2 && s.Args[1] == "settings" && ownServer(s)
 }
 
 // isSessions is whether s is magpie's own sessions server (`magpie mcp

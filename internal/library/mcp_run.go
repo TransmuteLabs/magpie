@@ -52,9 +52,10 @@ var runIdle = 15 * time.Minute
 
 // runSpec is the command a server is run with, its variables expanded.
 type runSpec struct {
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Env     map[string]string `json:"env"`
+	Command  string            `json:"command"`
+	Args     []string          `json:"args"`
+	Env      map[string]string `json:"env"`
+	Settings bool              `json:"settings,omitempty"`
 	// Idle is how long the server is kept with nothing asked of it, 0
 	// for runIdle, -1 for as long as magpie runs (Server.idleFor)
 	Idle time.Duration `json:"idle,omitempty"`
@@ -85,7 +86,7 @@ func specOf(s *Server) (runSpec, bool) {
 	if len(unset) > 0 {
 		return runSpec{}, false
 	}
-	r := runSpec{Command: cmd, Args: slices.Clone(args), Env: env}
+	r := runSpec{Command: cmd, Args: slices.Clone(args), Env: env, Settings: isSettings(s)}
 	if s.KeepAlive || s.IdleTimeout > 0 {
 		r.Idle = -1
 		if d := s.idleFor(runIdle); d > 0 {
@@ -598,6 +599,10 @@ type rpcIn struct {
 // magpie, over streamable HTTP. The gateway lets only this machine's
 // agents here.
 func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
+	spec, ok := runSpecOf(name)
+	if ok && spec.Settings && !gateway.AllowSettingsMCP(w, r) {
+		return
+	}
 	sid := r.Header.Get("Mcp-Session-Id")
 	switch r.Method {
 	case http.MethodDelete:
@@ -611,7 +616,7 @@ func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
 		w.WriteHeader(http.StatusOK)
 		return
 	case http.MethodGet:
-		if _, ok := runSpecOf(name); !ok {
+		if !ok {
 			http.Error(w, "magpie gives Codex no server called "+name, http.StatusNotFound)
 			return
 		}
@@ -646,7 +651,6 @@ func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
 		http.Error(w, "the body isn't JSON", http.StatusBadRequest)
 		return
 	}
-	spec, ok := runSpecOf(name)
 	if !ok {
 		http.Error(w, "magpie gives Codex no server called "+name, http.StatusNotFound)
 		return

@@ -180,6 +180,9 @@ type HubServer struct {
 	// Magpie Browser also to a keyed one elsewhere (Keyed), and Magpie
 	// Memory to one elsewhere by a key let use it (Memory).
 	HereOnly bool
+	// Settings keeps owner-only settings unavailable to a restricted key
+	// even when the key is used on loopback, as on the direct route.
+	Settings bool
 	// Program: the server is a program run on this computer, with the
 	// user's rights (a command, or a tools plugin), not an HTTP server
 	// elsewhere. A gateway key held to some models, accounts or a spend
@@ -217,6 +220,9 @@ type HubVisitor struct {
 
 // Gives is whether v is given s.
 func (v HubVisitor) Gives(s HubServer) bool {
+	if s.Settings && v.Held {
+		return false
+	}
 	if !v.Away {
 		return true
 	}
@@ -247,13 +253,17 @@ func HubVisitorOf(ctx context.Context) HubVisitor {
 func hubVisitor(r *http.Request) HubVisitor {
 	away := !local(r) || hubFromPage(r)
 	held := access.Caller(r.Context())
+	restricted := heldKey(held)
 	if held.ModelsOff() {
 		// a key for MCP servers only (ifitscolorful on X) is held to no
 		// model, not to some: no limit of its models is there for a
 		// program to slip past, and its MCP list holds it to servers
 		held.Models = nil
 	}
-	v := HubVisitor{Away: away, Held: away && nativeHeld(held)}
+	if away {
+		restricted = nativeHeld(held)
+	}
+	v := HubVisitor{Away: away, Held: restricted}
 	if !local(r) && !hubFromPage(r) {
 		v.Key = access.Caller(r.Context()).KeyID
 		v.Memory = access.Caller(r.Context()).Memory
@@ -504,7 +514,12 @@ func hubHeldKind(s HubServer) string {
 
 // HubHeldReason is why a visitor that isn't given s (HubVisitor.Gives)
 // isn't, and what would let it through, as one sentence.
-func HubHeldReason(s HubServer) string { return hubHeldSay(hubHeldKind(s), 1) }
+func HubHeldReason(s HubServer) string {
+	if s.Settings {
+		return "Magpie Settings is only given to a local caller with an unrestricted key."
+	}
+	return hubHeldSay(hubHeldKind(s), 1)
+}
 
 // hubHeldWhy is why a tools/call of name isn't run for the request of ctx,
 // when name is a tool of a server held back from it (hubHeld): "" when it

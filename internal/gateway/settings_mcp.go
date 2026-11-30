@@ -38,20 +38,23 @@ type SettingsTools interface {
 var SettingsMCP SettingsTools
 
 func (s *Server) settingsMCP(w http.ResponseWriter, r *http.Request) {
+	if AllowSettingsMCP(w, r) {
+		serveMCP(w, r, "magpie's settings", settingsServerName, 1<<20, s.settingsMCPCall)
+	}
+}
+
+// AllowSettingsMCP applies the same authority check when the Library
+// runs a Settings MCP server as a command.
+func AllowSettingsMCP(w http.ResponseWriter, r *http.Request) bool {
 	// how this computer's magpie is set up, and a change to it: only an
 	// agent on this computer, which could run magpie's commands itself.
 	// Another computer's gateway key, a tunnel and a web page, even one
 	// Settings lists, are turned away.
 	if !local(r) || fromBrowser(r) {
 		http.Error(w, "magpie's settings MCP server answers the agents on this computer alone", http.StatusForbidden)
-		return
+		return false
 	}
-	// a gateway key held to a budget, models or accounts is someone
-	// else's to use: it isn't told the providers, nor moves the agents
-	if refuseHeld(w, r, heldSettings) {
-		return
-	}
-	serveMCP(w, r, "magpie's settings", settingsServerName, 1<<20, s.settingsMCPCall)
+	return !refuseHeld(w, r, heldSettings)
 }
 
 // settingsToolNames are the settings server's tools' names, for the

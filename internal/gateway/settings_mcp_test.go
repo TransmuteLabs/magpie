@@ -119,6 +119,32 @@ func TestSettingsMCPHeldToTheKeysServers(t *testing.T) {
 	}
 }
 
+func TestSettingsMCPHubPreservesCallerRestriction(t *testing.T) {
+	fresh(t)
+	keys, secrets := newCaller(t, "Narrow")
+	if _, err := access.Update("models-key", access.Change{Key: keys[0].ID, Models: []string{"relay/m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeHub{
+		on:      true,
+		servers: map[string][]HubServer{"claude": {{Name: settingsServerName, Settings: true, HereOnly: true}}},
+		tools:   map[string][]HubTool{"claude": {{Server: settingsServerName, Tool: "get_config", Spec: hubSpec("get_config")}}},
+	}
+	withHub(t, f)
+	h := lanGuard(New().Handler())
+	call := toolsCall(settingsServerName+"__get_config", `{}`)
+	held := []string{"Authorization", "Bearer " + secrets[0]}
+	if m := readMCP(t, hubPost(h, "claude", here, toolsList, held...)); len(m.Result.Tools) != 0 {
+		t.Fatalf("settings exposed to a restricted caller: %+v", m.Result.Tools)
+	}
+	if m := readMCP(t, hubPost(h, "claude", here, call, held...)); !m.Result.IsError || len(f.ran()) != 0 {
+		t.Fatalf("caller restriction did not reach the hub: %+v, ran %v", m, f.ran())
+	}
+	if m := readMCP(t, hubPost(h, "claude", here, call)); m.Result.IsError || len(f.ran()) != 1 {
+		t.Fatalf("local owner could not call Settings: %+v, ran %v", m, f.ran())
+	}
+}
+
 // With no tools in this build the server lists none and its calls say so;
 // ownMCP leaves it out.
 func TestSettingsMCPWithoutTools(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/agent"
 )
 
@@ -138,6 +139,29 @@ func TestRunReloadsPolicyBeforeGiven(t *testing.T) {
 				t.Fatal("revoked server created a session")
 			}
 		})
+	}
+}
+
+func TestRunSettingsMCPPreservesCallerRestriction(t *testing.T) {
+	sandbox(t)
+	resetRuns(t)
+	l := &Library{MCP: []*Server{{Name: "settings-fixture", Command: "magpie", Args: []string{"mcp", "settings"}, Agents: []string{"codex"}}}}
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
+	req := httptest.NewRequest(http.MethodPost, RunPath+"settings-fixture", strings.NewReader(initialize))
+	req.RemoteAddr = "127.0.0.1:50000"
+	req = req.WithContext(access.WithIdentity(t.Context(), access.Identity{KeyID: "limited", Models: []string{"relay/m1"}}))
+	response := httptest.NewRecorder()
+	ServeRun(response, req, "settings-fixture")
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("Settings MCP runner returned %d: %s", response.Code, response.Body)
+	}
+	runs.Lock()
+	defer runs.Unlock()
+	if len(runs.sessions) != 0 {
+		t.Fatal("restricted Settings MCP request allocated a session")
 	}
 }
 
