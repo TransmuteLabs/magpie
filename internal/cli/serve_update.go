@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/update"
@@ -43,7 +44,7 @@ var serveLatest = update.Latest
 // folder it can't write is said, as is a container (whose image is
 // pulled instead) and a package manager's copy. Follow nil is a serve
 // that couldn't tell its own program, which wouldn't restart.
-func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpdate {
+func serveUpdateAsked(ctx context.Context, follow *serveFollow, busy func() gateway.Busy) func(want string) provider.RemoteUpdate {
 	return func(want string) provider.RemoteUpdate {
 		switch {
 		case !update.Released(version):
@@ -85,7 +86,7 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 		}
 		go func() {
 			defer serveUpdating.Store(false)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			ctx, cancel := context.WithTimeout(ctx, time.Hour)
 			defer cancel()
 			rel, err := serveLatest(ctx)
 			if err != nil {
@@ -96,7 +97,7 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 				return
 			}
 			if hook.On() {
-				update.FireHook(hook, rel.Version, version, false)
+				serveContainerUpdate(ctx, busy, rel.Version)
 				return
 			}
 			if err := servePutIn(ctx, rel, app, exe); err != nil {
@@ -106,5 +107,27 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 			log.Printf("updated to %s, asked by a magpie using this one; restarting once idle", rel.Version)
 		}()
 		return provider.RemoteUpdate{State: "updating"}
+	}
+}
+
+// A redeploy replaces the container rather than the binary on disk, so
+// there is no serveFollow restart to wait for in-flight requests afterward.
+func serveContainerUpdate(ctx context.Context, busy func() gateway.Busy, latest string) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		b := busy()
+		if !b.Any() && time.Since(b.Last) >= serveIdleSettle {
+			s := settings.Shared()
+			if ctx.Err() == nil && !s.NoAutoUpdate && !s.NoAutoDownload {
+				update.FireHook(update.HookOf(s), latest, version, false)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 	}
 }

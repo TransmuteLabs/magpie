@@ -1917,7 +1917,7 @@ func serve(beforeRestart func()) error {
 	}
 	// another magpie using this one updated (serve_update.go), and this
 	// one's own Remote magpies follow it
-	gateway.SetUpdater(serveUpdateAsked(follow))
+	gateway.SetUpdater(serveUpdateAsked(ctx, follow, s.Busy))
 	go provider.KeepRemotesUpdated(ctx, version)
 	// the models a Remote magpie's agents are on, as the app follows them
 	go agent.KeepFollowingRemote(ctx, 30*time.Second)

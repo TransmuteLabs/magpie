@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/update"
 )
 
@@ -76,11 +79,15 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 	var mu sync.Mutex
 	status := http.StatusOK
 	var got []string
+	remoteCalled := make(chan struct{}, 1)
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		mu.Lock()
 		got = append(got, r.Header.Get("Authorization")+" "+b["version"]+" "+b["current"])
+		if len(got) == 3 {
+			remoteCalled <- struct{}{}
+		}
 		code := status
 		mu.Unlock()
 		w.WriteHeader(code)
@@ -124,8 +131,40 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 	wasPackaged := updatePackagedBy
 	updatePackagedBy = func(string) *update.Packaged { return nil }
 	t.Cleanup(func() { updatePackagedBy = wasPackaged })
-	if remote := serveUpdateAsked(nil)("0.1.9999"); remote.State != "updating" {
+	var active atomic.Bool
+	active.Store(true)
+	observed := make(chan struct{}, 1)
+	busy := func() gateway.Busy {
+		if active.Load() {
+			select {
+			case observed <- struct{}{}:
+			default:
+			}
+			return gateway.Busy{Requests: 1}
+		}
+		return gateway.Busy{}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer func() {
+		cancel()
+		deadline := time.Now().Add(5 * time.Second)
+		for serveUpdating.Load() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if serveUpdating.Load() {
+			t.Error("remote update worker did not stop")
+		}
+	}()
+	if remote := serveUpdateAsked(ctx, nil, busy)("0.1.9999"); remote.State != "updating" {
 		t.Fatalf("remote update: %+v", remote)
+	}
+	select {
+	case <-observed:
+		active.Store(false)
+	case <-remoteCalled:
+		t.Fatal("remote update called the webhook with a request in flight")
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote update did not check for in-flight requests")
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {

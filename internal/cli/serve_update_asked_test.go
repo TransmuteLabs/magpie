@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/update"
 )
@@ -48,7 +49,8 @@ func TestServeUpdateAsked(t *testing.T) {
 		<-release
 		return nil
 	}
-	ask := serveUpdateAsked(&serveFollow{exe: exe})
+	idle := func() gateway.Busy { return gateway.Busy{} }
+	ask := serveUpdateAsked(t.Context(), &serveFollow{exe: exe}, idle)
 
 	if got := ask("v0.1.100"); got.State != "current" {
 		t.Fatalf("same version: %+v", got)
@@ -62,7 +64,7 @@ func TestServeUpdateAsked(t *testing.T) {
 	if err := settings.Save(settings.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := serveUpdateAsked(nil)("v0.1.200"); got.State != "unsupported" || got.Why != "not-writable" {
+	if got := serveUpdateAsked(t.Context(), nil, idle)("v0.1.200"); got.State != "unsupported" || got.Why != "not-writable" {
 		t.Fatalf("no program to follow: %+v", got)
 	}
 	updatePackagedBy = func(string) *update.Packaged { return &update.Packaged{Manager: "pacman", Package: "magpie-bin"} }
