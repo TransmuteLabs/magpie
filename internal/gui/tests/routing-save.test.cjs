@@ -40,7 +40,7 @@ function serve(lang, posts, off = []) {
     const json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:${JSON.stringify(lang)},theme:"light",web:true,featuresOff:${JSON.stringify(off)}};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    const active = off.includes("rotation") ? [""] : ["", "order", "drain", "rotate", "usage", "pace", "weight", "free", "fast"];
+    const active = off.includes("rotation") ? [""] : ROUTINGS.map(([id]) => id);
     const routingOptions = active.map((id) => ({ id }));
     if (url.pathname === "/api/state") return json({ ...state, routingOptions });
     if (url.pathname === "/api/providers") return json({ ...providers, routingOptions });
@@ -57,8 +57,9 @@ function serve(lang, posts, off = []) {
 }
 
 const ROUTINGS = [
-  ["", "Quota first", "额度优先"], ["order", "In order", "按顺序"], ["drain", "Until used up", "用完再换"], ["rotate", "In turn", "轮流"],
-  ["usage", "Least used first", "用量少的优先"], ["pace", "Use before expiry", "到期前用完"],
+  ["", "Quota first", "额度优先"], ["order", "In order", "按顺序"], ["drain", "Until used up", "用完再换"],
+  ["pace-drain", "Before expiry, one by one", "到期前逐个用完"], ["rotate", "In turn", "轮流"], ["usage", "Least used first", "用量少的优先"],
+  ["pace", "Use before expiry", "到期前用完"], ["weight", "By weight", "按权重"], ["free", "Free first", "免费优先"], ["fast", "Speed first", "速度优先"],
 ];
 const STAYS = [["", "Auto", "自动"], ["session", "Session", "整个会话"], ["turn", "Within a turn", "一轮之内"], ["off", "Off", "关闭"]];
 
@@ -167,9 +168,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.evaluate(() => load(true));
           await page.locator(".editor .ed-cancel").click();
           await page.locator(".row.provider", { hasText: p.name }).first().click();
-          const back = await field.locator(".segs").first().evaluate((box) => [...box.querySelectorAll(".opt")].filter((b) => getComputedStyle(b).display !== "none").length);
-          // By weight is offered for accounts as for keys (rubbzha on X)
-          assert.equal(back, 9, `${where}: every routing back`);
+          const back = await field.locator(".segs").first().evaluate((box) => [...box.querySelectorAll(".opt")].filter((b) => getComputedStyle(b).display !== "none").map((b) => b.textContent));
+          // By weight is offered for accounts as for keys (rubbzha on X).
+          // Every routing the page lists, by name: a count fixed here went
+          // stale when Speed first was added (#7899)
+          const all = ROUTINGS.map(([, en, cn]) => zh ? cn : en);
+          assert.deepEqual(back, all, `${where}: every routing back`);
           assert.deepEqual(errors, [], where);
           await page.context().close();
         }
