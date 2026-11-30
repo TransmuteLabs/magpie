@@ -55,8 +55,11 @@ func PrepareExtensionStart(ctx context.Context, selected *Agent) (*ExtensionResu
 
 // StartEnvironment describes the launch without changing the managed profile.
 func (selected *Agent) StartEnvironment() Starting {
-	start := selected.Start()
 	metadata := selected.extensionMetadata
+	if metadata != nil && metadata.descriptor.Launch != nil && metadata.descriptor.Launch.ExternalRegistry {
+		return Starting{Bin: selected.Bin, Err: errors.New("the external registry launches this agent through its owning application")}
+	}
+	start := selected.Start()
 	if start.Err == nil && start.Active && metadata != nil && metadata.descriptor.Launch != nil &&
 		metadata.descriptor.Launch.ManagedProfile {
 		home, _ := homes()
@@ -104,7 +107,7 @@ func WithUnownedLocalAgent(home, target string, run func() error) error {
 }
 
 func prepareExtensionStart(ctx context.Context, selected *Agent, controller *extensionController, before extensionBindingRecord) (*ExtensionResumeStart, error) {
-	home, plugin, id := controller.home, controller.item.Plugin, controller.item.Agent.ID
+	home, plugin := controller.home, controller.item.Plugin
 	start := selected.Start()
 	if start.Err != nil {
 		return nil, start.Err
@@ -160,7 +163,10 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 					return nil, err
 				}
 			} else {
-				key = agentKeyAt(id, address)
+				key, err = controller.launchKey(address)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -228,8 +234,14 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 			}
 			return ctx.Err()
 		}
-		if gateway.URL() != address || !controller.managesProfile() && agentKeyAt(id, address) != key {
+		if gateway.URL() != address {
 			return extension.ErrActionChanged
+		}
+		if !controller.managesProfile() {
+			currentKey, err := controller.launchKey(address)
+			if err != nil || currentKey != key {
+				return extension.ErrActionChanged
+			}
 		}
 		if err := extension.ActionSnapshotsMatch(ctx, home, before.Applied); err != nil {
 			return err

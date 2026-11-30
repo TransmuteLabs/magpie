@@ -1290,6 +1290,7 @@ const PICKS_IN = { codex: "/model", claude: "/model", opencode: "/models", pi: "
 
 function connectSaid(a) {
   if (!a.wired) return t("Not connected · {agent} uses its own settings", { agent: a.name });
+  if (a.native?.externalRegistry) return t("Running {agent} copies take it once reopened", { agent: a.name });
   if (a.native?.managedProfile) return t("Connected · models are available in the separate magpie profile");
   // no more than its menu takes (Antigravity's 32, 0xBCD18E on X)
   if (menuFromList(a)) return t("Connected · {n} models in {agent}'s model menu", { n: Math.min(a.models.shown, a.models.menu || 1 / 0), agent: a.name });

@@ -238,6 +238,9 @@ func extensionBindingValidate(ledger extensionBindingLedger) error {
 			if record.Descriptor.Profile != nil {
 				minor = sdk.AgentProfileExecutableAPIMinor
 			}
+			if launch.ExternalRegistry {
+				minor = sdk.AgentExternalRegistryAPIMinor
+			}
 		}
 		manifest := sdk.Manifest{
 			Schema: sdk.ManifestSchema, ID: record.Plugin, Version: "1.0.0", Runtime: "exec", Entry: "owner",

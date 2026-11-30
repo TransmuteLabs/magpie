@@ -41,6 +41,16 @@ module through the same catalog as request contributions. Package and
 configuration checks use the caller's context. Catalog metadata remains
 available for the final launch check after the helper shuts down.
 
+SDK 1.25 supports packaged launchers invoked by an external application's
+registry. The host provides a stable CLI path to the planner. It checks and
+owns the declared registry file through the ordinary Connect action and gives
+the launcher its own gateway key in the environment. Disconnect revokes the key
+and restores the registry through the SDK action. An external registry launcher
+can declare literal disconnect arguments for recovering its local state. The
+host runs the verified packaged executable with those arguments and the home
+and data directory environment. The external application loads registry
+changes when it reopens.
+
 ## API 1.6 JSONL session sources
 
 The separate API 1.8 rooted storage authoring and adapter seam is described in

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/access"
@@ -44,8 +45,31 @@ func (controller *extensionController) managesProfile() bool {
 	return launch != nil && launch.ManagedProfile
 }
 
+func (controller *extensionController) hasExternalRegistry() bool {
+	launch := controller.item.Agent.Launch
+	return launch != nil && launch.ExternalRegistry
+}
+
+func (controller *extensionController) launchKey(address string) (string, error) {
+	if controller.hasExternalRegistry() {
+		return access.AgentKey(controller.managedProfileOwner())
+	}
+	return agentKeyAt(controller.item.Agent.ID, address), nil
+}
+
 func (controller *extensionController) applyManagedProfile(ctx context.Context, plan *extensionAgentPlan, connected bool) (func() error, error) {
 	descriptor := controller.item.Agent
+	if controller.hasExternalRegistry() {
+		if connected && plan.intent != "connect" {
+			return nil, nil
+		}
+		if connected && !plan.before.hasOwner() {
+			_, undo, err := access.RenewAgentKey(controller.managedProfileOwner(), descriptor.Name)
+			return undo, err
+		}
+		_, undo, err := access.SetAgentKey(controller.managedProfileOwner(), descriptor.Name, connected)
+		return undo, err
+	}
 	if !controller.managesProfile() {
 		return nil, nil
 	}
@@ -68,6 +92,25 @@ func (controller *extensionController) applyManagedProfile(ctx context.Context, 
 		}
 		return nil
 	})
+}
+
+func (controller *extensionController) finishExternalRegistryDisconnect(ctx context.Context, runtime *extensionAgentRuntime) error {
+	descriptor := controller.item.Agent
+	if !controller.hasExternalRegistry() || len(descriptor.Launch.DisconnectArgs) == 0 {
+		return nil
+	}
+	executable, err := runtime.manager.AgentExecutable(ctx, runtime.entry, descriptor)
+	if err == nil {
+		cleanup, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		command := proc.CommandContext(cleanup, executable, descriptor.Launch.DisconnectArgs...)
+		command.Env = []string{"HOME=" + controller.home, "XDG_DATA_HOME=" + os.Getenv("XDG_DATA_HOME")}
+		err = command.Run()
+	}
+	if err != nil {
+		return fmt.Errorf("%s was disconnected, but its original local sign-in needs recovery: %w", descriptor.Name, err)
+	}
+	return nil
 }
 
 func readManagedLauncher(root *os.Root) ([]byte, error) {

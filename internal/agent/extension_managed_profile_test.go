@@ -17,6 +17,111 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+func TestExternalRegistryAgentOwnsOnlyItsRegistryAndLaunchKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture launcher requires a Unix shell")
+	}
+	descriptor := sdk.AgentDescriptor{ID: "fixture-desktop", Name: "Desktop fixture", Bin: "fixture-desktop",
+		ConfigFiles: []string{".fixture-registry.json"},
+		Launch: &sdk.AgentLaunch{Executable: "fixture-desktop", ExternalRegistry: true,
+			DisconnectArgs: []string{"recover"},
+			Env:            map[string]string{"FIXTURE_KEY": "{key}"}}}
+	host, source := prepareAgentWorkerFixture(t, t.Context(), descriptor, "../extension/testdata/actionworker",
+		sdk.AgentExternalRegistryAPIMinor)
+	testenv.Program(t, filepath.Join(source, descriptor.Launch.Executable), "#!/bin/sh\n"+
+		"test \"$1\" = recover && test -z \"${FIXTURE_KEY-}\" || exit 1\n"+
+		"test ! -f \"$HOME/.fixture-recover-fail\" || exit 7\n"+
+		"printf recovered > \"$HOME/.fixture-disconnect\"\n")
+	if _, err := host.Install(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(home, ".fixture-registry.json")
+	if err := os.WriteFile(registry, []byte(`{"note":"personal"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := Find(descriptor.ID)
+	if err != nil || a.Start().Err == nil {
+		t.Fatal("external registry launch before Connect was allowed", err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	start, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || start == nil || !start.Starting.Active || len(start.Starting.Env) != 1 {
+		t.Fatal("registered launch preparation failed", err)
+	}
+	key := strings.TrimPrefix(start.Starting.Env[0], "FIXTURE_KEY=")
+	body, err := os.ReadFile(registry)
+	if err != nil || !access.AgentCredential(key) || bytes.Contains(body, []byte(key)) {
+		t.Fatal("external registry key escaped its launch environment", err)
+	}
+	if _, ok := access.Authenticate(key); !ok {
+		t.Fatal("external registry key was not active")
+	}
+	if a.Launch != nil || a.Typed() != "" {
+		t.Fatal("external registry exposed a terminal launcher")
+	}
+	var fields map[string]string
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["note"] = "personal edit while connected"
+	edited, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.Native.Read().Provider != "invalid" || start.Recheck(t.Context()) == nil {
+		t.Fatal("registry drift retained a usable launch")
+	}
+	if err := a.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := os.ReadFile(filepath.Join(home, ".fixture-disconnect")); err != nil || string(status) != "recovered" {
+		t.Fatal("Disconnect did not run the packaged recovery", err)
+	}
+	if _, ok := access.Authenticate(key); ok || a.Start().Err == nil {
+		t.Fatal("Disconnect retained the external registry launch credential")
+	}
+	body, err = os.ReadFile(registry)
+	if err != nil || string(body) != `{"note":"personal edit while connected"}` {
+		t.Fatalf("Disconnect lost a personal registry edit: %s, %v", body, err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	reconnected, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey := strings.TrimPrefix(reconnected.Starting.Env[0], "FIXTURE_KEY=")
+	if newKey == key || !access.AgentCredential(newKey) {
+		t.Fatal("Connect reused an expired external registry key")
+	}
+	if _, ok := access.Authenticate(key); ok {
+		t.Fatal("Connect reactivated the prior external registry key")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".fixture-recover-fail"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Disconnect(); err == nil || !strings.Contains(err.Error(), "was disconnected") {
+		t.Fatal("Disconnect did not report the local recovery failure", err)
+	}
+	body, err = os.ReadFile(registry)
+	if err != nil || string(body) != `{"note":"personal edit while connected"}` {
+		t.Fatal("failed recovery changed the restored registry", err)
+	}
+	if _, ok := access.Authenticate(newKey); ok || a.Start().Err == nil || a.Native.Read().Provider == "connected" {
+		t.Fatal("failed recovery left the agent connected")
+	}
+}
+
 func TestManagedAgentBindingSurvivesLedgerRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	descriptor := sdk.AgentDescriptor{ID: "fixture-desktop", Name: "Desktop fixture", Bin: "fixture-desktop",

@@ -148,11 +148,22 @@ func (controller *extensionController) policy(record extensionBindingRecord) ext
 	return policy
 }
 
-func (controller *extensionController) options(record extensionBindingRecord, manifest sdk.Manifest, field, value string) ([]byte, error) {
+func (controller *extensionController) options(record extensionBindingRecord, manifest sdk.Manifest, intent, field, value string) ([]byte, error) {
 	id, address := controller.item.Agent.ID, gateway.URL()
 	options := extensionAgentOptions{Gateway: address,
 		Models: viaMagpie(id, "magpie/"), Field: field, Value: value}
-	if !controller.managesProfile() {
+	if controller.hasExternalRegistry() && intent == "disconnect" {
+		options.OwnedFiles = record.Applied
+	} else if controller.hasExternalRegistry() {
+		if bundle := update.Bundle(); bundle != "" && update.Stuck(bundle) != "" {
+			return nil, errors.New("install Magpie in Applications before connecting the external registry")
+		}
+		program, err := update.Program()
+		if err != nil || !filepath.IsAbs(program) {
+			return nil, errors.New("a stable Magpie command is required by the external registry")
+		}
+		options.Launcher = program
+	} else if !controller.managesProfile() {
 		options.Key = agentKeyAt(id, address)
 	}
 	if record.hasOwner() {
@@ -215,7 +226,7 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 			return nil, err
 		}
 	}
-	opts, err := controller.options(record, host.entry.Manifest, field, value)
+	opts, err := controller.options(record, host.entry.Manifest, intent, field, value)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +255,7 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 		}
 	}
 	var shell *update.ShellFunctionPlan
-	if launch := controller.spec(); launch != nil {
+	if launch := controller.spec(); launch != nil && !controller.hasExternalRegistry() {
 		if launch.err != nil {
 			return nil, launch.err
 		}
@@ -368,7 +379,7 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		if err := plan.runtime.check(ctx, controller.item.Plugin); err != nil {
 			return err
 		}
-		if plan.shell == nil && !controller.managesProfile() {
+		if plan.shell == nil && !controller.managesProfile() && !controller.hasExternalRegistry() {
 			return nil
 		}
 		var err error
@@ -433,6 +444,11 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		}
 		return fmt.Errorf("agent action applied; ownership could not be finalized (backup %s): %w", result.Backup, err)
 	}
+	if !connected {
+		// Local sign-in recovery cannot undo the registry restore or keep a
+		// disconnected launch credential active when its helper fails.
+		return controller.finishExternalRegistryDisconnect(ctx, plan.runtime)
+	}
 	return nil
 }
 
@@ -490,10 +506,18 @@ func (controller *extensionController) recover(ctx context.Context, revision uin
 	record.PriorShells = nil
 	record.FinishDisconnect = false
 	ledger.Records[key] = record
-	if _, err := controller.applyManagedProfile(ctx, nil, false); err != nil {
+	undo, err := controller.applyManagedProfile(ctx, nil, false)
+	if err != nil {
 		return err
 	}
-	return extensionBindingWrite(ledger)
+	if err := extensionBindingWrite(ledger); err != nil {
+		current, readErr := extensionBindingRead()
+		if visible := current.Records[key]; readErr != nil || visible.Revision != record.Revision || visible.Phase != "disconnected" {
+			return errors.Join(err, readErr, undoManagedAgentEffect(undo))
+		}
+		return err
+	}
+	return nil
 }
 
 // newExtensionController keeps inherited launch metadata identical for ordinary
@@ -576,18 +600,22 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 	a.Native = &NativeConnection{
 		Read: func() NativeState {
 			record, err := read()
-			state := NativeState{Provider: "disconnected", Runtime: "available", Fields: map[string]NativeField{}, ManagedProfile: controller.managesProfile()}
+			state := NativeState{Provider: "disconnected", Runtime: "available", Fields: map[string]NativeField{},
+				ManagedProfile: controller.managesProfile(), ExternalRegistry: controller.hasExternalRegistry()}
 			values, connected := record.Values, record.Phase == "owned"
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if err == nil && record.Phase != "pending" && (controller.fileOnly() || record.hasOwner()) {
 				runtime, runtimeErr := acquireAgentRuntime(ctx, host, item.Plugin, desc)
 				err = runtimeErr
+				if connected && (controller.managesProfile() || controller.hasExternalRegistry()) && runtimeErr != nil {
+					state.NeedsRecovery = true
+				}
 				if runtime != nil {
 					if !controller.fileOnly() && (runtime.entry.Revision != record.PackageRevision || runtime.config != record.ConfigVersion) {
 						err = errors.New("agent module changed; sync or reconnect before using it")
 					} else {
-						opts, optionsErr := controller.options(record, runtime.entry.Manifest, "", "")
+						opts, optionsErr := controller.options(record, runtime.entry.Manifest, "inspect", "", "")
 						err = optionsErr
 						if err == nil {
 							inspection, inspectErr := extension.NewActions(runtime).AgentInspect(ctx, item.Plugin, sdk.Scope{Operation: "agent.inspect"},
@@ -600,6 +628,15 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 					}
 					runtime.lease.Close()
 				}
+			}
+			if err == nil && connected && controller.hasExternalRegistry() {
+				err = extension.ActionSnapshotsMatch(ctx, home, record.Applied)
+				if err == nil {
+					_, err = controller.launchKey(gateway.URL())
+				}
+			}
+			if err != nil && connected && controller.hasExternalRegistry() {
+				state.NeedsRecovery = true
 			}
 			if record.Phase == "pending" {
 				state.NeedsRecovery = err == nil
@@ -745,7 +782,9 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return start
 			}
 			if record.Phase == "" || record.Phase == "disconnected" {
-				if controller.managesProfile() {
+				if controller.hasExternalRegistry() {
+					start.Err = errors.New("connect this agent before launching it from the external registry")
+				} else if controller.managesProfile() {
 					start.Err = errors.New("connect this agent before opening its private profile")
 				} else if controller.hasPackagedExecutable() && controller.base == nil {
 					start.Path, start.Err = controller.packagedExecutablePath(ctx)
@@ -782,21 +821,23 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			if err == nil {
 				err = update.ShellFunctionsMatch(record.Shells, true)
 			}
+			address, key := gateway.URL(), ""
+			if err == nil && !controller.managesProfile() {
+				key, err = controller.launchKey(address)
+			}
 			start.Err = err
 			if err == nil {
 				start.Path = packagedPath
-				address, key := gateway.URL(), ""
-				if !controller.managesProfile() {
-					key = agentKeyAt(desc.ID, address)
-				}
 				start.Active, start.Env, start.Args = true, launch.vars(address, key), slices.Clone(launch.args)
 				start.Model, start.Flag = record.Values["model"], launch.flag
 			}
 			return start
 		}
-		a.Launch = func() string { return "magpie " + desc.ID + " run" }
+		if !controller.hasExternalRegistry() {
+			a.Launch = func() string { return "magpie " + desc.ID + " run" }
+		}
 		a.Typed = func() string {
-			if owned() {
+			if !controller.hasExternalRegistry() && owned() {
 				return controller.bin
 			}
 			return ""

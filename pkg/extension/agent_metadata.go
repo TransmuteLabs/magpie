@@ -10,12 +10,14 @@ import (
 )
 
 type AgentLaunch struct {
-	Executable     string            `json:"executable,omitempty"`
-	ManagedProfile bool              `json:"managedProfile,omitempty"`
-	Env            map[string]string `json:"env,omitempty"`
-	Args           map[string]string `json:"args,omitempty"`
-	Model          string            `json:"model,omitempty"`
-	Plain          []string          `json:"plain,omitempty"`
+	Executable       string            `json:"executable,omitempty"`
+	ManagedProfile   bool              `json:"managedProfile,omitempty"`
+	ExternalRegistry bool              `json:"externalRegistry,omitempty"`
+	DisconnectArgs   []string          `json:"disconnectArgs,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	Args             map[string]string `json:"args,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	Plain            []string          `json:"plain,omitempty"`
 }
 
 type AgentProfile struct {
@@ -62,6 +64,7 @@ func (agent AgentDescriptor) Clone() AgentDescriptor {
 		launch := *agent.Launch
 		launch.Env, launch.Args = maps.Clone(launch.Env), maps.Clone(launch.Args)
 		launch.Plain = slices.Clone(launch.Plain)
+		launch.DisconnectArgs = slices.Clone(launch.DisconnectArgs)
 		agent.Launch = &launch
 	}
 	if agent.Profile != nil {
@@ -119,6 +122,19 @@ func agentMetadata(manifest Manifest, agent AgentDescriptor) error {
 		if launch.ManagedProfile && (launch.Executable == "" || len(agent.ConfigFiles) != 0 ||
 			len(agent.Fields) != 0 || len(launch.Plain) != 0 || len(launch.Args) != 0 || launch.Model != "") {
 			return errors.New("managed agent profile requires a packaged launch without config files, fields or arguments")
+		}
+		if launch.ExternalRegistry && (manifest.Contract.Version.Minor < AgentExternalRegistryAPIMinor ||
+			launch.Executable == "" || launch.ManagedProfile || len(agent.ConfigFiles) != 1 ||
+			agent.Profile != nil || len(agent.Fields) != 0 || len(launch.Plain) != 0) {
+			return errors.New("external registry requires one config file and a dedicated packaged launch (SDK 1.25)")
+		}
+		if len(launch.DisconnectArgs) > 0 && (!launch.ExternalRegistry || len(launch.DisconnectArgs) > 16) {
+			return errors.New("disconnect arguments require an external registry launcher")
+		}
+		for _, arg := range launch.DisconnectArgs {
+			if arg == "" || !agentLaunchText(arg) {
+				return errors.New("invalid external registry disconnect argument")
+			}
 		}
 		if agent.Bin == "" && agent.Profile == nil || len(launch.Env) > 64 || len(launch.Args) > 64 ||
 			len(launch.Plain) > 64 || launch.Model != "" && !agentFlag(launch.Model) {

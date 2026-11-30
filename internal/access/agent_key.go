@@ -137,6 +137,15 @@ func AgentKey(owner string) (string, error) {
 // It keeps the user's current model, account and budget settings on that key.
 // The supplied owner is the binding's stable SHA-256 identifier.
 func SetAgentKey(owner, name string, enabled bool) (string, func() error, error) {
+	return setAgentKey(owner, name, enabled, false)
+}
+
+// RenewAgentKey enables a binding with a new credential and retains its policy.
+func RenewAgentKey(owner, name string) (string, func() error, error) {
+	return setAgentKey(owner, name, true, true)
+}
+
+func setAgentKey(owner, name string, enabled, renew bool) (string, func() error, error) {
 	id, err := managedAgentKeyID(owner)
 	if err != nil {
 		return "", nil, err
@@ -152,6 +161,7 @@ func SetAgentKey(owner, name string, enabled bool) (string, func() error, error)
 		return "", nil, err
 	}
 	var before, after Key
+	var retired string
 	if index < 0 {
 		if !enabled {
 			return "", nil, nil
@@ -171,11 +181,23 @@ func SetAgentKey(owner, name string, enabled bool) (string, func() error, error)
 		if !validAgentKey(before, enabled) {
 			return "", nil, errors.New("invalid key for the managed agent binding")
 		}
-		if before.Off == !enabled {
+		if before.Off == !enabled && !renew {
 			return before.Secret, nil, nil
 		}
 		after = before
 		after.Off = !enabled
+		if renew {
+			token, err := random(24)
+			if err != nil {
+				return "", nil, err
+			}
+			after.Secret = agentCredentialPrefix + token
+			previous := len(keys)
+			keys = retireAgentKey(keys, before.Secret)
+			if len(keys) != previous {
+				retired = keys[previous].ID
+			}
+		}
 		keys[index] = after
 	}
 	published, err := json.Marshal(after)
@@ -204,6 +226,9 @@ func SetAgentKey(owner, name string, enabled bool) (string, func() error, error)
 			keys = slices.Delete(keys, index, index+1)
 		} else {
 			keys[index] = before
+		}
+		if retired != "" {
+			keys = slices.DeleteFunc(keys, func(key Key) bool { return key.ID == retired && key.RetiredAgentCredential() })
 		}
 		return save(keys)
 	}, nil

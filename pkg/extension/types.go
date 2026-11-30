@@ -64,6 +64,10 @@ const AgentLaunchExecutableAPIMinor = 23
 // package-owned launcher while retaining its ordinary command and binding.
 const AgentProfileExecutableAPIMinor = 24
 
+// AgentExternalRegistryAPIMinor permits external app registries to launch a
+// checked SDK binding with its own revocable gateway key.
+const AgentExternalRegistryAPIMinor = 25
+
 type ExecuteCaller struct {
 	Agent string   `json:"agent"`
 	Name  string   `json:"name"`

@@ -189,6 +189,8 @@ func extensionProfileBase(home string, descriptor sdk.AgentDescriptor, existing 
 type extensionAgentOptions struct {
 	Gateway     string                        `json:"gateway"`
 	Key         string                        `json:"key"`
+	Launcher    string                        `json:"launcher,omitempty"`
+	OwnedFiles  []extension.ActionSettingFile `json:"ownedFiles,omitempty"`
 	Models      []Option                      `json:"models"`
 	Field       string                        `json:"field,omitempty"`
 	Value       string                        `json:"value,omitempty"`

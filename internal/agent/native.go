@@ -42,12 +42,13 @@ func (e *RuntimeUnavailableError) Error() string {
 func (e *RuntimeUnavailableError) Unwrap() error { return e.Cause }
 
 type NativeState struct {
-	Provider       string                 `json:"provider"`
-	Detail         string                 `json:"detail,omitempty"`
-	Runtime        string                 `json:"runtime"`
-	Fields         map[string]NativeField `json:"fields"`
-	NeedsRecovery  bool                   `json:"needsRecovery,omitempty"`
-	ManagedProfile bool                   `json:"managedProfile,omitempty"`
+	Provider         string                 `json:"provider"`
+	Detail           string                 `json:"detail,omitempty"`
+	Runtime          string                 `json:"runtime"`
+	Fields           map[string]NativeField `json:"fields"`
+	NeedsRecovery    bool                   `json:"needsRecovery,omitempty"`
+	ManagedProfile   bool                   `json:"managedProfile,omitempty"`
+	ExternalRegistry bool                   `json:"externalRegistry,omitempty"`
 }
 
 func (state NativeState) Wired() bool { return state.Provider == "connected" }

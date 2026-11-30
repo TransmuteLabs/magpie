@@ -104,6 +104,40 @@ func TestAgentKeyLifecycleKeepsUserPolicy(t *testing.T) {
 	}
 }
 
+func TestRenewAgentKeyRetainsPolicyAndCanRollBack(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	owner := strings.Repeat("b", 64)
+	old, _, err := SetAgentKey(owner, "Desktop", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []string{"fixture/allowed"}
+	if _, err := Update("models-key", Change{Key: "agent-" + owner, Models: models}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := Check(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed, undo, err := RenewAgentKey(owner, "Desktop")
+	if err != nil || renewed == old || undo == nil {
+		t.Fatal("renewal did not replace the credential", err)
+	}
+	who, ok := Authenticate(renewed)
+	if !ok || who.KeyID != before.KeyID || !slices.Equal(who.Models, models) {
+		t.Fatal("renewal changed the binding or its model policy")
+	}
+	if _, ok := Authenticate(old); ok || Current(before) {
+		t.Fatal("the prior connection still has authority")
+	}
+	if err := undo(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Authenticate(renewed); ok || !Current(before) {
+		t.Fatal("rollback did not restore the original connection")
+	}
+}
+
 func TestRetiredProfileCredentialsStayOutOfKeyOrder(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	id := "agent-" + strings.Repeat("a", 64)
