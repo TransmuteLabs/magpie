@@ -127,7 +127,7 @@ const readTags = new WeakMap();
 
 // heads, when given, is shown the answer's headers (loadQuotas' X-Magpie-Reading);
 // signal, when given, cancels the request (a read the reader moved on from)
-const prefSettingsRoutes = new Set(("quota-left quota-reads search-all search-count agent-telemetry account-discovery update-skip plain-names bare-ids busy-load codex-agents-v1 guide desktop-longest full-context context-cap context-cap-mode agent-compact agent-compact-pct agent-contexts agent-suffix codex-compact-held/drop codex-async-compact codex-descriptions codex-predictions codex-suggestions disabled-models codex-titles redact-route codex-auto-review codex-service-tier codex-client codex-open codex-warm-at codex-auto-reset codex-reset-lead codex-reset-days codex-reset-wait codex-credits workbuddy-checkin trae-checkin minimax-checkin qoder-checkin plugin-checkin plugin-option checkin-account text-size panel-shortcut login lan cors allowips redact-rules redact-rule redact-actions redact-allow github-token bark alert-channels update-mirror search-api gateway-mode join mtls mtls/issue mtls/revoke claude-cache claude-attribution").split(" "));
+const prefSettingsRoutes = new Set(("quota-left quota-reads search-all search-count agent-telemetry account-discovery update-skip plain-names bare-ids busy-load codex-agents-v1 guide desktop-longest full-context context-cap context-cap-mode agent-compact agent-compact-pct agent-contexts agent-suffix codex-compact-held/drop codex-async-compact codex-descriptions codex-predictions codex-suggestions disabled-models codex-titles redact-route codex-auto-review codex-service-tier codex-client codex-open codex-warm-at codex-auto-reset codex-reset-lead codex-reset-days codex-reset-wait codex-credits workbuddy-checkin trae-checkin minimax-checkin qoder-checkin plugin-checkin plugin-option checkin-account text-size panel-shortcut login lan cors allowips redact-rules redact-rule redact-actions redact-allow github-token bark alert-channels update-mirror update-hook search-api gateway-mode join mtls mtls/issue mtls/revoke claude-cache claude-attribution").split(" "));
 const prefRequests = new Set(), prefResults = new WeakMap(), prefWaiters = new Set();
 let prefVersion = 0, prefRead = 0, prefReadAt = 0, prefSnapshot = null, prefAt = 0;
 let prefNeedsRead = false;
@@ -20558,16 +20558,7 @@ function renderSettings() {
   const pill = row(t("Update button"), t("Shows in the header when a newer magpie is out"),
     "", segs([["off", t("Off")], ["on", t("On")]], s.noUpdatePill ? "off" : "on", (v) => savePrefs({ ...keep, noUpdatePill: v === "off" }).then(renderUpdateBadge)));
   pill.classList.add("update-pill-row");
-  // hidden by its × for 3 days, across the releases out meanwhile (u.quiet)
-  if (!s.noUpdatePill) {
-    api(updatePath("update")).then((u) => {
-      if (!pill.isConnected || !u?.quiet) return;
-      pill.querySelector(".sub").textContent = t("Hidden for 3 days");
-      const back = el("button", "text", t("Show again"));
-      back.onclick = () => skipUpdate("");
-      pill.querySelector(".val").prepend(back);
-    }, () => {});
-  }
+  // hidden by its × for 3 days: updatesource.js's pillQuiet says so
   // whether magpie asks for a newer version by itself, and how often;
   // off, only the version row's Check asks (#472)
   row(t("Automatic updates"), t("Checks for a newer magpie by itself"),
@@ -20601,7 +20592,12 @@ function renderSettings() {
   // beside Download source, both where an update comes from (WeltAn_X on X)
   const source = row(t("Update source"));
   source.id = "updateSourceRow";
-  import("./updatesource.js").then((module) => module.renderSources(mirror, source, s, keep), statusErr);
+  import("./updatesource.js").then(({ renderSources }) => {
+    if (!source.isConnected) return;
+    renderSources(mirror, source, s, keep);
+    pillQuiet(pill, s);
+    hookFold(about, s);
+  }, statusErr);
   // portable (a data folder beside magpie, #508): everything is in there
   row(t("Config folder"), s.portable ? t("Portable: everything magpie keeps, in the data folder beside it") : t("providers, profiles and these settings"), s.dir, copyBtn(s.dir, t("Path"))).id = "configFolderRow";
   // app.log (applog); magpie web writes none
@@ -22862,6 +22858,8 @@ async function renderUpdate(r, u) {
     }
     case "available":
       sub.textContent = t("{v} is out", { v: u.latest });
+      // in a container with an update webhook, Update asks it (updatehook.js)
+      if (u.hook) { const at = seqOf(r); import("./updatehook.js").then(() => r.isConnected && seqOf(r) === at && hookRow(r, u, sub, btn, check), statusErr); break; }
       if (u.stuck) sub.textContent += " · " + updateStuck(u);
       if (u.packaged) { sub.classList.add("wraps"); btn(t("Check"), check); break; }
       btn(t("Download"), () => (web && u.url ? window.open(u.url, "_blank", "noopener") : api("update/install", {})));

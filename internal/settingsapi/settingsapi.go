@@ -354,6 +354,8 @@ func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) 
 	in.TelegramToken, in.TelegramChat, in.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.DiscordWebhook
 	in.TelegramAPI = cur.TelegramAPI
 	in.PushoverToken, in.PushoverUser = cur.PushoverToken, cur.PushoverUser
+	// and the update webhook its own (update-hook)
+	in.UpdateHook, in.UpdateHookToken = cur.UpdateHook, cur.UpdateHookToken
 
 	in.Port = cur.Port                           // set on its own (port), which moves the gateway
 	in.CORSOrigins = cur.CORSOrigins             // set on its own (cors)
