@@ -80,7 +80,7 @@ var ErrNoURL = errors.New("type the base URL first")
 // models, which costs nothing). Only those URLs are asked, and only a
 // key's provider: a sign-in's API is its agent's.
 func (p Provider) Detect(ctx context.Context, base, model string, picked ...string) ([]Detection, error) {
-	q, err := p.detecting(base)
+	q, err := p.detecting(ctx, base)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func (p Provider) Detect(ctx context.Context, base, model string, picked ...stri
 
 // detecting is p with the URL it would be asked at for each API: its own,
 // else base as that API takes it.
-func (p Provider) detecting(base string) (Provider, error) {
+func (p Provider) detecting(ctx context.Context, base string) (Provider, error) {
 	if p.Account != nil {
 		return p, errors.New("a sign-in is asked on its agent's own API; there is nothing to detect")
 	}
@@ -157,10 +157,27 @@ func (p Provider) detecting(base string) (Provider, error) {
 			q.Gemini = u
 		}
 	}
+	q, err := q.detectKey(ctx)
+	if err != nil {
+		return p, err
+	}
 	if len(q.Speaks()) == 0 {
 		return p, ErrNoURL
 	}
 	return q, nil
+}
+
+// An inline preview tests the edited key, even when ordinary routing
+// would choose a different one for the same endpoint.
+func (p Provider) detectKey(ctx context.Context) (Provider, error) {
+	alias, ok := ctx.Value(previewKeyContext{}).(previewKeyAlias)
+	if !ok || alias.provider != p.ID {
+		return p, nil
+	}
+	if q, ok := p.keyNamed(alias.key); ok {
+		return q, nil
+	}
+	return p, errors.New("no such preview key")
 }
 
 // detectOne is model's detection on proto as far as it can be told
@@ -222,7 +239,10 @@ func (p Provider) DetectDecide(ctx context.Context, model string) Detection {
 		return d
 	}
 	t0 := time.Now()
-	err := p.AskSystemOne(p.ownRequests(p.Via(ctx), probelog.KindDetect), model)
+	p, err := p.detectKey(ctx)
+	if err == nil {
+		err = p.AskSystemOne(p.ownRequests(p.Via(ctx), probelog.KindDetect), model)
+	}
 	d.Millis = time.Since(t0).Milliseconds()
 	if err != nil {
 		d.Error = err.Error()
@@ -255,7 +275,7 @@ const (
 // from a model it served, else the first model's — what Detect says for
 // one. A probe not started before ctx ends says so, unasked.
 func (p Provider) DetectModels(ctx context.Context, base string, models []string) ([]ModelDetection, []Detection, error) {
-	q, err := p.detecting(base)
+	q, err := p.detecting(ctx, base)
 	if err != nil {
 		return nil, nil, err
 	}

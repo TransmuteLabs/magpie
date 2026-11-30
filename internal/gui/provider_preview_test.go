@@ -28,6 +28,48 @@ func previewPost(t *testing.T, handler http.Handler, family string, body map[str
 	return response
 }
 
+func TestPreviewKeyDetectUsesOnlyTheEditedSlot(t *testing.T) {
+	sandboxHome(t)
+	var seen, wrong atomic.Int32
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		if r.Header.Get("Authorization") != "Bearer sk-preview" {
+			wrong.Add(1)
+			http.Error(w, "unexpected credential", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	t.Cleanup(vendor.Close)
+	original := provider.Provider{ID: "relay", Name: "Relay", Key: "sk-primary",
+		Chat: vendor.URL + "/v1", Proxy: "direct",
+		Keys: []provider.KeyAccount{{Key: "sk-secondary"}}, Models: []string{"m1"}}
+	if err := provider.Save(original); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	providerRoutes(mux, nil)
+	for _, mode := range []string{"model", "detectModels"} {
+		t.Run(mode, func(t *testing.T) {
+			before := seen.Load()
+			body := map[string]any{"id": "relay", "typed": true, "typedKeyRef": provider.KeyID("sk-secondary"), "key": "sk-preview"}
+			body[mode] = "m1"
+			if mode == "detectModels" {
+				body[mode] = []string{"m1"}
+			}
+			r := previewPost(t, mux, "detect", body)
+			if r.Code != http.StatusOK || seen.Load() <= before || wrong.Load() != 0 {
+				t.Fatalf("Detect did not use only the edited slot: status %d, requests %d, wrong key %d", r.Code, seen.Load()-before, wrong.Load())
+			}
+		})
+	}
+	saved, err := provider.Find(original.ID)
+	if err != nil || saved.Key != original.Key || !reflect.DeepEqual(saved.Keys, original.Keys) {
+		t.Fatal("Detect changed saved key slots")
+	}
+}
+
 func TestPreviewKeyRotatedSaveUsesActualSlotIdentity(t *testing.T) {
 	sandboxHome(t)
 	before, after := provider.KeyID("sk-a"), provider.KeyID("sk-unsaved-synthetic-sentinel")
