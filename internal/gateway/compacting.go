@@ -73,6 +73,8 @@ var compactAsks = []compactAsk{
 	// message after the conversation): its llm-pi-ai routes, magpie's
 	// among them, send no x-deepseek-harness-compact mark (#5395)
 	{ask: "You are now acting as a compaction engine for this AI coding assistant."},
+	// Devin CLI 3000.15.14 sends this as a separate user message.
+	{ask: "Now summarize the conversation above as per the format given. Remember, do NOT take any actions."},
 }
 
 // leads reports whether p begins within compactLead bytes of text's start.
