@@ -576,3 +576,213 @@ func TestClaudeDesktopRestoresImportedGatewayFields(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
+	const postQuitKey = "claude-desktop.post-quit-mode3p"
+	const resurrected = `{"deploymentMode":"3p","preferences":{"theme":"dark","sidebarWidth":240}}`
+	wantPrefs := map[string]any{"theme": "dark", "sidebarWidth": float64(240)}
+
+	for _, tc := range []struct {
+		name, prior   string
+		reconnect     bool
+		userChooses3p bool
+		wantMode      any
+	}{
+		{name: "absent_prior", prior: `{"preferences":{"theme":"dark"}}`, wantMode: nil},
+		{name: "prior_1p", prior: `{"deploymentMode":"1p","preferences":{"theme":"dark"}}`, wantMode: "1p"},
+		{name: "prior_3p_kept", prior: `{"deploymentMode":"3p","preferences":{"theme":"dark"}}`, wantMode: "3p"},
+		{name: "reconnected_before_restart", prior: `{"preferences":{"theme":"dark"}}`, reconnect: true, wantMode: "3p"},
+		{name: "user_3p_before_quit", prior: `{"preferences":{"theme":"dark"}}`, userChooses3p: true, wantMode: "3p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := restartSandbox(t)
+			wasOS := desktopdir.OS
+			desktopdir.OS = "darwin"
+			t.Cleanup(func() { desktopdir.OS = wasOS })
+			apps := filepath.Join(home, "Applications")
+			bundle := macApp(t, apps, "Claude.app", claudeDesktopApp.id, "Claude")
+			restartOnMac = true
+			appFolders = func() []string { return []string{apps} }
+			alive, up := true, time.Hour
+			binary := filepath.Join(bundle, "Contents", "MacOS", "Claude")
+			running = func(pattern string) []runningProc {
+				if alive && regexp.MustCompile(pattern).MatchString(binary) {
+					return []runningProc{{up: up, cmd: binary}}
+				}
+				return nil
+			}
+			paths := desktopSets(desktopdir.OS, home, os.Getenv)[0]
+			desktopWrite(t, paths.config3p, tc.prior)
+			row := claudeDesktop(home)
+			if err := row.Field("provider").Set("magpie"); err != nil {
+				t.Fatal(err)
+			}
+			if err := row.Disconnect(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reconnect {
+				if err := row.Field("provider").Set("magpie"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.wantMode == "3p" && !tc.userChooses3p && stashLoad()[postQuitKey] != "" {
+				t.Fatalf("unexpected pending post-quit key: %q", stashLoad()[postQuitKey])
+			}
+			if row.AppBehind() == nil {
+				t.Fatal("expected RestartApp to be offered before reopening Desktop")
+			}
+			if tc.userChooses3p {
+				desktopWrite(t, paths.config3p, resurrected)
+			}
+			var opened map[string]any
+			appQuit = func(_ context.Context, _ string) error {
+				desktopWrite(t, paths.config3p, resurrected)
+				alive = false
+				return nil
+			}
+			appOpen = func(_ context.Context, _ string) error {
+				opened = desktopJSON(t, paths.config3p)
+				alive, up = true, 0
+				return nil
+			}
+			if err := row.RestartApp(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if opened["deploymentMode"] != tc.wantMode {
+				t.Fatalf("post-quit Claude-3p deploymentMode = %v, want %v", opened["deploymentMode"], tc.wantMode)
+			}
+			if !reflect.DeepEqual(opened["preferences"], wantPrefs) {
+				t.Fatalf("post-quit Claude-3p preferences = %v, want %v", opened["preferences"], wantPrefs)
+			}
+			if got := stashLoad()[postQuitKey]; got != "" {
+				t.Fatalf("post-quit key remained in stash: %q", got)
+			}
+			if row.AppBehind() != nil {
+				t.Fatal("RestartApp still offered after reopening Desktop")
+			}
+		})
+	}
+
+	t.Run("isolated_absent_prior", func(t *testing.T) {
+		home := restartSandbox(t)
+		wasOS := desktopdir.OS
+		desktopdir.OS = "darwin"
+		t.Cleanup(func() { desktopdir.OS = wasOS })
+		_, iso, _, _ := isolatedFakes(t, home)
+		apps := filepath.Join(home, "Applications")
+		bundle := macApp(t, apps, "Claude.app", claudeDesktopApp.id, "Claude")
+		restartOnMac = true
+		appFolders = func() []string { return []string{apps} }
+		if _, err := SetDesktopIsolated(home, true); err != nil {
+			t.Fatal(err)
+		}
+		desktopWrite(t, iso.config3p, `{"preferences":{"theme":"dark"}}`)
+		alive, up := true, time.Hour
+		binary := filepath.Join(bundle, "Contents", "MacOS", "Claude") + " --user-data-dir=" + iso.dir3p
+		running = func(pattern string) []runningProc {
+			if alive && regexp.MustCompile(pattern).MatchString(binary) {
+				return []runningProc{{up: up, cmd: binary}}
+			}
+			return nil
+		}
+		wasIsoQuit := desktopIsoQuit
+		t.Cleanup(func() { desktopIsoQuit = wasIsoQuit })
+		var opened map[string]any
+		desktopIsoQuit = func(_ context.Context, _, _ string) error {
+			desktopWrite(t, iso.config3p, resurrected)
+			alive = false
+			return nil
+		}
+		appOpen = func(_ context.Context, _ string) error {
+			opened = desktopJSON(t, iso.config3p)
+			alive, up = true, 0
+			return nil
+		}
+		row := claudeDesktop(home)
+		if err := row.Field("provider").Set("magpie"); err != nil {
+			t.Fatal(err)
+		}
+		if err := row.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		if row.AppBehind() == nil {
+			t.Fatal("expected RestartApp to be offered for isolated Desktop")
+		}
+		if err := row.RestartApp(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if opened["deploymentMode"] != nil {
+			t.Fatalf("post-quit isolated Claude-Magpie-3p deploymentMode = %v, want <nil>", opened["deploymentMode"])
+		}
+		if !reflect.DeepEqual(opened["preferences"], wantPrefs) {
+			t.Fatalf("post-quit isolated Claude-Magpie-3p preferences = %v, want %v", opened["preferences"], wantPrefs)
+		}
+		if got := stashLoad()[postQuitKey+desktopIsolatedKey]; got != "" {
+			t.Fatalf("isolated post-quit key remained in stash: %q", got)
+		}
+		if row.AppBehind() != nil {
+			t.Fatal("RestartApp still offered after reopening isolated Desktop")
+		}
+	})
+
+	t.Run("windows_absent_prior", func(t *testing.T) {
+		home := restartSandbox(t)
+		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+		t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+		wasOS := desktopdir.OS
+		desktopdir.OS = "windows"
+		t.Cleanup(func() { desktopdir.OS = wasOS })
+		restartOnWindows = true
+		exe := `C:\Users\u\AppData\Local\AnthropicClaude\app-2.9939.2\claude.exe`
+		paths := desktopSets(desktopdir.OS, home, os.Getenv)[0]
+		desktopWrite(t, paths.config3p, `{"preferences":{"theme":"dark"}}`)
+		start := time.Now().Add(-time.Hour)
+		alive := true
+		winProcs = func(name string) []winProc {
+			if !alive || !strings.EqualFold(name, "claude.exe") {
+				return nil
+			}
+			return []winProc{{pid: 10, parent: 4, image: exe, start: start}}
+		}
+		var opened map[string]any
+		winClose = func([]int) error {
+			desktopWrite(t, paths.config3p, resurrected)
+			alive = false
+			return nil
+		}
+		winEnd = func(int) error {
+			alive = false
+			return nil
+		}
+		winLaunch = func(winProc) error {
+			opened = desktopJSON(t, paths.config3p)
+			alive, start = true, time.Now()
+			return nil
+		}
+		row := claudeDesktop(home)
+		if err := row.Field("provider").Set("magpie"); err != nil {
+			t.Fatal(err)
+		}
+		if err := row.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		if row.AppBehind() == nil {
+			t.Fatal("expected RestartApp to be offered for Windows Desktop")
+		}
+		if err := row.RestartApp(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if opened["deploymentMode"] != nil {
+			t.Fatalf("post-quit Windows Claude-3p deploymentMode = %v, want <nil>", opened["deploymentMode"])
+		}
+		if !reflect.DeepEqual(opened["preferences"], wantPrefs) {
+			t.Fatalf("post-quit Windows Claude-3p preferences = %v, want %v", opened["preferences"], wantPrefs)
+		}
+		if got := stashLoad()[postQuitKey]; got != "" {
+			t.Fatalf("Windows post-quit key remained in stash: %q", got)
+		}
+		if row.AppBehind() != nil {
+			t.Fatal("RestartApp still offered after reopening Windows Desktop")
+		}
+	})
+}

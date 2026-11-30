@@ -475,6 +475,7 @@ func (a *Agent) RestartApp(ctx context.Context) error {
 // restartWin asks c's windows to close, ends it when it stays (in
 // the tray, or past appCloseWait), opens it again and waits for it.
 func (a *Agent) restartWin(ctx context.Context, r restartable, c appRunning) error {
+	reconcile := a.desktopBeforeQuit(false)
 	pids := make([]int, len(c.procs))
 	for i, p := range c.procs {
 		pids[i] = p.pid
@@ -492,13 +493,14 @@ func (a *Agent) restartWin(ctx context.Context, r restartable, c appRunning) err
 		}
 	}
 	appQuitDone(a.ID)
+	reconcileErr := reconcile()
 	if err := winLaunch(c.main); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
 	end := time.Now().Add(appBackWait)
 	for {
 		if _, ok := findRestartable(r); ok {
-			return nil
+			return reconcileErr
 		}
 		if !time.Now().Before(end) {
 			return restartErr(noticeRestartNoOpen, a)
@@ -570,6 +572,7 @@ func waitGone(ctx context.Context, r restartable, limit time.Duration) bool {
 // which may outlive it by design (runsScript), and opens it again
 // (codex_app.go's way).
 func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
+	reconcile := a.desktopBeforeQuit(false)
 	if err := appQuit(ctx, bundle); err != nil {
 		return restartErr(noticeRestartAsk, a)
 	}
@@ -586,10 +589,11 @@ func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
 		}
 	}
 	appQuitDone(a.ID)
+	reconcileErr := reconcile()
 	if err := appOpen(ctx, bundle); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
-	return nil
+	return reconcileErr
 }
 
 // appQuitDone runs once agent id's app has quit and before it opens

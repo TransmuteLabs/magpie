@@ -395,9 +395,12 @@ func reopenIsolated(ctx context.Context, a *Agent, r restartable, exe string) er
 	if launcher == "" {
 		return restartErr(noticeRestartNotHere, a)
 	}
-	if err := desktopIsoQuit(ctx, exe, desktopdir.Isolated(desktopdir.OS, home)); err != nil {
+	dir := desktopdir.Isolated(desktopdir.OS, home)
+	reconcile := a.desktopBeforeQuit(true)
+	if err := desktopIsoQuit(ctx, exe, dir); err != nil {
 		return restartErr(noticeRestartAsk, a)
 	}
+	r.macCmd = func(cmd string) bool { return desktopOnDir(cmd, dir) }
 	end := time.Now().Add(appQuitWait)
 	for {
 		if _, ok := findRestartable(r); !ok {
@@ -412,10 +415,11 @@ func reopenIsolated(ctx context.Context, a *Agent, r restartable, exe string) er
 		case <-time.After(appPoll):
 		}
 	}
+	reconcileErr := reconcile()
 	if err := appOpen(ctx, launcher); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
-	return nil
+	return reconcileErr
 }
 
 // DesktopTwinID is the id the library knows Claude Magpie, the isolated
