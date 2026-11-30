@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/edit"
+	builtinclaude "github.com/yetone/magpie/internal/extension/builtin/claude"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -159,8 +160,8 @@ func TestClaudeVersionedTierAliasRecognition(t *testing.T) {
 		{"deepseek-sonnet-4-5-20250929", ""},
 		{"sonnet-4-5-20250929:high", ""},
 	} {
-		if got := claudeVersionedTierAlias(c.value); got != c.want {
-			t.Errorf("claudeVersionedTierAlias(%q) = %q, want %q", c.value, got, c.want)
+		if got := builtinclaude.VersionedTierAlias(c.value); got != c.want {
+			t.Errorf("VersionedTierAlias(%q) = %q, want %q", c.value, got, c.want)
 		}
 	}
 }
@@ -196,4 +197,65 @@ func TestClaudeVersionedTierAliasLeavesAChangedModel(t *testing.T) {
 	if got, _ := edit.GetJSON(path, "model"); got != "user-model" {
 		t.Fatalf("disconnect overwrote the user's model with %q", got)
 	}
+}
+
+// TestClaudeVersionedTierAliasPreservesHandEditedTierAndLaunch verifies that a
+// dated alias whose tier env was hand-edited, or one written to claude#launch
+// (LocalAliases false), is preserved on Disconnect.
+func TestClaudeVersionedTierAliasPreservesHandEditedTierAndLaunch(t *testing.T) {
+	t.Run("hand-edited-tier", func(t *testing.T) {
+		home := syncHome(t)
+		if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Chat: "https://relay.example/v1", Key: "k", Models: []string{"main"}}); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(home, ".claude", "settings.json")
+		writeFile(t, path, `{"model":"own-model","env":{"ANTHROPIC_BASE_URL":"https://user.example/v1","ANTHROPIC_AUTH_TOKEN":"user-token"}}`)
+		a := claude(home)
+		if err := a.Connect(); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Field("model").Set("relay/main"); err != nil {
+			t.Fatal(err)
+		}
+		if err := edit.SetJSON(path,
+			edit.KV{Path: "model", Value: "sonnet-4-5-20250929"},
+			edit.KV{Path: "env.ANTHROPIC_DEFAULT_SONNET_MODEL", Value: "user-sonnet"},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := edit.GetJSON(path, "model"); got != "sonnet-4-5-20250929" {
+			t.Fatalf("disconnect overwrote hand-edited tier alias with %q", got)
+		}
+	})
+	t.Run("launch-no-local-aliases", func(t *testing.T) {
+		home := syncHome(t)
+		launchDir := t.TempDir()
+		prev := claudeLaunchDir
+		claudeLaunchDir = func() string { return launchDir }
+		t.Cleanup(func() { claudeLaunchDir = prev })
+		if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Chat: "https://relay.example/v1", Key: "k", Models: []string{"main"}}); err != nil {
+			t.Fatal(err)
+		}
+		path := ClaudeLaunchPath()
+		writeFile(t, path, `{"model":"own-model"}`)
+		a := claudeLaunch(home)
+		if err := a.Connect(); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Field("model").Set("relay/main"); err != nil {
+			t.Fatal(err)
+		}
+		if err := edit.SetJSON(path, edit.KV{Path: "model", Value: "sonnet-4-5-20250929"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := edit.GetJSON(path, "model"); got != "sonnet-4-5-20250929" {
+			t.Fatalf("disconnect overwrote launch file model with %q", got)
+		}
+	})
 }

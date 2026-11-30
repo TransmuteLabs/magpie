@@ -9,6 +9,7 @@ import (
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/lazyre"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -16,6 +17,41 @@ var tierLabelSuffixes = []string{"_NAME", "_DESCRIPTION", "_SUPPORTED_CAPABILITI
 
 func TierModelEnv(tier string) string {
 	return "ANTHROPIC_DEFAULT_" + strings.ToUpper(tier) + "_MODEL"
+}
+
+var versionedTierAliasRE = lazyre.New(`^(opus|sonnet|haiku|fable)-[0-9]+(?:-[0-9]+)?-[0-9]{8}$`)
+
+// VersionedTierAlias recognizes Claude Code 2.1.316's dated tier aliases.
+func VersionedTierAlias(model string) string {
+	model = strings.TrimSuffix(model, "[1m]")
+	m := versionedTierAliasRE.FindStringSubmatch(strings.ToLower(model))
+	if len(m) != 2 {
+		return ""
+	}
+	return m[1]
+}
+
+// MainModelSetting returns the effective value and the environment setting
+// that supplied it, if any.
+func MainModelSetting(model string, env func(string) string) (value, source string) {
+	tier := strings.TrimSuffix(model, "[1m]")
+	switch tier {
+	case "opus", "sonnet", "haiku", "fable":
+	default:
+		tier = VersionedTierAlias(tier)
+	}
+	if tier != "" {
+		source = TierModelEnv(tier)
+		model = env(source)
+	}
+	if model != "" {
+		return model, source
+	}
+	if model = env("ANTHROPIC_MODEL"); model != "" {
+		return model, "ANTHROPIC_MODEL"
+	}
+	source = TierModelEnv("sonnet")
+	return env(source), source
 }
 
 func TierLabelKeys(tiers []string) []string {

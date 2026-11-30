@@ -848,7 +848,7 @@ func claudeIn(at place) *Agent {
 	wroteAlias := func() bool {
 		m, _ := edit.GetJSON(path, "model")
 		alias := strings.TrimSuffix(m, "[1m]")
-		if at.id != "" || (!contains(claudeTiers, alias) && claudeVersionedTierAlias(alias) == "") {
+		if at.id != "" || (!contains(claudeTiers, alias) && builtinclaude.VersionedTierAlias(alias) == "") {
 			return false
 		}
 		was := strings.TrimSuffix(stashShared()[mainKey], "[1m]")
@@ -2574,34 +2574,9 @@ func claudeAsk(at place, path, u string) {
 func claudeMain(path string) string {
 	env := func(k string) string { v, _ := edit.GetJSON(path, "env."+k); return v }
 	m, _ := edit.GetJSON(path, "model")
-	t := strings.TrimSuffix(m, "[1m]")
-	if !contains(claudeTiers, t) {
-		t = claudeVersionedTierAlias(t)
-	}
-	if t != "" {
-		m = env(tierEnv(t))
-	}
-	if m == "" {
-		m = env("ANTHROPIC_MODEL")
-	}
-	if m == "" {
-		m = env(tierEnv("sonnet"))
-	}
+	m, _ = builtinclaude.MainModelSetting(m, env)
 	m, _ = tierAt(claudeReadOwn(m))
 	return m
-}
-
-// Claude Code 2.1.316 migrates tier aliases to dated model names once. Only
-// those exact family/version/date spellings still name their tier in magpie.
-var claudeVersionedTierAliasRE = lazyre.New(`^(opus|sonnet|haiku|fable)-[0-9]+(?:-[0-9]+)?-[0-9]{8}$`)
-
-func claudeVersionedTierAlias(model string) string {
-	model = strings.TrimSuffix(model, "[1m]")
-	m := claudeVersionedTierAliasRE.FindStringSubmatch(strings.ToLower(model))
-	if len(m) != 2 {
-		return ""
-	}
-	return m[1]
 }
 
 // claudeReadOwn is a model as settings.json says it, read as magpie serves

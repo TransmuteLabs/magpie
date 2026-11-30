@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/jsonc"
@@ -116,17 +115,25 @@ func PlanRouteRestore(options RouteRestoreOptions, settings sdk.ActionSettings, 
 
 	model := current.Get("model").String()
 	main := ownership.ReadRoutedModel(model)
-	if tier := strings.TrimSuffix(model, "[1m]"); options.LocalAliases {
-		switch tier {
-		case "opus", "sonnet", "haiku", "fable":
-			main = ownership.ReadRoutedModel(current.Get("env.ANTHROPIC_DEFAULT_" + strings.ToUpper(tier) + "_MODEL").String())
-		}
+	migrated := options.LocalAliases && VersionedTierAlias(model) != ""
+	source := ""
+	if options.LocalAliases {
+		value, via := MainModelSetting(model, func(name string) string {
+			return current.Get("env." + name).String()
+		})
+		main, source = ownership.ReadRoutedModel(value), via
 	}
 	legacyModel := legacy && (routed || keyed) && (ownership.MagpieModel(model) ||
 		options.MainWritten != "" && main == options.MainWritten || routed && model == "")
+	migratedModel := false
+	if migrated && source != "" && routed && options.MainWritten != "" &&
+		ownership.IsRoutedModel(options.MainWritten) && main == options.MainWritten {
+		_, modelClaimed := options.Claims["model"]
+		migratedModel = legacy || modelClaimed && owns("env."+source)
+	}
 	if options.NextModel != nil {
 		restore("model", *options.NextModel)
-	} else if owns("model") || legacyModel {
+	} else if owns("model") || migratedModel || legacyModel {
 		original := options.Original["model"]
 		if ownership.MagpieModel(original) || legacy && !routed {
 			original = ""
