@@ -64,6 +64,16 @@ func TestResponsesCompactRelayed(t *testing.T) {
 			if !ok || cp.Provider != "fake" {
 				t.Errorf("sealed by %+v, %v", cp, ok)
 			}
+			if err := provider.SetNativeCompaction("fake", false); err != nil {
+				t.Fatal(err)
+			}
+			code, body = post(t, path, `{"model":"fake/m1","input":[
+				{"type":"compaction","encrypted_content":"gAAAAopaque=="},
+				{"role":"user","content":"continue after changing the preference"}]}`)
+			if code != http.StatusOK || f.calls != 2 || f.path != "/v1/responses/compact" ||
+				!strings.Contains(string(f.got), "gAAAAopaque==") {
+				t.Fatalf("recorded writer lost after disabling native compaction: status=%d calls=%d path=%q body=%s", code, f.calls, f.path, body)
+			}
 		})
 	}
 }

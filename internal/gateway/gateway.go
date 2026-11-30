@@ -3792,7 +3792,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if cp, ok := checkpointOf(body); ok {
 			checkpoint = &cp
 			kept, keptPl, left := checkpointReaders(cands, pl, cp)
-			if !left && compactionAside(call.Kind, asked) {
+			if !left && !unaryCompact(r) && compactionAside(call.Kind, asked) {
 				// a call beside the conversation (an approval's review, a
 				// memory, a subagent) on a model its writer doesn't serve:
 				// asked without the seal, which no other can read (echo_ts:

@@ -29,11 +29,20 @@ func (s *Server) responsesCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteAsked(r.Context(), model)
-	if !hasMagpieCheckpoint(body) && s.nativeCompactionForWire(model, s.carriesCompaction) {
-		r = r.WithContext(context.WithValue(r.Context(), unaryCompactKey{}, true))
-		body = keyTiered(r, codexTiered(r, fastTier(body), model), model)
-		s.serveAgent(w, r, provider.Responses, body)
-		return
+	if local, seals := compactCheckpoints(body); !local {
+		_, recorded := checkpointOfSealed(seals)
+		if recorded || s.nativeCompactionForWire(model, s.carriesCompaction) {
+			// The planner must see the same checkpoints as the endpoint
+			// before it can pin the request to their recorded writer.
+			if !slices.Equal(seals, sealedCompactions(body)) {
+				writeError(w, provider.Responses, http.StatusBadRequest, "compact input contains ambiguous checkpoint fields")
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), unaryCompactKey{}, true))
+			body = keyTiered(r, codexTiered(r, fastTier(body), model), model)
+			s.serveAgent(w, r, provider.Responses, body)
+			return
+		}
 	}
 	history := compactHistory(body)
 	if len(history) == 0 {
@@ -90,21 +99,26 @@ func compactHistory(body []byte) []json.RawMessage {
 	return history
 }
 
-func hasMagpieCheckpoint(body []byte) bool {
+func compactCheckpoints(body []byte) (local bool, seals []string) {
 	input := memberOrNil(bytes.TrimSpace(body), "input")
 	if len(input) == 0 || input[0] != '[' {
-		return false
+		return false, nil
 	}
-	found := false
 	eachElement(input, func(item []byte) bool {
 		kind, _ := stringBytes(memberOrNil(item, "type"))
 		if slices.Contains(compactionKinds, string(kind)) {
 			seal, _ := stringBytes(memberOrNil(item, "encrypted_content"))
-			found = bytes.HasPrefix(seal, []byte(magpieCompaction))
+			if bytes.HasPrefix(seal, []byte(magpieCompaction)) {
+				local = true
+				return false
+			}
+			if len(seal) != 0 {
+				seals = append(seals, string(seal))
+			}
 		}
-		return !found
+		return true
 	})
-	return found
+	return local, seals
 }
 
 // unaryCompact is whether r is a /responses/compact request.
