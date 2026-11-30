@@ -410,18 +410,20 @@ func noteQuotaBatch(ctx context.Context, qs []SubscriptionQuota, now time.Time, 
 			}
 			name := w.LineName() // Antigravity's pools each have a 5-hour window
 			before := h[key][name]
-			if kept := withoutStale(q.Provider, before); staleWindowVendors[q.Provider] && len(kept) > 0 {
-				if cw, stale := currentWindow(w, p, kept[len(kept)-1]); stale {
-					if current == nil {
-						current = slices.Clone(q.Windows)
-					}
-					current[j] = cw
-					for m, f := range q.Windows {
-						if sameBucket(f, w) {
-							current[m].Used, current[m].ResetsAt, current[m].ResetSecs, current[m].StartsAt = cw.Used, cw.ResetsAt, 0, nil
+			if staleWindowCard(q, subscription) {
+				if kept := filterStalePoints(before); len(kept) > 0 {
+					if cw, stale := currentWindow(w, p, kept[len(kept)-1]); stale {
+						if current == nil {
+							current = slices.Clone(q.Windows)
 						}
+						current[j] = cw
+						for m, f := range q.Windows {
+							if sameBucket(f, w) {
+								current[m].Used, current[m].ResetsAt, current[m].ResetSecs, current[m].StartsAt = cw.Used, cw.ResetsAt, 0, nil
+							}
+						}
+						continue
 					}
-					continue
 				}
 			}
 			after := addPoint(before, p)

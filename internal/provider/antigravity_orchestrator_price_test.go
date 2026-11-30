@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // writeAntigravityRolesCatalog is models.dev's four Gemini 4 models and
@@ -208,6 +209,73 @@ func TestAntigravityCountsCarbonAtOriginalPrice(t *testing.T) {
 		if pr, ok := MakerPrice(id); !ok || !same(pr, want) {
 			t.Errorf("MakerPrice(%q) = %+v, %v; want %+v", id, pr, ok, want)
 		}
+	}
+}
+
+func TestAntigravityCollisionBaseKeyPriceAndSuffixedHTTP(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	os.MkdirAll(filepath.Dir(catalog.CachePath()), 0o755)
+	os.WriteFile(catalog.CachePath(), []byte(`{"google":{"id":"google","models":{
+	    "gemini-4-carbon":{"id":"gemini-4-carbon","cost":{"input":2,"output":10,"cache_read":0.1}}}}}`), 0o644)
+	catalog.Reset()
+	t.Cleanup(catalog.Reset)
+
+	orig := catalog.Price{Input: 4, Output: 20, CacheRead: 0.2}
+	promo := catalog.Price{Input: 2, Output: 10, CacheRead: 0.1}
+	same := func(a, b catalog.Price) bool {
+		return a.Input == b.Input && a.Output == b.Output && a.CacheRead == b.CacheRead
+	}
+
+	// Signed-out agy-cli-plugin keeps original pricing in BaseKeyPriceIn even
+	// when no providers.json entry exists yet.
+	if pr, ok, _ := BaseKeyPriceIn(settings.Settings{}, AgyCLIID+"-plugin", "", "gemini-4-carbon"); !ok || !same(pr, orig) {
+		t.Fatalf("signed-out BaseKeyPriceIn(agy-cli-plugin) = %+v, %v; want %+v", pr, ok, orig)
+	}
+
+	// Unsaved in-memory custom HTTP providers (bare and suffixed) do not
+	// inherit Antigravity pricing on their own model prefixes, while
+	// Orchestrator role ids still do.
+	for _, id := range []string{AgyCLIID, AgyCLIID + "-plugin"} {
+		relay := Provider{ID: id, Name: "Relay " + id, Chat: "https://relay.invalid/v1"}
+		for _, model := range []string{"gemini-4-carbon", id + "/gemini-4-carbon"} {
+			if pr := mustPrice(t, relay, model); !same(pr, promo) {
+				t.Errorf("in-memory HTTP %s ListPrice(%q) = %+v; want %+v", id, model, pr, promo)
+			}
+		}
+		if pr := mustPrice(t, relay, id+"/gemini-pro-orchestrator-carbon"); !same(pr, orig) {
+			t.Errorf("in-memory HTTP %s ListPrice(role) = %+v; want %+v", id, pr, orig)
+		}
+	}
+
+	// Colliding bare HTTP agy-cli keeps promo while signed-out agy-cli-plugin
+	// still keeps original pricing in BaseKeyPriceIn.
+	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path(), []byte(`{"providers":[{"id":"agy-cli","name":"Relay bare","chat":"https://relay.invalid/v1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pr, ok, _ := BaseKeyPriceIn(settings.Settings{}, AgyCLIID, "", "gemini-4-carbon"); !ok || !same(pr, promo) {
+		t.Errorf("HTTP BaseKeyPriceIn(agy-cli) = %+v, %v; want %+v", pr, ok, promo)
+	}
+	if pr, ok, _ := BaseKeyPriceIn(settings.Settings{}, AgyCLIID+"-plugin", "", "gemini-4-carbon"); !ok || !same(pr, orig) {
+		t.Errorf("signed-out BaseKeyPriceIn(agy-cli-plugin) under bare collision = %+v, %v; want %+v", pr, ok, orig)
+	}
+
+	// A real saved custom HTTP provider with the suffixed id agy-cli-plugin
+	// does not inherit Antigravity pricing in BaseKeyPriceIn or MakerPrice.
+	if err := os.WriteFile(Path(), []byte(`{"providers":[{"id":"agy-cli-plugin","name":"Relay suffixed","chat":"https://relay.invalid/v1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pr, ok, _ := BaseKeyPriceIn(settings.Settings{}, AgyCLIID+"-plugin", "", "gemini-4-carbon"); !ok || !same(pr, promo) {
+		t.Errorf("HTTP BaseKeyPriceIn(agy-cli-plugin) = %+v, %v; want %+v", pr, ok, promo)
+	}
+	if pr, ok := MakerPrice(AgyCLIID + "-plugin/gemini-4-carbon"); !ok || !same(pr, promo) {
+		t.Errorf("MakerPrice(agy-cli-plugin/gemini-4-carbon) with HTTP provider = %+v, %v; want %+v", pr, ok, promo)
 	}
 }
 

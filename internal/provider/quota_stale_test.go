@@ -172,3 +172,84 @@ func TestQuotaStaleOnlyGoogle(t *testing.T) {
 		t.Errorf("first use after a rolling reset taken for stale: %+v", q.Windows[1])
 	}
 }
+
+// TestQuotaStaleIgnoresCustomHTTPAndPlanCards verifies that custom HTTP
+// providers (bare or -plugin suffixed) and plan-quota HTTP cards never trigger
+// Google stale-replica suppression, while the agy-cli plugin route still does.
+func TestQuotaStaleIgnoresCustomHTTPAndPlanCards(t *testing.T) {
+	for _, id := range []string{AgyCLIID, AgyCLIID + "-plugin"} {
+		t.Run("plan_"+id, func(t *testing.T) {
+			testenv.SetHome(t, t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t0 := mustTime(t, "2026-11-17T23:00:00Z")
+			at0, at1 := t0, t0.Add(10*time.Minute)
+			q0 := agyCard(id, 100, t0.Add(7*24*time.Hour))
+			q0.ReadAt = &at0
+			noteQuotaHistoryContext(t.Context(), []SubscriptionQuota{q0}, at0)
+			oldReset := t0.Add(3 * 24 * time.Hour)
+			q1 := agyCard(id, 5, oldReset)
+			q1.ReadAt = &at1
+			qs := []SubscriptionQuota{q1}
+			noteQuotaHistoryContext(t.Context(), qs, at1)
+			if qs[0].Windows[1].Used != 95 || !qs[0].Windows[1].ResetsAt.Equal(oldReset) {
+				t.Fatalf("plan card %s was rewritten as stale: %+v", id, qs[0].Windows[1])
+			}
+		})
+		t.Run("custom_http_"+id, func(t *testing.T) {
+			testenv.SetHome(t, t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := `{"providers":[{"id":"` + id + `","name":"Relay","chat":"https://relay.invalid/v1"}]}`
+			if err := os.WriteFile(Path(), []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t0 := mustTime(t, "2026-11-17T23:00:00Z")
+			at0, at1 := t0, t0.Add(10*time.Minute)
+			q0 := agyCard(id, 100, t0.Add(7*24*time.Hour))
+			q0.ReadAt = &at0
+			noteQuotaHistory([]SubscriptionQuota{q0}, at0)
+			oldReset := t0.Add(3 * 24 * time.Hour)
+			q1 := agyCard(id, 5, oldReset)
+			q1.ReadAt = &at1
+			qs := []SubscriptionQuota{q1}
+			noteQuotaHistory(qs, at1)
+			if qs[0].Windows[1].Used != 95 || !qs[0].Windows[1].ResetsAt.Equal(oldReset) {
+				t.Fatalf("custom HTTP %s card was rewritten as stale: %+v", id, qs[0].Windows[1])
+			}
+			pts := lineOf(t, QuotaHistories(t0.Add(-time.Hour), id, "a@x.com"), "a@x.com", "Gemini · 7 days")
+			if len(pts) != 2 {
+				t.Fatalf("custom HTTP %s history dropped a reading: %+v", id, pts)
+			}
+		})
+	}
+	t.Run("qualified_plugin_under_bare_collision", func(t *testing.T) {
+		testenv.SetHome(t, t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(Path(), []byte(`{"providers":[{"id":"agy-cli","name":"Relay","chat":"https://relay.invalid/v1"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t0 := mustTime(t, "2026-11-17T23:00:00Z")
+		at0, at1 := t0, t0.Add(10*time.Minute)
+		newReset, oldReset := t0.Add(7*24*time.Hour), t0.Add(3*24*time.Hour)
+		q0 := agyCard(AgyCLIID+"-plugin", 100, newReset)
+		q0.ReadAt = &at0
+		noteQuotaHistory([]SubscriptionQuota{q0}, at0)
+		q1 := agyCard(AgyCLIID+"-plugin", 5, oldReset)
+		q1.ReadAt = &at1
+		qs := []SubscriptionQuota{q1}
+		noteQuotaHistory(qs, at1)
+		if qs[0].Windows[1].Used != 0 || !qs[0].Windows[1].ResetsAt.Equal(newReset) {
+			t.Fatalf("agy-cli-plugin card lost stale-replica guard under bare collision: %+v", qs[0].Windows[1])
+		}
+		proven := SubscriptionQuota{Provider: AgyCLIID + "-plugin", pluginUsage: &pluginUsageSelection{Agent: "plugin:" + AgyCLIID}}
+		otherPlugin := SubscriptionQuota{Provider: AgyCLIID + "-plugin", pluginUsage: &pluginUsageSelection{Agent: "plugin:other"}}
+		if !staleWindowCard(proven, true) || staleWindowCard(proven, false) || staleWindowCard(otherPlugin, true) {
+			t.Fatalf("staleWindowCard provenance check failed")
+		}
+	})
+}

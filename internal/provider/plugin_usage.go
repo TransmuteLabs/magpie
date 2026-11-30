@@ -121,6 +121,9 @@ func UsageWithheldCards() map[string]string {
 	for _, pp := range plugin.Cached() {
 		if usageWithheld[pp.ID] {
 			id := PluginID(pp.ID)
+			if customIDs()[id] {
+				continue
+			}
 			if _, seen := names[id]; seen {
 				continue
 			}
@@ -140,6 +143,9 @@ func UsageWithheldCards() map[string]string {
 func UsageUnread(agent string) string {
 	id := strings.TrimPrefix(agent, "plugin:")
 	if !usageWithheld[id] && !usageWithheld[strings.TrimSuffix(id, "-plugin")] {
+		return ""
+	}
+	if !strings.HasPrefix(agent, "plugin:") && customIDs()[agent] {
 		return ""
 	}
 	if pp, ok := pluginOfAgent(agent); ok {

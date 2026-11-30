@@ -137,3 +137,56 @@ func TestUsageUnreadSaysWhy(t *testing.T) {
 		t.Fatalf("UsageUnread(antigravity) with its plugin = %q", got)
 	}
 }
+
+// TestUsageWithheldAndUnreadIgnoreCustomHTTP verifies that saved custom HTTP
+// providers (bare agy-cli or suffixed agy-cli-plugin) never inherit the
+// Antigravity withheld-usage card or unread-reason policy, while the plugin
+// itself keeps its withheld status under its active id and plugin:agy-cli.
+func TestUsageWithheldAndUnreadIgnoreCustomHTTP(t *testing.T) {
+	t.Run("bare_http_collision", func(t *testing.T) {
+		agyWorld(t, true)
+		if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(Path(), []byte(`{"providers":[{"id":"agy-cli","name":"Relay bare","chat":"https://relay.invalid/v1"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		withheld := UsageWithheldCards()
+		if withheld[agyCLIID] != "" {
+			t.Fatalf("UsageWithheldCards included custom HTTP %s: %+v", agyCLIID, withheld)
+		}
+		if withheld[agyCLIID+"-plugin"] == "" {
+			t.Fatalf("UsageWithheldCards omitted qualified plugin %s-plugin: %+v", agyCLIID, withheld)
+		}
+		if got := UsageUnread(agyCLIID); got != "" {
+			t.Fatalf("UsageUnread(custom HTTP %s) = %q, want empty", agyCLIID, got)
+		}
+		for _, agent := range []string{agyCLIID + "-plugin", "plugin:" + agyCLIID} {
+			if got := UsageUnread(agent); !strings.Contains(got, "usage not read") {
+				t.Fatalf("UsageUnread(%q) = %q, want withheld reason", agent, got)
+			}
+		}
+	})
+	t.Run("bare_and_suffixed_http_collision", func(t *testing.T) {
+		agyWorld(t, true)
+		if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := `{"providers":[{"id":"agy-cli","name":"Relay bare","chat":"https://relay.invalid/v1"},{"id":"agy-cli-plugin","name":"Relay suffixed","chat":"https://relay.invalid/v1"}]}`
+		if err := os.WriteFile(Path(), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		withheld := UsageWithheldCards()
+		if withheld[agyCLIID] != "" || withheld[agyCLIID+"-plugin"] != "" {
+			t.Fatalf("UsageWithheldCards leaked onto custom HTTP ids: %+v", withheld)
+		}
+		for _, id := range []string{agyCLIID, agyCLIID + "-plugin"} {
+			if got := UsageUnread(id); got != "" {
+				t.Fatalf("UsageUnread(custom HTTP %s) = %q, want empty", id, got)
+			}
+		}
+		if got := UsageUnread("plugin:" + agyCLIID); !strings.Contains(got, "usage not read") {
+			t.Fatalf("UsageUnread(plugin:%s) = %q, want withheld reason", agyCLIID, got)
+		}
+	})
+}

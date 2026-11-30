@@ -2811,7 +2811,7 @@ func (p Provider) listPriceIn(c priceCats, model string) (catalog.Price, bool, i
 		if p.servedByAntigravity() {
 			pr = atLeastOriginal(model, pr)
 		} else {
-			pr = agyScoped(model, pr)
+			pr = p.agyScopedFor(model, pr)
 		}
 	}
 	return pr, ok, from

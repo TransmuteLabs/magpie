@@ -25,6 +25,25 @@ import "time"
 // window a reset already replaced.
 var staleWindowVendors = map[string]bool{agyCLIID: true, agyCLIID + "-plugin": true, "antigravity": true, "antigravity-plugin": true}
 
+// staleWindowProvider reports whether id currently names a Google Code
+// Assist quota provider rather than a saved custom HTTP provider.
+func staleWindowProvider(id string) bool {
+	return staleWindowVendors[id] && !customIDs()[id]
+}
+
+// staleWindowCard reports whether q is a Google Code Assist subscription
+// quota card whose readings can flip to a stale replica after a reset.
+// Plan-quota HTTP cards and saved custom HTTP providers never trigger it.
+func staleWindowCard(q SubscriptionQuota, subscription bool) bool {
+	if !subscription || q.From != "" || q.extensionUsage != nil {
+		return false
+	}
+	if q.pluginUsage != nil {
+		return q.pluginUsage.Agent == "plugin:"+agyCLIID || q.pluginUsage.Agent == "plugin:antigravity"
+	}
+	return staleWindowProvider(q.Provider)
+}
+
 // staleAfter is whether p, read after newest, is of a window that began
 // before newest's did while newest's still runs: the reset newest tells
 // had happened by then.
@@ -40,9 +59,13 @@ func staleAfter(newest, p QuotaPoint) bool {
 // without the readings of a window a later one had replaced; pts itself,
 // when there are none.
 func withoutStale(provider string, pts []QuotaPoint) []QuotaPoint {
-	if !staleWindowVendors[provider] {
+	if !staleWindowProvider(provider) {
 		return pts
 	}
+	return filterStalePoints(pts)
+}
+
+func filterStalePoints(pts []QuotaPoint) []QuotaPoint {
 	var out []QuotaPoint
 	for i, p := range pts {
 		if out == nil {

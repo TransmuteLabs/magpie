@@ -43,21 +43,41 @@ func atLeastOriginal(model string, pr catalog.Price) catalog.Price {
 	return pr
 }
 
+// agyUnclaimedID reports whether id names an Antigravity or agy-cli route
+// not occupied by a saved custom provider.
+func agyUnclaimedID(id string) bool {
+	switch id {
+	case "antigravity", "antigravity-plugin", agyCLIID, agyCLIID + "-plugin":
+		return !customIDs()[id]
+	}
+	return false
+}
+
 // agyOnlyID is whether model is a name only Antigravity gives: one of its
 // Orchestrator role ids (antigravityRoles), or any id under its own route
-// (agy-cli/, agy-cli-plugin/, antigravity/).
+// (agy-cli/, agy-cli-plugin/, antigravity/, antigravity-plugin/) when no
+// saved custom provider owns that id.
 func agyOnlyID(model string) bool {
 	l := strings.ToLower(strings.TrimSpace(model))
-	if id, _, qualified := strings.Cut(l, "/"); qualified {
-		switch id {
-		case "antigravity", agyCLIID + "-plugin":
-			return true
-		case agyCLIID:
-			return PluginID(agyCLIID) == agyCLIID
-		}
+	if id, _, qualified := strings.Cut(l, "/"); qualified && agyUnclaimedID(id) {
+		return true
 	}
 	_, ok := antigravityRole(l)
 	return ok
+}
+
+// agyScopedFor is agyScoped for a model priced on p: a custom HTTP provider's
+// own route prefix does not inherit Antigravity pricing even before it is
+// saved in providers.json, while Orchestrator role ids still do.
+func (p Provider) agyScopedFor(model string, pr catalog.Price) catalog.Price {
+	l := strings.ToLower(strings.TrimSpace(model))
+	if id, _, qualified := strings.Cut(l, "/"); qualified && p.Account == nil && hasEndpoint(p) && id == strings.ToLower(strings.TrimSpace(p.ID)) {
+		if _, ok := antigravityRole(l); ok {
+			return atLeastOriginal(model, pr)
+		}
+		return pr
+	}
+	return agyScoped(model, pr)
 }
 
 // agyScoped is pr, a price found for model without saying who charges it,
@@ -79,9 +99,15 @@ func AgyScoped(model string, pr catalog.Price) catalog.Price { return agyScoped(
 func AgyPriced(model string, pr catalog.Price) catalog.Price { return atLeastOriginal(model, pr) }
 
 // servedByAntigravity is whether p is an Antigravity route: the built-in's
-// accounts, or the agy-cli plugin's.
+// accounts, the agy-cli plugin's, or a signed-out Antigravity id not owned
+// by a saved custom provider.
 func (p Provider) servedByAntigravity() bool {
-	return p.ID == "antigravity" || p.ID == agyCLIID && !hasEndpoint(p) ||
-		p.Account != nil && p.Account.Agent == "antigravity" ||
-		p.PluginProvider() == "antigravity" || p.PluginProvider() == agyCLIID
+	if p.Account != nil {
+		return p.Account.Agent == "antigravity" ||
+			p.PluginProvider() == "antigravity" || p.PluginProvider() == agyCLIID
+	}
+	if hasEndpoint(p) {
+		return false
+	}
+	return agyUnclaimedID(strings.ToLower(strings.TrimSpace(p.ID)))
 }
