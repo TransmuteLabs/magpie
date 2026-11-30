@@ -17,9 +17,12 @@ Other module actions keep their existing dispatch.
 The low-level host entry point is `Lease.CallWithProcess`. The checked adapter,
 `agent.ResolveExtensionProcess`, resolves a declared agent against its ordinary
 owned binding, package/configuration revision, file-plan contents, shell
-snapshots and executable selection. It uses that binding's existing launch
-arguments, model flag and environment, followed by the recipe's literal
-arguments. Resume/source selection remains a separate owner.
+snapshots and PATH executable selection. It explicitly refuses descriptors
+declaring `launch.executable` or `launch.managedProfile`, whether standalone or
+attached to a `profile.target`, while keeping PATH-based and file-only bindings
+compatible. It uses that binding's existing launch arguments, model flag and
+environment, followed by the recipe's literal arguments. Resume/source selection
+remains a separate owner.
 
 ## Authority and lifetime
 
@@ -119,7 +122,8 @@ and strict params; two transport tests have named old-SDK RED assertions.
 pipes, large lossless bytes, no-replay, revoked publication, parent/lease/
 module/config/account/profile/executable lifetime, admission barriers and
 explicit outcomes. `internal/agent/extension_process_test.go` checks ordinary
-launch resolution, literal argv, retained revisions and changed files.
+launch resolution, literal argv, retained revisions, changed files, and
+explicit refusal of packaged and managed-profile descriptors.
 
 `internal/extension/process_integration_test.go` installs synthetic exec,
 native and Bun modules through the ordinary package owner, calls ordinary
