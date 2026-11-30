@@ -1178,7 +1178,7 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 	if p.Account != nil && p.Account.Agent == p.ID {
 		out.SignInMoves = provider.SignInMovesOf(p.ID)
 	}
-	if p.AutoSwitch {
+	if p.AutoSwitch && p.PluginProvider() == provider.AgyCLIID {
 		out.AgyWait = provider.AgyWaiting()
 	}
 	out.AgentChoices = agentChoicesOf(p)

@@ -38,20 +38,24 @@ func askWith(t *testing.T, id, answer string) (string, error) {
 // window's risk step does (WdBlink_ on X: an agy-cli account was suspended
 // after use from Claude Code).
 func TestAgyCLISignInSaysTheRiskFirst(t *testing.T) {
-	out, err := askWith(t, "agy-cli", "n\n")
-	if err == nil {
-		t.Fatal("a no went on to sign in")
-	}
-	if !strings.Contains(out, provider.AntigravityRisk) {
-		t.Fatalf("the risk isn't said: %q", out)
+	for _, id := range []string{provider.AgyCLIID, provider.AgyCLIID + "-plugin"} {
+		t.Run(id, func(t *testing.T) {
+			out, err := askWith(t, id, "n\n")
+			if err == nil {
+				t.Fatal("a no went on to sign in")
+			}
+			if !strings.Contains(out, provider.AntigravityRisk) {
+				t.Fatalf("the risk isn't said: %q", out)
+			}
+			if _, err := askWith(t, id, "y\n"); err != nil {
+				t.Fatalf("a yes was refused: %v", err)
+			}
+		})
 	}
 	for _, word := range []string{"magpie", "safe"} {
 		if strings.Contains(strings.ToLower(provider.AntigravityRisk), word) {
 			t.Fatalf("the risk says %q: %s", word, provider.AntigravityRisk)
 		}
-	}
-	if _, err := askWith(t, "agy-cli", "y\n"); err != nil {
-		t.Fatalf("a yes was refused: %v", err)
 	}
 	// a subscription with no risk is asked nothing
 	if out, err := askWith(t, "openai", ""); err != nil || out != "" {

@@ -622,7 +622,7 @@ func untilShort(d time.Duration) string {
 // signInRisks are what is said before a sign-in to a subscription whose
 // vendor may suspend an account used from another agent, as the window's
 // risk step says it.
-var signInRisks = map[string]string{"antigravity": provider.AntigravityRisk, "agy-cli": provider.AntigravityRisk,
+var signInRisks = map[string]string{"antigravity": provider.AntigravityRisk, provider.AgyCLIID: provider.AntigravityRisk, provider.AgyCLIID + "-plugin": provider.AntigravityRisk,
 	"claude": provider.ClaudeRisk, "workbuddy": provider.WorkBuddyRisk, "workbuddy-ai": provider.WorkBuddyRisk}
 
 // askRisk says id's risk, if it has one, and asks before signing in.
@@ -908,8 +908,8 @@ func importAccounts(args []string) error {
 		if pp, ok := provider.PluginOf(id); ok && pp.ImportFrom != "" {
 			say = []string{pp.ImportFrom}
 		}
-		if id == "agy-cli" {
-			say = append([]string{provider.AntigravityRisk}, say...)
+		if id == provider.AgyCLIID || id == provider.AgyCLIID+"-plugin" {
+			say = append([]string{signInRisks[id]}, say...)
 		}
 	}
 	for _, s := range say {
@@ -1347,12 +1347,13 @@ func switchOnlyCmd(args []string) error {
 		return fmt.Errorf("%s", usage)
 	}
 	id := strings.ToLower(args[0])
-	if id != "codex" && id != "claude" && id != "agy-cli" {
-		return fmt.Errorf("%s", usage)
-	}
 	target := id
-	if id == provider.AgyCLIID {
-		target = provider.PluginID(id)
+	if id != "codex" && id != "claude" {
+		target = agyCLISettingID(id)
+		if target == "" {
+			return fmt.Errorf("%s", usage)
+		}
+		id = provider.AgyCLIID
 	}
 	if len(args) == 1 {
 		on := provider.SwitchOnly(target)
@@ -1409,10 +1410,13 @@ func switchOnlyCmd(args []string) error {
 // or off it says which it is.
 func autoSwitchCmd(args []string) error {
 	const usage = "usage: magpie accounts auto-switch agy-cli [on|off]"
-	if len(args) < 1 || len(args) > 2 || strings.ToLower(args[0]) != "agy-cli" {
+	if len(args) < 1 || len(args) > 2 {
 		return fmt.Errorf("%s", usage)
 	}
-	id := provider.PluginID(provider.AgyCLIID)
+	id := agyCLISettingID(strings.ToLower(args[0]))
+	if id == "" {
+		return fmt.Errorf("%s", usage)
+	}
 	if len(args) == 1 {
 		p, err := provider.Find(id)
 		switch {
@@ -1442,4 +1446,18 @@ func autoSwitchCmd(args []string) error {
 		fmt.Println(green.Render("✓"), "agy's account changes only when you pick one (magpie accounts switch agy-cli <email>)")
 	}
 	return nil
+}
+
+// agyCLISettingID accepts the command's agent name and the plugin's
+// qualified provider ID when a custom relay owns the unqualified ID.
+func agyCLISettingID(name string) string {
+	switch name {
+	case provider.AgyCLIID:
+		return provider.PluginID(provider.AgyCLIID)
+	case provider.AgyCLIID + "-plugin":
+		if id := provider.PluginID(provider.AgyCLIID); id == name {
+			return id
+		}
+	}
+	return ""
 }

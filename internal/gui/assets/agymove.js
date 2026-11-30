@@ -40,8 +40,9 @@ window.agyMoveLine = function () {
       renderMovable();
     }
   };
+  const agy = providers.plugins?.find((plugin) => plugin.pid === "agy-cli");
   return depLine("agy-move", t("Antigravity's accounts can move to Antigravity (local agy CLI)"),
-    agySaid?.why || [t("{users} move as they are.", { users: named.length ? named.join(t(", ")) : t("{n} accounts", { n: users.length }) }), hasLogins("agy-cli") ? "" : t(AGY_RISK)].filter(Boolean).join(/^(zh|ja)/.test(locale) ? "" : " "), hide, go);
+    agySaid?.why || [t("{users} move as they are.", { users: named.length ? named.join(t(", ")) : t("{n} accounts", { n: users.length }) }), hasLogins(agy?.id ?? "agy-cli") ? "" : t(AGY_RISK)].filter(Boolean).join(/^(zh|ja)/.test(locale) ? "" : " "), hide, go);
 };
 
 // withdrawnLine: a withdrawn plugin still on. Beside the plugin to use
