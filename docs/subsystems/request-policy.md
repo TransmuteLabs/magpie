@@ -39,6 +39,9 @@ Image and video creation and retrieval use the budget attached by
 share that budget across accounts and group members, including creation delegated
 by MCP tools. Retrieval closes each refused routing attempt before a wait or
 handoff, so the final trace reflects the real dispatch order.
+Video creation charges a short wait to the account that refused the request
+and repeats on that account. A handoff selects the next eligible group
+member with its own account constraints.
 
 Chat protocol adapters check the SDK outcome after closing an error
 response, before changing their compatibility cache or retrying another

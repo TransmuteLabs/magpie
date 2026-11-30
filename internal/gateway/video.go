@@ -1290,6 +1290,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		v       videoStart
 		code    int
 		skipped []string
+		waitOn  *videoStart
 	)
 	var heard heardHeaders
 	for i := 0; i < len(tries); i++ {
@@ -1298,7 +1299,13 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		at := time.Now()
 		heard.put(nil)
 		tryCtx := withReplySink(ctx, m.Provider.ID, heard.put)
-		v, code, err = s.startVideo(tryCtx, memberOn(r, g, m), m.Provider, m.Model, f)
+		if waitOn != nil {
+			pinned := *waitOn
+			waitOn = nil
+			v, code, err = s.startVideoOn(tryCtx, memberOn(r, g, m), pinned.p, m.Model, f, true, pinned.onKey)
+		} else {
+			v, code, err = s.startVideo(tryCtx, memberOn(r, g, m), m.Provider, m.Model, f)
+		}
 		p, call.Provider = v.p, v.p.ID
 		status, outcome := extensionSideOutcome(r.Context(), w, extensionAttempt, err != nil || code >= 400)
 		if outcome != nil {
@@ -1314,17 +1321,25 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 			next := nextPolicyCandidate(ctx, policyMemberCandidates(tries), i+1)
 			decision := resolveFinalPolicy(selectedContext, selected, refusal, next >= 0, nil)
 			code, err = policyStatus(refusal), errors.New(finalPolicyMessage(refusal))
-			if decision.Action == requestpolicy.ActionWait {
-				extensionAttempt.ClearFinalRefusal()
+			if decision.Action == requestpolicy.ActionWait && ctx.Err() == nil {
+				pinned := v
+				waitOn = &pinned
+				extensionAttempt.RetryFinalRefusal()
 				i--
 				continue
 			}
-			if decision.Action == requestpolicy.ActionNext {
+			if decision.Action == requestpolicy.ActionNext && ctx.Err() == nil {
+				skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
 				extensionAttempt.ClearFinalRefusal()
 				i = next - 1
 				continue
 			}
-			policyFailureHeaders(w, decision)
+			if r.Context().Err() != nil {
+				cancelCode, cancelMsg := canceled(r.Context())
+				code, err = cancelCode, errors.New(cancelMsg)
+			} else {
+				policyFailureHeaders(w, decision)
+			}
 			break
 		}
 		// a group's next member is asked as a chat's would be: while this
@@ -1418,13 +1433,22 @@ type videoStart struct {
 // failure before any vendor is asked (the model makes no videos, a key may
 // use none of the provider's keys) has asked unset.
 func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Provider, model string, f filming) (videoStart, int, error) {
+	return s.startVideoOn(ctx, r, p, model, f, false, false)
+}
+
+func (s *Server) startVideoOn(ctx context.Context, r *http.Request, p provider.Provider, model string, f filming, pinned, pinnedOnKey bool) (videoStart, int, error) {
 	// the headers the user gave the video model
 	ctx = provider.WithModel(ctx, p.ID, model)
 	// the provider's other keys to start the video on, when the first
 	// says it doesn't serve the model
 	var keys []candidate
 	onKey := false
-	if !p.IsRemoteMagpie() && filmsCustom(p, model) {
+	if pinned {
+		onKey = pinnedOnKey
+		if keyWho, held := accountHolds(r); held && (p.Account != nil || p.Key != "") && !accountAllowed(keyWho, p, provider.CurrentAccountIDs(r.Context())) {
+			return videoStart{p: p}, 403, errors.New(keyAccountsError(keyWho, f.Model))
+		}
+	} else if !p.IsRemoteMagpie() && filmsCustom(p, model) {
 		// at a provider's own videos API: sent on the first key a chat
 		// for the model would go to (#1657), never one whose own list of
 		// models leaves it out, nor one the calling key may not use
@@ -1542,14 +1566,18 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 	if dashscope {
 		extra = dashScopeAsync
 	}
-	heardReply(ctx, p, nil)
-	b, code, err := s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
+	send := func(target provider.Provider) ([]byte, int, error) {
+		heardReply(ctx, target, nil)
+		selected := candidateOf(target, model)
+		sendCtx := requestpolicy.WithSelection(ctx, selected.restID(), target.OwnModelID(model))
+		return s.sendWith(sendCtx, target, http.MethodPost, at, "application/json", body, true, extra)
+	}
+	b, code, err := send(p)
 	// a key answering 404 that it doesn't serve the model hands it to the
 	// next (#1657), as a drawing does; the id names the key that started it
 	for ; err != nil && len(keys) > 0 && ctx.Err() == nil && extensionAllowsWireRetry(ctx) && (keyLacksModel(code, err) || minimax && minimaxLacksH3(b)); keys = keys[1:] {
 		p = keys[0].p
-		heardReply(ctx, p, nil)
-		b, code, err = s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
+		b, code, err = send(p)
 	}
 	if dashscope {
 		if err != nil {
