@@ -494,6 +494,17 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 			shown: func(s settingsJSON) bool { return s.DiscordSet && s.DiscordWebhook == "" },
 		},
 		{
+			name: "update-hook",
+			path: "/api/settings/update-hook",
+			body: `{"hook":"https://watchtower.example/fixture","token":"fixture-hook-token"}`,
+			saved: func(s settings.Settings) bool {
+				return s.UpdateHook == "https://watchtower.example/fixture" && s.UpdateHookToken == "fixture-hook-token"
+			},
+			shown: func(s settingsJSON) bool {
+				return s.UpdateHookHost == "watchtower.example" && s.UpdateHookTokenSet && s.UpdateHook == "" && s.UpdateHookToken == ""
+			},
+		},
+		{
 			name: "disabled-models",
 			path: "/api/settings/disabled-models",
 			body: `{"models":["*fixture-disabled*"]}`,

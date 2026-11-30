@@ -59,14 +59,14 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 		exe, err := updateExecutable()
 		var hook update.Hook
 		switch {
-		case follow == nil:
-			return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
+		case follow == nil || err != nil:
+			if hook = update.HookOf(s); app != "" || !updateInContainer() || !hook.On() {
+				return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
+			}
 		case app != "":
 			if update.Stuck(app) != "" || !update.Writable(filepath.Dir(app)) {
 				return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
 			}
-		case err != nil:
-			return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
 		default:
 			if p := updatePackagedBy(exe); p != nil {
 				return provider.RemoteUpdate{State: "unsupported", Why: "package", Manager: p.Name(), Command: p.Command()}

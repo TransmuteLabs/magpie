@@ -123,7 +123,7 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 	wasPackaged := updatePackagedBy
 	updatePackagedBy = func(string) *update.Packaged { return nil }
 	t.Cleanup(func() { updatePackagedBy = wasPackaged })
-	if remote := serveUpdateAsked(&serveFollow{exe: exe})("0.1.9999"); remote.State != "updating" {
+	if remote := serveUpdateAsked(nil)("0.1.9999"); remote.State != "updating" {
 		t.Fatalf("remote update: %+v", remote)
 	}
 	deadline := time.Now().Add(10 * time.Second)

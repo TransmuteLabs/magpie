@@ -47,8 +47,8 @@ func HookOf(s settings.Settings) Hook {
 	return Hook{}
 }
 
-// On is whether a hook is set.
-func (h Hook) On() bool { return h.URL != "" }
+// On reports whether a hook has a usable address and token.
+func (h Hook) On() bool { return h.URL != "" && settings.CheckUpdateHook(h.URL, h.Token) == nil }
 
 // Host is what may be said of the hook: its host and port, never its
 // login, path or query, which may hold its key.
@@ -73,6 +73,7 @@ var hookClient = &http.Client{
 	Transport: func() http.RoundTripper {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.Proxy = netproxy.Func
+		netproxy.TrustEnvRoots(t)
 		return netproxy.Dispatch(t)
 	}(),
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -151,8 +152,12 @@ func hookScrub(s string, h Hook) string {
 			s = strings.ReplaceAll(s, v, "…")
 		}
 	}
-	if u, err := url.Parse(h.URL); err == nil && u.RawQuery != "" {
-		s = strings.ReplaceAll(s, u.RawQuery, "…")
+	if u, err := url.Parse(h.URL); err == nil {
+		for _, v := range []string{u.RawQuery, u.EscapedPath(), u.Path} {
+			if v != "" && v != "/" {
+				s = strings.ReplaceAll(s, v, "…")
+			}
+		}
 	}
 	return s
 }

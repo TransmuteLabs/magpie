@@ -201,9 +201,11 @@ func (u *updater) waitFor(gen int) {
 		// the restart goes into, whatever the feed answers now
 		in := u.replaced()
 		u.mu.Unlock()
-		switch st := u.json().State; {
+		switch j := u.json(); {
 		case in:
-		case st == "ready":
+		case j.State == "available" && j.Hook != nil:
+			// The webhook can deploy a container once its release is known.
+		case j.State == "ready":
 			// the version downloaded and waiting is gone into as it is;
 			// with none (another magpie put it in), the feed is asked
 			// (recheck)
@@ -211,7 +213,7 @@ func (u *updater) waitFor(gen int) {
 			if u.asking() || u.json().State != "ready" {
 				continue
 			}
-		case st == "checking", st == "downloading":
+		case j.State == "checking", j.State == "downloading":
 			continue
 		default:
 			// nothing left to restart into (a newer one failed to download)
@@ -253,8 +255,8 @@ func (u *updater) autoTick(s settings.Settings) {
 	u.mu.Unlock()
 	// in a container the update webhook updates it, once per version
 	// (FireHook), with downloads automatic and nothing in flight
-	if hook := update.HookOf(s); imageVersion != "" && hook.On() {
-		if !s.NoAutoDownload && u.idle() {
+	if imageVersion != "" {
+		if hook := update.HookOf(s); hook.On() && !s.NoAutoDownload && u.idle() && !inUseAt(time.Now()) {
 			update.FireHook(hook, imageVersion, Version, false)
 		}
 		return

@@ -19,7 +19,7 @@ func CheckUpdateHook(hook, token string) error {
 		return nil
 	}
 	u, err := url.Parse(hook)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" || strings.ContainsAny(hook, " \t\r\n") {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(hook, " \t\r\n") {
 		return errors.New("an update webhook is an http:// or https:// address, like http://watchtower:8080/v1/update")
 	}
 	if strings.ContainsAny(token, "\r\n\x00") {

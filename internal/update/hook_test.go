@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // The update webhook's secrets: a redeploy webhook's path and query are its
@@ -154,7 +156,7 @@ func TestCallHookTimesOut(t *testing.T) {
 // An address the user typed that isn't one is refused before anything is
 // sent, and the refusal doesn't repeat it.
 func TestCallHookRefusesABadAddress(t *testing.T) {
-	for _, u := range []string{"ftp://watchtower/s3cr3t-path", "watchtower:8080/s3cr3t-path", "http:///s3cr3t-path", "http://watchtower/s3cr3t-path#x"} {
+	for _, u := range []string{"ftp://watchtower/s3cr3t-path", "watchtower:8080/s3cr3t-path", "http:///s3cr3t-path", "http://:8080/s3cr3t-path", "http://s3cr3t-token@watchtower/s3cr3t-path", "http://watchtower/s3cr3t-path#x"} {
 		err := CallHook(context.Background(), Hook{URL: u, Token: hookToken}, "0.1.5001", "0.1.5000")
 		if err == nil || secretIn(err.Error()) != "" {
 			t.Fatalf("%s: %v", u, err)
@@ -162,6 +164,23 @@ func TestCallHookRefusesABadAddress(t *testing.T) {
 	}
 	if err := CallHook(context.Background(), Hook{URL: "http://watchtower:8080/v1/update", Token: "a\nInjected: 1"}, "0.1.5001", "0.1.5000"); err == nil {
 		t.Fatal("a token of two lines was sent")
+	}
+}
+
+func TestUpdateHookEnvironmentRequiresUsableConfig(t *testing.T) {
+	t.Setenv("MAGPIE_UPDATE_HOOK", "ftp://watchtower/update")
+	t.Setenv("MAGPIE_UPDATE_HOOK_TOKEN", "")
+	if HookOf(settings.Settings{}).On() {
+		t.Fatal("an invalid environment URL was offered")
+	}
+	t.Setenv("MAGPIE_UPDATE_HOOK", "http://watchtower:8080/update")
+	t.Setenv("MAGPIE_UPDATE_HOOK_TOKEN", "two\nlines")
+	if HookOf(settings.Settings{}).On() {
+		t.Fatal("an invalid environment token was offered")
+	}
+	t.Setenv("MAGPIE_UPDATE_HOOK_TOKEN", "single-line")
+	if hook := HookOf(settings.Settings{}); !hook.On() || !hook.Env {
+		t.Fatal("a valid environment hook was not offered")
 	}
 }
 

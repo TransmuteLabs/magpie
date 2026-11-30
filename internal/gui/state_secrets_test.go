@@ -20,6 +20,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	const tg, dc = "7123:state-telegram-token", "https://discord.com/api/webhooks/1/state-discord-hook"
 	const poToken, poUser = "aStatePushoverTokenForTests001", "uStatePushoverUserKeyForTest01"
 	const otelToken = "state-otlp-header-token"
+	const hookURL, hookToken = "http://watchtower/state-webhook-secret", "state-webhook-token"
 	h := Handler(nil, nil)
 	call := func(method, path, body string) string {
 		t.Helper()
@@ -43,6 +44,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	s.TelegramToken, s.TelegramChat, s.DiscordWebhook = tg, "12345", dc
 	s.PushoverToken, s.PushoverUser = poToken, poUser
 	s.OTel.Headers = map[string]string{"Authorization": "Bearer " + otelToken}
+	s.UpdateHook, s.UpdateHookToken = hookURL, hookToken
 	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 		if path == "/api/state?last=1" && body == "null\n" {
 			t.Fatal("no state was kept for the next start")
 		}
-		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser, otelToken} {
+		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser, otelToken, "state-webhook-secret", hookToken} {
 			if strings.Contains(body, secret) {
 				t.Errorf("%s carries %q", path, secret)
 			}
@@ -69,5 +71,8 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	}
 	if after.OTel.Headers["Authorization"] != "Bearer "+otelToken {
 		t.Fatal("the observability credential on disk was changed")
+	}
+	if after.UpdateHook != hookURL || after.UpdateHookToken != hookToken {
+		t.Fatal("the webhook settings on disk were changed")
 	}
 }

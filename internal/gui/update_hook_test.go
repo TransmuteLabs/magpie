@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/update"
 )
@@ -38,7 +39,8 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 	t.Cleanup(func() { inContainer = wasC })
 	inContainer = func() bool { return true }
 
-	u := freshUpdater(t, false)
+	u, stop := freshUpdater(t, false)
+	t.Cleanup(stop)
 	u.state, u.latest, u.stuck, u.asked = "available", &update.Release{Version: "0.1.5001", URL: "https://github.com/yetone/magpie/releases/tag/v0.1.5001"}, "container", time.Now()
 	j := u.json()
 	if j.Hook == nil || j.Hook.Host != host || j.Hook.State != "" || j.Stuck != "" || j.URL != "" {
@@ -103,13 +105,36 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 
 	// A remote asks this Magpie to check. The webhook receives the
 	// locally offered release even when the remote runs a newer one.
+	busy := &fakeBusy{}
+	quick(t, busy, u)
+	const want = "0.1.9999"
 	u.mu.Lock()
 	u.asked = time.Now()
+	u.state = "latest"
+	u.mu.Unlock()
+	if got := u.updateAsked(want); got.State != "current" {
+		t.Fatalf("remote with no update on the local channel: %+v", got)
+	}
+	u.mu.Lock()
+	u.state = "checking"
+	u.mu.Unlock()
+	if got := u.updateAsked(want); got.State != "updating" {
+		t.Fatalf("remote while the feed is still checking: %+v", got)
+	}
+	if waiting, _ := u.waitingFor(); !waiting {
+		t.Fatal("the remote update was not queued")
+	}
+	busy.set(gateway.Busy{Requests: 1})
+	u.mu.Lock()
+	u.state = "available"
 	u.latest = &update.Release{Version: "0.1.5003"}
 	u.mu.Unlock()
-	if got := u.updateAsked("0.1.9999"); got.State != "updating" {
-		t.Fatalf("remote update: %+v", got)
+	select {
+	case got := <-asked:
+		t.Fatalf("the webhook was asked while the gateway was busy: %q", got)
+	case <-time.After(50 * time.Millisecond):
 	}
+	busy.set(gateway.Busy{})
 	select {
 	case got := <-asked:
 		if !strings.Contains(got, `"version":"0.1.5003"`) {

@@ -30,18 +30,21 @@ func (u *updater) updateAsked(want string) provider.RemoteUpdate {
 	u.mu.Lock()
 	restart, bundle, exe, stuck, packaged := u.autoRestart, u.bundle, u.exe, u.stuck, u.packaged
 	u.mu.Unlock()
-	if stuck == "container" && update.HookOf(s).On() {
-		// A remote ask triggers a check. The image comes from this
-		// installation's selected feed and channel, as for a binary update.
+	if hook := update.HookOf(s); stuck == "container" && hook.On() {
+		// Use the local offer and wait for idle without holding the remote
+		// request open while this installation's feed answers.
 		if u.askedOver(time.Minute) {
-			u.recheck(false)
+			u.download()
+		} else if u.jsonWithHook("", hook).State == "latest" {
+			return provider.RemoteUpdate{State: "current"}
 		}
-		hook := update.UpdateHook()
-		j := u.jsonWithHook("", hook)
-		if j.Hook == nil || j.Latest == "" {
-			return provider.RemoteUpdate{State: "unsupported", Why: "container"}
-		}
-		update.FireHook(hook, j.Latest, j.Current, false)
+		u.waitIdle(func() bool {
+			s := settings.Shared()
+			hook := update.HookOf(s)
+			j := u.jsonWithHook("", hook)
+			return !s.NoAutoUpdate && !s.NoAutoDownload && j.Hook != nil &&
+				update.FireHook(hook, j.Latest, j.Current, false)
+		}, false)
 		return provider.RemoteUpdate{State: "updating"}
 	}
 	if bundle == "" && exe == "" || restart == nil {
