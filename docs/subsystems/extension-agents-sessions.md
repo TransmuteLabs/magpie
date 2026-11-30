@@ -238,6 +238,10 @@ Those final checks read current captures and owners without acquiring workers
 or calling a background-context manifest accessor. If exec returns, the CLI
 restores its previous working directory.
 
+An ordinary SDK `run` with an active PATH launch also stops the worker it
+used to prepare the profile before the final authority check. A packaged
+launch prepares from catalog and configuration metadata.
+
 The regressions are in
 [`extension_source_launch_test.go`](../../internal/sessions/extension_source_launch_test.go),
 [`extension_resume_test.go`](../../internal/agent/extension_resume_test.go),

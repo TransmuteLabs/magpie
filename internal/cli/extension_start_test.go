@@ -59,17 +59,30 @@ func TestSDKAgentLaunchCLIUsesOrdinaryStarterAndRefusesDisabledOwner(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	refreshOwner := func() {
+		t.Helper()
+		host = extension.Default()
+		a, err = agent.Find("sdk-start")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	oldExec, oldLook := startExec, startLook
 	t.Cleanup(func() { startExec, startLook = oldExec, oldLook })
+	var launchHost *extension.Manager
 	startLook = func(bin string) (string, error) {
 		if bin != "sdk-launch" {
 			return "", errors.New("unexpected executable")
 		}
+		launchHost = extension.Default()
 		return filepath.Join(source, bin), nil
 	}
 	calls := 0
 	var arguments, environment []string
 	startExec = func(_, _ string, args, env []string) error {
+		if launchHost.Running(manifest.ID) {
+			t.Fatal("SDK worker still running at foreground exec")
+		}
 		calls++
 		arguments, environment = slices.Clone(args), slices.Clone(env)
 		return nil
@@ -119,6 +132,7 @@ func TestSDKAgentLaunchCLIUsesOrdinaryStarterAndRefusesDisabledOwner(t *testing.
 		!slices.Equal(arguments, []string{"login"}) || !slices.Contains(environment, "SDK_LAUNCH_URL=own-account") {
 		t.Fatal("declared plain command inherited the SDK gateway", arguments, err)
 	}
+	refreshOwner()
 	t.Run("without worker at exec", func(t *testing.T) {
 		look := startLook
 		defer func() { startLook = look }()
@@ -154,11 +168,7 @@ func TestSDKAgentLaunchCLIUsesOrdinaryStarterAndRefusesDisabledOwner(t *testing.
 			t.Fatal("final SDK launch admission needed the worker", err)
 		}
 	})
-	host = extension.Default()
-	a, err = agent.Find("sdk-start")
-	if err != nil {
-		t.Fatal(err)
-	}
+	refreshOwner()
 	t.Run("config", func(t *testing.T) {
 		config, err := host.ModuleConfig(t.Context(), manifest.ID)
 		if err != nil {
@@ -169,6 +179,7 @@ func TestSDKAgentLaunchCLIUsesOrdinaryStarterAndRefusesDisabledOwner(t *testing.
 			return err
 		}, "hello")
 	})
+	refreshOwner()
 	if err := a.Sync(); err != nil {
 		t.Fatal(err)
 	}
@@ -183,12 +194,14 @@ func TestSDKAgentLaunchCLIUsesOrdinaryStarterAndRefusesDisabledOwner(t *testing.
 		}
 		refuseAfterLookup(t, func() error { _, err := host.Install(t.Context(), source); return err }, "hello")
 	})
+	refreshOwner()
 	if err := a.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("disconnected", func(t *testing.T) {
 		refuseAfterLookup(t, a.Disconnect, "hello")
 	})
+	refreshOwner()
 	if _, err := a.ConnectHow(); err != nil {
 		t.Fatal(err)
 	}

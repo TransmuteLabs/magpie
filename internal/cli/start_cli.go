@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -68,7 +69,21 @@ func startCmd(args []string) (ok bool, err error) {
 				return true, err
 			}
 			if prepared != nil {
-				return true, startRunChecked(prepared.Starting, args[2:], func() error { return prepared.Recheck(ctx) })
+				var launchHost *extension.Manager
+				if prepared.Starting.Active && prepared.Starting.Path == "" {
+					// The PATH launch acquired a worker to prepare its profile.
+					launchHost = extension.Default()
+				}
+				return true, startRunChecked(prepared.Starting, args[2:], func() error {
+					if launchHost != nil {
+						shutdown, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+						defer stop()
+						if err := launchHost.Close(shutdown); err != nil {
+							return fmt.Errorf("stop SDK helpers before agent launch: %w", err)
+						}
+					}
+					return prepared.Recheck(ctx)
+				})
 			}
 		}
 		return true, startRun(a.Start(), args[2:])
