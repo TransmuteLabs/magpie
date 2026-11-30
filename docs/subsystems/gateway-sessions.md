@@ -1610,8 +1610,9 @@ response id, or session, time, model and tokens: `keptKey`) is left out.
 Only numbers and ids are kept (`numbersOnly`: no error text, folder or
 file path), the files are 0600 and local (neither sync nor a backup
 carries `kept-calls/`), and they are written through `lastgood.Keep` and a
-renamed temp file under a lock across magpies. A month file that doesn't
-parse reads as its `.bak`, or counts nothing when that doesn't parse
+renamed temp file under a lock across magpies. If the archive lock is
+unavailable, deletion leaves the native session in place. A month file that
+doesn't parse reads as its `.bak`, or counts nothing when that doesn't parse
 either, and the next write copies it aside (`.bad-<time>`) before
 replacing it. A kept call is ~300 bytes, so a month of 1,000 deleted
 calls a day is ~9 MB, and a read of the last 30 days opens at most two

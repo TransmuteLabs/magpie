@@ -157,8 +157,10 @@ var (
 	keptGeneration uint64
 	// keptWrite holds one change of the files at a time in this magpie
 	// (the lock file, across magpies)
-	keptWrite sync.Mutex
+	keptWrite = filelock.Mutex{Path: func() string { return filepath.Join(keptCallsDir(), ".lock") }}
 )
+
+var errKeptLock = errors.New("locking kept calls")
 
 type keptRead struct {
 	size     int64
@@ -281,17 +283,6 @@ func keptChange(path string, change func([]keptCall) ([]keptCall, bool)) error {
 	return nil
 }
 
-// keptLock takes this magpie's and every other magpie's hold on the
-// month files.
-func keptLock() func() {
-	keptWrite.Lock()
-	unlock, _ := filelock.Lock(filepath.Join(keptCallsDir(), ".lock"), filelock.Wait)
-	return func() {
-		unlock()
-		keptWrite.Unlock()
-	}
-}
-
 // keepCallNumbers keeps calls' numbers, each tagged with trash (the trash entry
 // that holds their files, "" for none). A call kept already stays as it
 // is. It gives the month files written, as "<agent>/<month>".
@@ -312,7 +303,10 @@ func keepCallNumbers(calls []Call, trash string) ([]string, error) {
 		months = append(months, k)
 	}
 	slices.Sort(months)
-	defer keptLock()()
+	if !keptWrite.LockChecked() {
+		return nil, errKeptLock
+	}
+	defer keptWrite.Unlock()
 	var wrote []string
 	for _, k := range months {
 		agent, month, _ := strings.Cut(k, "/")
@@ -347,7 +341,10 @@ func unkeepTrash(trash string, months []string) error {
 	if trash == "" || len(months) == 0 {
 		return nil
 	}
-	defer keptLock()()
+	if !keptWrite.LockChecked() {
+		return errKeptLock
+	}
+	defer keptWrite.Unlock()
 	var errs []error
 	for _, k := range months {
 		agent, month, ok := strings.Cut(k, "/")
@@ -516,7 +513,11 @@ func keptDrop(calls []Call) {
 		return
 	}
 	slices.Sort(some)
-	defer keptLock()()
+	if !keptWrite.LockChecked() {
+		log.Printf("sessions: kept calls read again from their files stay: %v", errKeptLock)
+		return
+	}
+	defer keptWrite.Unlock()
 	for _, p := range some {
 		keys := by[p]
 		err := keptChange(p, func(had []keptCall) ([]keptCall, bool) {

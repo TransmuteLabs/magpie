@@ -46,6 +46,31 @@ func keptFilesOf(t *testing.T, agent string) []string {
 	return m
 }
 
+func TestDeleteKeepsSessionWhenArchiveLockIsUnavailable(t *testing.T) {
+	claude, _ := manageSetup(t)
+	source := filepath.Join(claude, "projects", "-work-app", mgCC+".jsonl")
+	before, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spentBy("claude").calls == 0 {
+		t.Fatal("no calls to archive")
+	}
+	if err := os.MkdirAll(filepath.Join(keptCallsDir(), ".lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Delete("claude", mgCC); err == nil || !strings.Contains(err.Error(), "locking kept calls") {
+		t.Fatalf("Delete with no archive lock: %v", err)
+	}
+	after, err := os.ReadFile(source)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("source changed or moved: %v", err)
+	}
+	if files := keptFilesOf(t, "claude"); len(files) != 0 {
+		t.Fatalf("wrote an unlocked archive: %v", files)
+	}
+}
+
 // naibo303 on Discord: deleting agy sessions on the Sessions page took what
 // they spent out of Usage. A session's calls are counted from its files,
 // so Delete keeps their numbers first, and Delete forever keeps them too.
