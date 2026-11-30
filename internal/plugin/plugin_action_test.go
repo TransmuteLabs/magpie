@@ -51,12 +51,16 @@ func TestPluginActionReadsTheCardFirst(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	r, err := AccountAction(ctx, "fakeco", "", "top-up")
+	r, err := AccountAction(ctx, "fakeco", "", "top-up", nil)
 	if err != nil || r.URL != "https://fake.example/top-up?acct=blue%40fake" {
 		t.Fatalf("top-up on a fresh host: %+v, %v", r, err)
 	}
+	stale := "earlier-sign-in"
+	if _, err := AccountAction(ctx, "fakeco", p.Accounts[0].Key, "top-up", &stale); err == nil || !strings.Contains(err.Error(), "sign-in changed") {
+		t.Fatalf("obsolete sign-in: %v", err)
+	}
 	for _, id := range []string{"fifth", "Bad ID!", "nolabel", ""} {
-		if _, err := AccountAction(ctx, "fakeco", "", id); err == nil || !strings.Contains(err.Error(), "doesn't have the action") {
+		if _, err := AccountAction(ctx, "fakeco", "", id, nil); err == nil || !strings.Contains(err.Error(), "doesn't have the action") {
 			t.Fatalf("%q: %v", id, err)
 		}
 	}
@@ -83,7 +87,7 @@ func TestPluginWithoutActionHook(t *testing.T) {
 	if err != nil || len(u.Actions) != 0 {
 		t.Fatalf("usage: %+v, %v", u.Actions, err)
 	}
-	if _, err := AccountAction(ctx, "fakeco", "", "top-up"); err == nil || !strings.Contains(err.Error(), "has no card actions") {
+	if _, err := AccountAction(ctx, "fakeco", "", "top-up", nil); err == nil || !strings.Contains(err.Error(), "has no card actions") {
 		t.Fatalf("a press: %v", err)
 	}
 }

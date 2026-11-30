@@ -3561,7 +3561,8 @@ async function usageOf(provider, account, signal) {
   if (!readAuth()[key]) throw new Error("not signed in")
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), signal === undefined ? undefined : { signal }))) ?? {}
+  const saved = savedAuth(key)
+  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), signal === undefined ? undefined : { signal }), saved)) ?? {}
   const when = (v) => {
     if (v === undefined || v === null || v === "") return ""
     const d = new Date(typeof v === "number" && v < 1e11 ? v * 1000 : v)
@@ -3610,7 +3611,7 @@ async function usageOf(provider, account, signal) {
       credits: !!w?.credits,
       balance: typeof w?.balance === "number" && isFinite(w.balance) ? Math.max(0, w.balance) : null, // null: not said
     })),
-    actions: actionsOf(provider, key, a, u.actions),
+    actions: actionsOf(provider, key, a, u.actions, authEpochOf(saved)),
   }
 }
 
@@ -3633,7 +3634,7 @@ async function usageOf(provider, account, signal) {
 const ACTION_ID = /^[a-z0-9_-]{1,40}$/
 const cardActionIDs = new Map()
 
-function actionsOf(provider, key, a, list) {
+function actionsOf(provider, key, a, list, epoch) {
   const out = []
   if (typeof a.action === "function" && Array.isArray(list)) {
     for (const x of list) {
@@ -3644,25 +3645,37 @@ function actionsOf(provider, key, a, list) {
       out.push({ id, label, confirm: typeof x.confirm === "string" ? x.confirm.trim().slice(0, 300) : "" })
     }
   }
-  cardActionIDs.set(provider + "\x00" + key, out.map((o) => o.id))
+  cardActionIDs.set(provider + "\x00" + key, { epoch, ids: out.map((o) => o.id) })
   return out
 }
 
-async function action({ provider, account, proxy, id }, signal) {
-  return via.run(proxy ?? "", () => actionOf(provider, account, id, signal))
+async function action({ provider, account, proxy, id, authEpoch }, signal) {
+  return via.run(proxy ?? "", () => actionOf(provider, account, id, authEpoch, signal))
 }
 
-async function actionOf(provider, account, id, signal) {
+async function actionOf(provider, account, id, expected, signal) {
   const a = auths().get(provider)?.auth
   if (typeof a?.action !== "function") throw new Error(`${provider}'s plugin has no card actions`)
   const key = accountKey(provider, account)
-  if (!readAuth()[key]) throw new Error("not signed in")
-  // a host started since the card was read reads it again first
-  if (!cardActionIDs.has(provider + "\x00" + key) && typeof a.usage === "function") await usageOf(provider, account, signal)
-  if (!(cardActionIDs.get(provider + "\x00" + key) ?? []).includes(id)) throw new Error(`the card doesn't have the action ${JSON.stringify(String(id))}`)
+  const cardKey = provider + "\x00" + key
+  const checkedAuth = () => {
+    const saved = savedAuth(key, true)
+    const epoch = authEpochOf(saved)
+    if (epoch === undefined || (expected !== undefined && (account !== key || epoch !== expected))) {
+      throw new Error("the card's sign-in changed; refresh its usage")
+    }
+    return saved
+  }
+  const epoch = authEpochOf(checkedAuth())
+  // A host started since the card was read reads it again first.
+  if (cardActionIDs.get(cardKey)?.epoch !== epoch && typeof a.usage === "function") await usageOf(provider, account, signal)
+  const card = cardActionIDs.get(cardKey)
+  if (card?.epoch !== epoch || !card.ids.includes(id)) throw new Error(`the card doesn't have the action ${JSON.stringify(String(id))}`)
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  const r = (await inScope(provider, key, () => a.action(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { id, ...(signal === undefined ? {} : { signal }) }))) ?? {}
+  const saved = checkedAuth()
+  if (authEpochOf(saved) !== epoch) throw new Error("the card's sign-in changed; refresh its usage")
+  const r = (await inScope(provider, key, () => a.action(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { id, ...(signal === undefined ? {} : { signal }) }), saved)) ?? {}
   let url = ""
   try {
     if (typeof r.url === "string" && new URL(r.url).protocol === "https:") url = new URL(r.url).href

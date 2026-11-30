@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -47,7 +49,14 @@ func (m *model) openCardActions() {
 	var items []agent.Option
 	for _, q := range m.quotas {
 		for i, a := range q.Actions {
-			v := q.Provider + "/" + q.User + "/" + a.ID
+			base := q.Provider + "/" + q.User + "/" + a.ID
+			v := base
+			for index := 2; ; index++ {
+				if _, exists := picks[v]; !exists {
+					break
+				}
+				v = fmt.Sprintf("%s (%d)", base, index)
+			}
 			picks[v] = pick{q, i}
 			who := q.Name
 			if q.User != "" {
@@ -66,7 +75,7 @@ func (m *model) openCardActions() {
 				return nil
 			}
 			q, a := p.q, p.q.Actions[p.i]
-			run := func() tea.Msg { return cardActionCmd(q, a.ID, a.Label) }
+			run := func() tea.Msg { return cardActionCmd(q, a) }
 			if a.Confirm == "" {
 				return run
 			}
@@ -88,20 +97,20 @@ func (m *model) openCardActions() {
 }
 
 // cardActionCmd has the plugin run the card's action id.
-func cardActionCmd(q provider.SubscriptionQuota, id, label string) tea.Msg {
+func cardActionCmd(q provider.SubscriptionQuota, action plugin.UsageAction) tea.Msg {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	r, err := runCardAction(ctx, q.Provider, q.User, id)
+	r, err := runCardAction(ctx, q.Provider, q.User, action.ID, action.Ref)
 	who := q.Name
 	if q.User != "" {
 		who += " · " + q.User
 	}
 	if err != nil {
-		return cardActionMsg{text: who + ": " + label + ": " + err.Error()}
+		return cardActionMsg{text: who + ": " + action.Label + ": " + err.Error()}
 	}
-	text := who + ": " + label + ": " + r.Message
+	text := who + ": " + action.Label + ": " + r.Message
 	if r.Message == "" {
-		text = who + ": " + label + ": " + tr("done")
+		text = who + ": " + action.Label + ": " + tr("done")
 	}
 	if r.URL != "" {
 		text += " · " + trf("open %s", r.URL)

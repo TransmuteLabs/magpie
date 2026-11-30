@@ -1762,6 +1762,7 @@ type UsageAction struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	Confirm string `json:"confirm,omitempty"`
+	Ref     string `json:"ref,omitempty"` // set by the provider after validating the local reading
 }
 
 // ActionResult is what came of a card action: Message is the plugin's
@@ -1775,9 +1776,13 @@ type ActionResult struct {
 // AccountAction runs the card action id for provider's account, as the
 // plugin's auth.action does it. Only an id the account's last usage
 // reading named runs; it is the user's click, never magpie's own.
-func AccountAction(ctx context.Context, provider, account, id string) (ActionResult, error) {
+func AccountAction(ctx context.Context, provider, account, id string, authEpoch *string) (ActionResult, error) {
 	var r ActionResult
-	err := Call(ctx, "action", map[string]any{"provider": provider, "account": account, "id": id, "proxy": proxyOf(ctx)}, &r)
+	params := map[string]any{"provider": provider, "account": account, "id": id, "proxy": proxyOf(ctx)}
+	if authEpoch != nil {
+		params["authEpoch"] = *authEpoch
+	}
+	err := Call(ctx, "action", params, &r)
 	return r, err
 }
 

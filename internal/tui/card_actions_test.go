@@ -19,7 +19,10 @@ func TestUsageCardActions(t *testing.T) {
 	var ran []string
 	was := runCardAction
 	t.Cleanup(func() { runCardAction = was })
-	runCardAction = func(_ context.Context, p, user, id string) (plugin.ActionResult, error) {
+	runCardAction = func(_ context.Context, p, user, id, ref string) (plugin.ActionResult, error) {
+		if ref != id+"-ref" {
+			t.Errorf("action %s got reference %q", id, ref)
+		}
 		ran = append(ran, p+"/"+user+" "+id)
 		return plugin.ActionResult{URL: "https://fake.example/top-up"}, nil
 	}
@@ -34,7 +37,7 @@ func TestUsageCardActions(t *testing.T) {
 	}
 
 	m.quotas = append(m.quotas, provider.SubscriptionQuota{Provider: "fakeco", Name: "FakeCo", User: "a@fake",
-		Actions: []plugin.UsageAction{{ID: "use-reset", Label: "Use a banked reset", Confirm: "Spends one banked reset."}, {ID: "top-up", Label: "Top up"}}})
+		Actions: []plugin.UsageAction{{ID: "use-reset", Ref: "use-reset-ref", Label: "Use a banked reset", Confirm: "Spends one banked reset."}, {ID: "top-up", Ref: "top-up-ref", Label: "Top up"}}})
 	if v := m.View(); !strings.Contains(v, "card actions") {
 		t.Fatalf("no card actions in the footer:\n%s", v)
 	}

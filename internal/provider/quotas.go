@@ -273,6 +273,9 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 	}
 	out := make([]Quota, 0, len(checked))
 	for index, q := range checked {
+		if allows != nil {
+			q.Actions = nil
+		}
 		last := readings[index].LastServedAt
 		r := Quota{Provider: q.Provider, Name: q.Name, Kind: q.Kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadError: q.ReadError,
 			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat,

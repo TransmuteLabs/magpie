@@ -91,7 +91,7 @@ func quotaActionCmd(args []string) error {
 			return fmt.Errorf("nothing done")
 		}
 	}
-	r, err := quotaActionRun(context.Background(), q.Provider, q.User, act.ID)
+	r, err := quotaActionRun(context.Background(), q.Provider, q.User, act.ID, act.Ref)
 	if err != nil {
 		return fmt.Errorf("%s: %s: %w", who, act.Label, err)
 	}

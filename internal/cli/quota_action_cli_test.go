@@ -21,7 +21,7 @@ func TestQuotaActionCmd(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	acts := []plugin.UsageAction{{ID: "use-reset", Label: "Use a banked reset", Confirm: "Spends one banked reset."}, {ID: "top-up", Label: "Top up"}}
+	acts := []plugin.UsageAction{{ID: "use-reset", Ref: "use-reset-ref", Label: "Use a banked reset", Confirm: "Spends one banked reset."}, {ID: "top-up", Ref: "top-up-ref", Label: "Top up"}}
 	cards := []provider.SubscriptionQuota{
 		{Provider: "fakeco", Name: "FakeCo", User: "a@fake", Actions: acts},
 		{Provider: "fakeco", Name: "FakeCo", User: "b@fake", Actions: acts},
@@ -31,7 +31,10 @@ func TestQuotaActionCmd(t *testing.T) {
 	wasCards, wasRun := quotaActionCards, quotaActionRun
 	t.Cleanup(func() { quotaActionCards, quotaActionRun = wasCards, wasRun })
 	quotaActionCards = func(context.Context) []provider.SubscriptionQuota { return cards }
-	quotaActionRun = func(_ context.Context, p, user, id string) (plugin.ActionResult, error) {
+	quotaActionRun = func(_ context.Context, p, user, id, ref string) (plugin.ActionResult, error) {
+		if ref != id+"-ref" {
+			t.Errorf("action %s got reference %q", id, ref)
+		}
 		ran = append(ran, p+"/"+user+" "+id)
 		if user == "b@fake" {
 			return plugin.ActionResult{}, errors.New("FakeCo's resets are down")

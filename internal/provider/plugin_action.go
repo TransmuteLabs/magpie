@@ -2,9 +2,10 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/plugin"
@@ -17,22 +18,15 @@ import (
 // the plugin, says what came of it, opens the https page the plugin
 // gives, and reads the card again.
 
-// pluginCardKeys is the sign-in key of each plugin card that named
-// actions, by its provider and the user it shows, which the plugin may
-// say differently from the sign-in's name (quotaOfPlugin).
-var pluginCardKeys struct {
-	sync.Mutex
-	m map[string]string
-}
-
-func notePluginCardKey(card, user, key string) {
-	c := &pluginCardKeys
-	c.Lock()
-	defer c.Unlock()
-	if c.m == nil {
-		c.m = map[string]string{}
-	}
-	c.m[card+"\x00"+strings.ToLower(user)] = key
+// A card's label is supplied by the plugin and can coincide with another
+// user's label. Bind the action to the exact login and sign-in generation.
+func pluginCardActionRef(provider, user, id string, selected *pluginUsageSelection) string {
+	body, _ := json.Marshal([8]string{
+		provider, accountKey(user), id, selected.Agent, selected.Slot,
+		selected.LoginID, selected.Epoch, selected.AuthEpoch,
+	})
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 // errNoCardAction is a card with no such action, or no plugin behind it.
@@ -42,43 +36,36 @@ var errNoCardAction = errors.New("this card has no such action")
 // (the card's provider and user, as the Usage page has them), as the
 // plugin does it, and reads the card again. It is the user's click:
 // nothing in magpie calls it on its own.
-func RunPluginAction(ctx context.Context, provider, user, id string) (plugin.ActionResult, error) {
-	pp, key, ok := pluginCardAccount(provider, user)
+func RunPluginAction(ctx context.Context, provider, user, id, ref string) (plugin.ActionResult, error) {
+	pp, selected, ok := pluginCardAccount(ctx, provider, user, id, ref)
 	if !ok {
 		return plugin.ActionResult{}, errNoCardAction
 	}
-	if !pp.Actions {
-		return plugin.ActionResult{}, errNoCardAction
-	}
 	actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	r, err := plugin.AccountAction(actx, pp.ID, key, id)
+	r, err := plugin.AccountAction(actx, pp.ID, selected.Slot, id, &selected.AuthEpoch)
 	cancel()
 	// what it did shows on the card: read it again, whatever came of it
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	RefreshUsage(rctx, provider, user)
+	RefreshUsage(rctx, provider, selected.User)
 	cancel()
 	return r, err
 }
 
-// pluginCardAccount is the plugin provider and sign-in key of the card
-// of provider for user.
-func pluginCardAccount(provider, user string) (plugin.Provider, string, bool) {
+// pluginCardAccount resolves only the account that advertised the action.
+func pluginCardAccount(ctx context.Context, provider, user, id, ref string) (plugin.Provider, *pluginUsageSelection, bool) {
+	if len(ref) != sha256.Size*2 || ctx.Err() != nil {
+		return plugin.Provider{}, nil, false
+	}
 	for _, pp := range plugin.Cached() {
-		if PluginID(pp.ID) != provider {
+		if PluginID(pp.ID) != provider || !pp.Actions {
 			continue
 		}
-		for _, l := range pluginLogins(pp) {
-			if strings.EqualFold(l.User, user) {
-				return pp, l.acct.Key, true
+		for _, l := range pluginLoginsContext(ctx, pp) {
+			selected := pluginUsageOf(pp, l)
+			if ref == pluginCardActionRef(provider, user, id, selected) {
+				return pp, selected, true
 			}
 		}
-		c := &pluginCardKeys
-		c.Lock()
-		key, ok := c.m[provider+"\x00"+strings.ToLower(user)]
-		c.Unlock()
-		if ok {
-			return pp, key, true
-		}
 	}
-	return plugin.Provider{}, "", false
+	return plugin.Provider{}, nil, false
 }

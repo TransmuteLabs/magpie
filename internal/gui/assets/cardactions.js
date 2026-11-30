@@ -49,7 +49,7 @@ async function cardActRun(q, a, b, asked) {
   b.classList.add("busy");
   const who = (q.alias || q.user || q.name) + " · " + a.label;
   try {
-    const out = await api("usage/plugin-action", { provider: q.provider, user: q.user || "", id: a.id });
+    const out = await api("usage/plugin-action", { provider: q.provider, user: q.user || "", id: a.id, ref: a.ref });
     if (asked) closeConfirmAsk();
     status(who + ": " + (out.message || t("Done")), "ok");
     if (out.url) api("open", { url: out.url }).catch(() => {});

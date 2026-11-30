@@ -3,7 +3,7 @@
 // card, but nothing let the user press one. A plugin's card now names
 // buttons of its own (auth.usage's actions), shown where a built-in card's
 // are: on the Usage page and in the menu bar panel. A press asks the plugin
-// to run it (POST /api/usage/plugin-action {provider, user, id}), never
+// to run it (POST /api/usage/plugin-action {provider, user, id, ref}), never
 // anything before the press. An action with a question asks it first, in
 // the app's own sheet (no confirm()); Escape or Cancel runs nothing, a
 // failure is said and the sheet stays to try again. What came of it is said,
@@ -28,8 +28,8 @@ function card(left) {
   return {
     provider: "fakeco", name: "FakeCo", icon: "fakeco", user: "me@fake.example", plan: "Pro", kind: "subscription", windows,
     actions: [
-      { id: "use-reset", label: `Use a banked reset (${left} left)`, confirm: ASK },
-      { id: "top-up", label: "Top up on FakeCo" },
+      { id: "use-reset", ref: "use-reset-ref", label: `Use a banked reset (${left} left)`, confirm: ASK },
+      { id: "top-up", ref: "top-up-ref", label: "Top up on FakeCo" },
     ],
   };
 }
@@ -114,7 +114,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const top = await scrolls(page);
         await row.locator("button", { hasText: "Top up on FakeCo" }).click();
         await statusIs(page, "me@fake.example · Top up on FakeCo: Opening FakeCo's top-up page");
-        assert.deepEqual(seen.pressed, [{ provider: "fakeco", user: "me@fake.example", id: "top-up" }]);
+        assert.deepEqual(seen.pressed, [{ provider: "fakeco", user: "me@fake.example", id: "top-up", ref: "top-up-ref" }]);
         await expectSoon(() => seen.opened.length === 1, "the plugin's page wasn't opened");
         assert.deepEqual(seen.opened, [TOP]);
         await expectSoon(() => seen.reads > reads, "the cards weren't read again");
@@ -152,7 +152,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction((sel) => document.querySelector(sel + " button")?.textContent.trim() === "Use a banked reset (2 left)", rowSel, { timeout: 3000 })
           .catch(async () => assert.fail(`the card still says ${(await labels()).join(", ")}`));
         assert.deepEqual(seen.pressed.map((p) => p.id), ["top-up", "use-reset", "use-reset"]);
-        assert.ok(seen.pressed.every((p) => p.provider === "fakeco" && p.user === "me@fake.example"));
+        assert.ok(seen.pressed.every((p) => p.provider === "fakeco" && p.user === "me@fake.example" && p.ref === p.id + "-ref"));
         assert.deepEqual(seen.opened, [TOP], "only the page the plugin gave was opened");
         if (process.env.ARTIFACT_DIR) await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `card-actions-${engine}-${lang}-${viewport.width}.png`) });
         await page.context().close();

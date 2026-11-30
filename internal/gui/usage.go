@@ -453,12 +453,12 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// a button a plugin's card names, pressed (auth.action): the plugin
 	// runs it for that card's account, and the card is read again
 	mux.HandleFunc("POST /api/usage/plugin-action", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Provider, User, ID string }
+		var in struct{ Provider, User, ID, Ref string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Provider == "" || in.ID == "" {
 			fail(rw, errors.New("no provider or action"))
 			return
 		}
-		out, err := runPluginAction(r.Context(), in.Provider, in.User, in.ID)
+		out, err := runPluginAction(r.Context(), in.Provider, in.User, in.ID, in.Ref)
 		if err != nil {
 			fail(rw, err)
 			return

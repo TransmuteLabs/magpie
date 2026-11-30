@@ -65,11 +65,16 @@ func TestPluginCardActions(t *testing.T) {
 		{ID: "plain", Label: strings.Repeat("x", 40)},
 		{ID: "boom", Label: "Break"},
 	}
-	if len(a.Actions) != len(want) {
+	if len(a.Actions) != len(want) || len(full.Actions) != len(want) {
 		t.Fatalf("a@fake's card actions: %+v (cards %+v)", a.Actions, cards)
 	}
 	for i := range want {
-		if a.Actions[i] != want[i] {
+		got := a.Actions[i]
+		if got.Ref == "" || got.Ref == full.Actions[i].Ref {
+			t.Fatalf("action %d has no account-specific reference", i)
+		}
+		got.Ref = ""
+		if got != want[i] {
 			t.Fatalf("a@fake's action %d = %+v, want %+v", i, a.Actions[i], want[i])
 		}
 	}
@@ -81,33 +86,36 @@ func TestPluginCardActions(t *testing.T) {
 		t.Fatalf("pressed by reading the cards: %q", p)
 	}
 
-	r, err := RunPluginAction(ctx, "fakeco", "a@fake", "top-up")
+	r, err := RunPluginAction(ctx, "fakeco", "a@fake", "top-up", a.Actions[1].Ref)
 	if err != nil || r.URL != "https://fake.example/top-up?acct=a%40fake" || r.Message != "" {
 		t.Fatalf("top-up: %+v, %v", r, err)
 	}
 	// another account's card runs its own account's action, named in
 	// any case
-	r, err = RunPluginAction(ctx, "fakeco", "Full@Fake", "use-reset")
+	r, err = RunPluginAction(ctx, "fakeco", "Full@Fake", "use-reset", full.Actions[0].Ref)
 	if err != nil || len(r.Message) != 300 || !strings.HasPrefix(r.Message, "used one; ") || r.URL != "" {
 		t.Fatalf("use-reset: %+v, %v", r, err)
 	}
 	// an http page isn't opened
-	if r, err = RunPluginAction(ctx, "fakeco", "a@fake", "plain"); err != nil || r.Message != "opened" || r.URL != "" {
+	if r, err = RunPluginAction(ctx, "fakeco", "a@fake", "plain", a.Actions[2].Ref); err != nil || r.Message != "opened" || r.URL != "" {
 		t.Fatalf("plain: %+v, %v", r, err)
 	}
-	if _, err = RunPluginAction(ctx, "fakeco", "a@fake", "boom"); err == nil || !strings.Contains(err.Error(), "FakeCo's resets are down") {
+	if _, err = RunPluginAction(ctx, "fakeco", "a@fake", "boom", a.Actions[3].Ref); err == nil || !strings.Contains(err.Error(), "FakeCo's resets are down") {
 		t.Fatalf("boom: %v", err)
 	}
 	// an id the card didn't name, an account with no card and a card with
 	// no plugin behind it run nothing
-	if _, err = RunPluginAction(ctx, "fakeco", "a@fake", "fifth"); err == nil || !strings.Contains(err.Error(), `doesn't have the action "fifth"`) {
+	if _, err = RunPluginAction(ctx, "fakeco", "a@fake", "fifth", a.Actions[1].Ref); err == nil {
 		t.Fatalf("fifth: %v", err)
 	}
-	if _, err = RunPluginAction(ctx, "fakeco", "nobody@fake", "top-up"); err == nil {
+	if _, err = RunPluginAction(ctx, "fakeco", "nobody@fake", "top-up", a.Actions[1].Ref); err == nil {
 		t.Fatal("an account with no card ran an action")
 	}
-	if _, err = RunPluginAction(ctx, "codex", "a@fake", "top-up"); err == nil {
+	if _, err = RunPluginAction(ctx, "codex", "a@fake", "top-up", a.Actions[1].Ref); err == nil {
 		t.Fatal("a built-in's card ran an action")
+	}
+	if _, err := RunPluginAction(ctx, "fakeco", "full@fake", "top-up", a.Actions[1].Ref); err == nil {
+		t.Fatal("another account's reference ran an action")
 	}
 	got := strings.Join(pressed(), "|")
 	if got != "a@fake top-up|full@fake use-reset|a@fake plain|a@fake boom" {

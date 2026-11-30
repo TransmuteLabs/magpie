@@ -19,8 +19,8 @@ func TestPluginActionRoute(t *testing.T) {
 	sandboxHome(t)
 	var asked []string
 	t.Cleanup(func() { runPluginAction = runPluginActionWas })
-	runPluginAction = func(_ context.Context, provider, user, id string) (plugin.ActionResult, error) {
-		asked = append(asked, provider+" "+user+" "+id)
+	runPluginAction = func(_ context.Context, provider, user, id, ref string) (plugin.ActionResult, error) {
+		asked = append(asked, provider+" "+user+" "+id+" "+ref)
 		if id == "boom" {
 			return plugin.ActionResult{}, errors.New("FakeCo's resets are down")
 		}
@@ -33,12 +33,12 @@ func TestPluginActionRoute(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/usage/plugin-action", strings.NewReader(body)))
 		return w
 	}
-	w := post(`{"provider":"fakeco","user":"a@fake","id":"use-reset"}`)
+	w := post(`{"provider":"fakeco","user":"a@fake","id":"use-reset","ref":"reset-ref"}`)
 	var out struct{ Message, URL string }
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 || out.Message != "used one" || out.URL != "https://fake.example/top-up" {
 		t.Fatalf("%d %v %s", w.Code, err, w.Body)
 	}
-	if w = post(`{"provider":"fakeco","user":"a@fake","id":"boom"}`); w.Code != 400 || !strings.Contains(w.Body.String(), "FakeCo's resets are down") {
+	if w = post(`{"provider":"fakeco","user":"a@fake","id":"boom","ref":"boom-ref"}`); w.Code != 400 || !strings.Contains(w.Body.String(), "FakeCo's resets are down") {
 		t.Fatalf("boom: %d %s", w.Code, w.Body)
 	}
 	// no action or no card named: nothing is asked
@@ -47,7 +47,7 @@ func TestPluginActionRoute(t *testing.T) {
 			t.Fatalf("%s: %d %s", b, w.Code, w.Body)
 		}
 	}
-	if strings.Join(asked, "|") != "fakeco a@fake use-reset|fakeco a@fake boom" {
+	if strings.Join(asked, "|") != "fakeco a@fake use-reset reset-ref|fakeco a@fake boom boom-ref" {
 		t.Fatalf("asked %q", asked)
 	}
 }

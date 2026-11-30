@@ -194,8 +194,8 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 	// a wallet's spend counted, for a cap to hold it (#5770)
 	q = namedModelWindows(quotaOfPlugin(q, u), pp.Models)
 	q = withCurrentPluginUsage(ctx, scopePluginWindows(pp.ID, q), pp.ID, observation)
-	if len(q.Actions) > 0 && u.User != "" {
-		notePluginCardKey(q.Provider, q.User, key)
+	for i := range q.Actions {
+		q.Actions[i].Ref = pluginCardActionRef(q.Provider, q.User, q.Actions[i].ID, q.pluginUsage)
 	}
 	return q
 }
