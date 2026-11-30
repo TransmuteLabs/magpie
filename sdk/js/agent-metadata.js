@@ -32,8 +32,9 @@ export function validateAgentMetadata(manifest, agent, fail, homePath) {
   }
   if (agent.launch != null) {
     const launch = agent.launch;
-    if (!object(launch) || Object.keys(launch).some(key => !["executable", "managedProfile", "env", "args", "model", "plain"].includes(key))
+    if (!object(launch) || Object.keys(launch).some(key => !["executable", "managedProfile", "externalRegistry", "disconnectArgs", "env", "args", "model", "plain"].includes(key))
       || launch.managedProfile != null && typeof launch.managedProfile !== "boolean"
+      || launch.externalRegistry != null && typeof launch.externalRegistry !== "boolean"
       || !agent.bin && agent.profile == null || launch.model != null && launch.model !== "" && !flag(launch.model)) fail("Invalid agent launch declaration");
     if (launch.executable != null && launch.executable !== "") {
       if (manifest.contract.version.minor < 23) fail("Packaged agent executable requires SDK API 1.23");
@@ -41,11 +42,18 @@ export function validateAgentMetadata(manifest, agent, fail, homePath) {
       if (!packagePath(launch.executable) || launch.executable === "magpie-plugin.json") fail("Invalid packaged agent executable path");
     }
     if (launch.model && !agent.fields?.some(field => field.key === "model")) fail("Agent launch model flag requires a declared model field");
-    const env = launch.env ?? {}, args = launch.args ?? {}, plain = launch.plain ?? [];
+    const env = launch.env ?? {}, args = launch.args ?? {}, plain = launch.plain ?? [], disconnectArgs = launch.disconnectArgs ?? [];
     if (!object(env) || Object.keys(env).length > 64 || !object(args) || Object.keys(args).length > 64
-      || !Array.isArray(plain) || plain.length > 64) fail("Invalid agent launch metadata");
+      || !Array.isArray(plain) || plain.length > 64 || !Array.isArray(disconnectArgs)) fail("Invalid agent launch metadata");
     if (launch.managedProfile && (!launch.executable || agent.configFiles?.length || agent.fields?.length
       || plain.length || Object.keys(args).length || launch.model)) fail("Managed agent profile requires a packaged fieldless launch");
+    if (launch.externalRegistry && (manifest.contract.version.minor < 25 || !launch.executable || launch.managedProfile
+      || !Array.isArray(agent.configFiles) || agent.configFiles.length !== 1 || agent.profile != null
+      || agent.fields?.length || plain.length)) fail("External registry requires one config file and a dedicated packaged launch (SDK 1.25)");
+    if (disconnectArgs.length && (!launch.externalRegistry || disconnectArgs.length > 16)) fail("Disconnect arguments require an external registry launcher");
+    for (const value of disconnectArgs) {
+      if (typeof value !== "string" || !value || !text(value)) fail("Invalid external registry disconnect argument");
+    }
     for (const [name, value] of Object.entries(env)) {
       if (name.length > 128 || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || !text(value)
         || value.includes("{config}") && !agent.configFiles?.length && agent.profile == null

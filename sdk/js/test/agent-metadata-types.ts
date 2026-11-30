@@ -25,3 +25,18 @@ const packagedManifest: Manifest = {
   agents: [packagedDescriptor],
 };
 void packagedManifest;
+
+const externalRegistryDescriptor: AgentDescriptor = {
+  id: "external-registry-agent", name: "External registry agent", bin: "external-registry-agent",
+  configFiles: [".external/registry.json"],
+  launch: {
+    executable: "bin/launcher", externalRegistry: true, disconnectArgs: ["--disconnect"],
+    env: { AGENT_URL: "{url}", AGENT_KEY: "{key}" },
+  },
+};
+const externalRegistryManifest: Manifest = {
+  schema: 1, id: "external-registry", version: "1.0.0", runtime: "exec", entry: "worker",
+  contract: { version: { major: 1, minor: 25 }, capabilities: ["agent-wiring"] },
+  agents: [externalRegistryDescriptor],
+};
+void externalRegistryManifest;

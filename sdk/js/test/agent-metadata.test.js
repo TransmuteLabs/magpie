@@ -123,3 +123,61 @@ test("a managed profile keeps launch arguments and credentials host-owned", () =
     assert.throws(() => validateManifest(bad));
   }
 });
+
+test("external registry launch requires API 1.25, one config file and bounded disconnect arguments", () => {
+  const candidate = {
+    ...fixture(),
+    contract: { version: { major: 1, minor: 25 }, capabilities: ["agent-wiring"] },
+    agents: [{
+      id: "desktop", name: "Desktop", bin: "desktop",
+      configFiles: [".desktop/registry.json"],
+      launch: {
+        executable: "bin/launcher",
+        externalRegistry: true,
+        disconnectArgs: ["--disconnect", "{config}"],
+        env: { AGENT_URL: "{url}", AGENT_KEY: "{key}", AGENT_CONFIG: "{config}" },
+        args: { "--mode": "registry" },
+      },
+    }],
+  };
+  const valid = validateManifest(candidate);
+  candidate.agents[0].launch.disconnectArgs[0] = "changed";
+  assert.equal(valid.agents[0].launch.externalRegistry, true);
+  assert.deepEqual(valid.agents[0].launch.disconnectArgs, ["--disconnect", "{config}"]);
+  assert.equal(publicManifest(valid).agents[0].launch.externalRegistry, true);
+  assert.deepEqual(publicManifest(valid).agents[0].launch.disconnectArgs, ["--disconnect", "{config}"]);
+
+  const maxArgs = structuredClone(valid);
+  maxArgs.agents[0].launch.disconnectArgs = Array.from({ length: 16 }, (_, index) => `--arg-${index}`);
+  assert.doesNotThrow(() => validateManifest(maxArgs));
+
+  const legacy = structuredClone(valid);
+  legacy.contract.version.minor = 24;
+  legacy.agents[0].launch.externalRegistry = false;
+  legacy.agents[0].launch.disconnectArgs = [];
+  assert.doesNotThrow(() => validateManifest(legacy));
+
+  for (const alter of [
+    value => { value.contract.version.minor = 24; },
+    value => { delete value.agents[0].launch.executable; },
+    value => { value.agents[0].launch.externalRegistry = "true"; },
+    value => { value.agents[0].launch.managedProfile = true; },
+    value => { value.agents[0].configFiles = []; },
+    value => { value.agents[0].configFiles = [".desktop/a.json", ".desktop/b.json"]; },
+    value => { value.agents[0].profile = { target: "fixture-base" }; },
+    value => { value.agents[0].fields = [{ key: "model", label: "Model" }]; },
+    value => { value.agents[0].launch.plain = ["run"]; },
+    value => { delete value.agents[0].bin; },
+    value => { value.agents[0].launch.externalRegistry = false; },
+    value => { value.agents[0].launch.disconnectArgs = "--disconnect"; },
+    value => { value.agents[0].launch.disconnectArgs = Array.from({ length: 17 }, (_, index) => `--arg-${index}`); },
+    value => { value.agents[0].launch.disconnectArgs = [""]; },
+    value => { value.agents[0].launch.disconnectArgs = [123]; },
+    value => { value.agents[0].launch.disconnectArgs = ["--flag\n"]; },
+    value => { value.agents[0].launch.disconnectArgs = ["a".repeat(8193)]; },
+  ]) {
+    const bad = structuredClone(valid);
+    alter(bad);
+    assert.throws(() => validateManifest(bad));
+  }
+});
