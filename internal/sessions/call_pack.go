@@ -278,7 +278,7 @@ func forgetCallPacks() {
 // sweepCallPacks removes the packs in root none of whose sessions is
 // still listed (on), and forgets them. A pack written in the last minute
 // is left: its sessions may not point at it yet (flushCallPack).
-func sweepCallPacks(root string, on map[string]struct{}) {
+func sweepCallPacks(root string, on map[string]struct{}, hold map[string]bool) {
 	callPacks.Lock()
 	packsFor(root)
 	live := map[string]bool{}
@@ -293,7 +293,7 @@ func sweepCallPacks(root string, on map[string]struct{}) {
 	callPacks.Unlock()
 	names, _ := filepath.Glob(filepath.Join(root, "*.pack"))
 	for _, name := range names {
-		if live[name] {
+		if live[name] || hold[filepath.Base(name)] {
 			continue
 		}
 		if st, err := os.Stat(name); err != nil || time.Since(st.ModTime()) < time.Minute {

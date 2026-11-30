@@ -252,7 +252,8 @@ func sharedCalls(since time.Time, agent string) (calls []Call) {
 		if readingCalls != nil {
 			readingCalls()
 		}
-		fl.calls = callsFor(history, since, agent)
+		// and what the files no longer there held (kept_calls.go)
+		fl.calls = withKeptForHistory(history, callsFor(history, since, agent), since, agent)
 	}()
 	// none joins once the flight is out of the map, so the count read with
 	// that is every waiter
@@ -270,7 +271,7 @@ func sharedCalls(since time.Time, agent string) (calls []Call) {
 
 func callsFor(history CallHistory, since time.Time, agent string) []Call {
 	all := history.callFiles(nil, history.codexCallFiles())
-	pruneCalls(all)
+	pruneCallsForHistory(history, all)
 	files := all
 	if agent != "" {
 		files = slices.DeleteFunc(slices.Clone(all), func(f file) bool { return f.agent != agent })
@@ -289,15 +290,7 @@ func callsFor(history CallHistory, since time.Time, agent string) []Call {
 			out = append(out, call)
 		}
 	})
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].Time.Equal(out[j].Time) {
-			return out[i].Time.After(out[j].Time)
-		}
-		if out[i].File != out[j].File {
-			return out[i].File > out[j].File
-		}
-		return out[i].To > out[j].To
-	})
+	sortCalls(out)
 	return out
 }
 
@@ -1506,7 +1499,7 @@ func (history CallHistory) Sources() []CallSource {
 	if !history.known {
 		return nil
 	}
-	return callSourcesOf(history.callFiles(nil, history.codexCallFiles()))
+	return callSourcesOf(history, history.callFiles(nil, history.codexCallFiles()))
 }
 
 // CallSourcesAndCodexIdentities is CallSources and CodexIdentities from one
@@ -1530,7 +1523,7 @@ func (history CallHistory) SourcesAndCodexIdentities() ([]CallSource, map[string
 	// the listing is let go once its sources are taken: made new on each
 	// Requests and effort ask, it was ~100 MB of a minute of polls (#2278)
 	fs := history.callFiles(listingBuf(), codex)
-	sources := callSourcesOf(fs)
+	sources := callSourcesOf(history, fs)
 	putListingBuf(fs)
 	return sources, history.codexIdentities(codex)
 }
@@ -1552,13 +1545,18 @@ func putListingBuf(fs []file) {
 	listingBufs.give(fs[:0], func(h, fs []file) bool { return cap(h) < cap(fs) })
 }
 
-func callSourcesOf(fs []file) []CallSource {
-	pruneCalls(fs)
-	out := make([]CallSource, 0, len(fs))
+func callSourcesOf(history CallHistory, fs []file) []CallSource {
+	if !history.known {
+		return nil
+	}
+	pruneCallsForHistory(history, fs)
+	dropRelistedForHistory(history, fs) // a kept call read from a live file again counts there only
+	kept := keptSourcesFor(history)     // the calls of files no longer there (kept_calls.go)
+	out := make([]CallSource, 0, len(fs)+len(kept))
 	for _, f := range fs {
 		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time(), f.m().wsl})
 	}
-	return out
+	return append(out, kept...)
 }
 
 // ReadCallSource returns immutable calls for one source. Independent files can
@@ -1575,6 +1573,9 @@ func ReadCallSource(s CallSource) []Call {
 func (history CallHistory) ReadSource(s CallSource) []Call {
 	if !history.allows(s.Agent) {
 		return nil
+	}
+	if isKeptPath(s.Path) {
+		return readKeptSource(s)
 	}
 	st := readCalls(file{path: s.Path, key: s.Key, agent: s.Agent, size: s.Size, mod: modOf(s.Modified)})
 	// Requests retains its own compact snapshot. Keeping the expanded parser's

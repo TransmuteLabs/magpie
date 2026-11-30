@@ -25,7 +25,10 @@ const (
 	SelectModel Action = iota
 	SelectEffort
 	SyncCatalog
+	SetBaseURL
 )
+
+var ErrNotConnected = errors.New("Qoder is not connected to magpie")
 
 type Options struct {
 	Action   Action
@@ -33,7 +36,7 @@ type Options struct {
 	Previous string
 	ModelRef func(string) (string, bool)
 	OwnKey   func(string) bool
-	Provider func(ref string) map[string]any
+	Provider func(ref, baseURL string) map[string]any
 }
 
 type Recovery struct {
@@ -58,10 +61,18 @@ func Patch(options Options, raw []byte) ([]byte, Recovery, error) {
 	case SyncCatalog:
 		ref, routed := options.ModelRef(model)
 		if routed && current.Exists() {
-			next := keptProvider(current.String(), options.Provider(ref))
+			next := keptProvider(current.String(), options.Provider(ref, current.Get("baseUrl").String()))
 			if !edit.SameJSON(current.Raw, next) {
 				set = append(set, edit.KV{Path: ProviderPath, Value: next})
 			}
+		}
+	case SetBaseURL:
+		_, routed := options.ModelRef(model)
+		if !routed || !options.OwnKey(current.Get("apiKey").String()) {
+			return nil, Recovery{}, ErrNotConnected
+		}
+		if current.Get("baseUrl").String() != options.Value {
+			set = append(set, edit.KV{Path: ProviderPath + ".baseUrl", Value: options.Value})
 		}
 	case SelectEffort:
 		set, del = appendEffort(set, prefs, model, options.Value)
@@ -71,7 +82,7 @@ func Patch(options Options, raw []byte) ([]byte, Recovery, error) {
 		if ref, routed := options.ModelRef(selection); routed {
 			_, alreadyRouted := options.ModelRef(model)
 			recovery = Recovery{Save: !owned || !alreadyRouted, Previous: model}
-			set = append(set, edit.KV{Path: ProviderPath, Value: keptProvider(current.String(), options.Provider(ref))})
+			set = append(set, edit.KV{Path: ProviderPath, Value: keptProvider(current.String(), options.Provider(ref, current.Get("baseUrl").String()))})
 			was := Effort(prefs, model, config.Get(fallbackEffortPath).String())
 			if was != "" && modelEffort(prefs, selection) == "" {
 				set, del = appendEffort(set, prefs, selection, was)

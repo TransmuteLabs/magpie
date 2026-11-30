@@ -285,8 +285,25 @@ spread over 100 ms or more (deltas that came at once are a buffered burst
 and tell none). A summary is no sign (`summaryPart`: a Responses reasoning
 summary's words, a Gemini thought, or one translated from another protocol,
 `summarized`), as it is written after some of the reasoning it sums up
-(#1463). A reply that reasoned with no sign of when counts only its answer,
-its output less the reasoning, from its first text, and none with no text.
+(#1463). When the stream didn't show the reasoning being written, the
+gateway records `FirstReasoning` as the time the request went to the
+vendor (netTrace's last write, `firstToken.reasonedFrom`), the earliest the
+reasoning could have begun, so all its output counts over the whole wait
+(Anotiaww on X: counted from the first visible event, a hidden-reasoning
+model read many times its pace, and its replies with no sign and no text,
+over half of them, told none). That is `unseenReasoning`: reasoning the
+vendor counted with no sign of when (none streamed, a summary, deltas that
+came at once), sealed thinking that came first, or deltas with no thinking
+block or reasoning item begun before them that showed under one byte per
+counted reasoning token (a summary passed on as plain reasoning, as the
+agy-cli plugin's Gemini thoughts are; raw reasoning is about 3). In a
+translated reply (`streamTranslated`) the client's thinking block or
+reasoning item is the translator's, so only what the upstream sent tells:
+its marks aren't trusted, and sealed thinking counts as first when the
+upstream sent it first. The fix is gateway-only, so the usage row cache
+keeps its key: records made before it have no such `FirstReasoning`, and
+`DecodeOf` still counts them by the old rule, only their answer, its output
+less the reasoning, from their first text, and none with no text.
 The burst and held-content checks judge the answer's part: from its first
 text when it reasoned, else from its first token.
 These are receive-side timing checks, not access to the vendor's generation
@@ -471,8 +488,15 @@ A folded fold of accounts, live, also says what they have left together,
 first in its line, with a bar under it like an account row's (`foldQuota`,
 chen2652 on Discord): the Usage page's readings of its accounts (`cardOf`)
 put together by quotaall.js's `mergeQuotas`, the same as the Usage page's
-"All N accounts" strip, its tightest window that says a share as the figure
-and the bar, then when that window first starts again, the soonest of the
+"All N accounts" strip. The figure and the bar are the tightest window
+that says a share of those that stop the accounts, as routing goes by
+them (`stopping`): each account's windows less those its plugin sets
+`aside` (a pool's window, Antigravity's, stands for its models'), put
+together again. WorkBuddy's plan credits and extra credits are set aside
+beside its Total credits, and the bar was the plan's, used up, empty over
+accounts with 72.1% of their credits left (chen on Discord;
+`routing-fold-binding-window.test.cjs`). With none of those saying a
+share, every window is weighed. Then comes when that window first starts again, the soonest of the
 accounts' ("renews in 2h", as an account's row says it; Sdsi134a on X),
 every window and when the first of them resets on hover. With that figure
 used up, each other window that says a share and has some left follows it
@@ -505,6 +529,23 @@ keys and `provider/model@` for accounts on the stage, `provider/*` and
 `provider/@` in the list, and `group/<id>` for a heading. Display only: the
 gateway's order and choice of seat don't change. Two stay two rows. See
 `routing-keys-fold.test.cjs` and `routing-group-fold.test.cjs`.
+
+With more than one route on the stage, each has a heading (`li.rt-sub
+rt-route`, `ways`), open whatever its length. A route alone on the stage
+has none, unless its rows, open, are `TALL` (9) or more and run past the
+window's foot (skingstyle48487 on X: a group of 13 providers, and of 20,
+took more than a screen with its wires). Then it gets its heading,
+folded: how many it routes to, who answered, a request flying to it.
+That is measured once per route while the page is open (`tallOf`,
+`measureTall`, after `render` fills the rows in and before the frame is
+painted, with the width marks set and every row drawn for the reading),
+so a request, a new account or a resize never folds or opens it under
+the reader. A route with a fold or group in the group the reader opened
+(`keysOpen`) is not folded over it: a fold of 53 keys opened and the page
+reloaded show the 53 keys (`routing-keys-fold.test.cjs`). A heading a reader opens or folds is kept as any other
+(`route/group/<id>`, `route/<provider>`); Expand's Models and Accounts
+open it. No setting: a group that fits keeps its rows as before. See
+`routing-big-group-fold.test.cjs`.
 
 How far the stage opens is the reader's to pick (ipsikent on X: often only
 which model a route uses matters). Expand, at the end of the stage's top
@@ -690,7 +731,12 @@ members: what is left of that provider's accounts together
 Discord): the provider's name, a bar as long as what is left (empty
 when used up) and "1,145 / 1,500 credits left" or "7d 62% left". The
 figure is the tightest window a day long or more, or a shorter one
-that is used up; a plugin's `aside` windows are left out. Each part has
+that is used up, of the windows that stop the accounts (`stopping`, as
+for a fold): a plugin's `aside` windows are left out, and an account
+with only its plan's credits (a WorkBuddy AI account with no extra ones)
+isn't added to the others' Total credits. `aside` reaches the page in
+each window's json (`QuotaWindow.Aside`); before, it didn't, and the
+line said WorkBuddy's plan credits, used up. Each part has
 a column of one width on every row, so the bars line up down the page.
 Every window and the account count are in the line's tooltip. A
 provider with one account read shows that account's own windows.

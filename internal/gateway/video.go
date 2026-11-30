@@ -1844,7 +1844,7 @@ func (s *Server) remoteVideoContent(ctx context.Context, w http.ResponseWriter, 
 		if !ok {
 			said = vendorMessage(b)
 		}
-		writeError(w, provider.Chat, res.StatusCode, p.Name+": "+said)
+		writeError(w, provider.Chat, res.StatusCode, nameOnce(p, said))
 		return
 	}
 	w.Header().Set("Content-Type", cmp.Or(res.Header.Get("Content-Type"), "video/mp4"))

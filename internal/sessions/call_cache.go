@@ -162,6 +162,13 @@ func forgetIdleCalls() {
 }
 
 func pruneCalls(files []file) {
+	pruneCallsForHistory(InspectCallHistory(), files)
+}
+
+func pruneCallsForHistory(history CallHistory, files []file) {
+	if !history.known {
+		return
+	}
 	root := callCacheDir()
 	callsMu.Lock()
 	moved := callRoot != root
@@ -204,8 +211,10 @@ func pruneCalls(files []file) {
 	trimCallRevisions(time.Now())
 	// a session file read here and gone since takes its shard with it now
 	sweep := moved || gone || time.Since(callSwept) >= callSweepEvery
+	var sweptAt time.Time
 	if sweep {
-		callSwept = time.Now()
+		sweptAt = time.Now()
+		callSwept = sweptAt
 	}
 	callsMu.Unlock()
 	if moved {
@@ -220,15 +229,37 @@ func pruneCalls(files []file) {
 	if !sweep {
 		return
 	}
+	if !history.Current() {
+		callsMu.Lock()
+		if callSwept.Equal(sweptAt) {
+			callSwept = time.Time{}
+		}
+		callsMu.Unlock()
+		return
+	}
 	// IO never holds the metadata lock. A grace period protects live writers.
 	shards := make(map[string]bool, len(files))
 	for _, f := range files {
 		shards[hashHead(f.path)+".gob"] = true
 	}
-	sweepCallPacks(root, on)
+	// what a file gone on its own held stays in Usage (kept_gone.go)
+	hold := keepGoneForHistory(history, root, on, shards)
+	if !history.Current() {
+		callsMu.Lock()
+		if callSwept.Equal(sweptAt) {
+			callSwept = time.Time{}
+		}
+		callsMu.Unlock()
+		return
+	}
+	sweepCallPacks(root, on, hold)
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if e.IsDir() {
+		gobName := e.Name()
+		if strings.HasSuffix(gobName, ".rev") {
+			gobName = strings.TrimSuffix(gobName, ".rev") + ".gob"
+		}
+		if e.IsDir() || hold[gobName] {
 			continue
 		}
 		orphan := strings.HasSuffix(e.Name(), ".gob") && !shards[e.Name()] ||

@@ -248,7 +248,7 @@ function compactPctRow(a) {
 // taken back when magpie lets go of the agent. The compaction percent
 // (compactPctRow) comes first in the same fold.
 function ownFieldsFold(list, a) {
-  const own = a.own || [];
+  const own = (a.own || []).filter((f) => !f.setting || f.setting.advanced);
   const pct = compactPctRow(a);
   if (!own.length && !pct) return;
   // built at once where the list is placed already (Details measures its
@@ -259,6 +259,10 @@ function ownFieldsFold(list, a) {
     const [fold, inner] = advFold({ cls: "own-fields", inner: "list prefs" });
     if (pct) inner.append(pct);
     for (const f of own) {
+      if (f.setting) {
+        inner.append(settingRow(a, f));
+        continue;
+      }
       const label = f.label[0].toUpperCase() + f.label.slice(1);
       const row = el("div", "row pref own-field");
       row.dataset.key = f.key;
@@ -297,10 +301,126 @@ function ownFieldsFold(list, a) {
   else queueMicrotask(build);
 }
 
+// A setting a plugin's agent declares (agent.settings: FremontDango's
+// claude-split, 11-30), drawn as magpie's own rows are: its label and the
+// plugin's hint, a toggle or a few choices as segments, more choices in
+// the app's menu, text in a field. Nothing in its file shows the default,
+// and nothing is written until the user picks.
+function settingRow(a, f) {
+  const s = f.setting, label = inLang(s.labels, s.label);
+  const row = el("div", "row pref ag-setting");
+  row.dataset.key = f.key;
+  const who = el("div", "who"), val = el("div", "val");
+  who.append(el("div", "name", label));
+  const hint = inLang(s.hints, s.hint);
+  if (hint) who.append(el("div", "sub", hint));
+  who.title = t("Written in {file}: {keys}", { file: s.file, keys: s.path });
+  row.append(who, val);
+  const write = (v, back) => api("set", { agent: a.id, field: f.key, value: v }).then((ns) => {
+    state = ns;
+    f.value = v;
+    status(t("Takes effect when {agent} next starts", { agent: a.name }), "ok");
+  }, (err) => { status(t(err.message), "err"); back(); });
+  const draw = () => {
+    const cur = f.value || s.default;
+    const opts = s.type === "toggle" ? [["false", t("Off")], ["true", t("On")]]
+      : (s.options || []).map((o) => [o.value, inLang(o.labels, o.label || o.value)]);
+    if (s.type === "text") {
+      const box = input(f.value || "", s.default);
+      box.className = "words";
+      box.setAttribute("aria-label", label);
+      let was = f.value || "";
+      box.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") box.blur();
+        else if (e.key === "Escape") { box.value = was; box.blur(); }
+      };
+      box.onchange = () => {
+        const v = box.value.trim();
+        if (v === was) return;
+        const old = was;
+        was = v;
+        write(v, () => { was = old; box.value = old; });
+      };
+      return val.replaceChildren(box);
+    }
+    // a few short ones side by side, as magpie's own rows have them
+    if (opts.length <= 3 && opts.every(([, n]) => n.length <= 16)) {
+      const box = segs(opts, cur, (v) => { if (v !== (f.value || s.default)) write(v, draw); });
+      box.setAttribute("aria-label", label);
+      return val.replaceChildren(box);
+    }
+    const b = el("button", "sess-pick");
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.setAttribute("aria-haspopup", "menu");
+    b.setAttribute("aria-expanded", "false");
+    const known = opts.find(([v]) => v === cur);
+    b.append(el("span", "", known ? known[1] : cur), svg(CHEV, 11, 1.6));
+    b.onclick = (e) => {
+      e.stopPropagation();
+      if (b.classList.contains("open")) return closeProtoMenu();
+      openProtoMenu(b, opts.map(([v, name]) => ({ v, name, literalName: true, note: "" })), cur, (v) => {
+        if (v === f.value) return;
+        write(v, draw).then(() => { if (row.isConnected) draw(); });
+      }, label, "sess-menu", "right");
+    };
+    val.replaceChildren(b);
+  };
+  draw();
+  return row;
+}
+
+window.agentAirDetails = (a, line) => {
+  const warn = (s) => { const w = line(el("span", "ag-dot"), el("span", "", s)); w.classList.add("ag-warn", "ag-air-own"); return w; };
+  const out = [line(t("In Air's agent menu, pick Magpie: the model here is Magpie's, and magpie's models are in its model menu."))];
+  if (kindOf(a) === "air") return [...out, warn(t("Air's own agents (Codex, Claude Agent…) run on Air's own sign-in and settings, not through magpie: only Magpie in its agent menu takes magpie's models."))];
+  out.push(line(t("Air's own Codex and Claude Agent don't take the model here: they run the Codex and Claude Code on this computer, with those agents' own settings.")));
+  const on = (id) => state.agents.find((x) => x.id === id + a.id.slice(7))?.wired;
+  out.push(on("codex") ? line(t("Codex is connected here, so Air's Codex lists magpie's models too: pick one in its model menu, in a new Codex task.")) : warn(t("Codex isn't connected here, so Air's Codex doesn't go through magpie: connect Codex here to put magpie's models in its model menu.")));
+  out.push(on("claude") ? line(t("Claude Code is connected here, so Air's Claude Agent goes through magpie, on the models picked for Claude Code.")) : warn(t("Claude Code isn't connected here, so Air's Claude Agent doesn't go through magpie.")));
+  return out;
+};
+
+window.agentDetailsClick = async (a, button, want, request) => {
+  const current = () => request === agentExpandRequest && button.isConnected && view === "agents";
+  if (!current()) return;
+  const own = want && agentPrefsOf(a);
+  const compact = own && !agentDetailsLoaded(a);
+  const kimi = want && subLine(a) && !window.kimiSubLine;
+  const speed = want && speedOf(a) && !window.speedField;
+  // Read settings and load optional rows before the sheet measures its height.
+  if (compact || kimi || speed) {
+    const label = [...button.childNodes];
+    button.disabled = true;
+    saving(button, t("Loading…"));
+    try {
+      await Promise.all([
+        compact && agentDetailsReady(a),
+        kimi && import("./kimisub.js"),
+        speed && import("./agentspeed.js"),
+      ]);
+    } finally {
+      button.disabled = false;
+      doneSaving(button);
+      button.replaceChildren(...label);
+    }
+    if (!current()) return;
+  }
+  const shut = document.querySelector("#agents .row.agent.expanded > .ag-exp");
+  agentExpanded = want;
+  // Close the previous sheet before rendering and opening the new one.
+  sheet(shut, false, () => {
+    if (request !== agentExpandRequest || agentExpanded !== want) return;
+    renderAgents();
+    if (want) sheet(document.querySelector(`#agents .row.agent[data-id="${CSS.escape(want)}"] > .ag-exp`), true);
+  });
+};
+
 // Its own context windows come in the same sheet, last (agentwindow.js).
-window.agentDetailsLoaded = (agent) => (!agent.fields.length || window.agentWindowFill)
+const agentDetailsLoaded = (agent) => (!agent.fields.length || window.agentWindowFill)
   && (!ompAdvisorHas(agent) || window.ompAdvisorRows) && (agent.noNames || window.agentSuffixPick);
-window.agentDetailsReady = (agent) => Promise.all([
+const agentDetailsReady = (agent) => Promise.all([
   agent.fields.length && import("./agentwindow.js"),
   ompAdvisorHas(agent) && import("./ompadvisor.js"),
   !agent.noNames && import("./agentsuffix.js"),
@@ -320,6 +440,7 @@ window.agentDetailsSheet = async (box, open, done) => {
 };
 window.agentCompactFill = function (list, a, ids) {
   if (ids.includes("fullContextRow")) compactFill(list, a);
+  for (const f of a.own || []) if (f.setting && !f.setting.advanced) list.append(settingRow(a, f));
   ownFieldsFold(list, a);
   if (a.fields.length) {
     window.agentWindowFill ? agentWindowFill(list, a) : import("./agentwindow.js").then(() => agentWindowFill(list, a), () => {});

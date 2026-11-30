@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
@@ -130,6 +131,10 @@ type Field struct {
 	// leave it as it is, and a profile neither keeps nor writes it. A
 	// value the user then sets in the agent itself stays theirs.
 	Own bool
+	// Setting is what a plugin's agent says of an Own field of its own
+	// (agentplug.Setting): its row's words, kind and default, which the
+	// GUI draws in the agent's Settings box; nil for any other field
+	Setting *agentplug.Setting
 }
 
 // Agent is one supported coding agent.

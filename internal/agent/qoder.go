@@ -29,6 +29,8 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,8 +91,16 @@ func qoderAt(at place, b qoderBuild) *Agent {
 		}
 		options := builtinqoder.Options{
 			Action: action, Value: value, Previous: saved[key], ModelRef: cutMagpie,
-			OwnKey:   func(token string) bool { return qoderKeyed(token, b.id) },
-			Provider: func(ref string) map[string]any { return qoderProviderAt(b.id, ref, at.v1()) },
+			OwnKey: func(token string) bool { return qoderKeyed(token, b.id) },
+			Provider: func(ref, baseURL string) map[string]any {
+				v1 := at.v1()
+				if p := chainPrefix([]byte(baseURL), v1); p != "" {
+					v1 = p + v1
+				} else if p := biliToMagpie(baseURL); p != "" {
+					v1 = p + v1
+				}
+				return qoderProviderAt(b.id, ref, v1)
+			},
 		}
 		var recovery builtinqoder.Recovery
 		err := extension.ApplyLinkedAgentPlan(options, func(options builtinqoder.Options, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
@@ -113,7 +123,7 @@ func qoderAt(at place, b qoderBuild) *Agent {
 		_, ok := cutMagpie(get(builtinqoder.ModelPath))
 		return ok && qoderKeyed(get(slot+".apiKey"), b.id)
 	}
-	return &Agent{
+	a := &Agent{
 		ID: b.id, Name: b.name, Icon: "qoder", Aliases: b.aliases, Spelled: prefixed,
 		Bin: b.bin, Dir: dir, Path: path,
 		// Qoder's JetBrains plugin keeps its indexer, app/ and plugins/ in
@@ -159,6 +169,36 @@ func qoderAt(at place, b qoderBuild) *Agent {
 			},
 		}},
 	}
+	a.through = func(prefix string) error {
+		if err := apply(builtinqoder.SetBaseURL, prefix+at.v1()); err != nil {
+			if errors.Is(err, builtinqoder.ErrNotConnected) {
+				return fmt.Errorf("connect %s to magpie first: pick one of magpie's models for it on the Agents page", b.name)
+			}
+			return err
+		}
+		return nil
+	}
+	return a
+}
+
+// QoderThrough puts magpie's provider (Qoder's BYOK one) in either Qoder
+// build behind a local proxy's prefix, or back on the gateway when prefix
+// is empty (#7884). A model pick and a sync keep it, after the gateway's
+// port moves too.
+func QoderThrough(a *Agent, prefix string) error {
+	if a == nil || a.ID != "qoder" && a.ID != "qoder-cn" || a.through == nil {
+		return fmt.Errorf("not Qoder")
+	}
+	return a.through(prefix)
+}
+
+// QoderURL is the baseUrl of magpie's provider in either Qoder build.
+func QoderURL(a *Agent) string {
+	if a == nil {
+		return ""
+	}
+	u, _ := edit.GetJSON(a.Path, builtinqoder.ProviderPath+".baseUrl")
+	return u
 }
 
 // qoderLevels are the efforts Qoder can ask for.

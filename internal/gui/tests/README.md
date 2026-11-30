@@ -448,6 +448,16 @@ doesn't know, drawn as before; the note with the first block only; the top
 switch saved like any other. Chromium and WebKit, 1100 and 420 wide, every
 language.
 
+`plugin-agent-settings.test.cjs` checks the settings a plugin's agent
+declares (`agent.settings`, FremontDango's claude-split): the everyday ones
+in its Settings box in the plugin's order, the rest under Advanced, folded;
+the plugin's label and hint in the reader's language (zh-TW taking zh, the
+rest the plain words); a toggle and two short choices as segments showing
+the default, a four-way choice in the app's menu and a line of text; the
+default picked again posting nothing, each other pick posting /api/set; no
+native select, and every row fitting the sheet. Chromium and WebKit, 1100
+and 390 wide, in en, zh, zh-TW, ja and de, with the API faked.
+
 `plugin-move-overflow.test.cjs` checks a Plugins card that offers a
 built-in's accounts: the button is one word beside the name, as Install is
 ("Move", its title saying whose accounts and how many), on one line, and it
@@ -1465,6 +1475,14 @@ ranking, each named by both with the provider's icon and its own first token,
 the faster first by Speed though fewer requests went to it. A click lists that
 provider's requests of that model (provider and model both asked for), a click
 again all of them, and the page doesn't move. English and Chinese.
+
+`usage-chart-hover-split.test.cjs` checks the Requests tab's chart tooltip
+after a while of polls (GoForceX on X: after the page had been open a while,
+the hover showed nothing until a reload). On a faked clock the page polls for
+minutes, the split goes to "Model · provider", and for each metric the
+pointer over a column shows both providers' parts with no page error, and
+the tooltip goes when the pointer leaves. Chromium and WebKit, all five
+languages.
 
 `usage-chart-axis.test.cjs` checks the usage chart's side labels, in the
 window's Requests tab (1180 and 560 wide) and the tray panel's Usage tab (440
@@ -2921,12 +2939,16 @@ under the editor's AccessKey ID (`ALI_RAM`), in the reader's language, and
 the Secret's hint no longer says any Model Studio RAM user will do. A card
 refused with `aliRAMHint`, read from `alibaba_usage.go` itself, says the
 same grants in the reader's language with the raw refusal in its tooltip.
-Volcengine's editor has no such note. 420px with no sideways scroll; all
+@ZDegress on X: the note names the custom policy allowing
+`modelstudio:GenerateCLIAccessToken` too, and a card whose token mint was
+refused `NoPermission` (`aliNoPermission`'s words, read from the Go source)
+names that action and the custom policy in the reader's language, not the
+key or the whole list, with the policy in its tooltip. Volcengine's editor has no such note. 420px with no sideways scroll; all
 five languages, Chromium and WebKit.
 
 ```sh
 node --test internal/gui/tests/alibaba-ram-grants.test.cjs
-go test ./internal/provider -run TestAliGatewayRAMNotAuthorised
+go test ./internal/provider -run 'TestAliGatewayRAMNotAuthorised|TestAliMintNoPermission'
 ```
 
 `plugin-kernel.test.cjs` holds the window's plugin kernel (`kernel.js`) to

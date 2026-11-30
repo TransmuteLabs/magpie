@@ -1103,6 +1103,9 @@ func InstallServer(id string, values map[string]string, agents []string) (*Resul
 // is named after, or the registry server it is part of (publisherIcon).
 // None is made up for the rest.
 func serverIcon(l *Library, s *Server) string {
+	if own := ownIcon(s); own != "" {
+		return own
+	}
 	k := serverKey(s)
 	for _, m := range featured {
 		if serverKey(&m.server) == k {

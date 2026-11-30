@@ -77,7 +77,7 @@ func hasHeldCaches() bool {
 	mu.Lock()
 	has := loaded || len(ccUUIDMemo) > 0 || len(ccRestMemo) > 0 || len(ccFamilies.groups) > 0
 	mu.Unlock()
-	return has || hasIdleCalls() || hasCodexForks()
+	return has || hasIdleCalls() || hasCodexForks() || hasKeptReads() || hasGoneSeen()
 }
 
 // dropCache is dropIdleCache with the time nothing must have read the
@@ -88,7 +88,7 @@ func dropCache(idle time.Duration) bool {
 	defer mu.Unlock()
 	hadParses := loaded
 	hadCC := len(ccUUIDMemo) > 0 || len(ccRestMemo) > 0 || len(ccFamilies.groups) > 0
-	if !hadParses && !hadCC && !hasIdleCalls() && !hasCodexForks() {
+	if !hadParses && !hadCC && !hasIdleCalls() && !hasCodexForks() && !hasKeptReads() && !hasGoneSeen() {
 		return true
 	}
 	if idle > 0 && time.Since(time.Unix(0, cacheKept.last.Load())) < idle {
@@ -121,6 +121,8 @@ func dropCache(idle time.Duration) bool {
 	}
 	forgetIdleCalls()
 	forgetCodexForks()
+	forgetKeptReads()
+	forgetGoneSeen()
 	cacheDrops.Add(1)
 	return true
 }

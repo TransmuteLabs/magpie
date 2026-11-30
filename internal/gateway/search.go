@@ -1613,7 +1613,7 @@ func (s *Server) askTranslatedRound(p provider.Provider, to provider.Protocol, m
 		q.Stream = true
 		res, actual, err := s.forwardTranslated(ctx, p, to, &q, model, in)
 		if err != nil {
-			return nil, 502, p.Name + ": " + err.Error()
+			return nil, 502, nameOnce(p, err.Error())
 		}
 		if res.StatusCode >= 400 {
 			b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -1701,7 +1701,7 @@ func (s *Server) askTranslatedRound(p provider.Provider, to provider.Protocol, m
 				provider.ExtensionResponseProtocolComplete(res)
 			}
 			if err != nil && failed == nil && ctx.Err() == nil {
-				send(Event{Kind: KError, Text: p.Name + ": " + err.Error()})
+				send(Event{Kind: KError, Text: nameOnce(p, err.Error())})
 			}
 		}()
 		return events, 0, ""
