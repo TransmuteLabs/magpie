@@ -60,7 +60,7 @@ function modelUpstreamFill(at, m, p, changed) {
   const box = el("div", "msame mupstream");
   const b = el("button", "sess-pick");
   b.type = "button";
-  menuOpener(b);
+  menuOf(b);
   b.setAttribute("aria-label", t("Upstream"));
   box.title = t("The provider at OpenRouter every request for {id} goes to, and no other; the default lets OpenRouter pick", { id });
   const nameOf = (v) => upstreamLists[key]?.find((u) => u.slug === v)?.name;

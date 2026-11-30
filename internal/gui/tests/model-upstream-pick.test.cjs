@@ -13,7 +13,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const assets = path.resolve(__dirname, "../assets");
+const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 // what /api/openrouter/endpoints makes of OpenRouter's real reply for
 // deepseek/deepseek-chat-v3.1 (internal/provider/testdata)
 const endpoints = [
@@ -80,6 +80,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const pick = ds.getByRole("button", { name: upstream, exact: true });
         const gptPick = gpt.getByRole("button", { name: upstream, exact: true });
         assert.equal(await page.locator("select").count(), 0, "never a native select");
+        assert.equal(await pick.getAttribute("aria-haspopup"), "menu", "menuOf marks the upstream button");
+        assert.equal(await pick.getAttribute("aria-expanded"), "false", "menuOf starts closed");
         assert.equal(await pick.innerText(), choice, "no pick is OpenRouter's choice");
         assert.equal(await gptPick.innerText(), "siliconflow/fp8", "a saved pick is shown before the list is read");
         assert.deepEqual(calls, [], "nothing is asked before the menu opens");
