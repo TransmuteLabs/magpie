@@ -891,8 +891,9 @@ var (
 )
 
 // userWords is what the user said in a text of theirs: "" for a text the
-// agent put in (an instruction file, a reminder, a notice), else the text
-// without the reminders in it, and after the Codex app's context. Routing
+// agent put in (an instruction file, a reminder, a notice, Dim's runtime
+// state), else the text without the reminders in it, and after the Codex
+// app's context. Routing
 // (turnIn, userText, firstWords) and the prompt's turns go by it alike.
 func userWords(text string) string {
 	// each pattern is looked for only where its words are: run over every
@@ -908,7 +909,7 @@ func userWords(text string) string {
 			t = strings.TrimSpace(t[at[len(at)-1][1]:])
 		}
 	}
-	if t == "" || agentsFor.MatchString(t) {
+	if t == "" || dimRuntime(t) || agentsFor.MatchString(t) {
 		return ""
 	}
 	for _, lead := range injected {
@@ -1599,9 +1600,15 @@ func (s *Server) inspectPrompt(policy settings.RequestTextPolicy, tr *Route, fro
 
 // convOf is the conversation of a request that names no session: a digest
 // of its first user turn, the same from one request of it to the next.
-func convOf(h http.Header, body []byte) string {
+// Dim's is the first words its user typed (dimConv), read off plain, the
+// body as the agent wrote it: a value masked in body has a placeholder
+// of its own on each request, where the session's file has the words.
+func convOf(h http.Header, agent string, plain, body []byte) string {
 	if sessionOf(h) != "" {
 		return ""
+	}
+	if c := dimConv(agent, plain); c != "" {
+		return c
 	}
 	return conversationID(h, body)
 }

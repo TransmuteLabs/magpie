@@ -1436,7 +1436,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			conv = plan.convOf(r.Header)
 		} else {
 			routeDir = dirOf(provider.Responses, body)
-			conv = convOf(r.Header, body)
+			conv = convOf(r.Header, callerOf(r).agent, body, body)
 		}
 		tr = s.trace.beginFor(r, Route{turn: turn, window: window, dirOf: routeDir, tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, callerOf(r).agent), imageProvider: imageProvider, TitleLink: link, Time: start, Agent: callerOf(r).agent, Session: sessionOf(r.Header), Conv: conv, ParentSession: titleParentSession(r.Header, metadata, kind), Kind: kind, Model: model, Effort: effort, Tier: tier, Provider: "openai", Subagent: subagentPickOf(r),
 			Order: []Weighed{seat}, Tries: []Try{{ID: seat.ID, Model: model, Effort: effort, Tier: tier, Start: start}}})
