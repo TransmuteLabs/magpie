@@ -289,10 +289,19 @@ func TestZCodeTitleStampsLeaveKeptListAlone(t *testing.T) {
 	if got := Titles([]string{"zcode:" + id}); got["zcode:"+id] != "Stamped" {
 		t.Fatalf("title %v", got)
 	}
-	kept := allKept[1].last()
+	// Hold the shared snapshot across stamping. The weak cache can lose
+	// its copy to a collection as soon as a title poll returns.
+	mu.Lock()
+	defer mu.Unlock()
+	defer useDBs()()
+	kept := allFilesForTitles()
 	i := slices.IndexFunc(kept, func(f file) bool { return f.agent == "zcode" && f.m().sid == id })
 	if i < 0 {
 		t.Fatalf("no kept ZCode file for %s in %d files", id, len(kept))
+	}
+	stamped := zcodeTitleStamps(kept, map[string]bool{kept[i].key: true})
+	if f := stamped[i]; f.size != 1 || f.mod.UnixMilli() != 1790496500000 {
+		t.Fatalf("the returned list was not stamped: size %d, mod %d", f.size, f.mod.UnixMilli())
 	}
 	if f := kept[i]; f.size != 0 || f.mod.UnixMilli() != 1790496000000 {
 		t.Fatalf("the kept list was stamped in place: size %d, mod %d", f.size, f.mod.UnixMilli())

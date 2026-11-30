@@ -253,15 +253,11 @@ func TestSaidIndexFailedReadPreservesCommittedCache(t *testing.T) {
 	}
 }
 
-func TestSearchSaidCatalogFailurePreservesCommittedCache(t *testing.T) {
+func TestSearchSaidKeepsNativeHitsWithUnreadableExtensionCatalog(t *testing.T) {
 	setup(t)
 	session := saidFile(t, t.TempDir(), "claude", "held", time.Now(),
 		`{"type":"user","message":{"role":"user","content":"retainedword"}}`)
-	listings := 0
-	index := saidTestIndex(t, func() []saidSession {
-		listings++
-		return []saidSession{session}
-	})
+	index := saidTestIndex(t, func() []saidSession { return []saidSession{session} })
 	previous := saidIdx
 	saidIdx = index
 	t.Cleanup(func() { saidIdx = previous })
@@ -272,11 +268,8 @@ func TestSearchSaidCatalogFailurePreservesCommittedCache(t *testing.T) {
 	writeHistoryAuthority(t, extension.CatalogPath(), []byte("{invalid"))
 	index.stale()
 	found, err := SearchSaid(t.Context(), "retainedword", "", 10)
-	if err == nil || len(found.Hits) != 0 {
-		t.Fatalf("unreadable catalog became a successful answer: %+v %v", found, err)
-	}
-	if listings != 1 {
-		t.Fatalf("unreadable catalog refreshed a listing: %d", listings)
+	if err != nil || len(found.Hits) != 1 || found.Hits[0].Session.ID != session.s.ID {
+		t.Fatalf("unreadable extension catalog lost the native answer: %+v %v", found, err)
 	}
 	keys, err := saidKeys(t.Context(), index.db, saidTerms("retainedword"))
 	if err != nil || !keys["claude:held"] {
