@@ -22,6 +22,9 @@ import (
 // as before.
 func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 	sandboxHome(t)
+	wasVersion := Version
+	Version = "0.1.5000"
+	t.Cleanup(func() { Version = wasVersion })
 	const path, token = "/api/deploy/s3cr3t-path", "s3cr3t-token"
 	asked := make(chan string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
