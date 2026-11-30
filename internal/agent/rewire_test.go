@@ -57,6 +57,10 @@ func TestPortMovesEveryAgent(t *testing.T) {
 	os.WriteFile(filepath.Join(home, ".astrbot", "data", "cmd_config.json"), []byte(astrbotConfig), 0o644)
 	// QwenPaw, once it has written its agents' settings
 	qwenpawFixture(t, home)
+	// PI-Desktop stores the active provider in SQLite after its first start.
+	t.Setenv("PI_DESKTOP_DATA_DIR", "")
+	piDir := filepath.Join(home, ".pi-desktop")
+	piDesktopMake(t, piDir)
 	setPort(t, 3591)
 	if gateway.URL() != "http://127.0.0.1:3591" {
 		t.Fatalf("Settings' port isn't the gateway's: %s", gateway.URL())
@@ -110,8 +114,14 @@ func TestPortMovesEveryAgent(t *testing.T) {
 	if len(moved) < len(wired)-1 {
 		t.Errorf("moved %d of %d: %v", len(moved), len(wired), moved)
 	}
-	if left := filesWith(home, "127.0.0.1:3591"); len(left) > 0 {
-		t.Errorf("still on the old port: %v", left)
+	for _, path := range filesWith(home, "127.0.0.1:3591") {
+		// SQLite can retain old bytes outside the live provider row.
+		if filepath.Dir(path) != piDir {
+			t.Errorf("still on the old port: %s", path)
+		}
+	}
+	if got, want := PIDesktopURL(piDesktop(home)), gateway.URL()+"/v1"; got != want {
+		t.Errorf("PI-Desktop's live provider URL = %q, want %q", got, want)
 	}
 	if almaApp.repoint("127.0.0.1:3591", "127.0.0.1:3591") > 0 {
 		t.Error("Alma still has the old port")
