@@ -255,6 +255,7 @@ var agyOnHeld struct {
 	at        time.Time
 	on, where string
 	err       error
+	pending   chan struct{}
 	// gen counts forgetAgyOn: a read begun before a switch isn't kept
 	// over it
 	gen int
@@ -262,35 +263,46 @@ var agyOnHeld struct {
 
 const agyOnFor = 15 * time.Second
 
-// AgyOnHeld is AgyOn, read again once agyOnFor has gone by. The keyring
-// is read outside the lock, so a slow read holds no other caller up
-// beyond its own.
+// AgyOnHeld shares one keyring read per cache generation. A switch
+// invalidates the reading and lets polls join a new read immediately.
 func AgyOnHeld() (email, where string, err error) {
-	if !agySwitchesKeyring() {
-		return "", "", nil
-	}
 	h := &agyOnHeld
-	h.Lock()
-	if !h.at.IsZero() && time.Since(h.at) < agyOnFor {
-		email, where, err = h.on, h.where, h.err
+	for agySwitchesKeyring() {
+		h.Lock()
+		if !h.at.IsZero() && time.Since(h.at) < agyOnFor {
+			email, where, err = h.on, h.where, h.err
+			h.Unlock()
+			return email, where, err
+		}
+		if pending := h.pending; pending != nil {
+			h.Unlock()
+			<-pending
+			continue
+		}
+		gen := h.gen
+		h.pending = make(chan struct{})
+		h.Unlock()
+		email, where, err = AgyOn()
+		h.Lock()
+		if h.gen == gen {
+			h.at, h.on, h.where, h.err = time.Now(), email, where, err
+			close(h.pending)
+			h.pending = nil
+		}
 		h.Unlock()
 		return email, where, err
 	}
-	gen := h.gen
-	h.Unlock()
-	email, where, err = AgyOn()
-	h.Lock()
-	if h.gen == gen {
-		h.at, h.on, h.where, h.err = time.Now(), email, where, err
-	}
-	h.Unlock()
-	return email, where, err
+	return "", "", nil
 }
 
 func forgetAgyOn() {
 	agyOnHeld.Lock()
 	agyOnHeld.at = time.Time{}
 	agyOnHeld.gen++
+	if pending := agyOnHeld.pending; pending != nil {
+		close(pending)
+		agyOnHeld.pending = nil
+	}
 	agyOnHeld.Unlock()
 }
 
@@ -320,12 +332,23 @@ func MarkAgyOn(ls []Login) AgySignIn {
 	}
 	out := AgySignIn{On: on}
 	for i := range ls {
-		if ls[i].Active && !strings.EqualFold(ls[i].User, on) && out.Picked == "" {
+		active := strings.EqualFold(AgyRowEmail(ls[i].User), on)
+		if ls[i].Active && !active && out.Picked == "" {
 			out.Picked = ls[i].User
 		}
-		ls[i].Active = strings.EqualFold(strings.TrimSpace(ls[i].User), on)
+		ls[i].Active = active
 	}
 	return out
+}
+
+// AgyRowEmail strips the display fields and slot suffix from an agy account row.
+func AgyRowEmail(user string) string {
+	email, _, _ := strings.Cut(user, " · ")
+	email = strings.TrimSpace(email)
+	if base, slot, ok := strings.Cut(email, " ("); ok && strings.HasSuffix(slot, ")") && len(slot) > 1 {
+		email = strings.TrimSpace(base)
+	}
+	return email
 }
 
 // AntigravitySwitchesAs is the subscription a switch of Antigravity's

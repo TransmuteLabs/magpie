@@ -398,7 +398,7 @@ func agySignInLine(which string, rows []accountRow) string {
 	first, firstEmail := "", ""
 	for i := range rows {
 		if reconcileAgy && (which == agy || isAgyCLIAgent(rows[i].Agent, agy)) {
-			email := agyRowEmail(rows[i].User)
+			email := provider.AgyRowEmail(rows[i].User)
 			if rows[i].Active && first == "" {
 				first, firstEmail = rows[i].User, email
 			}
@@ -424,15 +424,6 @@ func agySignInLine(which string, rows []accountRow) string {
 
 func isAgyCLIAgent(agent, agy string) bool {
 	return agent == agy || agent == "plugin:"+provider.AgyCLIID
-}
-
-func agyRowEmail(user string) string {
-	email, _, _ := strings.Cut(user, " · ")
-	email = strings.TrimSpace(email)
-	if base, slot, ok := strings.Cut(email, " ("); ok && strings.HasSuffix(slot, ")") && len(slot) > 1 {
-		email = strings.TrimSpace(base)
-	}
-	return email
 }
 
 // antigravitySwitched is the subscription `magpie accounts switch

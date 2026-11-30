@@ -3,7 +3,9 @@ package provider
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -37,6 +39,11 @@ func TestMarkAgyOnIsTheKeyrings(t *testing.T) {
 		t.Fatalf("agy on a, magpie's pick a: %+v, active %q", s, agyActive(ls))
 	}
 
+	ls = []Login{{User: "a@x.com (slot01)", Active: true}, {User: "b@x.com (slot02)"}}
+	if s := MarkAgyOn(ls); s != (AgySignIn{On: "a@x.com"}) || agyActive(ls) != ls[0].User {
+		t.Errorf("agy on a with a slot label: %+v, active %q", s, agyActive(ls))
+	}
+
 	w.kr.value = agyValue("C@x.com", "rc", "acc-c", time.Now().Add(time.Hour))
 	forgetAgyOn()
 	ls = agyLogins("a@x.com")
@@ -60,6 +67,47 @@ func TestMarkAgyOnIsTheKeyrings(t *testing.T) {
 	if s := MarkAgyOn(ls); s != (AgySignIn{}) || agyActive(ls) != "a@x.com" {
 		t.Fatalf("switch-only off: %+v, active %q", s, agyActive(ls))
 	}
+}
+
+func TestAgyOnHeldSharesConcurrentRead(t *testing.T) {
+	w := agyWorld(t, true)
+	old := agyKeyringHere
+	t.Cleanup(func() { agyKeyringHere = old })
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		agyKeyringHere = func() (agyKeyring, error) {
+			if reads.Add(1) == 1 {
+				close(started)
+			}
+			<-release
+			return w.kr, nil
+		}
+		const polls = 5
+		results := make(chan string, polls)
+		read := func() {
+			on, _, err := AgyOnHeld()
+			if err != nil {
+				t.Errorf("read agy status: %v", err)
+			}
+			results <- on
+		}
+		go read()
+		<-started
+		for range polls - 1 {
+			go read()
+		}
+		synctest.Wait()
+		close(release)
+		for range polls {
+			if on := <-results; on != "a@x.com" {
+				t.Errorf("agy status = %q", on)
+			}
+		}
+		if n := reads.Load(); n != 1 {
+			t.Errorf("%d concurrent polls read the keyring %d times", polls, n)
+		}
+	})
 }
 
 // The provider list is polled, and on macOS each keyring read runs

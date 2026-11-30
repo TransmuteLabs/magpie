@@ -97,7 +97,11 @@ func isolate(t testing.TB) {
 	// gets a stand-in of its own, never the system's
 	oldAgyKeyring := agyKeyringHere
 	agyKeyringHere = func() (agyKeyring, error) { return nil, errors.New("no system keyring in tests") }
-	t.Cleanup(func() { agyKeyringHere = oldAgyKeyring })
+	forgetAgyOn()
+	t.Cleanup(func() {
+		agyKeyringHere = oldAgyKeyring
+		forgetAgyOn()
+	})
 	forgetClaudeCredential()
 	forgetClaudeStatus()
 	devinStatus.forget()
