@@ -22,13 +22,13 @@ import (
 func fakes(t *testing.T, list []*agent.Agent, isWired map[string]bool, failing map[string]error) *[]string {
 	t.Helper()
 	var did []string
-	wasAgents, wasWired, wasDisconnect := agents, wired, disconnectOne
+	wasAgents, wasWired, wasSDKOwned, wasCheckSDK, wasDisconnect := agents, wired, sdkOwned, checkSDKBindings, disconnectOne
 	wasFailover, wasLeftovers, wasPort, wasRestart := endFailover, endLeftovers, portRollouts, restartCodexApp
 	wasService, wasAutostart, wasShortcut, wasScheme, wasPII, wasExe := removeService, autostartOff, removeShortcut, removeScheme, endPII, executable
 	wasForget := forgetInstall
 	t.Cleanup(func() {
 		forgetInstall = wasForget
-		agents, wired, disconnectOne = wasAgents, wasWired, wasDisconnect
+		agents, wired, sdkOwned, checkSDKBindings, disconnectOne = wasAgents, wasWired, wasSDKOwned, wasCheckSDK, wasDisconnect
 		endFailover, endLeftovers, portRollouts, restartCodexApp = wasFailover, wasLeftovers, wasPort, wasRestart
 		removeService, autostartOff, removeShortcut, removeScheme, endPII, executable = wasService, wasAutostart, wasShortcut, wasScheme, wasPII, wasExe
 	})
@@ -136,6 +136,9 @@ func TestRunSaysWhatFailed(t *testing.T) {
 	claude := &agent.Agent{ID: "claude", Name: "Claude Code"}
 	goose := &agent.Agent{ID: "goose", Name: "Goose"}
 	did := fakes(t, []*agent.Agent{claude, goose}, map[string]bool{"claude": true, "goose": true}, map[string]error{"claude": errors.New("settings.json: permission denied")})
+	settings := filepath.Join(appdir.Config(), "settings.json")
+	write(t, settings, "{}")
+	t.Cleanup(func() { _ = os.Remove(settings) })
 	r := Run(context.Background())
 	if slices.Contains(*did, "codex app") {
 		t.Fatalf("the Codex app restarted with no Codex connected: %q", *did)
@@ -145,6 +148,9 @@ func TestRunSaysWhatFailed(t *testing.T) {
 	}
 	if !r.Failed() {
 		t.Fatal("not failed")
+	}
+	if gone(t, settings) || len(r.Data) != 0 {
+		t.Fatalf("magpie data deleted after agent disconnect failed: %+v", r)
 	}
 	says := strings.Join(r.Says(), "\n")
 	if !strings.Contains(says, "! disconnected Claude Code: settings.json: permission denied") || !strings.Contains(says, "✓ disconnected Goose") {

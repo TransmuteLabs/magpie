@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/extension"
@@ -81,6 +84,42 @@ func extensionProfileCatalog(ctx context.Context, caller, target string) string 
 
 func (a *Agent) HasSDKAgentDeclaration() bool {
 	return a.extensionMetadata != nil
+}
+
+// HasOwnedSDKBinding reports whether a is an SDK agent with an active or
+// recoverable host ownership record, including a pending or disabled binding
+// whose live Native.Read state is not wired.
+func (a *Agent) HasOwnedSDKBinding() bool {
+	return a != nil && a.extensionMetadata != nil && a.extensionMetadata.owns != nil && a.extensionMetadata.owns()
+}
+
+// CheckSDKBindings reports an error when the SDK agent ownership ledger cannot
+// be read or validated, or when any owned or pending SDK binding remains.
+func CheckSDKBindings(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ledger, err := extensionBindingObserve(readCtx)
+	if err != nil {
+		return err
+	}
+	var active []string
+	for _, record := range ledger.Records {
+		if record.Phase != "disconnected" {
+			name := record.Descriptor.Name
+			if name == "" {
+				name = record.Agent
+			}
+			active = append(active, fmt.Sprintf("%s (%s)", name, record.Phase))
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	slices.Sort(active)
+	return fmt.Errorf("SDK agent bindings still require disconnect or recovery: %s", strings.Join(active, ", "))
 }
 
 func (a *Agent) SDKLibraryTarget() (*Agent, *sdk.AgentLibraryTarget, bool) {

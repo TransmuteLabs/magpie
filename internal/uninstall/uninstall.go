@@ -85,14 +85,16 @@ var (
 		}
 		return err
 	}
-	autostartOff   = func() error { return autostart.Set(false) }
-	removeShortcut = shortcut.Remove
-	removeScheme   = unregisterScheme
-	endPII         = pii.Remove
-	forgetInstall  = update.ForgetInstallDir
-	executable     = os.Executable
-	wired          = (*agent.Agent).Wired
-	disconnectOne  = disconnect
+	autostartOff     = func() error { return autostart.Set(false) }
+	removeShortcut   = shortcut.Remove
+	removeScheme     = unregisterScheme
+	endPII           = pii.Remove
+	forgetInstall    = update.ForgetInstallDir
+	executable       = os.Executable
+	wired            = (*agent.Agent).Wired
+	sdkOwned         = (*agent.Agent).HasOwnedSDKBinding
+	checkSDKBindings = agent.CheckSDKBindings
+	disconnectOne    = disconnect
 )
 
 // codexAppWait is how long Run waits for a running Codex turn to end
@@ -103,7 +105,7 @@ var codexAppWait = 30 * time.Second
 func Connected() []*agent.Agent {
 	var out []*agent.Agent
 	for _, a := range agents() {
-		if wired(a) {
+		if sdkOwned(a) || wired(a) {
 			out = append(out, a)
 		}
 	}
@@ -118,14 +120,21 @@ func Agents(ctx context.Context, r *Report) {
 		r.Agents = append(r.Agents, Done{What: "Codex account failover", Err: err.Error()})
 	}
 	codex := false
+	failedSDK := false
 	for _, a := range Connected() {
 		err := disconnectOne(a)
 		d := Done{What: a.Name}
 		if err != nil {
 			d.Err = err.Error()
+			if a.HasSDKAgentDeclaration() {
+				failedSDK = true
+			}
 		}
 		r.Agents = append(r.Agents, d)
 		codex = codex || a.ID == "codex"
+	}
+	if err := checkSDKBindings(ctx); err != nil && !failedSDK {
+		r.Agents = append(r.Agents, Done{What: "SDK agent bindings", Err: err.Error()})
 	}
 	// what no Disconnect could name: an agent whose config points at
 	// magpie's gateway with the marks magpie kept gone (its folder deleted
@@ -246,6 +255,18 @@ func libraryInUse() bool {
 // magpie, usage, caches. With the Library in use, everything in magpie's
 // folder but it goes.
 func Data(r *Report) {
+	if err := checkSDKBindings(context.Background()); err != nil {
+		cfg := appdir.Config()
+		what := cfg
+		if what == "" {
+			what = "SDK agent bindings"
+		}
+		r.Data = append(r.Data, Done{What: what, Err: err.Error()})
+		if cfg != "" {
+			r.Kept = append(r.Kept, Done{What: cfg, Err: "SDK agent bindings still require disconnect or recovery"})
+		}
+		return
+	}
 	remove, keep := Folders()
 	for _, p := range remove {
 		d := Done{What: p}
@@ -296,9 +317,28 @@ func Run(ctx context.Context) *Report {
 	// the service first: one still serving would put magpie back
 	System(r)
 	Agents(ctx, r)
-	Data(r)
+	if agentsFailed(r) {
+		keepSnapshots(r)
+	} else {
+		Data(r)
+	}
 	r.Exe, _ = executable()
 	return r
+}
+
+func agentsFailed(r *Report) bool {
+	for _, d := range r.Agents {
+		if d.Err != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func keepSnapshots(r *Report) {
+	if cfg := appdir.Config(); cfg != "" {
+		r.Kept = append(r.Kept, Done{What: cfg, Err: "agent disconnect failed; kept recovery snapshots and settings"})
+	}
 }
 
 // KeepData is Run without Data: every agent put back as it was and
@@ -339,6 +379,9 @@ var startAfter = func(cmd *exec.Cmd) error {
 // removes magpie's files once this process, the app, has quit: the app's
 // half of Run after Agents and System.
 func DataAfterExit() error {
+	if err := checkSDKBindings(context.Background()); err != nil {
+		return err
+	}
 	exe, err := executable()
 	if err != nil {
 		return err
