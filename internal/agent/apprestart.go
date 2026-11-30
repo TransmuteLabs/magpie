@@ -318,6 +318,14 @@ func (a *Agent) AppBehind() *AppRun {
 	if !ok || a.WSL != "" {
 		return nil
 	}
+	var paths []desktopPaths
+	if a.ID == "claude-desktop" {
+		paths = desktopSetsHere()
+	}
+	return a.appBehind(r, paths)
+}
+
+func (a *Agent) appBehind(r restartable, desktop []desktopPaths) *AppRun {
 	if a.ID == "antigravity" { // what it reads is agy's sign-in, which magpie switched
 		at := agySwitchedAt()
 		if at.IsZero() {
@@ -337,7 +345,7 @@ func (a *Agent) AppBehind() *AppRun {
 			return &AppRun{Since: c.since}
 		}
 	}
-	files, reads := a.appReads()
+	files, reads := a.appReads(desktop)
 	if len(files) == 0 {
 		return nil
 	}
@@ -361,10 +369,9 @@ func (a *Agent) AppBehind() *AppRun {
 // its WAL (piDesktopPart).
 // ZCode has none: it reads provider_config.json again while it runs
 // (zcode.go).
-func (a *Agent) appReads() (files []string, reads func() string) {
+func (a *Agent) appReads(ps []desktopPaths) (files []string, reads func() string) {
 	switch a.ID {
 	case "claude-desktop":
-		ps := desktopSetsHere()
 		for _, p := range ps {
 			files = append(files, p.config, p.config3p, p.meta, p.prof)
 			if f := desktopAppliedGateway(p); f != "" {
@@ -456,26 +463,41 @@ func (a *Agent) RestartApp(ctx context.Context) error {
 	mu, _ := restarting.LoadOrStore(a.ID, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
-	if a.AppBehind() == nil {
+	var paths []desktopPaths
+	isolated := false
+	if a.ID == "claude-desktop" {
+		paths = desktopSetsHere()
+		isolated = len(paths) > 0 && paths[0].key == desktopIsolatedKey
+		if isolated {
+			dir := paths[0].dir3p
+			r.macCmd = func(cmd string) bool { return desktopOnDir(cmd, dir) }
+		} else {
+			r.macCmd = desktopOrdinaryInstance
+		}
+	}
+	if a.appBehind(r, paths) == nil {
 		return restartErr(noticeRestartCurrent, a)
 	}
 	c, ok := findRestartable(r)
 	if !ok {
 		return restartErr(noticeRestartCurrent, a)
 	}
-	if c.bundle != "" && a.ID == "claude-desktop" && desktopIsolatedOn() {
-		return reopenIsolated(ctx, a, r, c.exe)
+	if c.bundle != "" && isolated {
+		return reopenIsolated(ctx, a, r, c.exe, paths[0])
 	}
 	if c.bundle != "" {
-		return reopenBundle(ctx, a, c.bundle, c.exe)
+		return reopenBundle(ctx, a, c.bundle, c.exe, paths...)
 	}
-	return a.restartWin(ctx, r, c)
+	return a.restartWin(ctx, r, c, paths...)
 }
 
 // restartWin asks c's windows to close, ends it when it stays (in
 // the tray, or past appCloseWait), opens it again and waits for it.
-func (a *Agent) restartWin(ctx context.Context, r restartable, c appRunning) error {
-	reconcile := a.desktopBeforeQuit(false)
+func (a *Agent) restartWin(ctx context.Context, r restartable, c appRunning, desktop ...desktopPaths) error {
+	reconcile, err := desktopBeforeQuit(desktop)
+	if err != nil {
+		return err
+	}
 	pids := make([]int, len(c.procs))
 	for i, p := range c.procs {
 		pids[i] = p.pid
@@ -493,14 +515,16 @@ func (a *Agent) restartWin(ctx context.Context, r restartable, c appRunning) err
 		}
 	}
 	appQuitDone(a.ID)
-	reconcileErr := reconcile()
+	if err := reconcile(); err != nil {
+		return err
+	}
 	if err := winLaunch(c.main); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
 	end := time.Now().Add(appBackWait)
 	for {
 		if _, ok := findRestartable(r); ok {
-			return reconcileErr
+			return nil
 		}
 		if !time.Now().Before(end) {
 			return restartErr(noticeRestartNoOpen, a)
@@ -571,8 +595,11 @@ func waitGone(ctx context.Context, r restartable, limit time.Duration) bool {
 // process under it to end, but for a script run on its executable exe,
 // which may outlive it by design (runsScript), and opens it again
 // (codex_app.go's way).
-func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
-	reconcile := a.desktopBeforeQuit(false)
+func reopenBundle(ctx context.Context, a *Agent, bundle, exe string, desktop ...desktopPaths) error {
+	reconcile, err := desktopBeforeQuit(desktop)
+	if err != nil {
+		return err
+	}
 	if err := appQuit(ctx, bundle); err != nil {
 		return restartErr(noticeRestartAsk, a)
 	}
@@ -589,11 +616,13 @@ func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
 		}
 	}
 	appQuitDone(a.ID)
-	reconcileErr := reconcile()
+	if err := reconcile(); err != nil {
+		return err
+	}
 	if err := appOpen(ctx, bundle); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
-	return reconcileErr
+	return nil
 }
 
 // appQuitDone runs once agent id's app has quit and before it opens

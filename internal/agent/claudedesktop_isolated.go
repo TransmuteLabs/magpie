@@ -293,6 +293,9 @@ func SetDesktopIsolated(home string, on bool) (string, error) {
 		}
 		paths := append([]desktopPaths{iso}, usual...)
 		err := desktopSettingsAction(paths, commit, func(draft *desktopDraft) error {
+			for _, p := range usual {
+				delete(draft.saved, desktopPostQuit3p+p.key)
+			}
 			fromWired, err := draft.wired(usual...)
 			if err != nil {
 				return err
@@ -314,6 +317,7 @@ func SetDesktopIsolated(home string, on bool) (string, error) {
 				if err := desktopDisconnect(draft, p); err != nil {
 					return err
 				}
+				delete(draft.saved, desktopPostQuit3p+p.key)
 			}
 			draft.saved[desktopIsolatedFrom] = "1"
 			return nil
@@ -345,7 +349,11 @@ func SetDesktopIsolated(home string, on bool) (string, error) {
 			}
 		}
 		delete(draft.saved, desktopIsolatedFrom)
-		return desktopDisconnect(draft, iso)
+		if err := desktopDisconnect(draft, iso); err != nil {
+			return err
+		}
+		delete(draft.saved, desktopPostQuit3p+iso.key)
+		return nil
 	}); err != nil {
 		return "", err
 	}
@@ -364,8 +372,10 @@ func desktopInstance(cmd string) bool {
 	if iso != "" && desktopIsolatedOn() {
 		return desktopOnDir(cmd, iso)
 	}
-	return !strings.Contains(cmd, " --user-data-dir=")
+	return desktopOrdinaryInstance(cmd)
 }
+
+func desktopOrdinaryInstance(cmd string) bool { return !strings.Contains(cmd, " --user-data-dir=") }
 
 // desktopOnDir says cmd runs with --user-data-dir set to dir.
 func desktopOnDir(cmd, dir string) bool {
@@ -389,18 +399,19 @@ var desktopIsoQuit = func(ctx context.Context, exe, dir string) error {
 
 // reopenIsolated quits the isolated Desktop and opens Claude Magpie.app
 // again, which starts it on its folder.
-func reopenIsolated(ctx context.Context, a *Agent, r restartable, exe string) error {
+func reopenIsolated(ctx context.Context, a *Agent, r restartable, exe string, desktop desktopPaths) error {
 	home, _ := os.UserHomeDir()
 	launcher := desktopiso.Here(home)
-	if launcher == "" {
+	if launcher == "" || desktop.dir3p == "" {
 		return restartErr(noticeRestartNotHere, a)
 	}
-	dir := desktopdir.Isolated(desktopdir.OS, home)
-	reconcile := a.desktopBeforeQuit(true)
-	if err := desktopIsoQuit(ctx, exe, dir); err != nil {
+	reconcile, err := desktopBeforeQuit([]desktopPaths{desktop})
+	if err != nil {
+		return err
+	}
+	if err := desktopIsoQuit(ctx, exe, desktop.dir3p); err != nil {
 		return restartErr(noticeRestartAsk, a)
 	}
-	r.macCmd = func(cmd string) bool { return desktopOnDir(cmd, dir) }
 	end := time.Now().Add(appQuitWait)
 	for {
 		if _, ok := findRestartable(r); !ok {
@@ -415,11 +426,13 @@ func reopenIsolated(ctx context.Context, a *Agent, r restartable, exe string) er
 		case <-time.After(appPoll):
 		}
 	}
-	reconcileErr := reconcile()
+	if err := reconcile(); err != nil {
+		return err
+	}
 	if err := appOpen(ctx, launcher); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
-	return reconcileErr
+	return nil
 }
 
 // DesktopTwinID is the id the library knows Claude Magpie, the isolated

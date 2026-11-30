@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
-	"github.com/yetone/magpie/internal/desktopdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/gateway"
@@ -644,6 +643,7 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 	if draft.saved[desktopStashed+suffix] == "" && !slices.ContainsFunc(entries, desktopOurs) {
 		return nil
 	}
+	delete(draft.saved, desktopPostQuit3p+suffix)
 	made := strings.FieldsFunc(draft.saved[desktopMade+suffix], func(char rune) bool { return char == '\n' })
 	var modes []string
 	if raw := draft.saved[desktopModes+suffix]; raw != "" {
@@ -659,6 +659,7 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 			modes = append(modes, string(raw))
 		}
 	}
+	restore3p := false
 	for index, path := range []string{p.config, p.config3p} {
 		if index == 0 && path == p.config3p {
 			continue // the isolated Desktop has only the 3p settings file
@@ -671,10 +672,8 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 			continue
 		}
 		prior := json.RawMessage(modes[index])
-		if index == 1 && desktopString(prior) != "3p" {
-			// A running 3p Desktop can write its old value back as it quits.
-			body, _ := json.Marshal(modes[1:])
-			draft.saved[desktopPostQuit3p+suffix] = string(body)
+		if index == 1 {
+			restore3p = desktopString(prior) != "3p"
 		}
 		if len(prior) == 0 {
 			err = draft.patch(path, nil, "deploymentMode")
@@ -696,7 +695,8 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 			return err
 		}
 	}
-	if desktopString(meta["appliedId"]) == desktopProfileID {
+	applied := desktopString(meta["appliedId"])
+	if applied == desktopProfileID {
 		next := draft.saved[desktopApplied+suffix]
 		if !slices.ContainsFunc(entries, func(entry json.RawMessage) bool { return desktopEntryID(entry) == next }) {
 			next = ""
@@ -712,6 +712,12 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 		if err != nil {
 			return err
 		}
+		applied = next
+	}
+	if restore3p && desktopHybridCheck(meta) == nil {
+		// A running 3p Desktop can write its old value back as it quits.
+		body, _ := json.Marshal(desktopQuitMode{Path: p.config3p, Applied: applied, Prior: modes[1]})
+		draft.saved[desktopPostQuit3p+suffix] = string(body)
 	}
 	if err := draft.restoreImported(p); err != nil {
 		return err
@@ -748,57 +754,55 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 	return nil
 }
 
-// desktopBeforeQuit pins the profiles and their deployment modes before
-// asking Desktop to quit. Only an observed write during that quit needs repair.
-func (a *Agent) desktopBeforeQuit(isolated bool) func() error {
-	if a.ID != "claude-desktop" {
-		return func() error { return nil }
+// desktopQuitMode is tied to one settings file. It stays out of
+// desktopStashKeys, which can move legacy claims to a Windows package folder.
+type desktopQuitMode struct {
+	Path, Applied, Prior string
+}
+
+// desktopBeforeQuit snapshots the same profiles the restart selects. Restore
+// only when the mode and selected profile still match Disconnect before quit.
+func desktopBeforeQuit(paths []desktopPaths) (func() error, error) {
+	if len(paths) == 0 {
+		return func() error { return nil }, nil
 	}
-	home, _ := os.UserHomeDir()
-	var paths []desktopPaths
-	if isolated {
-		if p, ok := desktopIsolatedSet(desktopdir.OS, home, os.Getenv); ok {
-			paths = []desktopPaths{p}
-		}
-	} else {
-		paths = desktopUsualSets(desktopdir.OS, home, os.Getenv)
+	stashMu.Lock()
+	defer stashMu.Unlock()
+	pending := stashLoad()
+	type quitCheck struct {
+		mode    desktopQuitMode
+		saved   string
+		restore bool
 	}
-	type quitMode struct {
-		saved, applied string
-		prior          json.RawMessage
-		restore        bool
-	}
-	keys := make([]string, 0, len(paths))
-	for _, p := range paths {
-		keys = append(keys, desktopPostQuit3p+p.key)
-	}
-	pending := peek(keys...)
-	selected := paths[:0]
-	modes := make(map[string]quitMode, len(pending))
+	selected := make([]desktopPaths, 0, len(paths))
+	modes := make(map[string]quitCheck, len(paths))
 	for _, p := range paths {
 		saved := pending[desktopPostQuit3p+p.key]
 		if saved == "" {
 			continue
 		}
+		var mode desktopQuitMode
+		if json.Unmarshal([]byte(saved), &mode) != nil || mode.Path == "" || mode.Prior != "" && !json.Valid([]byte(mode.Prior)) {
+			return nil, errors.New("invalid saved Claude Desktop post-quit deployment mode")
+		}
+		selected = append(selected, p)
+		check := quitCheck{mode: mode, saved: saved}
+		if mode.Path != p.config3p {
+			modes[p.key] = check
+			continue
+		}
 		fields, err := desktopReadFields(p.config3p)
 		if err != nil {
-			return func() error { return err }
+			return nil, err
 		}
 		meta, err := desktopReadFields(p.meta)
 		if err != nil {
-			return func() error { return err }
+			return nil, err
 		}
-		var target []string
-		if json.Unmarshal([]byte(saved), &target) != nil || len(target) != 1 || target[0] != "" && !json.Valid([]byte(target[0])) {
-			return func() error { return errors.New("invalid saved Claude Desktop post-quit deployment mode") }
-		}
-		prior := json.RawMessage(target[0])
 		current := fields["deploymentMode"]
-		modes[p.key] = quitMode{
-			saved: saved, applied: desktopString(meta["appliedId"]), prior: prior,
-			restore: len(current) == 0 && len(prior) == 0 || desktopSameJSON(current, prior),
-		}
-		selected = append(selected, p)
+		check.restore = desktopHybridCheck(meta) == nil && desktopString(meta["appliedId"]) == mode.Applied &&
+			(len(current) == 0 && mode.Prior == "" || desktopSameJSON(current, json.RawMessage(mode.Prior)))
+		modes[p.key] = check
 	}
 	return func() error {
 		if len(selected) == 0 {
@@ -806,28 +810,28 @@ func (a *Agent) desktopBeforeQuit(isolated bool) func() error {
 		}
 		return desktopUpdate(selected, func(draft *desktopDraft, p desktopPaths) error {
 			key := desktopPostQuit3p + p.key
-			mode := modes[p.key]
-			if draft.saved[key] != mode.saved {
+			check := modes[p.key]
+			if draft.saved[key] != check.saved {
 				return nil
 			}
 			delete(draft.saved, key)
-			if !mode.restore {
+			if !check.restore {
 				return nil
 			}
 			meta, entries, err := draft.meta(p)
-			if err != nil || desktopString(meta["appliedId"]) != mode.applied || slices.ContainsFunc(entries, desktopOurs) {
+			if err != nil || desktopHybridCheck(meta) != nil || desktopString(meta["appliedId"]) != check.mode.Applied || slices.ContainsFunc(entries, desktopOurs) {
 				return err
 			}
 			fields, err := draft.fields(p.config3p)
 			if err != nil || desktopString(fields["deploymentMode"]) != "3p" {
 				return err
 			}
-			if len(mode.prior) == 0 {
+			if check.mode.Prior == "" {
 				return draft.patch(p.config3p, nil, "deploymentMode")
 			}
-			return draft.patch(p.config3p, []edit.KV{{Path: "deploymentMode", Value: mode.prior}})
+			return draft.patch(p.config3p, []edit.KV{{Path: "deploymentMode", Value: json.RawMessage(check.mode.Prior)}})
 		})
-	}
+	}, nil
 }
 
 func (draft *desktopDraft) seedProfile(p desktopPaths, ssh bool) error {

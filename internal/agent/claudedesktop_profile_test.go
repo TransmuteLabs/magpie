@@ -583,16 +583,26 @@ func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
 	wantPrefs := map[string]any{"theme": "dark", "sidebarWidth": float64(240)}
 
 	for _, tc := range []struct {
-		name, prior   string
-		reconnect     bool
-		userChooses3p bool
-		wantMode      any
+		name, prior      string
+		reconnect        bool
+		userChooses3p    bool
+		metaBeforeQuit   string
+		metaDuringQuit   string
+		configBeforeQuit string
+		configDuringQuit string
+		wantError        string
+		wantMode         any
 	}{
 		{name: "absent_prior", prior: `{"preferences":{"theme":"dark"}}`, wantMode: nil},
 		{name: "prior_1p", prior: `{"deploymentMode":"1p","preferences":{"theme":"dark"}}`, wantMode: "1p"},
 		{name: "prior_3p_kept", prior: `{"deploymentMode":"3p","preferences":{"theme":"dark"}}`, wantMode: "3p"},
 		{name: "reconnected_before_restart", prior: `{"preferences":{"theme":"dark"}}`, reconnect: true, wantMode: "3p"},
 		{name: "user_3p_before_quit", prior: `{"preferences":{"theme":"dark"}}`, userChooses3p: true, wantMode: "3p"},
+		{name: "selected_profile_changed_before_quit", prior: `{}`, metaBeforeQuit: `{"appliedId":"other"}`, wantMode: "3p"},
+		{name: "hybrid_profile_added_before_quit", prior: `{}`, metaBeforeQuit: `{"hybridPointer":{}}`, wantMode: "3p"},
+		{name: "hybrid_profile_added_during_quit", prior: `{}`, metaDuringQuit: `{"hybridPointer":{}}`, wantMode: "3p"},
+		{name: "invalid_settings_before_quit", prior: `{}`, configBeforeQuit: "{", wantError: "not a JSON object"},
+		{name: "invalid_settings_during_quit", prior: `{}`, configDuringQuit: "{", wantError: "not a JSON object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := restartSandbox(t)
@@ -625,7 +635,7 @@ func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.wantMode == "3p" && !tc.userChooses3p && stashLoad()[postQuitKey] != "" {
+			if (tc.reconnect || tc.name == "prior_3p_kept") && stashLoad()[postQuitKey] != "" {
 				t.Fatalf("unexpected pending post-quit key: %q", stashLoad()[postQuitKey])
 			}
 			if row.AppBehind() == nil {
@@ -634,18 +644,46 @@ func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
 			if tc.userChooses3p {
 				desktopWrite(t, paths.config3p, resurrected)
 			}
+			if tc.metaBeforeQuit != "" {
+				desktopWrite(t, paths.meta, tc.metaBeforeQuit)
+			}
+			if tc.configBeforeQuit != "" {
+				desktopWrite(t, paths.config3p, tc.configBeforeQuit)
+			}
 			var opened map[string]any
+			var quit bool
 			appQuit = func(_ context.Context, _ string) error {
+				quit = true
 				desktopWrite(t, paths.config3p, resurrected)
+				if tc.metaDuringQuit != "" {
+					desktopWrite(t, paths.meta, tc.metaDuringQuit)
+				}
+				if tc.configDuringQuit != "" {
+					desktopWrite(t, paths.config3p, tc.configDuringQuit)
+				}
 				alive = false
 				return nil
 			}
 			appOpen = func(_ context.Context, _ string) error {
-				opened = desktopJSON(t, paths.config3p)
+				if tc.wantError != "" {
+					opened = map[string]any{}
+				} else {
+					opened = desktopJSON(t, paths.config3p)
+				}
 				alive, up = true, 0
 				return nil
 			}
-			if err := row.RestartApp(context.Background()); err != nil {
+			err := row.RestartApp(context.Background())
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("restart config error = %v", err)
+				}
+				if quit != (tc.configDuringQuit != "") || opened != nil || stashLoad()[postQuitKey] == "" {
+					t.Fatalf("quit = %v, reopened = %v, pending restore = %v", quit, opened != nil, stashLoad()[postQuitKey] != "")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if opened["deploymentMode"] != tc.wantMode {
@@ -663,12 +701,12 @@ func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
 		})
 	}
 
-	t.Run("isolated_absent_prior", func(t *testing.T) {
+	t.Run("isolated_selection_changes_during_restart", func(t *testing.T) {
 		home := restartSandbox(t)
 		wasOS := desktopdir.OS
 		desktopdir.OS = "darwin"
 		t.Cleanup(func() { desktopdir.OS = wasOS })
-		_, iso, _, _ := isolatedFakes(t, home)
+		_, iso, isolatedOn, _ := isolatedFakes(t, home)
 		apps := filepath.Join(home, "Applications")
 		bundle := macApp(t, apps, "Claude.app", claudeDesktopApp.id, "Claude")
 		restartOnMac = true
@@ -678,9 +716,14 @@ func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
 		}
 		desktopWrite(t, iso.config3p, `{"preferences":{"theme":"dark"}}`)
 		alive, up := true, time.Hour
+		switchOnLookup := false
 		binary := filepath.Join(bundle, "Contents", "MacOS", "Claude") + " --user-data-dir=" + iso.dir3p
 		running = func(pattern string) []runningProc {
 			if alive && regexp.MustCompile(pattern).MatchString(binary) {
+				if switchOnLookup {
+					*isolatedOn = false
+					switchOnLookup = false
+				}
 				return []runningProc{{up: up, cmd: binary}}
 			}
 			return nil
@@ -708,8 +751,9 @@ func TestClaudeDesktopPostQuitReconcilesResurrected3pMode(t *testing.T) {
 		if row.AppBehind() == nil {
 			t.Fatal("expected RestartApp to be offered for isolated Desktop")
 		}
+		switchOnLookup = true
 		if err := row.RestartApp(context.Background()); err != nil {
-			t.Fatal(err)
+			t.Fatalf("restart of originally selected isolated Desktop: %v", err)
 		}
 		if opened["deploymentMode"] != nil {
 			t.Fatalf("post-quit isolated Claude-Magpie-3p deploymentMode = %v, want <nil>", opened["deploymentMode"])
