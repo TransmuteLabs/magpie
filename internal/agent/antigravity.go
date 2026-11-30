@@ -63,7 +63,7 @@ const (
 	antigravitySource = "models.listSource"
 	// agyCLI is Antigravity (local agy CLI)'s provider: the user's own
 	// agy, signed in to Google, serves its account's models through it
-	agyCLI = "agy-cli"
+	agyCLI = provider.AgyCLIID
 )
 
 // antigravityCatalog is the catalog Antigravity's app is pointed at: the
@@ -316,7 +316,7 @@ func antigravity(home string) *Agent {
 			if !wired() {
 				return ""
 			}
-			if len(provider.Logins(agyCLI)) == 0 {
+			if len(provider.Logins(provider.PluginID(agyCLI))) == 0 {
 				return noticeAntigravity.String() + " " + noticeAntigravityOwn.String()
 			}
 			return noticeAntigravity.String()

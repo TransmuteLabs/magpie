@@ -45,11 +45,16 @@ func atLeastOriginal(model string, pr catalog.Price) catalog.Price {
 
 // agyOnlyID is whether model is a name only Antigravity gives: one of its
 // Orchestrator role ids (antigravityRoles), or any id under its own route
-// (agy-cli/, antigravity/).
+// (agy-cli/, agy-cli-plugin/, antigravity/).
 func agyOnlyID(model string) bool {
 	l := strings.ToLower(strings.TrimSpace(model))
-	if strings.HasPrefix(l, "agy-cli/") || strings.HasPrefix(l, "antigravity/") {
-		return true
+	if id, _, qualified := strings.Cut(l, "/"); qualified {
+		switch id {
+		case "antigravity", agyCLIID + "-plugin":
+			return true
+		case agyCLIID:
+			return PluginID(agyCLIID) == agyCLIID
+		}
 	}
 	_, ok := antigravityRole(l)
 	return ok
@@ -76,7 +81,7 @@ func AgyPriced(model string, pr catalog.Price) catalog.Price { return atLeastOri
 // servedByAntigravity is whether p is an Antigravity route: the built-in's
 // accounts, or the agy-cli plugin's.
 func (p Provider) servedByAntigravity() bool {
-	return p.ID == "antigravity" || p.ID == agyCLIID ||
+	return p.ID == "antigravity" || p.ID == agyCLIID && !hasEndpoint(p) ||
 		p.Account != nil && p.Account.Agent == "antigravity" ||
 		p.PluginProvider() == "antigravity" || p.PluginProvider() == agyCLIID
 }

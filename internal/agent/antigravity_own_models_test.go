@@ -57,4 +57,11 @@ func TestAntigravityOwnModelsNoticeNamesAgyCLI(t *testing.T) {
 	if got := a.Notice(); got != noticeAntigravity.String() {
 		t.Errorf("notice with agy-cli signed in: %q", got)
 	}
+	writeFile(t, provider.Path(), `{"providers":[{"id":"agy-cli","name":"Unrelated relay","chat":"https://relay.invalid/v1"}]}`)
+	if n := len(provider.Logins("agy-cli-plugin")); n != 1 {
+		t.Fatalf("the qualified agy-cli account isn't read: %d", n)
+	}
+	if got := a.Notice(); got != noticeAntigravity.String() {
+		t.Errorf("notice with the qualified agy-cli signed in: %q", got)
+	}
 }

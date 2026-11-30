@@ -38,6 +38,13 @@ func agyCard(provider string, left float64, reset time.Time) SubscriptionQuota {
 // The old window's readings aren't kept, and the card shows the new
 // window: its share, its reset, and so its start and pace.
 func TestQuotaStaleReplicaAfterReset(t *testing.T) {
+	for _, id := range []string{AgyCLIID, AgyCLIID + "-plugin"} {
+		t.Run(id, func(t *testing.T) { checkQuotaStaleReplicaAfterReset(t, id) })
+	}
+}
+
+func checkQuotaStaleReplicaAfterReset(t *testing.T, id string) {
+	t.Helper()
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	oldReset := mustTime(t, "2026-11-21T00:00:17Z")
@@ -56,7 +63,7 @@ func TestQuotaStaleReplicaAfterReset(t *testing.T) {
 	var last []SubscriptionQuota
 	for _, r := range readings {
 		at := mustTime(t, r.at)
-		last = []SubscriptionQuota{agyCard("agy-cli", r.left, mustTime(t, r.reset))}
+		last = []SubscriptionQuota{agyCard(id, r.left, mustTime(t, r.reset))}
 		last[0].ReadAt = &at
 		noteQuotaHistory(last, at)
 	}

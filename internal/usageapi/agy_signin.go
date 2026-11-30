@@ -18,14 +18,12 @@ import (
 // (sessions.OnAgyOwnSignIn), stays unnamed; so does every call when the
 // record can't be read.
 
-// agyCLI is the provider of agy's own sign-in.
-const agyCLI = "agy-cli"
-
 // agySignIns is the record as one page of rows reads it, with each
 // conversation's look at its folder kept for the page.
 type agySignIns struct {
-	switches []provider.AgySwitch
-	own      map[string]bool
+	providerID string
+	switches   []provider.AgySwitch
+	own        map[string]bool
 }
 
 func readAgySignIns() agySignIns {
@@ -34,7 +32,10 @@ func readAgySignIns() agySignIns {
 		log.Printf("usage: magpie's record of agy's switches: %v", err)
 		return agySignIns{}
 	}
-	return agySignIns{switches: s, own: map[string]bool{}}
+	if len(s) == 0 {
+		return agySignIns{}
+	}
+	return agySignIns{providerID: provider.PluginID(provider.AgyCLIID), switches: s, own: map[string]bool{}}
 }
 
 // agySignedIn names lr by the account agy's own sign-in held when it was
@@ -49,7 +50,7 @@ func (n namer) agySignedIn(lr *Row) {
 	if who == "" || !n.agy.onOwn(r.Agent, r.Session) {
 		return
 	}
-	face := n.which(agyCLI)
+	face := n.which(n.agy.providerID)
 	lr.SessionAccount, lr.SignedIn = who, &Named{ID: face.ID, Name: face.Name, Icon: face.Icon}
 }
 

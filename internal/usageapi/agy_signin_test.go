@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
@@ -84,7 +85,7 @@ func TestLedgerNamesAgyCallsBySwitch(t *testing.T) {
 	}
 	t.Cleanup(func() { usage.LogCalls = old })
 
-	check := func(t *testing.T, named bool) {
+	check := func(t *testing.T, providerID string) {
 		t.Helper()
 		l := LedgerPage(usage.All, usage.Filter{}, 0, 100)
 		if len(l.Rows) != len(calls) {
@@ -101,27 +102,33 @@ func TestLedgerNamesAgyCallsBySwitch(t *testing.T) {
 				t.Fatalf("no row for %+v", c)
 			}
 			want := c.want
-			if !named {
+			if providerID == "" {
 				want = ""
 			}
 			if r.SessionAccount != want || (want != "") != (r.SignedIn != nil) {
 				t.Errorf("%s %s %v ago: account %q, signed in %+v; want %q", c.agent, c.session, c.ago, r.SessionAccount, r.SignedIn, want)
 			}
-			if r.SignedIn != nil && (r.SignedIn.ID != "agy-cli" || r.SignedIn.Name == "") {
-				t.Errorf("signed in on %+v, want agy-cli's", r.SignedIn)
+			if r.SignedIn != nil && (r.SignedIn.ID != providerID || r.SignedIn.Name == "" || r.SignedIn.Name == "Unrelated relay") {
+				t.Errorf("signed in on %+v, want %s", r.SignedIn, providerID)
 			}
 			if r.Provider != usage.UnknownProvider || r.Source != "log" {
 				t.Errorf("the row's own provider %q, source %q, changed", r.Provider, r.Source)
 			}
 			if want != "" {
 				b, _ := json.Marshal(r)
-				if !strings.Contains(string(b), `"signed_in":{"id":"agy-cli"`) || !strings.Contains(string(b), `"session_account":"`+want+`"`) {
+				if !strings.Contains(string(b), `"signed_in":{"id":"`+providerID+`"`) || !strings.Contains(string(b), `"session_account":"`+want+`"`) {
 					t.Errorf("the page reads %s", b)
 				}
 			}
 		}
 	}
-	t.Run("named", func(t *testing.T) { check(t, true) })
+	t.Run("named", func(t *testing.T) { check(t, "agy-cli") })
+	t.Run("qualified by collision", func(t *testing.T) {
+		if err := os.WriteFile(provider.Path(), []byte(`{"providers":[{"id":"agy-cli","name":"Unrelated relay","chat":"https://relay.invalid/v1"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check(t, "agy-cli-plugin")
+	})
 	t.Run("record unreadable", func(t *testing.T) {
 		if err := os.Remove(record); err != nil {
 			t.Fatal(err)
@@ -129,6 +136,6 @@ func TestLedgerNamesAgyCallsBySwitch(t *testing.T) {
 		if err := os.Mkdir(record, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		check(t, false)
+		check(t, "")
 	})
 }

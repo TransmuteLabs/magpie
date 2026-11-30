@@ -191,6 +191,24 @@ func TestAntigravityCountsCarbonAtOriginalPrice(t *testing.T) {
 	if c, n := mustPrice(t, ag, "gemini-4-carbon"), mustPrice(t, ag, "gemini-4-neon"); c.Cost(1e6, 1e6, 0, 0) <= n.Cost(1e6, 1e6, 0, 0) {
 		t.Errorf("Antigravity's Carbon %+v is not dearer than Neon %+v", c, n)
 	}
+	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path(), []byte(`{"providers":[{"id":"agy-cli","name":"Unrelated relay","chat":"https://relay.invalid/v1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relay := Provider{ID: "agy-cli", Name: "Unrelated relay", Chat: "https://relay.invalid/v1"}
+	if pr := mustPrice(t, relay, "gemini-4-carbon"); !same(pr, promo) {
+		t.Errorf("the relay inherited Antigravity pricing: %+v", pr)
+	}
+	for id, want := range map[string]catalog.Price{
+		"agy-cli/gemini-4-carbon":        promo,
+		"agy-cli-plugin/gemini-4-carbon": orig,
+	} {
+		if pr, ok := MakerPrice(id); !ok || !same(pr, want) {
+			t.Errorf("MakerPrice(%q) = %+v, %v; want %+v", id, pr, ok, want)
+		}
+	}
 }
 
 func mustPrice(t *testing.T, p Provider, id string) catalog.Price {
