@@ -60,9 +60,8 @@ type pluggedStash struct {
 func PluginErrors() map[string]string {
 	out := map[string]string{}
 	home, cfg := homes()
-	pluggedAgents(home, builtins(home, cfg), out)
 	all := builtins(home, cfg)
-	all = append(all, pluggedAgents(home, all, nil)...)
+	all = append(all, pluggedAgents(home, all, out)...)
 	extensionAgents(home, all, out)
 	return out
 }
