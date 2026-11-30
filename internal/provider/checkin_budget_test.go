@@ -10,6 +10,7 @@ import (
 
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 func TestCheckinRoundKeepsBuiltinTwoMinuteDeadline(t *testing.T) {
@@ -142,6 +143,45 @@ func TestExtensionCheckinBudgetPreservesOnlyCallerCancellation(t *testing.T) {
 		stop()
 		if got := extensionCheckinPreflightFailure(round, round, round.Err()); got.Outcome != "" {
 			t.Fatalf("caller cancellation replaced saved check-in history: %+v", got)
+		}
+	})
+}
+
+func TestExtensionCheckinPreflightHandlesWireTruncatedCallerDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(500 * time.Microsecond)
+		round, stop := context.WithTimeout(t.Context(), 2*time.Second)
+		defer stop()
+		account, cancel := context.WithTimeout(round, time.Minute)
+		defer cancel()
+		rpcDeadline := &sdk.Error{Code: "deadline", Message: "extension call deadline exceeded"}
+
+		time.Sleep(time.Second)
+		if got := extensionCheckinPreflightFailure(round, account, rpcDeadline); got.Outcome != CheckinFailed {
+			t.Fatalf("premature worker deadline hid failure: %+v", got)
+		}
+		if round.Err() != nil {
+			t.Fatalf("premature worker deadline waited for round expiry: %v", round.Err())
+		}
+
+		time.Sleep(time.Second - 500*time.Microsecond)
+		if round.Err() != nil {
+			t.Fatalf("caller deadline already expired before wire boundary: %v", round.Err())
+		}
+		if got := extensionCheckinPreflightFailure(round, account, rpcDeadline); got.Outcome != "" {
+			t.Fatalf("wire-truncated caller deadline replaced saved check-in history: %+v", got)
+		}
+		if !errors.Is(round.Err(), context.DeadlineExceeded) {
+			t.Fatalf("wire-truncated caller deadline returned before round expired: %v", round.Err())
+		}
+
+		longer, stopLonger := context.WithTimeout(t.Context(), time.Minute)
+		defer stopLonger()
+		shorter, cancelShorter := context.WithTimeout(longer, time.Second)
+		defer cancelShorter()
+		<-shorter.Done()
+		if got := extensionCheckinPreflightFailure(longer, shorter, rpcDeadline); got.Outcome != CheckinFailed || got.Offline {
+			t.Fatalf("account budget deadline under longer caller deadline misclassified: %+v", got)
 		}
 	})
 }

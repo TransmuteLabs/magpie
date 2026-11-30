@@ -196,14 +196,37 @@ func extensionCheckinProviders(ctx context.Context) []pluginCheckinProvider {
 }
 
 func extensionCheckinPreflightFailure(round, ctx context.Context, err error) WorkBuddyCheckin {
+	var rpc *sdk.Error
+	rpcError := errors.As(err, &rpc) && rpc != nil
 	if roundErr := round.Err(); roundErr != nil {
-		var rpc *sdk.Error
 		if errors.Is(err, roundErr) ||
-			errors.As(err, &rpc) && rpc != nil && (rpc.Code == "canceled" || rpc.Code == "deadline") {
+			rpcError && (rpc.Code == "canceled" || rpc.Code == "deadline") {
 			return WorkBuddyCheckin{}
 		}
 	}
+	if (errors.Is(err, context.DeadlineExceeded) || rpcError && rpc.Code == "deadline") &&
+		extensionCheckinWireRoundExpired(round, ctx) {
+		return WorkBuddyCheckin{}
+	}
 	return checkinBudgetFailed(round, ctx, err)
+}
+
+// The worker receives the deadline rounded down to milliseconds. Its
+// deadline reply can get here just before the caller's timer fires.
+func extensionCheckinWireRoundExpired(round, ctx context.Context) bool {
+	deadline, ok := round.Deadline()
+	effective, hasDeadline := ctx.Deadline()
+	if !ok || !hasDeadline || !effective.Equal(deadline) ||
+		time.Now().UnixMilli() < deadline.UnixMilli() {
+		return false
+	}
+	timer := time.NewTimer(5 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-round.Done():
+	case <-timer.C:
+	}
+	return round.Err() != nil
 }
 
 func extensionCheckinAccountCurrent(ctx context.Context, binding *extensionAccount, requirePolicy bool) error {
