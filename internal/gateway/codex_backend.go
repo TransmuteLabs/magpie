@@ -1745,11 +1745,14 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				if edgeSaidDrop(res.StatusCode, head) && admitRequestRetry(r.Context(), policyProvider, retryPause<<resets) {
 					wait := retryPause << resets
 					resets++
-					select {
-					case <-time.After(wait):
-						continue
-					case <-r.Context().Done():
+					if requestpolicy.Wait(r.Context(), wait) != nil {
+						res.Body.Close()
+						status, msg := canceled(r.Context())
+						live.finish(true, 0)
+						end(status, msg, 0, 0)
+						return
 					}
+					continue
 				}
 			}
 			if overload && busyAgain < lastRetries && res.StatusCode >= 400 {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -18,6 +19,7 @@ import (
 
 	builtincodex "github.com/yetone/magpie/internal/extension/builtin/codex"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/usage"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -339,6 +341,51 @@ func TestLinkedCodexResponsesStopsWithCaller(t *testing.T) {
 func TestLinkedCodexOwnRelayStopsWithCaller(t *testing.T) {
 	codexSignedIn(t)
 	testLinkedCodexStopsWithCaller(t, watchLinkedCodexResponses(t, builtincodex.ResponsesWireRelayedTurn))
+}
+
+func TestLinkedCodexEdgeRetryStopsWithCaller(t *testing.T) {
+	codexSignedIn(t)
+	hits := watchLinkedCodexResponses(t, builtincodex.ResponsesWireRelayedTurn)
+	base := provider.CodexBase
+	provider.CodexBase = "http://127.0.0.1/backend-api/codex"
+	t.Cleanup(func() { provider.CodexBase = base })
+	server := New()
+	server.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusInsufficientStorage,
+			Status:     "507 Insufficient Storage",
+			Header:     http.Header{"Content-Type": {"text/plain"}},
+			Body:       io.NopCloser(strings.NewReader(edgeUnbufferedSaid)),
+			Request:    r,
+		}, nil
+	})
+	h := server.Handler()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(requestpolicy.WithBudget(t.Context()))
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, CodexPath+"/responses",
+			strings.NewReader(`{"model":"gpt-5.5","stream":true,"input":"ping"}`))
+		req.Header.Set("Authorization", "Bearer chatgpt-token")
+		req.Header.Set("chatgpt-account-id", "acct-1")
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.ServeHTTP(response, req)
+		}()
+
+		synctest.Wait()
+		if total, _ := requestpolicy.FromContext(ctx).Counts("codex"); total != 1 || hits.Load() != 1 {
+			t.Fatalf("edge wait was not reached: %d reserved retries, %d sends", total, hits.Load())
+		}
+		cancel()
+		<-done
+		route := lastRoute(server)
+		if route.Status != usage.StatusCanceled || !route.Canceled || hits.Load() != 1 || response.Body.Len() != 0 {
+			t.Fatalf("cancellation during edge retry: status %d, canceled %v, sends %d, reply %q",
+				route.Status, route.Canceled, hits.Load(), response.Body.String())
+		}
+	})
 }
 
 func testLinkedCodexStopsWithCaller(t *testing.T, hits *atomic.Int32) {
