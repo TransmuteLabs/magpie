@@ -46,7 +46,8 @@ type extensionAgentMetadata struct {
 	inheritedLaunchConfig string
 	owns                  func() bool
 	disconnected          func() bool
-	restoreOnQuit         func() error
+	quitPending           func() bool
+	restoreOnQuit         func() (bool, error)
 	rewireOnStart         func() error
 	rewireOnPort          func() (bool, error)
 }

@@ -29,6 +29,19 @@ func readFixtureMap(t *testing.T, path string) map[string]string {
 	return values
 }
 
+func readQuitRestoredIDs(t *testing.T) []string {
+	t.Helper()
+	raw := peek(quitRestoredKey)[quitRestoredKey]
+	if raw == "" {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		t.Fatalf("decode %s: %v (%s)", quitRestoredKey, err, raw)
+	}
+	return ids
+}
+
 func TestExtensionAgentRestoreOnQuitAndRewireOnStart(t *testing.T) {
 	t.Run("file_only_quit_rewire_and_explicit_disconnect", func(t *testing.T) {
 		desc := sdk.AgentDescriptor{
@@ -213,6 +226,241 @@ func TestExtensionAgentRestoreOnQuitAndRewireOnStart(t *testing.T) {
 		}
 		if !a.Wired() || a.Disconnected() || !a.Start().Active {
 			t.Fatalf("after RewireOnStart: wired=%v disconnected=%v start=%+v", a.Wired(), a.Disconnected(), a.Start())
+		}
+	})
+
+	t.Run("external_registry_after_action_failure_keeps_quit_schedule", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fixture launcher requires a Unix shell")
+		}
+		t.Setenv("MAGPIE_ADDR", "")
+		desc := sdk.AgentDescriptor{
+			ID:          "fixture-quit-desktop",
+			Name:        "Desktop quit fixture",
+			Bin:         "fixture-desktop",
+			ConfigFiles: []string{".fixture-registry.json"},
+			Launch: &sdk.AgentLaunch{
+				Executable:       "fixture-desktop",
+				ExternalRegistry: true,
+				DisconnectArgs:   []string{"recover"},
+				Env:              map[string]string{"FIXTURE_KEY": "{key}"},
+			},
+		}
+		host, source := prepareAgentWorkerFixture(t, t.Context(), desc, "../extension/testdata/actionworker",
+			sdk.AgentExternalRegistryAPIMinor)
+		testenv.Program(t, filepath.Join(source, desc.Launch.Executable), "#!/bin/sh\nexit 1\n")
+		if _, err := host.Install(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+		setPort(t, 3591)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry := filepath.Join(home, ".fixture-registry.json")
+		if err := os.WriteFile(registry, []byte(`{"note":"personal"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		a, err := Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.ConnectHow(); err != nil {
+			t.Fatal(err)
+		}
+
+		ids, err := RestoreOnQuit(Detected())
+		if err == nil || !strings.Contains(err.Error(), "local sign-in needs recovery") || !slices.Equal(ids, []string{desc.ID}) {
+			t.Fatalf("RestoreOnQuit = %v, %v", ids, err)
+		}
+		a, err = Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Wired() || a.Disconnected() {
+			t.Fatalf("after failed after-action RestoreOnQuit: wired=%v disconnected=%v", a.Wired(), a.Disconnected())
+		}
+		restored := readFixtureMap(t, registry)
+		if restored["note"] != "personal" || restored["gateway"] != "" {
+			t.Fatalf("registry was not restored: %+v", restored)
+		}
+		quitKey := extensionQuitRestoredKey(extensionBindingKey(home, "fixture.agent", desc.ID))
+		if peek(quitKey)[quitKey] == "" || !slices.Equal(readQuitRestoredIDs(t), []string{desc.ID}) {
+			t.Fatalf("quit schedule missing after after-action failure: marker=%q ids=%v", peek(quitKey)[quitKey], readQuitRestoredIDs(t))
+		}
+
+		rewired, err := RewireOnStart(All())
+		if err != nil || !slices.Equal(rewired, []string{desc.ID}) {
+			t.Fatalf("RewireOnStart = %v, %v", rewired, err)
+		}
+		a, err = Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !a.Wired() || a.Disconnected() || len(readQuitRestoredIDs(t)) != 0 {
+			t.Fatalf("after RewireOnStart: wired=%v disconnected=%v pending=%v", a.Wired(), a.Disconnected(), readQuitRestoredIDs(t))
+		}
+
+		// Explicit Disconnect after a failed after-action quit restore must still cancel RewireOnStart.
+		ids, err = RestoreOnQuit(Detected())
+		if err == nil || !strings.Contains(err.Error(), "local sign-in needs recovery") || !slices.Equal(ids, []string{desc.ID}) {
+			t.Fatalf("second RestoreOnQuit = %v, %v", ids, err)
+		}
+		a, err = Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Disconnect(); err != nil {
+			t.Fatalf("explicit Disconnect after failed after-action quit restore: %v", err)
+		}
+		if a.Wired() || !a.Disconnected() {
+			t.Fatalf("explicit Disconnect did not hold: wired=%v disconnected=%v", a.Wired(), a.Disconnected())
+		}
+		if rewired, err := RewireOnStart(All()); err != nil || len(rewired) != 0 || a.Wired() || !a.Disconnected() || len(readQuitRestoredIDs(t)) != 0 {
+			t.Fatalf("RewireOnStart reconnected explicitly disconnected agent: %v, %v pending=%v", rewired, err, readQuitRestoredIDs(t))
+		}
+	})
+
+	t.Run("disabled_and_failed_start_retain_pending_retry", func(t *testing.T) {
+		desc := sdk.AgentDescriptor{
+			ID:          "fixture-quit-retry",
+			Name:        "Fixture quit retry",
+			ConfigFiles: []string{".fixture-agent.json"},
+			Fields:      []sdk.AgentField{{Key: "model", Label: "Model"}},
+		}
+		host := installAgentActionFixture(t, desc)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(home, ".fixture-agent.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"gateway":"https://own.example","model":"own-model","note":"keep"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		a, err := Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.ConnectHow(); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Native.Apply("model", "magpie/test-model"); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := RestoreOnQuit(Detected())
+		if err != nil || !slices.Equal(ids, []string{desc.ID}) {
+			t.Fatalf("RestoreOnQuit = %v, %v", ids, err)
+		}
+
+		// Disabled SDK plugin is omitted from All() at startup, so quit.restored must stay pending.
+		if err := host.SetEnabled(t.Context(), "fixture.agent", false); err != nil {
+			t.Fatal(err)
+		}
+		if containsAgent(All(), desc.ID) {
+			t.Fatal("disabled quit-restored SDK agent appeared in All()")
+		}
+		if rewired, err := RewireOnStart(All()); err != nil || len(rewired) != 0 {
+			t.Fatalf("RewireOnStart while disabled = %v, %v", rewired, err)
+		}
+		if !slices.Equal(readQuitRestoredIDs(t), []string{desc.ID}) {
+			t.Fatalf("disabled SDK agent lost pending quit.restored: %v", readQuitRestoredIDs(t))
+		}
+
+		// Transient start reconnect failure keeps pending retry while quit-restored revision holds.
+		if err := host.SetEnabled(t.Context(), "fixture.agent", true); err != nil {
+			t.Fatal(err)
+		}
+		captured := All()
+		if !containsAgent(captured, desc.ID) {
+			t.Fatal("re-enabled SDK agent missing from All()")
+		}
+		if err := host.SetEnabled(t.Context(), "fixture.agent", false); err != nil {
+			t.Fatal(err)
+		}
+		if rewired, err := RewireOnStart(captured); err == nil || len(rewired) != 0 {
+			t.Fatalf("expected failed RewireOnStart for disabled runtime: %v, %v", rewired, err)
+		}
+		if !slices.Equal(readQuitRestoredIDs(t), []string{desc.ID}) {
+			t.Fatalf("failed RewireOnStart dropped pending SDK retry: %v", readQuitRestoredIDs(t))
+		}
+
+		// Binding ledger read failure retains pending retry both when present in all and when omitted.
+		if err := host.SetEnabled(t.Context(), "fixture.agent", true); err != nil {
+			t.Fatal(err)
+		}
+		ledgerPath := extensionBindingPath()
+		ledgerBytes, err := os.ReadFile(ledgerPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.WriteFile(ledgerPath, ledgerBytes, 0o600) })
+		if err := os.WriteFile(ledgerPath, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if rewired, err := RewireOnStart(All()); err == nil || len(rewired) != 0 {
+			t.Fatalf("expected failed RewireOnStart on unreadable ledger: %v, %v", rewired, err)
+		}
+		if !slices.Equal(readQuitRestoredIDs(t), []string{desc.ID}) {
+			t.Fatalf("unreadable ledger dropped pending SDK retry: %v", readQuitRestoredIDs(t))
+		}
+		if rewired, err := RewireOnStart(nil); err == nil || len(rewired) != 0 {
+			t.Fatalf("expected failed RewireOnStart for omitted ID on unreadable ledger: %v, %v", rewired, err)
+		}
+		if !slices.Equal(readQuitRestoredIDs(t), []string{desc.ID}) {
+			t.Fatalf("unreadable ledger dropped omitted pending SDK retry: %v", readQuitRestoredIDs(t))
+		}
+		if err := os.WriteFile(ledgerPath, ledgerBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Concurrent quit.restored edits must not be clobbered when pending is non-empty.
+		if err := host.SetEnabled(t.Context(), "fixture.agent", false); err != nil {
+			t.Fatal(err)
+		}
+		initialPending, _ := json.Marshal([]string{desc.ID, "concurrent-writer"})
+		if err := stash(map[string]string{quitRestoredKey: string(initialPending)}); err != nil {
+			t.Fatal(err)
+		}
+		concurrentEdit, _ := json.Marshal([]string{desc.ID, "concurrent-added"})
+		writer := &Agent{
+			ID:   "concurrent-writer",
+			Name: "Concurrent writer",
+			Native: &NativeConnection{
+				Read: func() NativeState { return NativeState{Provider: "disconnected"} },
+				Connect: func() error {
+					return stash(map[string]string{quitRestoredKey: string(concurrentEdit)})
+				},
+			},
+		}
+		if rewired, err := RewireOnStart([]*Agent{writer}); err != nil || !slices.Equal(rewired, []string{"concurrent-writer"}) {
+			t.Fatalf("RewireOnStart with concurrent edit = %v, %v", rewired, err)
+		}
+		if !slices.Equal(readQuitRestoredIDs(t), []string{desc.ID, "concurrent-added"}) {
+			t.Fatalf("non-empty pending clobbered concurrent quit.restored edit: %v", readQuitRestoredIDs(t))
+		}
+		onlySDK, _ := json.Marshal([]string{desc.ID})
+		if err := stash(map[string]string{quitRestoredKey: string(onlySDK)}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := host.SetEnabled(t.Context(), "fixture.agent", true); err != nil {
+			t.Fatal(err)
+		}
+		rewired, err := RewireOnStart(All())
+		if err != nil || !slices.Equal(rewired, []string{desc.ID}) {
+			t.Fatalf("retry RewireOnStart = %v, %v", rewired, err)
+		}
+		if len(readQuitRestoredIDs(t)) != 0 {
+			t.Fatalf("pending quit.restored not cleared after retry: %v", readQuitRestoredIDs(t))
+		}
+		a, err = Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !a.Wired() || a.Disconnected() {
+			t.Fatalf("after retry RewireOnStart: wired=%v disconnected=%v", a.Wired(), a.Disconnected())
 		}
 	})
 }
@@ -421,6 +669,67 @@ func TestExtensionAgentPortRewireMovesConfigAndExternalRegistry(t *testing.T) {
 		start := a.Start()
 		if start.Err != nil || !start.Active || !slices.Contains(start.Env, "FIXTURE_URL=http://127.0.0.1:3592") {
 			t.Fatalf("launch-only Start did not pick up new port dynamically: %+v", start)
+		}
+	})
+
+	t.Run("owned_invalid_runtime_surfaces_error", func(t *testing.T) {
+		t.Setenv("MAGPIE_ADDR", "")
+		desc := sdk.AgentDescriptor{
+			ID:          "fixture-port-invalid",
+			Name:        "Fixture port invalid",
+			ConfigFiles: []string{".fixture-agent.json"},
+			Fields:      []sdk.AgentField{{Key: "model", Label: "Model"}},
+		}
+		host := installAgentActionFixture(t, desc)
+		setPort(t, 3591)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(home, ".fixture-agent.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"gateway":"https://own.example","model":"own-model","note":"keep"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		a, err := Find(desc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.ConnectHow(); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Native.Apply("model", "magpie/test-model"); err != nil {
+			t.Fatal(err)
+		}
+		on := OnGateway()
+		if !containsAgent(on, desc.ID) {
+			t.Fatal("OnGateway omitted connected file-only SDK agent")
+		}
+
+		if err := host.SetEnabled(t.Context(), "fixture.agent", false); err != nil {
+			t.Fatal(err)
+		}
+		setPort(t, 3592)
+		moved, err := Rewire(on)
+		if err == nil || len(moved) != 0 {
+			t.Fatalf("Rewire swallowed invalid runtime error for owned SDK agent: moved=%v err=%v", moved, err)
+		}
+		if got := readFixtureMap(t, cfgPath); got["gateway"] != "http://127.0.0.1:3591" {
+			t.Fatalf("config changed while runtime was disabled: %+v", got)
+		}
+
+		if err := host.SetEnabled(t.Context(), "fixture.agent", true); err != nil {
+			t.Fatal(err)
+		}
+		moved, err = Rewire(on)
+		if err != nil || !slices.Contains(moved, desc.Name) {
+			t.Fatalf("Rewire after re-enabling plugin = %v, %v", moved, err)
+		}
+		if got := readFixtureMap(t, cfgPath); got["gateway"] != "http://127.0.0.1:3592" {
+			t.Fatalf("config did not move after re-enable: %+v", got)
+		}
+		if !a.Wired() || a.Drift() != nil {
+			t.Fatalf("agent not clean after port move: wired=%v drift=%+v", a.Wired(), a.Drift())
 		}
 	})
 }

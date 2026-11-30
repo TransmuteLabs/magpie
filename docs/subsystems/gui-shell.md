@@ -1475,8 +1475,9 @@ that one keeps serving the agents and the Quit goes on).
   leaves no `.disconnected` mark, and it records the ids it put back in the
   stash (`quit.restored`). The next start (`rewireAgentsOnStart`, unless
   the gateway is paused) connects exactly those again
-  (`agent.RewireOnStart`, once: the record is taken out first), skipping
-  one the user disconnected meanwhile (the mark) or connected by hand. An
+  (`agent.RewireOnStart`), skipping one the user disconnected meanwhile
+  (the mark) or connected by hand. An SDK agent with a pending reconnect
+  stays scheduled if the plugin is disabled or reconnect fails. An
   agent the user disconnected before the quit is neither touched nor
   connected again. `quitAtOnce` quits without asking while it is on, as
   nothing is left to cut off. `TestRestoreOnQuitAndRewireOnStart`,

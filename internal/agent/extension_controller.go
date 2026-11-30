@@ -40,6 +40,7 @@ type extensionAgentPlan struct {
 	modelOptions  json.RawMessage
 	applyShell    func() error
 	quitRestore   bool
+	quitScheduled bool
 	resumeOnStart bool
 	portRewire    bool
 }
@@ -456,21 +457,24 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		}
 		return fmt.Errorf("agent action applied; ownership could not be finalized (backup %s): %w", result.Backup, err)
 	}
-	if !connected {
-		// Local sign-in recovery cannot undo the registry restore or keep a
-		// disconnected launch credential active when its helper fails.
-		if err := controller.finishExternalRegistryDisconnect(ctx, plan.runtime); err != nil {
-			return err
-		}
-	}
+	var scheduleErr error
 	if !connected && plan.quitRestore {
 		if err := stash(map[string]string{quitKey: strconv.FormatUint(record.Revision, 10)}); err != nil {
-			return fmt.Errorf("agent was restored but could not be scheduled to reconnect: %w", err)
+			scheduleErr = fmt.Errorf("agent was restored but could not be scheduled to reconnect: %w", err)
+		} else {
+			plan.quitScheduled = true
 		}
 	} else {
 		unstash(quitKey)
 	}
-	return nil
+	if !connected {
+		// Local sign-in recovery cannot undo the registry restore or keep a
+		// disconnected launch credential active when its helper fails.
+		if err := controller.finishExternalRegistryDisconnect(ctx, plan.runtime); err != nil {
+			return errors.Join(err, scheduleErr)
+		}
+	}
+	return scheduleErr
 }
 
 func (controller *extensionController) recover(ctx context.Context, revision uint64) error {
@@ -553,6 +557,39 @@ func extensionQuitRestored(record extensionBindingRecord, marker string) bool {
 		marker == strconv.FormatUint(record.Revision, 10)
 }
 
+type extensionQuitPendingLookup struct {
+	loaded bool
+	err    error
+	ids    map[string]bool
+}
+
+func (lookup *extensionQuitPendingLookup) check(id string) (bool, error) {
+	if !lookup.loaded {
+		lookup.loaded = true
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		ledger, err := extensionBindingObserve(ctx)
+		lookup.err = err
+		if err == nil {
+			home, _ := homes()
+			stashMu.Lock()
+			markers := stashLoad()
+			stashMu.Unlock()
+			lookup.ids = make(map[string]bool)
+			for key, record := range ledger.Records {
+				marker := markers[extensionQuitRestoredKey(key)]
+				if marker != "" && extensionQuitRestored(record, marker) && extensionSameHome(record.Home, home) {
+					lookup.ids[record.Agent] = true
+				}
+			}
+		}
+	}
+	if lookup.err != nil {
+		return true, lookup.err
+	}
+	return lookup.ids[id], nil
+}
+
 // newExtensionController keeps inherited launch metadata identical for ordinary
 // discovery, source-backed resume and owned-process resolution.
 func newExtensionController(home string, host *extension.Manager, item ExtensionAgent, base *Agent) *extensionController {
@@ -598,16 +635,30 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			return controller.fileOnly() && record.Revision == 0 && !record.hasOwner() &&
 				stashShared()[desc.ID+disconnectedKey] == "1"
 		},
-		restoreOnQuit: func() (err error) {
-			defer func() { a.rewired(err) }()
+		quitPending: func() bool {
+			record, err := read()
+			if err != nil {
+				return true
+			}
+			return extensionQuitRestored(record, peek(quitKey)[quitKey])
+		},
+		restoreOnQuit: func() (scheduled bool, err error) {
+			defer func() {
+				if err == nil || scheduled {
+					a.rewired(nil)
+				} else {
+					a.rewired(err)
+				}
+			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			plan, err := controller.prepare(ctx, "disconnect", "", "")
 			if err != nil {
-				return err
+				return false, err
 			}
 			plan.quitRestore = true
-			return controller.apply(ctx, plan)
+			err = controller.apply(ctx, plan)
+			return plan.quitScheduled, err
 		},
 		rewireOnStart: func() (err error) {
 			defer func() { a.rewired(err) }()
@@ -625,17 +676,29 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return false, nil
 			}
 			record, err := read()
-			if err != nil || record.Phase != "owned" {
+			if err != nil {
+				return false, err
+			}
+			if record.Phase == "pending" {
+				return false, errors.New("agent binding needs recovery")
+			}
+			if record.Phase != "owned" {
 				return false, nil
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := extension.ActionSnapshotsMatch(ctx, controller.home, record.Applied); err != nil {
-				return false, nil
+				if errors.Is(err, extension.ErrActionChanged) {
+					return false, nil
+				}
+				return false, err
 			}
 			state := a.Native.Read()
 			if state.NeedsRecovery || state.Provider == "invalid" {
-				return false, nil
+				if state.Detail != "" {
+					return false, errors.New(state.Detail)
+				}
+				return false, errors.New("agent binding needs recovery")
 			}
 			plan, err := controller.prepare(ctx, "connect", "", "")
 			if err != nil {
@@ -645,7 +708,10 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 				return false, extension.ErrActionChanged
 			}
 			plan.portRewire = true
-			return true, controller.apply(ctx, plan)
+			if err := controller.apply(ctx, plan); err != nil {
+				return false, err
+			}
+			return true, nil
 		},
 	}
 	a.detect = func() bool {

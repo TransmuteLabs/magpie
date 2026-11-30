@@ -646,13 +646,20 @@ inspect config through RPC. Inspection, plan preparation and execution each
 use bounded 15-second contexts in the ordinary adapter.
 
 With **Put agents back when quitting** enabled, Magpie restores the SDK
-agent's original config and records the completed binding revision for
-the next start. Explicit disconnect advances the binding revision and
-cancels the pending reconnect.
+agent's original config and records the completed binding revision before
+running any external-registry after-disconnect helper so a helper error
+still leaves the restored agent scheduled for the next start. Startup
+reconnect keeps an SDK agent pending if its plugin is disabled, its
+binding ledger cannot be read, or its reconnect attempt fails while that
+quit-restored binding revision is still active, updating `quit.restored`
+only while its peeked value is unchanged. Explicit disconnect advances the
+binding revision and cancels the pending reconnect.
 When the gateway port changes, a connected SDK agent with declared config
 files gets the new address through its connect plan. The host checks the
 binding revision and the last applied file snapshots before applying
-the plan. Launch-only agents take the current address when they start.
+the plan, skipping manual drift while surfacing binding, snapshot-read,
+or invalid-runtime errors. Launch-only agents take the current address
+when they start.
 
 ## Inspection, settings and plans
 
