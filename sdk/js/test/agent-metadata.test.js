@@ -99,6 +99,8 @@ test("agent packaged executable requires API 1.23 and a clean package path", () 
   const profiled = packaged(23, "bin/launcher");
   profiled.agents[0].profile = { target: "fixture-base" };
   assert.throws(() => validateManifest(profiled));
+  profiled.contract.version.minor = 24;
+  assert.doesNotThrow(() => validateManifest(profiled));
   for (const bad of [".", "..", "/usr/bin/agent", "../escape", "bin/../launcher", "bin\\launcher", "bin/launcher?arg=1", "bin/launcher\n", "magpie-plugin.json", 123]) {
     assert.throws(() => validateManifest(packaged(23, bad)));
   }

@@ -137,7 +137,15 @@ func TestAgentLaunchExecutableRequiresAPI123AndCleanPackagePath(t *testing.T) {
 	profiled := fixture(AgentLaunchExecutableAPIMinor, "bin/launcher")
 	profiled.Agents[0].Profile = &AgentProfile{Target: "fixture-base"}
 	if err := profiled.Validate(); err == nil {
-		t.Fatal("packaged executable allowed to target an existing agent profile")
+		t.Fatal("packaged executable targeted an existing agent profile before SDK API 1.24")
+	}
+	profiled.Contract.Version.Minor = AgentProfileExecutableAPIMinor
+	if err := profiled.Validate(); err != nil {
+		t.Fatalf("valid packaged agent profile rejected: %v", err)
+	}
+	oldHost.Version.Minor = AgentLaunchExecutableAPIMinor
+	if err := oldHost.Check(profiled.Contract); err == nil {
+		t.Fatal("API 1.23 host accepted an API 1.24 packaged agent profile")
 	}
 
 	for _, bad := range []string{".", "..", "/usr/bin/agent", "../escape", "bin/../launcher", `bin\launcher`, "bin/launcher?arg=1", "bin/launcher\n", ManifestFile} {

@@ -115,6 +115,12 @@ func startRunChecked(s agent.Starting, args []string, check func() error) error 
 	if s.Err != nil {
 		return s.Err
 	}
+	if slices.ContainsFunc(args, s.Plained) {
+		s.Model, s.Active = "", false
+		if s.PlainUsesPATH {
+			s.Path = ""
+		}
+	}
 	var path string
 	var err error
 	if s.Path != "" {
@@ -132,10 +138,6 @@ func startRunChecked(s agent.Starting, args []string, check func() error) error 
 		return errors.New("the " + s.Bin + " on your PATH is magpie itself; install the agent")
 	}
 	env := os.Environ()
-	if slices.ContainsFunc(args, s.Plained) {
-		s.Model = ""
-		s.Active = false
-	}
 	if s.Model != "" || s.Active {
 		names := s.Names()
 		env = slices.DeleteFunc(env, func(kv string) bool {

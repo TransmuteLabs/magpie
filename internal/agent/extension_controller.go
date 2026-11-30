@@ -550,6 +550,9 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			if owned() {
 				return true
 			}
+			if base != nil && !base.Detected() && !lookExtensionBin(controller.bin) {
+				return false
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			_, err := controller.packagedExecutablePath(ctx)
@@ -742,7 +745,8 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			record, err := controller.read(ctx)
-			start := Starting{Bin: controller.bin, Plain: slices.Clone(launch.plain)}
+			start := Starting{Bin: controller.bin, Plain: slices.Clone(launch.plain),
+				PlainUsesPATH: controller.hasPackagedExecutable() && controller.base != nil}
 			if err != nil {
 				start.Err = err
 				return start
@@ -750,7 +754,7 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			if record.Phase == "" || record.Phase == "disconnected" {
 				if controller.managesProfile() {
 					start.Err = errors.New("connect this agent before opening its private profile")
-				} else if controller.hasPackagedExecutable() {
+				} else if controller.hasPackagedExecutable() && controller.base == nil {
 					start.Path, start.Err = controller.packagedExecutablePath(ctx)
 				}
 				return start

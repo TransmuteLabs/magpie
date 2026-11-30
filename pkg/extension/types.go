@@ -60,6 +60,10 @@ const UsageStateCASAPIMinor = 21
 const UsageStateCheckAPIMinor = 22
 const AgentLaunchExecutableAPIMinor = 23
 
+// AgentProfileExecutableAPIMinor lets an explicitly adopted local agent use a
+// package-owned launcher while retaining its ordinary command and binding.
+const AgentProfileExecutableAPIMinor = 24
+
 type ExecuteCaller struct {
 	Agent string   `json:"agent"`
 	Name  string   `json:"name"`

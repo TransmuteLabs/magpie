@@ -473,6 +473,8 @@ type Starting struct {
 	Plain  []string
 	Active bool
 	Err    error
+	// A packaged profile's plain commands use its adopted command on PATH.
+	PlainUsesPATH bool
 }
 
 // Plained says a is one of Plain, alone or with "=value".

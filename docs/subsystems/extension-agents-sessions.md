@@ -313,6 +313,12 @@ it. A connected agent's `env` and `run` commands check the binding and
 packaged executable without starting a module worker in the CLI process.
 An agent that omits the field still resolves its command through PATH.
 
+SDK 1.24 allows a package-relative executable on an explicit
+`profile.target`. Connect still adopts the original local command and
+uses the existing profile binding and shell ownership checks. Once
+connected, launch resolves the checked package file before passing the
+model and user arguments. Disconnect releases the original command.
+
 A packaged, fieldless launch can also declare `launch.managedProfile`.
 During Connect, Magpie asks the installed launcher to prepare its private
 directory with `--prepare-managed-profile`. Magpie stores a dedicated

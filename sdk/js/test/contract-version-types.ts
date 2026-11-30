@@ -9,12 +9,13 @@ for (const minor of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1
 }
 
 type AssertFalse<Value extends false> = Value;
-type UnsupportedMinorRejected = AssertFalse<24 extends Contract["version"]["minor"] ? true : false>;
+type UnsupportedMinorRejected = AssertFalse<25 extends Contract["version"]["minor"] ? true : false>;
 type UnsupportedMajorRejected = AssertFalse<2 extends Contract["version"]["major"] ? true : false>;
-type UnsupportedHostAPIRejected = AssertFalse<"^1.24" extends Compatibility["hostAPI"] ? true : false>;
+type UnsupportedHostAPIRejected = AssertFalse<"^1.25" extends Compatibility["hostAPI"] ? true : false>;
 const usageCAS: Compatibility = { hostAPI: "^1.21" };
 const usageCheck: Compatibility = { hostAPI: "^1.22" };
 const agentLaunchExecutable: Compatibility = { hostAPI: "^1.23" };
+const agentProfileExecutable: Compatibility = { hostAPI: "^1.24" };
 const stateBackedUsage: UsageResult[] = [
   { usage: {}, stateCas: { key: "quota", version: "0", value: { used: 10 } } },
   { usage: {}, stateCheck: { key: "quota", version: "1" } },
@@ -22,6 +23,7 @@ const stateBackedUsage: UsageResult[] = [
 void usageCAS;
 void usageCheck;
 void agentLaunchExecutable;
+void agentProfileExecutable;
 void stateBackedUsage;
 const compatibility: Compatibility = { hostAPI: "^1.8", nativeABI: 1 };
 void compatibility;
@@ -37,8 +39,8 @@ const legacyContracts: Contract[] = [
   { version: { major: 1, minor: 5 }, capabilities: ["module-rpc"] },
 ];
 const future: Contract = {
-  // @ts-expect-error SDK API 1.24 is outside the negotiated range.
-  version: { major: 1, minor: 24 },
+  // @ts-expect-error SDK API 1.25 is outside the negotiated range.
+  version: { major: 1, minor: 25 },
   capabilities: ["session-source"],
 };
 void sourcePreview;

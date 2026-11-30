@@ -40,6 +40,9 @@ func ResolveExtensionProcess(ctx context.Context, lease *extension.Lease, recipe
 	}
 	home, _ := homes()
 	descriptor := manifest.Agents[position]
+	if descriptor.Profile != nil && descriptor.Launch != nil && descriptor.Launch.Executable != "" {
+		return extension.OwnedProcessLaunch{}, errors.New("owned process launch does not support a packaged agent profile")
+	}
 	base := extensionProfileBase(home, descriptor, nil)
 	if descriptor.Profile != nil && base == nil {
 		return extension.OwnedProcessLaunch{}, errors.New("agent profile target is unavailable")

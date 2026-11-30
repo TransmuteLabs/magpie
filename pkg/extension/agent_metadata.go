@@ -109,8 +109,8 @@ func agentMetadata(manifest Manifest, agent AgentDescriptor) error {
 			if manifest.Contract.Version.Minor < AgentLaunchExecutableAPIMinor {
 				return errors.New("packaged agent executable requires SDK API 1.23")
 			}
-			if agent.Profile != nil {
-				return errors.New("packaged agent executable cannot target an existing agent profile")
+			if agent.Profile != nil && manifest.Contract.Version.Minor < AgentProfileExecutableAPIMinor {
+				return errors.New("packaged agent profile executable requires SDK API 1.24")
 			}
 			if !validPackagePath(launch.Executable) || launch.Executable == ManifestFile {
 				return errors.New("invalid packaged agent executable path")

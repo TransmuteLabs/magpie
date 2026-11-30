@@ -32,7 +32,7 @@ const configure = (id = "configure", extra = {}) => ({
 });
 
 test("current SDK preserves API 1.1 primary and service authority projections", () => {
-  assert.deepEqual(SDK.CONTRACT.version, { major: 1, minor: 23 });
+  assert.deepEqual(SDK.CONTRACT.version, { major: 1, minor: 24 });
   assert.equal(new Set(SDK.CONTRACT.capabilities).size, SDK.CONTRACT.capabilities.length);
   assert.equal(SDK.CONTRACT.capabilities.includes("module-rpc"), true);
   assert.equal(SDK.CONTRACT.capabilities.includes("session-storage-source"), true);
@@ -50,8 +50,8 @@ test("current SDK preserves API 1.1 primary and service authority projections", 
   assert.throws(() => { service.actions[0].inputSchema.bad = true; }, TypeError);
 });
 
-test("API 1.21 to 1.23 compatibility follows the declared contract", () => {
-  for (const minor of [21, 22, 23]) {
+test("API 1.21 to 1.24 compatibility follows the declared contract", () => {
+  for (const minor of [21, 22, 23, 24]) {
     const manifest = compositeManifest();
     manifest.contract.version.minor = minor;
     manifest.compatibility.hostAPI = `^1.${minor}`;
@@ -60,7 +60,7 @@ test("API 1.21 to 1.23 compatibility follows the declared contract", () => {
     assert.throws(() => SDK.validateManifest(manifest), SDK.SDKError);
   }
   const future = compositeManifest();
-  future.contract.version.minor = 24;
+  future.contract.version.minor = 25;
   assert.throws(() => SDK.validateManifest(future), SDK.SDKError);
 });
 

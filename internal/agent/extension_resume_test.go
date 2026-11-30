@@ -263,6 +263,72 @@ func installPackagedLaunchFixture(t *testing.T, executable string, includeBin bo
 	return host, entry
 }
 
+func TestExtensionPackagedProfileAdoptsAndReleasesTheOriginalCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX launcher")
+	}
+	descriptor := sdk.AgentDescriptor{
+		ID: "fixture-devin", Name: "Fixture Devin", Bin: "devin",
+		Profile: &sdk.AgentProfile{Target: "devin"},
+		Launch: &sdk.AgentLaunch{
+			Executable: "launcher", Env: map[string]string{"FIXTURE_URL": "{url}"},
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	host, source := prepareAgentWorkerFixture(t, ctx, descriptor, "../extension/testdata/actionworker",
+		sdk.AgentProfileExecutableAPIMinor)
+	if err := os.WriteFile(filepath.Join(source, "launcher"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := host.Install(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", "/bin/bash")
+	home, _ := os.UserHomeDir()
+	for _, name := range []string{".bashrc", ".bash_profile", ".zshrc"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("# personal\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := Find(descriptor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	owner := Starter("devin")
+	if owner == nil || owner.ID != descriptor.ID {
+		t.Fatal("the ordinary Devin command lost its connected SDK profile")
+	}
+	start, err := PrepareExtensionStart(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(host.Namespace(), filepath.FromSlash(installed.Directory), "launcher")
+	if start == nil || !start.Starting.Active || start.Starting.Bin != "devin" || start.Starting.Path != want {
+		t.Fatalf("adopted command did not select the verified packaged launcher: %+v", start)
+	}
+	if !start.Starting.PlainUsesPATH {
+		t.Fatal("plain invocations would reenter the packaged launcher")
+	}
+	if err := start.Recheck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if owner := Starter("devin"); owner != nil && owner.ID == descriptor.ID {
+		t.Fatal("disconnected profile still owns the ordinary Devin command")
+	}
+	start, err = PrepareExtensionStart(ctx, owner)
+	if err != nil || start == nil || start.Starting.Active || start.Starting.Path != "" {
+		t.Fatalf("disconnected wrapper does not fall back to Devin on PATH: %+v %v", start, err)
+	}
+}
+
 func TestExtensionAgentPackagedExecutableLifecycleAndRecheck(t *testing.T) {
 	host, entry := installPackagedLaunchFixture(t, "bin/fixture-packaged", true)
 	wantPath := filepath.Join(host.Namespace(), filepath.FromSlash(entry.Directory), filepath.FromSlash("bin/fixture-packaged"))

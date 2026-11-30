@@ -26,7 +26,7 @@ const (
 
 func FullContract() Contract {
 	return Contract{
-		Version: APIVersion{Major: 1, Minor: AgentLaunchExecutableAPIMinor},
+		Version: APIVersion{Major: 1, Minor: AgentProfileExecutableAPIMinor},
 		Capabilities: []Capability{
 			InboundCodec, OutboundExecutor, AgentWiring, AccountAuth, ProviderSignIn, ProviderSavedSignIn, ModelDiscovery,
 			UsageReporter, OperationControl, ToolProvider, SessionMigration, SessionRelatedInputs, AgentProcess, ModuleRPC, GatewayHooks, SessionSource, NativeAccountOperations, StorageSource, LedgerObserver, GatewayMiddleware, RequestPolicy, RequestHandoff, FinalRetrySettingsCapability, RequestObserver, BudgetPolicy, MaskingRules,

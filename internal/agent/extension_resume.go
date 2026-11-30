@@ -109,7 +109,7 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 	if start.Err != nil {
 		return nil, start.Err
 	}
-	packaged := controller.hasPackagedExecutable()
+	packaged := controller.hasPackagedExecutable() && (start.Active || controller.base == nil)
 	if start.Bin == "" || start.Bin != selected.Bin ||
 		!packaged && start.Path != "" ||
 		packaged && !filepath.IsAbs(start.Path) ||
@@ -192,7 +192,7 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 		}
 		actual := prepared.Starting
 		if actual.Err != nil || actual.Bin != start.Bin || actual.Path != start.Path || actual.Active != start.Active ||
-			actual.Model != start.Model || actual.Flag != start.Flag ||
+			actual.Model != start.Model || actual.Flag != start.Flag || actual.PlainUsesPATH != start.PlainUsesPATH ||
 			!slices.Equal(actual.Env, start.Env) || !slices.Equal(actual.Args, start.Args) ||
 			!slices.Equal(actual.Plain, start.Plain) {
 			return extension.ErrActionChanged

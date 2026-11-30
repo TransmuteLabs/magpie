@@ -37,7 +37,7 @@ export function validateAgentMetadata(manifest, agent, fail, homePath) {
       || !agent.bin && agent.profile == null || launch.model != null && launch.model !== "" && !flag(launch.model)) fail("Invalid agent launch declaration");
     if (launch.executable != null && launch.executable !== "") {
       if (manifest.contract.version.minor < 23) fail("Packaged agent executable requires SDK API 1.23");
-      if (agent.profile != null) fail("Packaged agent executable cannot target an existing agent profile");
+      if (agent.profile != null && manifest.contract.version.minor < 24) fail("Packaged agent profile executable requires SDK API 1.24");
       if (!packagePath(launch.executable) || launch.executable === "magpie-plugin.json") fail("Invalid packaged agent executable path");
     }
     if (launch.model && !agent.fields?.some(field => field.key === "model")) fail("Agent launch model flag requires a declared model field");
