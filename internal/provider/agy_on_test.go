@@ -2,10 +2,54 @@ package provider
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestAgySwitchUsesPluginBesideCustomProvider(t *testing.T) {
+	w := agyWorld(t, true)
+	if err := os.WriteFile(Path(), []byte(`{"providers":[
+		{"id":"agy-cli","name":"Own relay","chat":"http://127.0.0.1:1/v1","key":"fixture"},
+		{"id":"agy-cli-plugin","switchOnly":true}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const id = agyCLIID + "-plugin"
+	if got := PluginID(agyCLIID); got != id {
+		t.Fatalf("plugin ID = %q, want %q", got, id)
+	}
+	custom, err := Find(agyCLIID)
+	if err != nil || custom.IsPlugin() || custom.KeptToAgent() {
+		t.Fatalf("custom provider lookup = %v, %v", custom != nil, err)
+	}
+	if on, _, err := AgyOn(); err != nil || on != "a@x.com" {
+		t.Fatalf("agy sign-in with a custom relay beside the plugin = %q, %v", on, err)
+	}
+	p, err := Find(id)
+	if err != nil || !p.KeptToAgent() || p.KeptAgentName() != "agy" || p.On() {
+		t.Fatalf("switch-only plugin was not kept to agy: found=%v, err=%v", p != nil, err)
+	}
+	if err := SetSwitchOnly(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAutoSwitch(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if !agyAutoSwitching() {
+		t.Fatal("automatic switching is off for the configured plugin")
+	}
+	if got, err := AntigravitySwitchesAs(); err != nil || got != id {
+		t.Fatalf("retired Antigravity switch target = %q, %v", got, err)
+	}
+	if err := SwitchLogin(id, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := agyParse(w.kr.value); err != nil || s.Email != "b@x.com" {
+		t.Fatalf("switch did not put b@x.com in the test keyring: %q, %v", s.Email, err)
+	}
+}
 
 // A switch of Antigravity's accounts, from the CLI or the GUI (both call
 // SwitchLogin), reordered the retired built-in's list, which nothing
@@ -81,5 +125,37 @@ func TestAgyOnIsTheKeyrings(t *testing.T) {
 	}
 	if on, where, err := AgyOn(); on != "" || where != "" || err != nil {
 		t.Fatalf("AgyOn with switch-only off = %q, %q, %v; magpie reads the keyring only with it on", on, where, err)
+	}
+}
+
+func TestSwitchAgyOwnRefusesEmptyKeyring(t *testing.T) {
+	w := agyWorld(t, true)
+	w.kr.value = ""
+	if on, where, err := AgyOn(); err != nil || on != "" || where != "the test's keyring" {
+		t.Fatalf("AgyOn on an empty keyring = %q, %q, %v", on, where, err)
+	}
+	err := SwitchLogin(agyCLIID, "a@x.com")
+	if err == nil || !strings.Contains(err.Error(), "no sign-in stored") || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("switch to a@x.com with an empty keyring = %v", err)
+	}
+	if w.kr.value != "" || len(w.kr.writes) != 0 {
+		t.Fatalf("empty keyring was written: %q %v", w.kr.value, w.kr.writes)
+	}
+
+	w.kr.value = agyValue("", "ra", "acc-a", time.Now().Add(time.Hour))
+	err = SwitchLogin(agyCLIID, "a@x.com")
+	if err == nil || !strings.Contains(err.Error(), "no sign-in stored") {
+		t.Fatalf("switch to a@x.com with blank keyring email = %v", err)
+	}
+	if len(w.kr.writes) != 0 {
+		t.Fatalf("blank-email keyring was written: %v", w.kr.writes)
+	}
+
+	w.kr.value = ""
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatalf("switch to saved home b@x.com with an empty keyring: %v", err)
+	}
+	if s, err := agyParse(w.kr.value); err != nil || s.Email != "b@x.com" {
+		t.Fatalf("keyring after switching saved home into empty keyring = %q, %v", w.kr.value, err)
 	}
 }

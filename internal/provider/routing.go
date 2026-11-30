@@ -229,8 +229,7 @@ func SetSwitchOnly(id string, on bool) error {
 	if err != nil {
 		return err
 	}
-	agy := p.ID == agyCLIID && p.IsPlugin()
-	if !agy && (p.Account == nil || p.Account.Agent != p.ID || p.ID != "codex" && p.ID != "claude") {
+	if !p.isAgyCLI() && (p.Account == nil || p.Account.Agent != p.ID || p.ID != "codex" && p.ID != "claude") {
 		return fmt.Errorf("magpie doesn't route %s's own requests for account failover", p.Name)
 	}
 	p.SwitchOnly = on
@@ -252,7 +251,7 @@ func SetAutoSwitch(id string, on bool) error {
 	if err != nil {
 		return err
 	}
-	if p.ID != agyCLIID || !p.IsPlugin() {
+	if !p.isAgyCLI() {
 		return fmt.Errorf("magpie switches no sign-in of %s's by itself this way", p.Name)
 	}
 	if on && !p.SwitchOnly {

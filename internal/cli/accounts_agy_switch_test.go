@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/testenv"
@@ -159,5 +160,132 @@ func TestAccountsAgyCLISaysWhyNoWindows(t *testing.T) {
 		if len(r.Windows) != 0 || !strings.Contains(r.Error, "usage not read") {
 			t.Fatalf("row %+v; want no windows and why", r)
 		}
+	}
+}
+
+func TestAccountsAgySignInLineUnfilteredAndQualified(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range agentenv.Vars {
+		t.Setenv(key, "")
+	}
+	for key, dir := range map[string]string{
+		"HOME": home, "USERPROFILE": home,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		"XDG_CACHE_HOME":  filepath.Join(home, ".cache"),
+		"XDG_DATA_HOME":   filepath.Join(home, ".local", "share"),
+		"APPDATA":         filepath.Join(home, "AppData", "Roaming"),
+		"LOCALAPPDATA":    filepath.Join(home, "AppData", "Local"),
+	} {
+		t.Setenv(key, dir)
+	}
+	plugin.UseCached([]plugin.Provider{})
+	t.Cleanup(func() { plugin.UseCached(nil) })
+
+	on, calls := "b@x.com", 0
+	old := agyOn
+	agyOn = func() (string, string, error) {
+		calls++
+		return on, "Credential Manager", nil
+	}
+	t.Cleanup(func() { agyOn = old })
+
+	mixed := []accountRow{
+		{Agent: "codex", User: "me@x.com", Active: true},
+		{Agent: provider.AgyCLIID, User: "a@x.com · Team", Active: true},
+		{Agent: provider.AgyCLIID, User: "b@x.com (bbbbbb)", Active: false},
+	}
+	line := agySignInLine("", mixed)
+	if !mixed[0].Active || mixed[1].Active || !mixed[2].Active {
+		t.Fatalf("unfiltered rows active flags = %+v", mixed)
+	}
+	if !strings.Contains(line, "signed in to b@x.com") || !strings.Contains(line, "not a@x.com · Team") {
+		t.Fatalf("unfiltered mismatch line = %q", line)
+	}
+
+	on = "a@x.com"
+	mixed[1].Active, mixed[2].Active = true, false
+	if line := agySignInLine("", mixed); line != "" {
+		t.Fatalf("qualified first matching keyring printed %q", line)
+	}
+	if !mixed[0].Active || !mixed[1].Active || mixed[2].Active {
+		t.Fatalf("qualified match rows = %+v", mixed)
+	}
+
+	filtered := []accountRow{
+		{Agent: "plugin:" + provider.AgyCLIID, User: "a@x.com (aaaaaa)", Active: true},
+		{Agent: "plugin:" + provider.AgyCLIID, User: "b@x.com · Work", Active: false},
+	}
+	if line := agySignInLine(provider.AgyCLIID, filtered); line != "" {
+		t.Fatalf("slot-qualified first matching keyring printed %q", line)
+	}
+	if !filtered[0].Active || filtered[1].Active {
+		t.Fatalf("slot-qualified filtered rows = %+v", filtered)
+	}
+	on = "b@x.com"
+	if line := agySignInLine(provider.AgyCLIID, filtered); !strings.Contains(line, "signed in to b@x.com") || !strings.Contains(line, "not a@x.com (aaaaaa)") {
+		t.Fatalf("slot-qualified mismatch line = %q", line)
+	}
+	if filtered[0].Active || !filtered[1].Active {
+		t.Fatalf("filtered rows after mismatch = %+v", filtered)
+	}
+
+	on = ""
+	if line := agySignInLine(provider.AgyCLIID, filtered); !strings.Contains(line, "signed out") {
+		t.Fatalf("empty keyring line = %q", line)
+	}
+	if filtered[0].Active || filtered[1].Active {
+		t.Fatalf("empty keyring reported an active account: %+v", filtered)
+	}
+
+	calls = 0
+	onlyCodex := []accountRow{{Agent: "codex", User: "me@x.com", Active: true}}
+	if line := agySignInLine("", onlyCodex); line != "" || calls != 0 || !onlyCodex[0].Active {
+		t.Fatalf("unfiltered without agy-cli: line=%q calls=%d active=%v", line, calls, onlyCodex[0].Active)
+	}
+	if line := agySignInLine("codex", onlyCodex); line != "" || calls != 0 {
+		t.Fatalf("filtered codex: line=%q calls=%d", line, calls)
+	}
+}
+
+func TestAccountsSwitchUnrelatedAvoidsCatalogBuild(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range agentenv.Vars {
+		t.Setenv(key, "")
+	}
+	for key, dir := range map[string]string{
+		"HOME": home, "USERPROFILE": home,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		"XDG_CACHE_HOME":  filepath.Join(home, ".cache"),
+		"XDG_DATA_HOME":   filepath.Join(home, ".local", "share"),
+		"APPDATA":         filepath.Join(home, "AppData", "Roaming"),
+		"LOCALAPPDATA":    filepath.Join(home, "AppData", "Local"),
+		"COPILOT_HOME":    filepath.Join(home, ".copilot"),
+	} {
+		t.Setenv(key, dir)
+	}
+	plugin.UseCached([]plugin.Provider{})
+	t.Cleanup(func() { plugin.UseCached(nil) })
+
+	logins := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
+	if err := os.MkdirAll(filepath.Dir(logins), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logins, []byte(`[
+  {"agent": "copilot", "user": "mona@a.ghe.com", "seen": "2026-10-05T10:00:00Z", "on": true, "auth": {"host": "a.ghe.com", "oauth_token": "gho_a"}},
+  {"agent": "copilot", "user": "mona@b.ghe.com", "seen": "2026-10-06T10:00:00Z", "on": true, "auth": {"host": "b.ghe.com", "oauth_token": "gho_b"}}
+]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	before := provider.AllBuilt.Load()
+	out, err := said(t, func() error { return accountsCmd([]string{"accounts", "switch", "copilot", "mona@b.ghe.com"}) })
+	if err != nil {
+		t.Fatalf("switch copilot: %v (%q)", err, out)
+	}
+	if built := provider.AllBuilt.Load() - before; built != 0 {
+		t.Fatalf("switching copilot rebuilt the provider catalog %d times, want 0", built)
+	}
+	if !strings.Contains(out, "magpie now uses mona@b.ghe.com for copilot") {
+		t.Fatalf("switch output = %q", out)
 	}
 }

@@ -1748,11 +1748,13 @@ let accountSwitched = null, panelAccts = null;
 // between Antigravity CLI's accounts with Only switch on (#1908)
 const agyShares = (a) => /^(agy|antigravity)$/.test(a.id);
 const switchesAccounts = (a) => !a.wired && /^(claude|codex|agy|antigravity)$/.test(a.id);
-const switchesVia = (a) => agyShares(a) ? "agy-cli" : a.id;
 
 function switchable(a) {
   if (!switchesAccounts(a)) return null;
-  const id = switchesVia(a), p = (mode === "panel" ? panelAccts : providers || providersEarly?.got)?.providers?.find((x) => x.id === id && x.account?.agent === id);
+  const rows = (mode === "panel" ? panelAccts : providers || providersEarly?.got)?.providers;
+  const p = agyShares(a)
+    ? rows?.find((x) => x.account?.builtin === "agy-cli" && x.account.agent === x.id)
+    : rows?.find((x) => x.id === a.id && x.account?.agent === a.id);
   // agy's with Only switch off too, so the switch is found where agy is:
   // a pick there turns it on first (switchEntry)
   return p && loginsInOrder(p.account, p)[0]?.user ? p : null;
@@ -1799,7 +1801,7 @@ function switchEntry(a) {
       const l = ls.find((x) => "u:" + x.user === v);
       if (v === "only") accountAction("provider/switchonly", { id: p.id, switchOnly: !p.switchOnly }, !p.switchOnly ? on
         : cx ? t("A connected {agent} fails over to your other accounts through magpie again", ag) : t("magpie serves requests on these accounts again"));
-      else if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(a.id);
+      else if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(p.id);
       else if (l && held) switchTurningOn(a, p, l.user, ag);
       else if (l && l.user !== cur) switchAccountTo(a, p, l.user);
     }, "Switch accounts only", "sess-menu", "right");
@@ -1819,7 +1821,7 @@ async function switchTurningOn(a, p, user, ag) {
 async function switchAccountTo(a, p, user) {
   const said = t("{agent} is now signed in as {user}. New {agent} sessions use this account; one already open keeps its account until it is started again.", { agent: a.name, user });
   // kept signed in to one of the user's choosing (#524): that choice moves
-  if (!await (keptLogin(p) ? accountAction("provider/keeplogin", { id: p.id, keepLogin: true, keepLoginAs: user }, said) : accountAction("login/switch", { agent: switchesVia(a), user }, said))) return;
+  if (!await (keptLogin(p) ? accountAction("provider/keeplogin", { id: p.id, keepLogin: true, keepLoginAs: user }, said) : accountAction("login/switch", { agent: p.id, user }, said))) return;
   accountSwitched = { agent: a.id, user, at: performance.now() };
   renderAgents();
 }
@@ -13016,7 +13018,7 @@ function siteChoices(sub) {
 // magpie, signs in and carries the requests.
 function pluginSubs() {
   return ((providers || panelAccts)?.plugins || []).map((x) => ({
-    agent: x.id, pid: x.pid, name: x.name, icon: x.icon, plugin: x, own: true, single: !!x.single, importable: x.importable, risk: x.id == "agy-cli",
+    agent: x.id, pid: x.pid, name: x.name, icon: x.icon, plugin: x, own: true, single: !!x.single, importable: x.importable, risk: x.pid === "agy-cli",
     get plans() { return t("from the plugin {spec}", { spec: x.spec }); },
   }));
 }
@@ -14221,7 +14223,7 @@ function renderAccounts(a, p) {
   // Only switch {agent}'s sign-in, agy's Switch automatically (#1908) and
   // Restart the Codex app, in switchticks.js: drawn here alone
   const cx = a.agent === "codex";
-  if (p && (cx && several || a.agent === "claude" || a.agent === "agy-cli" || cx && p.restartApp)) {
+  if (p && (cx && several || a.agent === "claude" || a.builtin === "agy-cli" || cx && p.restartApp)) {
     const at = el("div");
     if (window.switchTicks) list.append(...switchTicks(a, p, several));
     else list.append(at), import("./switchticks.js").then(() => at.isConnected && at.replaceWith(...switchTicks(a, p, several)), () => {});

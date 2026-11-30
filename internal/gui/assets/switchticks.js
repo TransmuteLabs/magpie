@@ -7,7 +7,7 @@
 // switchTicks(a, p, several): the rows to put under a's account list.
 window.switchTicks = function (a, p, several) {
   const rows = [];
-  const cx = a.agent === "codex", agy = a.agent === "agy-cli", ag = { agent: agy ? "agy" : a.agentName };
+  const cx = a.agent === "codex", agy = a.builtin === "agy-cli", ag = { agent: agy ? "agy" : a.agentName };
   if (cx && several || a.agent === "claude" || agy) {
     const [only, cb] = tick(t("Only switch {agent}'s sign-in", ag), p.switchOnly);
     const [tip, on, off] = cx ? [t("When an account is used up, magpie signs {agent} in to the next one, and requests go straight to OpenAI. Open {agent} sessions keep their account until reopened.", ag), t("magpie only switches {agent}'s sign-in; its requests go straight to OpenAI", ag), t("A connected {agent} fails over to your other accounts through magpie again", ag)]

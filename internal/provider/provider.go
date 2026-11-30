@@ -3029,13 +3029,13 @@ func (p Provider) KeptToAgent() bool {
 	if !p.SwitchOnly || p.Account == nil {
 		return false
 	}
-	return p.ID == "claude" && p.Account.Agent == "claude" || p.ID == agyCLIID && p.IsPlugin()
+	return p.ID == "claude" && p.Account.Agent == "claude" || p.isAgyCLI()
 }
 
 // KeptAgentName is the agent whose own sign-in a provider KeptToAgent is
 // kept to, as a message names it.
 func (p Provider) KeptAgentName() string {
-	if p.ID == agyCLIID {
+	if p.isAgyCLI() {
 		return "agy"
 	}
 	return "Claude Code"

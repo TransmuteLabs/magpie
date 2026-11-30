@@ -138,6 +138,10 @@ func UsageWithheldCards() map[string]string {
 // nothing. Without it a row's "windows": [] read as a reading that
 // failed, and Switch by itself as one that could never fire (#1762).
 func UsageUnread(agent string) string {
+	id := strings.TrimPrefix(agent, "plugin:")
+	if !usageWithheld[id] && !usageWithheld[strings.TrimSuffix(id, "-plugin")] {
+		return ""
+	}
 	if pp, ok := pluginOfAgent(agent); ok {
 		if !usageWithheld[pp.ID] {
 			return ""

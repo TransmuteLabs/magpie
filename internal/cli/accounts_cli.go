@@ -232,19 +232,28 @@ func accountsCmd(args []string) error {
 			return err
 		}
 		provider.NoteReordered(id)
-		if p, err := provider.Find(id); err == nil && id == provider.PluginID(provider.AgyCLIID) && p.SwitchOnly {
-			fmt.Println(green.Render("✓"), "agy is now signed in as", args[3], muted.Render("· the Antigravity app takes it when it starts again"))
-			return nil
+		isAgyCLI := (id == provider.AgyCLIID || id == provider.AgyCLIID+"-plugin") && id == provider.PluginID(provider.AgyCLIID)
+		if isAgyCLI {
+			if p, err := provider.Find(id); err == nil && p.SwitchOnly {
+				fmt.Println(green.Render("✓"), "agy is now signed in as", args[3], muted.Render("· the Antigravity app takes it when it starts again"))
+				return nil
+			}
 		}
-		if _, plug := provider.PluginOf(id); plug || id == "gemini" || id == "antigravity" || id == "copilot" {
+		orderOnly := id == "gemini" || id == "antigravity" || id == "copilot"
+		if !orderOnly {
+			_, orderOnly = provider.PluginOf(id)
+		}
+		if orderOnly {
 			fmt.Println(green.Render("✓"), "magpie now uses", args[3], "for", id)
-			if id == provider.PluginID(provider.AgyCLIID) {
+			if isAgyCLI {
 				// magpie's order only: agy and the app keep their sign-in (#1762)
 				fmt.Println(" ", muted.Render("agy and the Antigravity app stay signed in as they are; to switch them too: magpie accounts switch-only agy-cli on"))
 			}
-			if _, agy := provider.PluginOf(provider.PluginID(provider.AgyCLIID)); agy && id == "antigravity" {
-				// the withdrawn plugin's accounts: agy's are agy-cli's
-				fmt.Println(" ", muted.Render("agy keeps its own account; switch it with: magpie accounts switch agy-cli <email>"))
+			if id == "antigravity" {
+				if _, agy := provider.PluginOf(provider.PluginID(provider.AgyCLIID)); agy {
+					// the withdrawn plugin's accounts: agy's are agy-cli's
+					fmt.Println(" ", muted.Render("agy keeps its own account; switch it with: magpie accounts switch agy-cli <email>"))
+				}
 			}
 			return nil
 		}
@@ -354,40 +363,76 @@ func accountsCmd(args []string) error {
 // signed in. "" when there is nothing to say: Only switch agy's sign-in
 // off, or the list's first is the one agy is on.
 func agySignInLine(which string, rows []accountRow) string {
+	if which != "" && which != "antigravity" && which != provider.AgyCLIID && which != provider.AgyCLIID+"-plugin" {
+		return ""
+	}
+	if which == "" && !slices.ContainsFunc(rows, func(row accountRow) bool {
+		return row.Agent == provider.AgyCLIID || row.Agent == provider.AgyCLIID+"-plugin" || row.Agent == "plugin:"+provider.AgyCLIID
+	}) {
+		return ""
+	}
 	agy := provider.PluginID(provider.AgyCLIID)
 	retired := false
 	if which == "antigravity" {
 		id, err := provider.AntigravitySwitchesAs()
 		retired = err != nil || id != "antigravity"
 	}
-	if which != agy && !retired {
+	hasAgyRow := false
+	if which == "" {
+		for _, r := range rows {
+			if isAgyCLIAgent(r.Agent, agy) {
+				hasAgyRow = true
+				break
+			}
+		}
+	}
+	reconcileAgy := which == agy || hasAgyRow
+	if !reconcileAgy && !retired {
 		return ""
 	}
 	on, where, err := agyOn()
 	if err != nil {
 		return "  " + muted.Render(fmt.Sprintf("magpie couldn't read which account agy is signed in to (%s: %v)", where, err))
 	}
-	first := ""
+	on = strings.TrimSpace(on)
+	first, firstEmail := "", ""
 	for i := range rows {
-		email, _, _ := strings.Cut(rows[i].User, " · ")
-		if rows[i].Active && first == "" {
-			first = rows[i].User
-		}
-		if on != "" && which == agy {
-			rows[i].Active = strings.EqualFold(strings.TrimSpace(email), on)
+		if reconcileAgy && (which == agy || isAgyCLIAgent(rows[i].Agent, agy)) {
+			email := agyRowEmail(rows[i].User)
+			if rows[i].Active && first == "" {
+				first, firstEmail = rows[i].User, email
+			}
+			if where != "" || on != "" {
+				rows[i].Active = on != "" && strings.EqualFold(email, on)
+			}
 		} else if retired {
 			rows[i].Active = false
 		}
 	}
 	switch {
+	case on == "" && where != "":
+		return "  " + muted.Render(fmt.Sprintf("agy and the Antigravity app are signed out (%s)", where))
 	case on == "":
 		return ""
-	case which == agy && first != "" && !strings.EqualFold(first, on):
+	case reconcileAgy && first != "" && !strings.EqualFold(firstEmail, on):
 		return "  " + bold.Render("!") + fmt.Sprintf(" agy and the Antigravity app are signed in to %s (%s), not %s: signed in outside magpie", on, where, first)
-	case which == agy:
+	case reconcileAgy:
 		return ""
 	}
 	return "  " + muted.Render(fmt.Sprintf("agy and the Antigravity app are signed in to %s (%s) · switch it: magpie accounts switch agy-cli <email>", on, where))
+}
+
+func isAgyCLIAgent(agent, agy string) bool {
+	return agent == agy || agent == "plugin:"+provider.AgyCLIID
+}
+
+func agyRowEmail(user string) string {
+	email, _, _ := strings.Cut(user, " · ")
+	email = strings.TrimSpace(email)
+	if base, slot, ok := strings.Cut(email, " ("); ok && strings.HasSuffix(slot, ")") && len(slot) > 1 {
+		email = strings.TrimSpace(base)
+	}
+	return email
 }
 
 // antigravitySwitched is the subscription `magpie accounts switch
@@ -1305,8 +1350,12 @@ func switchOnlyCmd(args []string) error {
 	if id != "codex" && id != "claude" && id != "agy-cli" {
 		return fmt.Errorf("%s", usage)
 	}
+	target := id
+	if id == provider.AgyCLIID {
+		target = provider.PluginID(id)
+	}
 	if len(args) == 1 {
-		on := provider.SwitchOnly(id)
+		on := provider.SwitchOnly(target)
 		switch {
 		case id == "agy-cli" && on:
 			fmt.Println("on · picking an Antigravity CLI account signs agy and the Antigravity app in to it; magpie serves no requests on these accounts")
@@ -1331,7 +1380,7 @@ func switchOnlyCmd(args []string) error {
 	default:
 		return fmt.Errorf("%s", usage)
 	}
-	if err := provider.SetSwitchOnly(id, on); err != nil {
+	if err := provider.SetSwitchOnly(target, on); err != nil {
 		return err
 	}
 	// the agents' configs and model lists follow now, not at the next start
@@ -1363,8 +1412,9 @@ func autoSwitchCmd(args []string) error {
 	if len(args) < 1 || len(args) > 2 || strings.ToLower(args[0]) != "agy-cli" {
 		return fmt.Errorf("%s", usage)
 	}
+	id := provider.PluginID(provider.AgyCLIID)
 	if len(args) == 1 {
-		p, err := provider.Find("agy-cli")
+		p, err := provider.Find(id)
 		switch {
 		case err != nil:
 			return err
@@ -1383,7 +1433,7 @@ func autoSwitchCmd(args []string) error {
 	default:
 		return fmt.Errorf("%s", usage)
 	}
-	if err := provider.SetAutoSwitch("agy-cli", on); err != nil {
+	if err := provider.SetAutoSwitch(id, on); err != nil {
 		return err
 	}
 	if on {

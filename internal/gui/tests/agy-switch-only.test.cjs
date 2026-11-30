@@ -28,15 +28,20 @@ const agents = () => [
 ];
 
 function providersOf(w) {
+  const id = w.customCollision ? "agy-cli-plugin" : "agy-cli";
   const agy = {
-    id: "agy-cli", name: "Antigravity CLI", icon: "antigravity-color", chat: "", responses: "", anthropic: "", catalog: "", routing: "smart",
+    id, name: "Antigravity CLI", icon: "antigravity-color", chat: "", responses: "", anthropic: "", catalog: "", routing: "smart",
     models: [{ id: "gemini-3-pro", name: "Gemini 3 Pro", on: true }], agents: [], fallback: [], headers: {}, keyList: [], switchOnly: w.switchOnly || undefined, autoSwitch: w.autoSwitch || undefined, agyWait: w.agyWait,
     account: {
-      agent: "agy-cli", agentName: "Antigravity CLI", user: w.active,
+      agent: id, builtin: "agy-cli", agentName: "Antigravity CLI", user: w.active,
       logins: ["work@example.com", "home@example.com"].map((user) => ({ user, active: user === w.active, on: true })),
     },
   };
-  return { providers: [agy], presets: [], excluded: [], gateway: { running: true, window: true }, plugins: [{ id: "agy-cli", pid: "agy-cli", name: "Antigravity CLI", icon: "antigravity-color", spec: "@magpie-community/opencode-agy-cli" }] };
+  const custom = {
+    ...agy, id: "agy-cli", name: "Own relay", host: "127.0.0.1", chat: "http://127.0.0.1:1/v1",
+    models: [], key: { set: false }, ready: true, account: undefined, switchOnly: undefined,
+  };
+  return { providers: w.customCollision ? [custom, agy] : [agy], presets: [], excluded: [], gateway: { running: true, window: true }, plugins: [{ id, pid: "agy-cli", name: "Antigravity CLI", icon: "antigravity-color", spec: "@magpie-community/opencode-agy-cli" }] };
 }
 
 function server(lang, w, posts) {
@@ -106,6 +111,16 @@ async function open(engine, lang, width, w, view, t) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: agy switches its plugin account beside a custom relay`, async (t) => {
+    const w = { active: "work@example.com", switchOnly: true, customCollision: true };
+    const { page, errors, posts } = await open(engine, "en", 420, w, "agents", t);
+    const who = page.locator(`${row("antigravity")} .ag-st button.ag-who`);
+    await who.click();
+    await page.locator(".proto-menu .pm-item", { hasText: "home@example.com" }).click();
+    await page.waitForFunction(() => document.querySelector('.row.agent[data-id="agy"] .ag-who .v')?.textContent === "home@example.com");
+    assert.deepEqual(posts, [["/api/login/switch", { agent: "agy-cli-plugin", user: "home@example.com" }]]);
+    assert.deepEqual(errors, []);
+  });
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     for (const width of [1100, 420]) {
       test(`${engine} ${lang} ${width}px: Antigravity CLI's tick keeps its accounts to agy's sign-in`, async (t) => {

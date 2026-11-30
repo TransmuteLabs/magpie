@@ -243,8 +243,12 @@ func agyHasRoom(q SubscriptionQuota, pools []string, share float64, caps WindowC
 // switch agy's sign-in and Switch by itself are both on. Unread, it
 // doesn't: the keyring is written only on the user's word.
 func agyAutoSwitching() bool {
-	p, err := Find(agyCLIID)
-	return err == nil && p.IsPlugin() && p.SwitchOnly && p.AutoSwitch && !leftAlone(agyCLIID)
+	return agyAutoSwitchingAs(PluginID(agyCLIID))
+}
+
+func agyAutoSwitchingAs(id string) bool {
+	p, err := Find(id)
+	return err == nil && p.isAgyCLI() && p.SwitchOnly && p.AutoSwitch && !leftAlone(id)
 }
 
 // nextAgyLogin is the agy-cli account agy should be signed in to instead
@@ -255,11 +259,12 @@ func agyAutoSwitching() bool {
 // switching it: the reading of the account agy is on failed, or no other
 // account has room (#1762: a switch that never came said nothing).
 func nextAgyLogin(ctx context.Context) (from, to string, ok bool, why string) {
-	if !agyAutoSwitching() {
+	id := PluginID(agyCLIID)
+	if !agyAutoSwitchingAs(id) {
 		return "", "", false, ""
 	}
 	var spares []string
-	for _, l := range Logins(agyCLIID) {
+	for _, l := range Logins(id) {
 		switch {
 		case l.Active:
 			from = l.User
@@ -273,11 +278,11 @@ func nextAgyLogin(ctx context.Context) (from, to string, ok bool, why string) {
 	if len(spares) == 0 {
 		return "", "", false, fmt.Sprintf("%s is the only agy-cli account that is on and signed in", from)
 	}
-	share, _ := loginSwitching(agyCLIID)
+	share, _ := loginSwitching(id)
 	now := time.Now()
 	// the one reading of agy's usage magpie makes (usageWithheld)
 	ctx = agySwitchReading(ctx)
-	q, known := someLoginUsage(ctx, agyCLIID, from)[from]
+	q, known := someLoginUsage(ctx, id, from)[from]
 	if !known || q.Error != "" {
 		e := q.Error
 		if !known {
@@ -285,14 +290,14 @@ func nextAgyLogin(ctx context.Context) (from, to string, ok bool, why string) {
 		}
 		return "", "", false, fmt.Sprintf("%s's usage couldn't be read (%s), so whether it is spent is unknown", from, e)
 	}
-	pools, all := agyPoolsPast(q, share, AccountCapsOf(agyCLIID, from), now)
+	pools, all := agyPoolsPast(q, share, AccountCapsOf(id, from), now)
 	if !all && len(pools) == 0 {
 		return "", "", false, ""
 	}
 	// the spares only once the one agy is on is spent (someLoginUsage)
-	u := someLoginUsage(ctx, agyCLIID, spares...)
+	u := someLoginUsage(ctx, id, spares...)
 	for _, user := range spares {
-		if q, known := u[user]; known && agyHasRoom(q, pools, share, AccountCapsOf(agyCLIID, user), now) {
+		if q, known := u[user]; known && agyHasRoom(q, pools, share, AccountCapsOf(id, user), now) {
 			return from, user, true, ""
 		}
 	}
@@ -369,7 +374,8 @@ func SwitchAgyWhenSpent(ctx context.Context) (to string, waiting bool, err error
 // switchAgyWhenFree switches agy from from to to, unless something runs
 // on agy's sign-in: then it is kept as pending, for the next look.
 func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, error) {
-	err := switchLoginBy(agyCLIID, to, true)
+	id := PluginID(agyCLIID)
+	err := switchLoginBy(id, to, true)
 	var busy *AgyRunning
 	if errors.As(err, &busy) {
 		agyPending.Lock()
@@ -386,7 +392,7 @@ func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, erro
 	if err != nil {
 		return "", false, err
 	}
-	share, _ := loginSwitching(agyCLIID)
+	share, _ := loginSwitching(id)
 	log.Printf("agy: %s has used %g%% or more of its allowance; signed it in to %s", from, share, to)
 	return to, false, nil
 }
