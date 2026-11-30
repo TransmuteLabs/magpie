@@ -97,8 +97,10 @@ before publishing the write.
 Native trash and restore hold the same file locks as source bindings and
 storage consent while moving files. They check current ownership under those
 locks. If ownership has transferred or cannot be determined, the original
-session or its trash entry stays in place. Gateway-only conversation trash
-continues to use the gateway store.
+session or its trash entry stays in place. Native restore checks the
+agent's history-read setting before probing the original files. It only
+removes archived usage for agents whose history it can currently read.
+Gateway-only conversation trash continues to use the gateway store.
 
 [`extension_source_adapter.go`](../../internal/sessions/extension_source_adapter.go)
 prepares summaries outside the session cache mutex, then exposes immutable

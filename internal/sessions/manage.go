@@ -1041,20 +1041,27 @@ func Restore(key string) (Trashed, error) {
 		os.RemoveAll(dir)
 		return t, nil
 	}
+	keyAgent, _, _ := strings.Cut(key, "/")
+	if t.Gateway || t.Agent != keyAgent {
+		return Trashed{}, errors.New("the trash note is damaged")
+	}
 	for _, m := range t.Items {
-		if _, err := os.Lstat(m.From); err == nil {
-			return Trashed{}, fmt.Errorf("%s is there again; nothing was restored", m.From)
-		}
 		if m.Name != filepath.Base(m.Name) || m.Name == "" {
 			return Trashed{}, errors.New("the trash note is damaged")
 		}
 	}
-	if !t.Forgot {
-		unlockOwner, err := lockNativeHistoryMutation(t.Agent)
-		if err != nil {
-			return Trashed{}, err
+	unlockOwner, err := lockNativeHistoryMutation(t.Agent)
+	if err != nil {
+		return Trashed{}, err
+	}
+	defer unlockOwner()
+	if err := checkHistoryRead(t.Agent); err != nil {
+		return Trashed{}, err
+	}
+	for _, m := range t.Items {
+		if _, err := os.Lstat(m.From); err == nil {
+			return Trashed{}, fmt.Errorf("%s is there again; nothing was restored", m.From)
 		}
-		defer unlockOwner()
 	}
 	for i, m := range t.Items {
 		if err := move(filepath.Join(dir, "files", m.Name), m.From); err != nil {
@@ -1075,7 +1082,7 @@ func Restore(key string) (Trashed, error) {
 		grokSearchPut(grokSearchKept(dir))
 	}
 	// its files count its calls again
-	if err := unkeepTrash(t.Key, t.KeptCalls); err != nil {
+	if err := unkeepRestoredCalls(t.Key, t.KeptCalls); err != nil {
 		log.Printf("sessions: restoring %s: its kept calls stay: %v", key, err)
 	}
 	os.RemoveAll(dir)

@@ -362,6 +362,23 @@ func unkeepTrash(trash string, months []string) error {
 	return errors.Join(errs...)
 }
 
+// A native session can contain calls attributed to a second agent.
+// Restore only edits the archives the current history authority allows.
+func unkeepRestoredCalls(trash string, months []string) error {
+	if len(months) == 0 {
+		return nil
+	}
+	history := InspectCallHistory()
+	if !history.known || !history.Current() {
+		return ErrNotRead
+	}
+	allowed := slices.DeleteFunc(slices.Clone(months), func(key string) bool {
+		agent, _, _ := strings.Cut(key, "/")
+		return !history.allows(agent)
+	})
+	return unkeepTrash(trash, allowed)
+}
+
 // keptCallsOf are the kept calls of agent ("" for every agent's) since,
 // of the agents whose files are read.
 func keptCallsOf(since time.Time, agent string) []Call {
