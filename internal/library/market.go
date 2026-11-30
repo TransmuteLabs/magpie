@@ -428,27 +428,46 @@ var serversSnapshot []byte
 // they come from a crawl of it shipped with magpie (market_servers.json).
 // One a featured server already is, or two that start the same thing, is
 // offered once.
-var popularServers = sync.OnceValue(func() []MarketServer { return readPopular(serversSnapshot) })
+var popularServers = func() []MarketServer {
+	servers, _ := marketSnapshot()
+	return servers
+}
 
-func readPopular(b []byte) []MarketServer {
+var marketSnapshot = sync.OnceValues(func() ([]MarketServer, []registryOwner) {
+	return readMarketSnapshot(serversSnapshot)
+})
+
+func readMarketSnapshot(b []byte) ([]MarketServer, []registryOwner) {
 	var snap []registryServer
 	if json.Unmarshal(b, &snap) != nil {
-		return nil
+		return nil, nil
 	}
 	out := []MarketServer{}
-	seen := map[string]bool{}
+	shown := map[string]string{}
 	for _, m := range featured {
-		seen[serverKey(&m.server)] = true
+		key := serverKey(&m.server)
+		if _, exists := shown[key]; !exists {
+			shown[key] = m.Icon
+		}
 	}
+	var owners []registryOwner
 	for i := range snap {
 		m, ok := fromRegistry(&snap[i])
-		if !ok || seen[serverKey(&m.server)] {
+		if !ok {
 			continue
 		}
-		seen[serverKey(&m.server)] = true
-		out = append(out, m)
+		key := serverKey(&m.server)
+		if icon, exists := shown[key]; exists {
+			m.Icon = icon
+		} else {
+			shown[key] = m.Icon
+			out = append(out, m)
+		}
+		if m.Icon != "" {
+			owners = append(owners, registryOwner{m.addrs, nameDomain(m.ID), m.Icon})
+		}
 	}
-	return out
+	return out, owners
 }
 
 // seenServers are the registry's servers the page was last shown, for one to
@@ -1120,32 +1139,10 @@ type registryOwner struct {
 // shows as a featured or earlier server takes that one's icon, which is
 // the one offered: Cloudflare's lists 15 remotes and is the featured
 // Cloudflare Docs.
-var registryOwners = sync.OnceValue(func() []registryOwner {
-	var snap []registryServer
-	if json.Unmarshal(serversSnapshot, &snap) != nil {
-		return nil
-	}
-	shown, icons := map[string]string{}, map[string]bool{}
-	for _, m := range slices.Concat(featured, popularServers()) {
-		if _, ok := shown[serverKey(&m.server)]; !ok {
-			shown[serverKey(&m.server)] = m.Icon
-		}
-		icons[m.Icon] = true
-	}
-	var out []registryOwner
-	for i := range snap {
-		if m, ok := fromRegistry(&snap[i]); ok {
-			if ic, ok := shown[serverKey(&m.server)]; ok {
-				m.Icon = ic
-			}
-			// only one offered: the icon route refuses the rest
-			if m.Icon != "" && (icons[m.Icon] || avatar(m.Icon)) {
-				out = append(out, registryOwner{m.addrs, nameDomain(m.ID), m.Icon})
-			}
-		}
-	}
-	return out
-})
+func registryOwners() []registryOwner {
+	_, owners := marketSnapshot()
+	return owners
+}
 
 // nameDomain is the domain a registry name's namespace stands for, which
 // the registry has its publisher prove (com.cloudflare.mcp/mcp:
@@ -1172,16 +1169,8 @@ func publisherIcon(s *Server) string {
 	if !s.Remote() || host == "" {
 		return ""
 	}
-	owners := slices.Clip(registryOwners())
-	seenServers.Lock()
-	for _, m := range seenServers.m {
-		if m.Icon != "" {
-			owners = append(owners, registryOwner{m.addrs, nameDomain(m.ID), m.Icon})
-		}
-	}
-	seenServers.Unlock()
 	icon, best := "", 0
-	for _, o := range owners {
+	match := func(o registryOwner) {
 		rank := 0
 		switch {
 		case slices.Contains(o.addrs, a):
@@ -1196,6 +1185,16 @@ func publisherIcon(s *Server) string {
 			icon = ""
 		}
 	}
+	for _, o := range registryOwners() {
+		match(o)
+	}
+	seenServers.Lock()
+	for _, m := range seenServers.m {
+		if m.Icon != "" {
+			match(registryOwner{m.addrs, nameDomain(m.ID), m.Icon})
+		}
+	}
+	seenServers.Unlock()
 	return icon
 }
 
@@ -1623,12 +1622,6 @@ func Icon(u string) ([]byte, string, error) {
 	return b, ct, nil
 }
 
-// avatar reports whether u is a GitHub owner's avatar.
-func avatar(u string) bool {
-	rest, ok := strings.CutPrefix(u, "https://github.com/")
-	return ok && strings.HasSuffix(rest, ".png?size=96") && !strings.Contains(strings.TrimSuffix(rest, ".png?size=96"), "/")
-}
-
 func offered(u string) bool {
 	if !strings.HasPrefix(u, "https://") {
 		return false
@@ -1636,8 +1629,8 @@ func offered(u string) bool {
 	if slices.ContainsFunc(featured, func(m MarketServer) bool { return m.Icon == u }) || slices.ContainsFunc(popularServers(), func(m MarketServer) bool { return m.Icon == u }) {
 		return true
 	}
-	if avatar(u) {
-		return true
+	if rest, ok := strings.CutPrefix(u, "https://github.com/"); ok && strings.HasSuffix(rest, ".png?size=96") && !strings.Contains(strings.TrimSuffix(rest, ".png?size=96"), "/") {
+		return true // an owner's avatar
 	}
 	if l, err := loadLocked(); err == nil && slices.Contains(slices.Collect(maps.Values(l.Icons)), u) {
 		return true // one a server was added with

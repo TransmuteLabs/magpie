@@ -10,6 +10,11 @@ import (
 	"testing"
 )
 
+func readPopular(b []byte) []MarketServer {
+	servers, _ := readMarketSnapshot(b)
+	return servers
+}
+
 // The owner: the MCP market had too little in it. Before anything is
 // searched it offers the featured servers and then the registry's most
 // starred (a snapshot shipped with magpie, the registry not asked); one a
