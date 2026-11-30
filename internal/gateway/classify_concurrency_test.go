@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/provider"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -312,6 +314,358 @@ func TestClassifierTerminalRestPrecedesCacheAndNewWaiters(t *testing.T) {
 		if got := run(affected, "in flight"); got.v != want || !got.cached || got.err != nil || calls.Load() != 3 {
 			t.Errorf("expired terminal rest lost the complete memo: %+v, asks=%d", got, calls.Load())
 		}
+	})
+}
+
+func TestClassifierIntentFailedPreservesTerminalRest(t *testing.T) {
+	newReq := func(text string) *Request {
+		return &Request{
+			Effort: "medium",
+			Messages: []Message{{
+				Role:  "user",
+				Parts: []Part{{Kind: Text, Text: text}},
+			}},
+		}
+	}
+	t.Run("late_intent_failed_keeps_terminal_rest", func(t *testing.T) {
+		fresh(t)
+		resetClassified(t)
+		synctest.Test(t, func(t *testing.T) {
+			affected := access.Identity{Accounts: []string{"judge/affected"}}
+			other := access.Identity{Accounts: []string{"judge/other"}}
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			allow := func() { releaseOnce.Do(func() { close(release) }) }
+			defer allow()
+			var calls atomic.Int32
+			want := verdict{Intent: "bug", Said: "1", Effort: "medium", Score: 1}
+			partial := verdict{Effort: "high", Score: 2}
+			intentErr := errors.New("decisions declined intent")
+			ask := func(_ access.Identity, _ string, _ []string, _ before, _ bool, text string) (verdict, error) {
+				calls.Add(1)
+				switch text {
+				case "terminal":
+					return verdict{}, &decisionOperationError{
+						cause:  &sdk.Error{Code: "fixture_failed", Message: "accepted operation failed", Outcome: "accepted"},
+						module: "fixture", operation: "receipt",
+					}
+				case "in flight":
+					<-release
+					return partial, intentFailed{intentErr}
+				}
+				return want, nil
+			}
+			run := func(scope access.Identity, text string) classifyResult {
+				value, cached, err := classifyContext(t.Context(), ask, scope, t.Name(), []string{"bug"}, before{}, true, text)
+				return classifyResult{value, cached, err}
+			}
+			if got := run(other, "warm"); got.v != want || got.cached || got.err != nil {
+				t.Fatalf("warm-up = %+v", got)
+			}
+			owner, waiter := make(chan classifyResult, 1), make(chan classifyResult, 1)
+			go func() { owner <- run(affected, "in flight") }()
+			synctest.Wait()
+			go func() { waiter <- run(affected, "in flight") }()
+			synctest.Wait()
+			if got := run(affected, "terminal"); !terminalExtensionError(got.err) {
+				t.Fatalf("terminal fixture = %+v", got)
+			}
+			allow()
+			for index, result := range []classifyResult{<-owner, <-waiter} {
+				if result.v != partial || result.cached || !errors.Is(result.err, intentErr) {
+					t.Errorf("admitted caller %d lost partial intentFailed result: %+v", index, result)
+				}
+			}
+			time.Sleep(classifyRest - time.Nanosecond)
+			g := provider.Group{
+				ID:         "intent-terminal",
+				Name:       "Intent terminal",
+				Members:    []string{"target/default", "target/chosen"},
+				Accounts:   []string{"judge/affected"},
+				Classifier: t.Name(),
+				Effort:     provider.EffortAuto,
+				Rules:      []provider.Rule{{Use: "target/chosen", Intent: "bug"}},
+			}
+			wrapped := func(held access.Identity, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
+				v, cached, err := classifyContext(t.Context(), ask, held, model, intents, prev, effort, text)
+				v.cached = cached
+				return v, err
+			}
+			hit := ruleFor("after-intent-failed", g, nil, newReq("after intent failed"), "", wrapped, "")
+			var shared *decisionOperationError
+			if hit == nil || hit.terminal == nil || !terminalExtensionError(hit.terminal) ||
+				!errors.As(hit.terminal, &shared) || shared.operation != "" || shared.module != "" ||
+				hit.Use != "" || hit.N != 0 || calls.Load() != 3 {
+				t.Fatalf("intentFailed cleared terminal rest: hit=%+v calls=%d", hit, calls.Load())
+			}
+			if got := run(other, "warm"); got.v != want || !got.cached || got.err != nil {
+				t.Errorf("unaffected scope lost the memo: %+v", got)
+			}
+			time.Sleep(time.Nanosecond)
+			after := ruleFor("after-terminal-expiry", g, nil, newReq("after terminal expiry"), "", wrapped, "")
+			if after == nil || after.terminal != nil || after.Use != "target/chosen" || after.N != 1 || calls.Load() != 4 {
+				t.Fatalf("expired terminal rest did not resume routing: hit=%+v calls=%d", after, calls.Load())
+			}
+		})
+	})
+	t.Run("terminal_wrapped_intent_failed", func(t *testing.T) {
+		fresh(t)
+		resetClassified(t)
+		var calls atomic.Int32
+		partial := verdict{Effort: "high", Score: 2}
+		terminalErr := &decisionOperationError{
+			cause:  &sdk.Error{Code: "fixture_failed", Message: "accepted operation failed", Outcome: "accepted"},
+			module: "fixture", operation: "receipt",
+		}
+		ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+			calls.Add(1)
+			return partial, intentFailed{terminalErr}
+		}
+		g := provider.Group{
+			ID:         "intent-terminal-wrapped",
+			Name:       "Intent terminal wrapped",
+			Members:    []string{"target/default", "target/chosen"},
+			Accounts:   []string{"judge/affected"},
+			Classifier: t.Name(),
+			Effort:     provider.EffortAuto,
+			Rules:      []provider.Rule{{Use: "target/chosen", Intent: "bug"}},
+		}
+		wrapped := func(held access.Identity, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
+			v, cached, err := classifyContext(t.Context(), ask, held, model, intents, prev, effort, text)
+			v.cached = cached
+			return v, err
+		}
+		first := ruleFor("wrapped-first", g, nil, newReq("wrapped first"), "", wrapped, "")
+		var owner *decisionOperationError
+		if first == nil || first.terminal == nil || !terminalExtensionError(first.terminal) ||
+			!errors.As(first.terminal, &owner) || owner.module != "fixture" || owner.operation != "receipt" ||
+			first.Pick != "" || first.Use != "" {
+			t.Fatalf("terminal intentFailed published partial verdict or lost receipt: hit=%+v", first)
+		}
+		second := ruleFor("wrapped-second", g, nil, newReq("wrapped second"), "", wrapped, "")
+		var shared *decisionOperationError
+		if second == nil || second.terminal == nil || !terminalExtensionError(second.terminal) ||
+			!errors.As(second.terminal, &shared) || shared.module != "" || shared.operation != "" ||
+			calls.Load() != 1 {
+			t.Fatalf("terminal intentFailed failed to fence next turn: hit=%+v calls=%d", second, calls.Load())
+		}
+	})
+	t.Run("ordinary_rest_clears_on_intent_failed", func(t *testing.T) {
+		fresh(t)
+		resetClassified(t)
+		synctest.Test(t, func(t *testing.T) {
+			affected := access.Identity{Accounts: []string{"judge/affected"}}
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			allow := func() { releaseOnce.Do(func() { close(release) }) }
+			defer allow()
+			var calls atomic.Int32
+			want := verdict{Intent: "bug", Said: "1", Effort: "medium", Score: 1}
+			partial := verdict{Effort: "high", Score: 2}
+			intentErr := errors.New("decisions declined intent")
+			ask := func(_ access.Identity, _ string, _ []string, _ before, _ bool, text string) (verdict, error) {
+				calls.Add(1)
+				switch text {
+				case "ordinary":
+					return verdict{}, errors.New("classifier down")
+				case "in flight":
+					<-release
+					return partial, intentFailed{intentErr}
+				}
+				return want, nil
+			}
+			run := func(text string) classifyResult {
+				value, cached, err := classifyContext(t.Context(), ask, affected, t.Name(), []string{"bug"}, before{}, true, text)
+				return classifyResult{value, cached, err}
+			}
+			owner := make(chan classifyResult, 1)
+			go func() { owner <- run("in flight") }()
+			synctest.Wait()
+			if got := run("ordinary"); got.err == nil {
+				t.Fatalf("ordinary failure fixture = %+v", got)
+			}
+			allow()
+			if got := <-owner; got.v != partial || !errors.Is(got.err, intentErr) {
+				t.Fatalf("in flight intentFailed = %+v", got)
+			}
+			if got := run("after ordinary"); got.v != want || got.cached || got.err != nil || calls.Load() != 3 {
+				t.Fatalf("ordinary rest did not clear after intentFailed: %+v calls=%d", got, calls.Load())
+			}
+		})
+	})
+}
+
+func TestClassifierOwnerCancelLetsActiveWaiterClassify(t *testing.T) {
+	t.Run("active_waiters_retry_and_route", func(t *testing.T) {
+		fresh(t)
+		resetClassified(t)
+		synctest.Test(t, func(t *testing.T) {
+			g := provider.Group{
+				ID:         "cancel-waiter",
+				Name:       "Cancel waiter",
+				Members:    []string{"target/default", "target/chosen"},
+				Accounts:   []string{"judge/a"},
+				Classifier: t.Name(),
+				Rules:      []provider.Rule{{Use: "target/chosen", Intent: "bug"}},
+			}
+			req := &Request{Messages: []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "fix this shared bug"}}}}}
+			ownerCtx, cancelOwner := context.WithCancel(t.Context())
+			defer cancelOwner()
+			retryRelease := make(chan struct{})
+			var retryOnce sync.Once
+			allowRetry := func() { retryOnce.Do(func() { close(retryRelease) }) }
+			defer allowRetry()
+			var calls atomic.Int32
+			want := verdict{Intent: "bug", Said: "1"}
+			askFor := func(ctx context.Context) classifier {
+				raw := func(_ access.Identity, model string, _ []string, _ before, _ bool, _ string) (verdict, error) {
+					if calls.Add(1) == 1 {
+						<-ctx.Done()
+						return verdict{}, fmt.Errorf("%s gave no answer in %s", model, 8*time.Second)
+					}
+					select {
+					case <-retryRelease:
+						return want, nil
+					case <-ctx.Done():
+						return verdict{}, ctx.Err()
+					}
+				}
+				return func(held access.Identity, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
+					v, cached, err := classifyContext(ctx, raw, held, model, intents, prev, effort, text)
+					v.cached = cached
+					return v, err
+				}
+			}
+			ownerHit, waiter1Hit, waiter2Hit := make(chan *RuleHit, 1), make(chan *RuleHit, 1), make(chan *RuleHit, 1)
+			go func() { ownerHit <- ruleFor("owner", g, nil, req, "", askFor(ownerCtx), "") }()
+			synctest.Wait()
+			go func() { waiter1Hit <- ruleFor("waiter-1", g, nil, req, "", askFor(t.Context()), "") }()
+			go func() { waiter2Hit <- ruleFor("waiter-2", g, nil, req, "", askFor(t.Context()), "") }()
+			synctest.Wait()
+			if n := calls.Load(); n != 1 {
+				t.Fatalf("initial concurrent calls = %d, want 1", n)
+			}
+			cancelOwner()
+			synctest.Wait()
+			<-ownerHit
+			allowRetry()
+			synctest.Wait()
+			w1, w2 := <-waiter1Hit, <-waiter2Hit
+			if n := calls.Load(); n != 2 {
+				t.Fatalf("calls after owner cancel = %d, want 2", n)
+			}
+			cachedCount := 0
+			for index, hit := range []*RuleHit{w1, w2} {
+				if hit == nil || hit.terminal != nil || hit.N != 1 || hit.Use != "target/chosen" ||
+					hit.Classified == nil || hit.Classified.Intent != "bug" || hit.Classified.Error != "" {
+					t.Errorf("active waiter %d lost classification after owner cancel: hit=%+v", index, hit)
+				}
+				if hit != nil && hit.Classified != nil && hit.Classified.Cached {
+					cachedCount++
+				}
+			}
+			if cachedCount != 1 {
+				t.Errorf("coalesced retry cached count = %d, want 1", cachedCount)
+			}
+			if why, _, ok := ClassifierFailure(g.Classifier); ok {
+				t.Errorf("owner cancel left model failure recorded: %q", why)
+			}
+			if why, _, ok := GroupClassifierFailure(g.ID, g.Classifier); ok {
+				t.Errorf("owner cancel left group failure recorded: %q", why)
+			}
+		})
+	})
+	t.Run("owner_cancel_partial_answers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			partial verdict
+			err     error
+		}{
+			{"effort_failed", verdict{Intent: "refactoring"}, effortFailed{errors.New("the effort answer was invalid")}},
+			{"intent_failed", verdict{Effort: "high", Score: 2}, intentFailed{errors.New("decisions declined intent")}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resetClassified(t)
+				synctest.Test(t, func(t *testing.T) {
+					ownerCtx, cancelOwner := context.WithCancel(t.Context())
+					defer cancelOwner()
+					release := make(chan struct{})
+					var calls atomic.Int32
+					want := verdict{Intent: "refactoring", Effort: "high", Score: 2}
+					ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+						if calls.Add(1) == 1 {
+							<-release
+							return tc.partial, tc.err
+						}
+						return want, nil
+					}
+					ownerRes, waiterRes := make(chan classifyResult, 1), make(chan classifyResult, 1)
+					go func() {
+						v, cached, err := classifyContext(ownerCtx, ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, true, "rename this package")
+						ownerRes <- classifyResult{v, cached, err}
+					}()
+					synctest.Wait()
+					go func() {
+						v, cached, err := classifyContext(t.Context(), ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, true, "rename this package")
+						waiterRes <- classifyResult{v, cached, err}
+					}()
+					synctest.Wait()
+					cancelOwner()
+					close(release)
+					synctest.Wait()
+					if got := <-ownerRes; got.v != (verdict{}) || got.cached || !errors.Is(got.err, context.Canceled) {
+						t.Errorf("canceled owner published partial answer: %+v", got)
+					}
+					if got := <-waiterRes; got.v != want || got.cached || got.err != nil || calls.Load() != 2 {
+						t.Errorf("active waiter did not recover from owner cancel: %+v calls=%d", got, calls.Load())
+					}
+				})
+			})
+		}
+	})
+	t.Run("owner_cancel_terminal_does_not_replay", func(t *testing.T) {
+		resetClassified(t)
+		synctest.Test(t, func(t *testing.T) {
+			ownerCtx, cancelOwner := context.WithCancel(t.Context())
+			defer cancelOwner()
+			release := make(chan struct{})
+			var calls atomic.Int32
+			terminalErr := &decisionOperationError{
+				cause:  &sdk.Error{Code: "fixture_failed", Message: "accepted operation failed", Outcome: "accepted"},
+				module: "fixture", operation: "receipt",
+			}
+			ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+				calls.Add(1)
+				<-release
+				return verdict{}, terminalErr
+			}
+			ownerRes, waiterRes := make(chan classifyResult, 1), make(chan classifyResult, 1)
+			go func() {
+				v, cached, err := classifyContext(ownerCtx, ask, access.Identity{}, t.Name(), []string{"bug"}, before{}, false, "terminal shared")
+				ownerRes <- classifyResult{v, cached, err}
+			}()
+			synctest.Wait()
+			go func() {
+				v, cached, err := classifyContext(t.Context(), ask, access.Identity{}, t.Name(), []string{"bug"}, before{}, false, "terminal shared")
+				waiterRes <- classifyResult{v, cached, err}
+			}()
+			synctest.Wait()
+			cancelOwner()
+			close(release)
+			synctest.Wait()
+			gotOwner := <-ownerRes
+			var ownerOp *decisionOperationError
+			if gotOwner.err != terminalErr || !errors.As(gotOwner.err, &ownerOp) || ownerOp.module != "fixture" || ownerOp.operation != "receipt" {
+				t.Errorf("canceled owner lost terminal receipt: %+v", gotOwner)
+			}
+			gotWaiter := <-waiterRes
+			var sharedOp *decisionOperationError
+			if gotWaiter.v != (verdict{}) || gotWaiter.cached || !terminalExtensionError(gotWaiter.err) ||
+				!errors.As(gotWaiter.err, &sharedOp) || sharedOp.module != "" || sharedOp.operation != "" ||
+				calls.Load() != 1 {
+				t.Errorf("active waiter replayed or leaked receipt on terminal cancel: %+v calls=%d", gotWaiter, calls.Load())
+			}
+		})
 	})
 }
 

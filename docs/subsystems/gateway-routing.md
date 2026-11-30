@@ -431,7 +431,9 @@ the group routes by the intent and keeps the effort requested by the agent.
 The trace records `Classified.effortError`. Concurrent requests sharing that
 classifier call receive the same partial result, and the next matching turn
 asks again when the classifier is available. Parent cancellation discards a
-partial result. An accepted, completed or uncertain SDK operation that fails
+partial result. If the caller making the shared request cancels, callers
+still waiting can share a new attempt under their own deadline. An accepted,
+completed or uncertain SDK operation that fails
 stops routing and automatic replay. New callers in its model and account
 scope receive the terminal stop during the classifier's pause, including
 callers whose question has a cached answer or is already in flight. Earlier

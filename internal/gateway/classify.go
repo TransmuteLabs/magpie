@@ -134,9 +134,10 @@ type groupFailure struct {
 }
 
 type classifyCall struct {
-	done chan struct{}
-	v    verdict
-	err  error
+	done          chan struct{}
+	v             verdict
+	err           error
+	ownerCanceled bool
 }
 
 type classifiedAs struct {
@@ -222,37 +223,47 @@ func classifyContext(ctx context.Context, ask classifier, held access.Identity, 
 	h.Write([]byte(model + "\x00" + strings.ToLower(strings.Join(intents, "\x00")) + "\x00" + prev.Intent + "\x00" + prev.Effort + "\x00" + prev.User + "\x00" + prev.Reply + "\x00" + prev.Tools + "\x00" + prev.Prompt + "\x00" + strconv.FormatBool(effort) + "\x00" + text))
 	key := hex.EncodeToString(h.Sum(nil))
 	flight := key + "\x00" + rest
-	now := time.Now()
-	classified.Lock()
-	failure, resting := classified.failed[rest]
-	resting = resting && now.Sub(failure.at) < classifyRest
-	if resting && failure.cause != nil {
-		classified.Unlock()
-		return verdict{}, false, fmt.Errorf("%s failed %s ago; not asked again for now: %w", model, now.Sub(failure.at).Round(time.Second), failure.cause)
-	}
-	if c, ok := classified.m[key]; ok && now.Sub(c.at) < classifyKeep {
-		classified.Unlock()
-		return c.v, true, nil
-	}
-	if c, ok := classified.inflight[flight]; ok {
-		classified.Unlock()
-		select {
-		case <-c.done:
-			if canceled := ctx.Err(); canceled != nil && errors.As(c.err, new(effortFailed)) {
-				return verdict{}, false, canceled
-			}
-			return c.v, c.err == nil, sharedClassifierError(c.err)
-		case <-ctx.Done():
-			return verdict{}, false, ctx.Err()
+	var c *classifyCall
+	for {
+		now := time.Now()
+		classified.Lock()
+		failure, resting := classified.failed[rest]
+		resting = resting && now.Sub(failure.at) < classifyRest
+		if resting && failure.cause != nil {
+			classified.Unlock()
+			return verdict{}, false, fmt.Errorf("%s failed %s ago; not asked again for now: %w", model, now.Sub(failure.at).Round(time.Second), failure.cause)
 		}
-	}
-	if resting {
+		if entry, ok := classified.m[key]; ok && now.Sub(entry.at) < classifyKeep {
+			classified.Unlock()
+			return entry.v, true, nil
+		}
+		if existing, ok := classified.inflight[flight]; ok {
+			classified.Unlock()
+			select {
+			case <-existing.done:
+				if existing.ownerCanceled {
+					if canceled := ctx.Err(); canceled != nil {
+						return verdict{}, false, canceled
+					}
+					continue
+				}
+				if canceled := ctx.Err(); canceled != nil && (errors.As(existing.err, new(effortFailed)) || errors.As(existing.err, new(intentFailed))) {
+					return verdict{}, false, canceled
+				}
+				return existing.v, existing.err == nil, sharedClassifierError(existing.err)
+			case <-ctx.Done():
+				return verdict{}, false, ctx.Err()
+			}
+		}
+		if resting {
+			classified.Unlock()
+			return verdict{}, false, fmt.Errorf("%s failed %s ago (%s); not asked again for now", model, now.Sub(failure.at).Round(time.Second), failure.err)
+		}
+		c = &classifyCall{done: make(chan struct{}), err: errors.New("classifier did not finish")}
+		classified.inflight[flight] = c
 		classified.Unlock()
-		return verdict{}, false, fmt.Errorf("%s failed %s ago (%s); not asked again for now", model, now.Sub(failure.at).Round(time.Second), failure.err)
+		break
 	}
-	c := &classifyCall{done: make(chan struct{}), err: errors.New("classifier did not finish")}
-	classified.inflight[flight] = c
-	classified.Unlock()
 	// Release waiters even if ask panics; its caller still sees the panic.
 	defer func() {
 		classified.Lock()
@@ -264,13 +275,14 @@ func classifyContext(ctx context.Context, ask classifier, held access.Identity, 
 	classified.Lock()
 	defer classified.Unlock()
 	c.err = err
-	now = time.Now()
-	failure = classified.failed[rest]
+	now := time.Now()
+	failure := classified.failed[rest]
 	holdingTerminal := failure.cause != nil && now.Sub(failure.at) < classifyRest
 	terminal := err != nil && terminalExtensionError(err)
 	if !terminal && errors.As(err, new(effortFailed)) {
 		if canceled := ctx.Err(); canceled != nil {
 			c.err = canceled
+			c.ownerCanceled = true
 			return verdict{}, false, canceled
 		}
 		// the intent alone, said this time and not kept: the effort is
@@ -285,24 +297,35 @@ func classifyContext(ctx context.Context, ask classifier, held access.Identity, 
 		}
 		return v, false, err
 	}
-	if errors.As(err, new(intentFailed)) {
+	if !terminal && errors.As(err, new(intentFailed)) {
+		if canceled := ctx.Err(); canceled != nil {
+			c.err = canceled
+			c.ownerCanceled = true
+			return verdict{}, false, canceled
+		}
 		// the effort alone, said this time and not kept, nor rested for
 		c.v = v
 		if was, ok := classified.last[model]; !ok || was.err != err.Error() {
 			log.Printf("routing: the classifier %s couldn't say: %s", model, err)
 		}
-		classified.last[model] = classifyFailure{err: err.Error(), at: time.Now()}
-		delete(classified.failed, rest)
+		classified.last[model] = classifyFailure{err: err.Error(), at: now}
+		if !holdingTerminal {
+			delete(classified.failed, rest)
+		}
 		return v, false, err
 	}
 	if err != nil {
+		if !terminal && ctx.Err() != nil {
+			c.ownerCanceled = true
+			return verdict{}, false, err
+		}
 		f := classifyFailure{err: err.Error(), at: now}
 		if terminal {
 			f.cause = sharedClassifierError(err)
 		}
 		// A terminal operation fences later calls even when the
 		// answer that exposed its outcome would not otherwise rest.
-		if terminal || (!holdingTerminal && ctx.Err() == nil &&
+		if terminal || (!holdingTerminal &&
 			!errors.As(err, new(answerError)) && !errors.As(err, new(waitSpent)) && !errors.Is(err, errDecisionDeclined)) {
 			classified.failed[rest] = f
 		}
@@ -318,10 +341,10 @@ func classifyContext(ctx context.Context, ask classifier, held access.Identity, 
 		delete(classified.failed, rest)
 	}
 	delete(classified.last, model)
-	classified.m[key] = classifiedAs{v: v, at: time.Now()}
+	classified.m[key] = classifiedAs{v: v, at: now}
 	if len(classified.m) > 4096 {
-		for k, c := range classified.m {
-			if time.Since(c.at) > classifyKeep {
+		for k, entry := range classified.m {
+			if now.Sub(entry.at) > classifyKeep {
 				delete(classified.m, k)
 			}
 		}
