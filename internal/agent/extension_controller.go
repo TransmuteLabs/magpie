@@ -576,7 +576,7 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 	a.Native = &NativeConnection{
 		Read: func() NativeState {
 			record, err := read()
-			state := NativeState{Provider: "disconnected", Runtime: "available", Fields: map[string]NativeField{}}
+			state := NativeState{Provider: "disconnected", Runtime: "available", Fields: map[string]NativeField{}, ManagedProfile: controller.managesProfile()}
 			values, connected := record.Values, record.Phase == "owned"
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()

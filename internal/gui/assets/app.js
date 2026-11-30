@@ -1290,6 +1290,7 @@ const PICKS_IN = { codex: "/model", claude: "/model", opencode: "/models", pi: "
 
 function connectSaid(a) {
   if (!a.wired) return t("Not connected · {agent} uses its own settings", { agent: a.name });
+  if (a.native?.managedProfile) return t("Connected · models are available in the separate magpie profile");
   // no more than its menu takes (Antigravity's 32, 0xBCD18E on X)
   if (menuFromList(a)) return t("Connected · {n} models in {agent}'s model menu", { n: Math.min(a.models.shown, a.models.menu || 1 / 0), agent: a.name });
   const at = PICKS_IN[kindOf(a)];
@@ -4293,6 +4294,17 @@ function agentPrefsButton(a) {
 // launchButton copies the command that starts an agent on magpie, for one
 // that takes the gateway only from its environment (agy)
 function launchButton(a) {
+  if (a.native?.managedProfile && a.terminal && mode !== "panel" && !web) {
+    const b = el("button", "field launch ag-add", t("Open"));
+    b.type = "button";
+    b.title = t("Open {agent} with magpie", { agent: a.name });
+    b.setAttribute("aria-label", b.title);
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      api("agents/open", { agent: a.id, terminal: true }).catch(statusErr);
+    };
+    return b;
+  }
   const b = el("button", "field extra launch");
   b.type = "button";
   b.append(svg(LAUNCH_GLYPH, 13, 1.5));

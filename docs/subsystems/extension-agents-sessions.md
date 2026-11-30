@@ -333,6 +333,10 @@ gateway key and a separate local session key in the profile's mode-0600
 `launcher.json`. Open passes the profile location as
 `MAGPIE_AGENT_PROFILE`. Credentials and mutable application files stay
 outside binding snapshots, command arguments and disconnect previews.
+The connected desktop Agents row offers Open for this profile. Its status
+names the separate magpie profile because opening the vendor app through
+the system can still select its ordinary profile. Web and tray views keep
+the launch command available.
 Open refreshes a rotated gateway credential in that profile and checks it
 again before launch. A disabled or missing key stops Open. Sync after an
 installed package revision changes runs the profile preparer again.

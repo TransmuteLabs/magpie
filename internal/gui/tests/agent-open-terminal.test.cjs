@@ -41,7 +41,12 @@ function server(lang, web, posts, launchAgent) {
       agents: launchAgent ? [...state.agents, {
         ...launchAgent,
         wired: connected,
-        native: { provider: connected ? "connected" : "disconnected", runtime: "available", fields: {} },
+        native: {
+          provider: connected ? "connected" : "disconnected",
+          runtime: "available",
+          fields: {},
+          managedProfile: launchAgent.managedProfile,
+        },
       }] : state.agents,
     });
     if (url.pathname === "/api/state") return json(current());
@@ -74,7 +79,7 @@ const words = {
 };
 const row = (id) => `.row.agent[data-id="${id}"]`;
 const desktop = { id: "devin-desktop", name: "Devin Desktop", icon: "generic", terminal: true,
-  command: "magpie devin-desktop run", launch: "magpie devin-desktop run", fields: [] };
+  command: "magpie devin-desktop run", launch: "magpie devin-desktop run", fields: [], managedProfile: true };
 const desktopRow = row(desktop.id);
 
 async function open(engine, t, lang, web, query, width = 980, launchAgent) {
@@ -103,10 +108,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await connect.click();
     await target.locator('.ag-conn[aria-checked="true"]').waitFor();
     assert.equal(await target.locator(".ag-start").count(), 0, "the agent owns its model menu");
-
-    await target.locator(".ag-handle").click();
+    await target.getByText("Connected · models are available in the separate magpie profile", { exact: true }).waitFor();
     const opened = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agents/open");
-    await page.locator(".pop.row-menu .rm-item", { hasText: words.en.item }).click();
+    await target.getByRole("button", { name: "Open Devin Desktop with magpie", exact: true }).click();
     await opened;
     assert.deepEqual(posts.map(([p, b]) => [p, JSON.parse(b)]), [
       ["/api/agents/connect/devin-desktop", {}],
