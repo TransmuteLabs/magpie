@@ -4421,6 +4421,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			returnHanded()
 			next := nextPolicyCandidate(r.Context(), cands, i+1)
 			decision := resolveFinalPolicy(r.Context(), c, &refusal, next >= 0, nil)
+			if r.Context().Err() != nil {
+				call.Status, call.Error = canceled(r.Context())
+				policyRejected = true
+				break
+			}
 			if decision.Action == requestpolicy.ActionNext {
 				extensionAttempt.ClearFinalRefusal()
 				i = next - 1
@@ -5381,7 +5386,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			break
 		}
 		if refusal := extensionAttempt.FinalRefusal(); refusal != nil {
-			call.UpstreamFailure = hw.upstreamFailure.snapshot()
+			observation := hw.upstreamFailure.snapshot()
 			next := nextPolicyCandidate(r.Context(), cands, i+1)
 			decision := resolveFinalPolicy(r.Context(), c, refusal, next >= 0, func(ctx context.Context, delay time.Duration) error {
 				if pauseAlive(ctx, w, kept, streams, start, delay, nil) {
@@ -5390,16 +5395,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				return ctx.Err()
 			})
 			call.Status, call.Error = policyStatus(refusal), finalPolicyMessage(refusal)
+			fail := string(refusal.Class)
+			interrupted := r.Context().Err() != nil
+			if interrupted {
+				call.Status, call.Error = canceled(r.Context())
+				fail = failCanceled
+			} else {
+				call.UpstreamFailure = observation
+			}
 			s.trace.update(tr, func(route *Route) {
 				attempt := &route.Tries[len(route.Tries)-1]
 				attempt.Done = true
 				attempt.Status = call.Status
 				attempt.Error = call.Error
-				attempt.Fail = string(refusal.Class)
+				attempt.Fail = fail
 				attempt.Again = decision.Delay.Milliseconds()
-				attempt.UpstreamFailure = call.UpstreamFailure
+				attempt.UpstreamFailure = observation
 			})
 			watched.attempt(call, Try{Start: began, Model: c.model, Status: call.Status, Error: call.Error}, c.p.ID, sent, hw, capture)
+			if interrupted {
+				break
+			}
 			if decision.Action == requestpolicy.ActionWait {
 				extensionAttempt.RetryFinalRefusal()
 				i--

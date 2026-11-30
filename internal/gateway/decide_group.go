@@ -292,6 +292,14 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		if refusal, blocked := c.p.ExtensionAvailability(c.model, time.Now()); blocked {
 			next := nextPolicyCandidate(ctx, cs, i+1)
 			decision := resolveFinalPolicy(ctx, c, &refusal, next >= 0, nil)
+			if r.Context().Err() != nil {
+				call.Status, call.Error = canceled(r.Context())
+				s.trace.update(tr, func(route *Route) {
+					route.Done, route.Status, route.Error, route.Millis = true, call.Status, call.Error, time.Since(start).Milliseconds()
+				})
+				note(at, c, Usage{}, call.Status, true)
+				return
+			}
 			if decision.Action == requestpolicy.ActionNext {
 				i = next - 1
 				continue
@@ -382,6 +390,13 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 			call.UpstreamFailure = usage.UpstreamFailure(refusal.Observation)
 			next := nextPolicyCandidate(ctx, cs, i+1)
 			decision := resolveFinalPolicy(ctx, c, refusal, next >= 0, nil)
+			if r.Context().Err() != nil {
+				call.Status, call.Error = canceled(r.Context())
+				tried(call.Status, call.Error, failCanceled, nil, used)
+				call.UpstreamFailure = usage.UpstreamFailure{}
+				note(at, c, used, call.Status, false)
+				return
+			}
 			status, call.Error = policyStatus(refusal), finalPolicyMessage(refusal)
 			last = decision.Action == requestpolicy.ActionTerminal
 			tried(status, call.Error, string(refusal.Class), nil, used)
@@ -640,8 +655,8 @@ func (s *Server) askDecideTriesWithContext(parent context.Context, wait time.Dur
 		}
 		var policyRefusal *decidePolicyRefused
 		if errors.As(err, &policyRefusal) {
-			if ctx.Err() != nil {
-				return verdict{}, err
+			if stopped := ctx.Err(); stopped != nil {
+				return verdict{}, stopped
 			}
 			operation := ctx
 			if policyRefusal.calibration {
@@ -650,6 +665,9 @@ func (s *Server) askDecideTriesWithContext(parent context.Context, wait time.Dur
 			operation = requestpolicy.WithSelection(operation, c.restID(), c.p.OwnModelID(c.model))
 			next := nextPolicyCandidate(operation, cs, index+1)
 			decision := resolveFinalPolicy(operation, c, &policyRefusal.refusal, next >= 0, nil)
+			if stopped := operation.Err(); stopped != nil {
+				return verdict{}, stopped
+			}
 			switch decision.Action {
 			case requestpolicy.ActionWait:
 				index--

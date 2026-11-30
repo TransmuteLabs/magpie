@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -575,6 +577,104 @@ func TestRequestDispositionShortWaitHonorsActualDispatchTime(t *testing.T) {
 	defer mutex.Unlock()
 	if response.Code != 200 || strings.Join(accounts, ",") != "alice,alice" || second.Before(reset) {
 		t.Fatalf("status=%d accounts=%v elapsed=%v minimum=%v body=%s", response.Code, accounts, second.Sub(first), reset.Sub(first), response.Body)
+	}
+}
+
+func TestFinalRefusalWaitStopsWhenCallerCancels(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		operation        sdk.ProviderOperation
+		kind             string
+	}{
+		{"chat", "/v1/chat/completions", `{"model":"%s","messages":[{"role":"user","content":"hello"}]}`, "", ""},
+		{"retrieval", "/v1/embeddings", `{"model":"%s","input":"hello"}`, sdk.OperationEmbeddings, "embedding"},
+		{"systemone", "/v1/systemone", `{"model":"%s","state":{"message":"hello"},"questions":{"intent":{"type":"choice"}}}`, sdk.OperationSystemOne, "decision"},
+		{"classifier", "", "", sdk.OperationSystemOne, "decision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends atomic.Int32
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				reset := time.Now().Add(15 * time.Second).UTC().Format(time.RFC3339Nano)
+				json.NewEncoder(w).Encode(policyFixtureRefusal("transient-rate", "account",
+					[]any{map[string]any{"id": "pace", "resetAt": reset}}, http.StatusTooManyRequests))
+			}, func(m *sdk.Manifest) {
+				if tc.operation != "" {
+					m.Contract.Capabilities = append(m.Contract.Capabilities, sdk.ModelDiscovery)
+					p := &m.Providers[0]
+					p.Operations = []sdk.ProviderOperation{tc.operation}
+					p.Models = []sdk.Model{{ID: "free", Kind: tc.kind, Operations: p.Operations}}
+				}
+			})
+			zero, delay, retries := 0, 20_000, 2
+			config := &requestpolicy.Config{Defaults: requestpolicy.Options{
+				BaseDelayMS: &zero, ShortWaitMS: &delay, MaxDelayMS: &delay, MaxRetries: &retries, MaxTotalRetries: &retries,
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			ctx = requestpolicy.WithConfig(ctx, config)
+			budget := requestpolicy.FromContext(ctx)
+			server := New()
+			t.Cleanup(server.idle.stop)
+			response := httptest.NewRecorder()
+			var classifierErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				model := id + "/free"
+				if tc.name == "classifier" {
+					_, classifierErr = server.askClassifierWithContext(ctx, 25*time.Second, model, []string{"safe"}, before{}, false, "route this request")
+					return
+				}
+				request := httptest.NewRequestWithContext(ctx, http.MethodPost, tc.path, strings.NewReader(fmt.Sprintf(tc.body, model)))
+				request.RemoteAddr = "127.0.0.1:54321"
+				request.Header.Set("Content-Type", "application/json")
+				server.Front().ServeHTTP(response, request)
+			}()
+			// The reservation is spent before the wait starts. Cancel only
+			// after observing it, and join the request on every exit.
+			defer func() {
+				cancel()
+				<-done
+			}()
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if total, _ := budget.Counts(id); total > 0 {
+					break
+				}
+				select {
+				case <-done:
+					t.Fatalf("request ended before reserving its wait: status=%d body=%s classifier=%v", response.Code, response.Body, classifierErr)
+				case <-ctx.Done():
+					t.Fatal("request did not reserve its wait")
+				case <-ticker.C:
+				}
+			}
+			cancel()
+			<-done
+			if sends.Load() != 1 {
+				t.Fatalf("canceled request dispatched %d times", sends.Load())
+			}
+			if tc.name == "classifier" {
+				if !errors.Is(classifierErr, context.Canceled) {
+					t.Fatalf("classifier reported %v after the caller canceled", classifierErr)
+				}
+				return
+			}
+			if response.Header().Get("Retry-After") != "" || response.Header().Get("X-Should-Retry") != "" ||
+				strings.Contains(response.Body.String(), "Upstream refused") {
+				t.Errorf("cancellation sent a vendor refusal: %d %v %s", response.Code, response.Header(), response.Body)
+			}
+			route := lastRoute(server)
+			if !route.Canceled || route.Status != usage.StatusCanceled || len(route.Tries) != 1 || route.Tries[0].Status != usage.StatusCanceled {
+				t.Errorf("cancellation recorded the wrong route: %+v", route)
+			}
+			rows := usage.Load(time.Time{})
+			if len(rows) != 1 || !rows[0].Canceled() || rows[0].Failed() || rows[0].ErrType != usage.CanceledErrType {
+				t.Errorf("cancellation recorded the wrong usage: %+v", rows)
+			}
+		})
 	}
 }
 

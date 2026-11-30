@@ -338,21 +338,26 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		if refusal := extensionAttempt.FinalRefusal(); noReplay == nil && refusal != nil {
 			next := nextPolicyCandidate(r.Context(), tries, i+1)
 			decision := resolveFinalPolicy(r.Context(), c, refusal, next >= 0, nil)
-			code, err = policyStatus(refusal), errors.New(finalPolicyMessage(refusal))
-			if decision.Action == requestpolicy.ActionWait {
-				tried(code, err)
-				extensionAttempt.ClearFinalRefusal()
-				i--
-				continue
+			if r.Context().Err() != nil {
+				status, message := canceled(r.Context())
+				code, err = status, errors.New(message)
+			} else {
+				code, err = policyStatus(refusal), errors.New(finalPolicyMessage(refusal))
+				switch decision.Action {
+				case requestpolicy.ActionWait:
+					tried(code, err)
+					extensionAttempt.RetryFinalRefusal()
+					i--
+					continue
+				case requestpolicy.ActionNext:
+					tried(code, err)
+					skipped = append(skipped, c.label()+": "+err.Error())
+					extensionAttempt.ClearFinalRefusal()
+					i = next - 1
+					continue
+				}
+				policyFailureHeaders(w, decision)
 			}
-			if decision.Action == requestpolicy.ActionNext {
-				tried(code, err)
-				skipped = append(skipped, c.label()+": "+err.Error())
-				extensionAttempt.ClearFinalRefusal()
-				i = next - 1
-				continue
-			}
-			policyFailureHeaders(w, decision)
 			noReplay = err
 		}
 		if err != nil && noReplay == nil && !last && r.Context().Err() == nil {
