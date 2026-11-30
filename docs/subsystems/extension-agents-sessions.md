@@ -318,6 +318,8 @@ SDK 1.24 allows a package-relative executable on an explicit
 uses the existing profile binding and shell ownership checks. Once
 connected, launch resolves the checked package file before passing the
 model and user arguments. Disconnect releases the original command.
+Arguments after `--` reach the agent verbatim. Magpie recognises model
+overrides and plain launch options only before that separator.
 
 A packaged, fieldless launch can also declare `launch.managedProfile`.
 During Connect, Magpie asks the installed launcher to prepare its private

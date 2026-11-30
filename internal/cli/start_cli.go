@@ -115,7 +115,11 @@ func startRunChecked(s agent.Starting, args []string, check func() error) error 
 	if s.Err != nil {
 		return s.Err
 	}
-	if slices.ContainsFunc(args, s.Plained) {
+	options := args
+	if end := slices.Index(options, "--"); end >= 0 {
+		options = options[:end]
+	}
+	if slices.ContainsFunc(options, s.Plained) {
 		s.Model, s.Active = "", false
 		if s.PlainUsesPATH {
 			s.Path = ""
@@ -145,7 +149,7 @@ func startRunChecked(s agent.Starting, args []string, check func() error) error 
 			return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(k, n) })
 		})
 		env = append(env, s.Env...)
-		if s.Flag != "" && s.Model != "" && !slices.ContainsFunc(args, s.Given) {
+		if s.Flag != "" && s.Model != "" && !slices.ContainsFunc(options, s.Given) {
 			args = append([]string{s.Flag, s.Model}, args...)
 		}
 		args = append(slices.Clone(s.Args), args...)

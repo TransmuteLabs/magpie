@@ -53,6 +53,9 @@ func TestAgyRun(t *testing.T) {
 		{[]string{"-p", "hi", "--model", "mine"}, []string{"--settings", settings, "-p", "hi", "--model", "mine"}},
 		{[]string{"--model=mine"}, []string{"--settings", settings, "--model=mine"}},
 		{[]string{"-model", "mine"}, []string{"--settings", settings, "-model", "mine"}},
+		{[]string{"--", "--model", "mine", "--remote-control"}, []string{
+			"--settings", settings, "--model", "magpie/deepseek/pro", "--", "--model", "mine", "--remote-control",
+		}},
 	} {
 		if _, err := runOut(t, append([]string{"agy", "run"}, c.in...)...); err != nil {
 			t.Fatal(err)
