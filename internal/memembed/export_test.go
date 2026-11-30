@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	IndexForTest    = index
-	CacheDirForTest = dir
+	IndexForTest           = index
+	CacheDirForTest        = dir
+	SetIndexFailureForTest = setIndexFailure
 )
 
 func VectorCountForTest(path string) int { return len(readVecs(path)) }
@@ -82,6 +83,7 @@ func ModelHomeForTest(t *testing.T, path string) {
 		store.mu.Lock()
 		store.v = nil
 		store.mu.Unlock()
+		setIndexFailure(nil)
 	})
 }
 

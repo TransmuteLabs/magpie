@@ -2,6 +2,7 @@ package memembed_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,7 +26,11 @@ func TestMain(m *testing.M) { testenv.Main(m) }
 
 // fake reads a text as the topics it names, in either language: what a
 // real model does for a search across languages, without its 135 MB.
-type fake struct{ calls atomic.Int32 }
+type fake struct {
+	calls   atomic.Int32
+	started chan<- struct{}
+	resume  <-chan struct{}
+}
 
 var topics = [][]string{
 	{"release", "ship", "上线", "发布"},
@@ -35,6 +40,13 @@ var topics = [][]string{
 
 func (f *fake) Embed(text string) []float32 {
 	f.calls.Add(1)
+	if f.resume != nil {
+		select {
+		case f.started <- struct{}{}:
+		default:
+		}
+		<-f.resume
+	}
 	v := make([]float32, guard.EmbedDim)
 	v[len(v)-1] = 0.5 // something in common, as real texts have
 	for i, words := range topics {
@@ -407,6 +419,152 @@ func TestAnotherMagpiesVectorsRead(t *testing.T) {
 	}
 	if n, err := index(t.Context()); err != nil || n != 0 || f.calls.Load() != 2 {
 		t.Fatalf("read again what the other magpie read: %d %v, %d calls", n, err, f.calls.Load())
+	}
+}
+
+func TestNowReturnsWhileIndexEmbeds(t *testing.T) {
+	f := sandbox(t, true)
+	semantic := memory.Semantic()
+	started := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	f.started, f.resume = started, resume
+	save(t, "Releases go out on Tuesdays", memory.Active)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	indexDone := make(chan struct{})
+	go func() {
+		semantic.Keep(ctx, time.Hour)
+		close(indexDone)
+	}()
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(resume) }) }
+	nowDone := make(chan sdk.MemorySemanticStatus, 1)
+	var gotNow bool
+	var startedNow bool
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		select {
+		case <-indexDone:
+		case <-time.After(3 * time.Second):
+			t.Error("Keep did not stop after cancellation")
+		}
+		if startedNow && !gotNow {
+			select {
+			case <-nowDone:
+			case <-time.After(3 * time.Second):
+				t.Error("Now did not return after the index ended")
+			}
+		}
+	})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Index did not reach the fake embedder")
+	}
+	startedNow = true
+	go func() { nowDone <- semantic.Status() }()
+	var st sdk.MemorySemanticStatus
+	select {
+	case st = <-nowDone:
+		gotNow = true
+	case <-time.After(2 * time.Second):
+		t.Fatal("Now waited for the in-progress index")
+	}
+	if !st.Reading {
+		t.Fatalf("Now while embedding = %+v, want Reading", st)
+	}
+	cancel()
+	unblock()
+	select {
+	case <-indexDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Keep did not stop after cancellation")
+	}
+	if st := semantic.Status(); st.Reading || st.Failed != "" {
+		t.Fatalf("status after canceled index = %+v", st)
+	}
+}
+
+func TestKeepFailureClearsAfterPoke(t *testing.T) {
+	f := sandbox(t, true)
+	semantic := memory.Semantic()
+	started := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	f.started, f.resume = started, resume
+	first := save(t, "Releases go out on Tuesdays", memory.Active)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	keepDone := make(chan struct{})
+	go func() {
+		semantic.Keep(ctx, time.Hour)
+		close(keepDone)
+	}()
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(resume) }) }
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		select {
+		case <-keepDone:
+		case <-time.After(3 * time.Second):
+			t.Error("Keep did not stop after cancellation")
+		}
+	})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Index did not reach the fake embedder")
+	}
+	brokenVectors := filepath.Join(memembed.CacheDirForTest(), "vectors.bin")
+	if err := os.Mkdir(brokenVectors, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	waitFor(t, "index failure", func() bool { return semantic.Status().Failed != "" })
+	if err := os.Remove(brokenVectors); err != nil {
+		t.Fatal(err)
+	}
+	save(t, "Use tabs instead of spaces", memory.Active)
+	memembed.Poke()
+	waitFor(t, "successful retry", func() bool {
+		st := semantic.Status()
+		return st.Failed == "" && !st.Reading && st.Read == 2 && st.Of == 2
+	})
+	cancel()
+	select {
+	case <-keepDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Keep did not stop after cancellation")
+	}
+	archived := memory.Archived
+	if _, err := memory.Edit(first.ID, memory.Input{Status: &archived}, true); err != nil {
+		t.Fatal(err)
+	}
+	memembed.SetIndexFailureForTest(fmt.Errorf("older failed read"))
+	if n, err := index(t.Context()); n != 0 || err != nil {
+		t.Fatalf("prune after a failed read: indexed %d, error %v", n, err)
+	}
+	if st := semantic.Status(); st.Failed != "" || st.Read != 1 || st.Of != 1 {
+		t.Fatalf("status after successful prune = %+v", st)
+	}
+}
+
+func waitFor(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		if ready() {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %s", what)
+		}
 	}
 }
 

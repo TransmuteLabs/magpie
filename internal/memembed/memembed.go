@@ -132,9 +132,7 @@ func status(source sdk.MemorySemanticIndexSource) sdk.MemorySemanticStatus {
 		st.Done = st.Size
 	}
 	st.Reading = reading.Load()
-	if failed := idx.failed.Load(); failed != nil {
-		st.Failed = *failed
-	}
+	st.Failed = indexFailure()
 	if st.On && st.Installed {
 		if records, err := source(); err == nil {
 			vs := vectors()
@@ -347,6 +345,22 @@ var idx struct {
 	failed atomic.Pointer[string]
 }
 
+func indexFailure() string {
+	if s := idx.failed.Load(); s != nil {
+		return *s
+	}
+	return ""
+}
+
+func setIndexFailure(err error) {
+	if err == nil {
+		idx.failed.Store(nil)
+		return
+	}
+	s := err.Error()
+	idx.failed.Store(&s)
+}
+
 // pokes wakes Keep for a read now.
 var pokes = make(chan struct{}, 1)
 
@@ -366,8 +380,7 @@ func keep(ctx context.Context, tick time.Duration, source sdk.MemorySemanticInde
 	for {
 		if On() && Installed() {
 			if _, err := index(ctx, source); err != nil && ctx.Err() == nil {
-				failed := err.Error()
-				idx.failed.Store(&failed)
+				setIndexFailure(err)
 			}
 		}
 		select {
@@ -417,9 +430,11 @@ func indexOnce(ctx context.Context, source sdk.MemorySemanticIndexSource) (int, 
 	}
 	if len(todo) == 0 {
 		if vs.prune(keep) {
-			return 0, run.publish()
+			if err := run.publish(); err != nil {
+				return 0, err
+			}
 		}
-		idx.failed.Store(nil)
+		setIndexFailure(nil)
 		return 0, nil
 	}
 	reading.Store(true)
@@ -451,7 +466,7 @@ func indexOnce(ctx context.Context, source sdk.MemorySemanticIndexSource) (int, 
 	if err := run.publish(); err != nil {
 		return n, err
 	}
-	idx.failed.Store(nil)
+	setIndexFailure(nil)
 	return n, ctx.Err()
 }
 
