@@ -435,9 +435,9 @@ func trayUsageCards(ctx context.Context, lang string, ids []string) []provider.S
 	return append(shown, trayWithheld(lang, ids, shown)...)
 }
 
-// trayWithheldCard is a usage card's name when magpie reads none of that
-// provider's usage (provider.UsageWithheldCard); a var for tests.
-var trayWithheldCard = provider.UsageWithheldCard
+// trayWithheldCards reads the providers whose usage is withheld once
+// per tray refresh. Tests provide a fixture snapshot.
+var trayWithheldCards = provider.UsageWithheldCards
 
 // trayWithheld are the cards ticked of a provider whose usage magpie
 // doesn't read (Antigravity's since v0.1.5042), one a provider, each with
@@ -446,6 +446,7 @@ var trayWithheldCard = provider.UsageWithheldCard
 // (plugins#1761).
 func trayWithheld(lang string, ids []string, shown []provider.SubscriptionQuota) []provider.SubscriptionQuota {
 	var out []provider.SubscriptionQuota
+	var names map[string]string
 	for _, id := range ids {
 		if strings.HasPrefix(id, trayTotal) {
 			continue
@@ -455,7 +456,10 @@ func trayWithheld(lang string, ids []string, shown []provider.SubscriptionQuota)
 		if slices.ContainsFunc(shown, has) || slices.ContainsFunc(out, has) {
 			continue
 		}
-		if name, ok := trayWithheldCard(pid); ok {
+		if names == nil {
+			names = trayWithheldCards()
+		}
+		if name, ok := names[pid]; ok {
 			out = append(out, provider.SubscriptionQuota{Provider: pid, Name: name, Error: trayText(lang, "magpie doesn't read its usage: reading it can get the account suspended")})
 		}
 	}

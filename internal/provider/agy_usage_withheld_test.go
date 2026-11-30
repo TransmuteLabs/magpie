@@ -77,11 +77,12 @@ func TestAgyUsageNotAsked(t *testing.T) {
 		t.Fatalf("agy's usage was asked %d times", n)
 	}
 	// the menu bar names a card ticked before (plugins#1761)
-	if name, ok := UsageWithheldCard(PluginID(agyCLIID)); !ok || name == "" {
-		t.Errorf("UsageWithheldCard(agy-cli) = %q, %v", name, ok)
+	withheld := UsageWithheldCards()
+	if withheld[PluginID(agyCLIID)] == "" {
+		t.Error("UsageWithheldCards omitted agy-cli")
 	}
-	if _, ok := UsageWithheldCard("claude"); ok {
-		t.Error("UsageWithheldCard(claude): magpie reads Claude's usage")
+	if _, ok := withheld["claude"]; ok {
+		t.Error("UsageWithheldCards included claude, whose usage is read")
 	}
 
 	// Switch automatically's own reading, of the account agy is on

@@ -17,22 +17,25 @@ import (
 // why; it draws no cell, and a card of another provider is unchanged.
 func TestTrayWithheldCardSaysWhy(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	old, oldSum := trayWithheldCard, trayTotalSum
-	trayWithheldCard = func(pid string) (string, bool) {
-		if pid == "agy-cli" {
-			return "Antigravity CLI", true
-		}
-		return "", false
+	old, oldSum := trayWithheldCards, trayTotalSum
+	reads := 0
+	trayWithheldCards = func() map[string]string {
+		reads++
+		return map[string]string{"agy-cli": "Antigravity CLI"}
 	}
 	trayTotalSum = func(usage.Period) usage.Totals { return usage.Totals{Calls: 3, Input: 1000, Output: 200} }
-	t.Cleanup(func() { trayWithheldCard, trayTotalSum = old, oldSum })
+	t.Cleanup(func() { trayWithheldCards, trayTotalSum = old, oldSum })
 
 	ids := []string{"agy-cli|a@example.com", "agy-cli|*", "nobody|b@example.com", "usage:today"}
 	if err := settings.Save(settings.Settings{TrayUsages: ids, TrayNoCost: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, lang := range []string{"en", "zh"} {
+		reads = 0
 		cards := trayUsageCards(context.Background(), lang, ids)
+		if reads != 1 {
+			t.Errorf("%s: read withheld card names %d times, want one", lang, reads)
+		}
 		cells, label, tip := trayCardsView(lang, cards, time.Now(), false, false, nil)
 		want := "Antigravity CLI: magpie doesn't read its usage: reading it can get the account suspended"
 		if lang == "zh" {
