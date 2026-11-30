@@ -37,6 +37,7 @@ function fixture(last = false) {
   let menu;
   const context = vm.createContext({
     view: "agents", SUBS: [], panelAccts: null,
+    URLSearchParams, location: { search: "" },
     providers: {
       last,
       providers: [{ account: { agent: "exact-sdk-go", logins: [{ extensionGeneration: "1" }] } }],
@@ -53,7 +54,10 @@ function fixture(last = false) {
     t: (text, fields) => Object.entries(fields || {}).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, value), text),
     svg: () => new Element("svg"), icon: (name) => Object.assign(new Element("span", "ic"), { icon: name }),
     markdown() {}, mdLoad() {},
-    openProtoMenu(_button, choices, _value, select) { menu = { choices, select }; },
+    provCombo(kind, _button, { items, pick }) {
+      assert.equal(kind, "provPop");
+      menu = { items, pick };
+    },
     scrollOnPurpose: () => false,
     show: async (view) => { calls.push(["show", view]); return true; },
     adding: false, editing: null, draft: null, presetQuery: "",
@@ -63,7 +67,7 @@ function fixture(last = false) {
   context.window = context;
   const source = plugins.replace(/\}\)\(\);\s*$/, "window.installedRow = installedRow;\n})();");
   assert.notEqual(source, plugins);
-  vm.runInContext(`${owner("PUZZLE")}\n${owner("hasLogins")}\n${owner("sdkSubs")}\n${signIn}\n${options}\n${source}`, context);
+  vm.runInContext(`${owner("params")}\n${owner("PUZZLE")}\n${owner("hasLogins")}\n${owner("sdkSubs")}\n${signIn}\n${options}\n${source}`, context);
   return { row: context.installedRow, calls, menu: () => menu, providers: context.providers };
 }
 
@@ -97,8 +101,8 @@ test("Installed SDK row uses ordinary provider accounts and authorized sign-in c
   assert.ok(sign, "the other subscriptions need a Sign in button");
   const event = { stopPropagation() {} };
   sign.onclick(event);
-  assert.deepEqual(Array.from(menu().choices, (choice) => choice.v), ["exact-sdk-zen", "exact-sdk-public"]);
-  await menu().select("exact-sdk-zen", event);
+  assert.deepEqual(Array.from(menu().items, (item) => item.id), ["exact-sdk-zen", "exact-sdk-public"]);
+  await menu().pick("exact-sdk-zen", event);
   assert.deepEqual(calls, [["show", "providers"], ["start", "exact-sdk-zen"]]);
 });
 
