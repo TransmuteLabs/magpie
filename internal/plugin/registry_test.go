@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/yetone/magpie/internal/settings"
@@ -150,6 +151,13 @@ func TestBunTakesTheUsersRegistry(t *testing.T) {
 // packages. npm's own is never asked, with the switch on or off.
 func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	home, _ := registryHome(t)
+	var registryReads atomic.Int32
+	loginEnv = func(key string) string {
+		if key == registryVars[0] {
+			registryReads.Add(1)
+		}
+		return ""
+	}
 	source.China = func() bool { return true }
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	var mu sync.Mutex
@@ -197,6 +205,9 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	info, err := npmAsk(ctx, "opencode-x-auth")
 	if err != nil || info.Version != "1.2.3" {
 		t.Fatalf("npmAsk: %+v %v", info, err)
+	}
+	if reads := registryReads.Load(); reads != 1 {
+		t.Fatalf("npmAsk resolved the registry %d times, want once", reads)
 	}
 	if p, err := Readme(ctx, "opencode-x-auth"); err != nil || !strings.Contains(p.Readme, "from mine") {
 		t.Fatalf("Readme: %+v %v", p, err)

@@ -499,13 +499,14 @@ func npmInfo(ctx context.Context, name string) (NPM, bool) {
 // npmAsk is what npm says of the package now, or why it said nothing:
 // errNotFound when it has no such package.
 func npmAsk(ctx context.Context, name string) (NPM, error) {
+	base, token, official := npmBase(name)
 	var info NPM
 	var wg sync.WaitGroup
 	var latestErr error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		b, err := fetchNPM(ctx, name, "/"+npmPath(name)+"/latest", 1<<20)
+		b, err := fetchNPMAt(ctx, base, token, official, "/"+npmPath(name)+"/latest", 1<<20)
 		if err != nil {
 			latestErr = err
 			return
@@ -523,7 +524,7 @@ func npmAsk(ctx context.Context, name string) (NPM, error) {
 		// npm's download counts are npm's own (api.npmjs.org): a registry
 		// the user named has none, and a network that allows only it
 		// warns of every request to npm (#8233), so they go unsaid
-		if _, _, official := npmBase(name); !official {
+		if !official {
 			return
 		}
 		b, err := fetchJSON(ctx, npmDownloads+"/downloads/point/last-week/"+npmPath(name), 64<<10)

@@ -357,6 +357,10 @@ func tokenFor(rcs []npmrc, base string) string {
 // asked alone, with the token their .npmrc keeps for it and no other.
 func fetchNPM(ctx context.Context, name, suffix string, limit int64) ([]byte, error) {
 	base, token, official := npmBase(name)
+	return fetchNPMAt(ctx, base, token, official, suffix, limit)
+}
+
+func fetchNPMAt(ctx context.Context, base, token string, official bool, suffix string, limit int64) ([]byte, error) {
 	if official {
 		return fetchJSON(ctx, base+suffix, limit)
 	}
