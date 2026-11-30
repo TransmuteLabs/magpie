@@ -208,7 +208,11 @@ func LoginID(agent, user string) string {
 }
 
 func loginIDContext(ctx context.Context, agent, user string) string {
-	if owner, ok := heldSubscriptionOwnersContext(ctx).byPublicID(agent); ok {
+	owners := heldSubscriptionOwnersContext(ctx)
+	if owners.err != nil {
+		return ""
+	}
+	if owner, ok := owners.byPublicID(agent); ok {
 		for _, account := range owner.Accounts {
 			if accountKey(account.User) == accountKey(user) {
 				return account.LoginID

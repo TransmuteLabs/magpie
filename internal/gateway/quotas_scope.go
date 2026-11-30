@@ -117,7 +117,7 @@ func (s *quotaScope) card(ctx context.Context, id, user string) bool {
 		s.refs[id] = refs
 	}
 	// a provider's only key has a card named by no one (cardKeys)
-	if strings.TrimSpace(user) == "" && len(refs) == 1 {
+	if strings.TrimSpace(user) == "" && len(refs) == 1 && refs[0].ID != "" {
 		return s.who.AllowsAccount(id, refs[0].ID)
 	}
 	matched := false
@@ -127,7 +127,7 @@ func (s *quotaScope) card(ctx context.Context, id, user string) bool {
 		}
 		// two accounts or keys shown by one name: the key may use both,
 		// or is told neither's card
-		if !s.who.AllowsAccount(id, a.ID) {
+		if a.ID == "" && s.who.NamesProvider(id) || !s.who.AllowsAccount(id, a.ID) {
 			return false
 		}
 		matched = true
@@ -137,6 +137,9 @@ func (s *quotaScope) card(ctx context.Context, id, user string) bool {
 	}
 	// a card no account is known by: only for a provider the key's list
 	// names no account of, which it uses on every one
+	if s.who.NamesProvider(id) {
+		return false
+	}
 	return s.who.AllowsAccount(id, "")
 }
 

@@ -90,6 +90,11 @@ The journal retains its existing on-disk schema and numeric config version.
 The account ID remains the key for routing, quota and reauthorization. A
 valid authentication or refresh result name is stored with the account
 and displayed in Providers and Usage, with the user's alias taking precedence.
+Account selectors resolve a transferred account's stable ID from its current
+ownership record. Routing and catalog filtering use the caller's context for
+this lookup. A key that names accounts of a provider can only use an account
+with a resolved ID. This also applies to exclusions, model lists and quota
+cards.
 A separate per-account label file records only the public name and its
 generation. Credential storage retains its existing schema for rollback.
 Existing accounts can reuse a successful refresh receipt for their current

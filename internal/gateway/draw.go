@@ -929,7 +929,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			if keyHeld {
 				keeps = groupKeeps(keyWho, g, ms)
 			}
-			t := s.drawingTries(keyRouted(access.Caller(r.Context()), g), ms, keeps, drawsModel)
+			t := s.drawingTriesContext(r.Context(), keyRouted(access.Caller(r.Context()), g), ms, keeps, drawsModel)
 			if len(t) == 0 && keeps != nil {
 				fail(keyGroupRefusal(w, keyWho, d.Model, ms))
 				return
@@ -1130,6 +1130,13 @@ func groupToMake(asked string, p provider.Provider, model string, find func(ref 
 // a provider's images API, the user never put there to draw
 // (changqiu4890 on Discord).
 func (s *Server) drawingTries(g provider.Group, ms []provider.Member, keeps map[string]bool, makes func(p provider.Provider, model string) bool) []provider.Member {
+	return s.drawingTriesContext(context.Background(), g, ms, keeps, makes)
+}
+
+func (s *Server) drawingTriesContext(ctx context.Context, g provider.Group, ms []provider.Member, keeps map[string]bool, makes func(p provider.Provider, model string) bool) []provider.Member {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if slices.ContainsFunc(ms, func(m provider.Member) bool { return makes(m.Provider, m.Model) }) {
 		ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool { return !makes(m.Provider, m.Model) })
 	}
@@ -1147,8 +1154,8 @@ func (s *Server) drawingTries(g provider.Group, ms []provider.Member, keeps map[
 		out = append(out, m)
 		return true
 	}
-	cs, _ := s.planGroup(g.Live(), ms, provider.Chat)
-	current := provider.CurrentAccountIDs(context.Background())
+	cs, _ := s.planGroupContext(ctx, g.Live(), ms, provider.Chat, nil)
+	current := provider.CurrentAccountIDs(ctx)
 	for _, c := range cs {
 		for _, m := range ms {
 			if m.Provider.ID == c.p.ID && m.Model == c.model && memberHeld(c, m, g, current) == "" && add(m) {
@@ -1579,12 +1586,13 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 // it is back for a cap (else zero), and what the caller is told (asked is
 // the model as the caller named it).
 func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, time.Time, string) {
+	ctx := r.Context()
 	q := p
 	q.Fallback = nil
-	cs := s.candidates(q, model, provider.Chat)
+	cs := s.candidatesContext(ctx, q, model, provider.Chat)
 	// an account whose list lacks the image model is put aside for text
 	// when another's list is unknown; for drawing it is asked last
-	_, _, left, barred := perKeyBarred(q, model, provider.Chat)
+	_, _, left, barred := perKeyBarredContext(ctx, q, model, provider.Chat)
 	if listsCantName(q) {
 		// its accounts' own lists of models are picked from its chat
 		// models, which its image models are never among: a list keeps
@@ -1596,8 +1604,22 @@ func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, as
 		}
 		barred = slices.DeleteFunc(barred, func(c candidate) bool { return c.capped == nil })
 	}
+	current := sync.OnceValue(func() accountIDLookup { return provider.CurrentAccountIDs(ctx) })
+	accountID := func(p provider.Provider) string {
+		if ctx.Err() != nil {
+			return ""
+		}
+		if id, ok := current()(p); ok {
+			return id
+		}
+		if p.IsExtension() {
+			return ""
+		}
+		return p.AccountID()
+	}
 	for _, c := range left {
-		if !slices.ContainsFunc(cs, func(o candidate) bool { return o.p.AccountID() == c.p.AccountID() }) {
+		id := accountID(c.p)
+		if id != "" && !slices.ContainsFunc(cs, func(o candidate) bool { return accountID(o.p) == id }) {
 			cs = append(cs, c)
 		}
 	}
@@ -1605,8 +1627,8 @@ func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, as
 	// fan-out (#905): the next one a refusal hands the request to no less
 	// than the first, so none it may not use draws
 	if keyWho, held := accountHolds(r); held {
-		current := provider.CurrentAccountIDs(r.Context())
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c.p, current) })
+		lookup := current()
+		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c.p, lookup) })
 		if len(cs) == 0 {
 			return nil, http.StatusForbidden, time.Time{}, keyAccountsError(keyWho, asked)
 		}

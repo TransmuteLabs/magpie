@@ -109,6 +109,12 @@ func (p Provider) AccountIDs() []AccountRef {
 
 // AccountIDsContext reads account identities with the caller's cancellation.
 func (p Provider) AccountIDsContext(ctx context.Context) []AccountRef {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	var out []AccountRef
 	if p.Account == nil {
 		for _, k := range p.KeyList() {
@@ -120,12 +126,40 @@ func (p Provider) AccountIDsContext(ctx context.Context) []AccountRef {
 	if p.IsPlugin() {
 		agent = p.ID
 	}
+	if p.IsExtension() {
+		current := CurrentAccountIDs(ctx)
+		if p.Account.User != "" {
+			id, known := current(p)
+			if !known || id == "" {
+				return nil
+			}
+			out = append(out, AccountRef{ID: id, User: p.Account.User, Plan: p.Account.Plan})
+		}
+		for _, l := range loginsContext(ctx, agent) {
+			if l.extension == nil || slices.ContainsFunc(out, func(r AccountRef) bool { return accountKey(r.User) == accountKey(l.User) }) {
+				continue
+			}
+			acct := *p.Account
+			acct.User, acct.Plan, acct.extension = l.User, l.Plan, l.extension
+			if id, known := current(Provider{ID: p.ID, Name: p.Name, Account: &acct}); known && id != "" {
+				out = append(out, AccountRef{ID: id, User: l.User, Plan: l.Plan})
+			}
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		return out
+	}
 	if p.Account.User != "" {
-		out = append(out, AccountRef{ID: loginIDContext(ctx, agent, p.Account.User), User: p.Account.User, Plan: p.Account.Plan})
+		if id := loginIDContext(ctx, agent, p.Account.User); id != "" {
+			out = append(out, AccountRef{ID: id, User: p.Account.User, Plan: p.Account.Plan})
+		}
 	}
 	for _, l := range loginsContext(ctx, agent) {
 		if !slices.ContainsFunc(out, func(r AccountRef) bool { return accountKey(r.User) == accountKey(l.User) }) {
-			out = append(out, AccountRef{ID: loginIDContext(ctx, agent, l.User), User: l.User, Plan: l.Plan})
+			if id := loginIDContext(ctx, agent, l.User); id != "" {
+				out = append(out, AccountRef{ID: id, User: l.User, Plan: l.Plan})
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -159,6 +193,10 @@ func ResolveAccount(pid, ref string) (string, error) {
 // account list knows it (#905): the account's, kept through renames, or
 // a key's fingerprint.
 func (p Provider) AccountID() string {
+	if p.IsExtension() {
+		id, _ := CurrentAccountIDs(context.Background())(p)
+		return id
+	}
 	if a := p.Account; a != nil && a.User != "" {
 		agent := a.Agent
 		if p.IsPlugin() {
@@ -211,7 +249,7 @@ func (p Provider) accountRef(ref string) (string, bool) {
 			return u, true
 		}
 		for _, a := range p.AccountIDs() {
-			if strings.EqualFold(a.ID, ref) {
+			if a.ID != "" && strings.EqualFold(a.ID, ref) {
 				return a.User, true
 			}
 		}

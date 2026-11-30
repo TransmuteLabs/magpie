@@ -2029,14 +2029,16 @@ func cursorLocalModel(m map[string]any, e provider.Entry) {
 // those readers.
 func drawerObjects(r *http.Request) []map[string]any {
 	who, held := keyListHolds(r)
+	ctx := r.Context()
+	keys := keyList{ctx: ctx, who: who}
 	var out []map[string]any
-	for _, p := range provider.All() {
+	for _, p := range provider.AllContext(ctx) {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		// less those unticked in its editor, as Settings › Models › Images lists them
 		for _, m := range OfferedDrawers(p) {
-			if held && (!modelAllowed(who, p, m.ID) || !accountServes(who, p, m.ID)) {
+			if held && (!modelAllowed(who, p, m.ID) || !keys.accountServes(p, m.ID)) {
 				continue
 			}
 			name := cmp.Or(m.Name, m.ID)
@@ -2067,13 +2069,15 @@ func drawerObjects(r *http.Request) []map[string]any {
 // as its chat list is (#2579).
 func videomakerObjects(r *http.Request) []map[string]any {
 	who, held := keyListHolds(r)
+	ctx := r.Context()
+	keys := keyList{ctx: ctx, who: who}
 	var out []map[string]any
-	for _, p := range provider.All() {
+	for _, p := range provider.AllContext(ctx) {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		for _, m := range OfferedVideomakers(p) {
-			if held && (!modelAllowed(who, p, m.ID) || !accountServes(who, p, m.ID)) {
+			if held && (!modelAllowed(who, p, m.ID) || !keys.accountServes(p, m.ID)) {
 				continue
 			}
 			name := cmp.Or(m.Name, m.ID)
@@ -2100,12 +2104,14 @@ func videomakerObjects(r *http.Request) []map[string]any {
 // chat list is (#2579).
 func retrievalObjects(r *http.Request, kind string) []map[string]any {
 	who, held := keyListHolds(r)
+	ctx := r.Context()
+	keys := keyList{ctx: ctx, who: who}
 	path, ends := "/v1/embeddings", []string{"embeddings"}
 	if kind == catalog.ServesRerank {
 		path, ends = "/v1/rerank", []string{"jina-rerank"}
 	}
 	var out []map[string]any
-	for _, p := range provider.All() {
+	for _, p := range provider.AllContext(ctx) {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
@@ -2113,7 +2119,7 @@ func retrievalObjects(r *http.Request, kind string) []map[string]any {
 			if _, off := modelOff(p, m.ID, p.ID+"/"+m.ID); off {
 				continue
 			}
-			if held && (!modelAllowed(who, p, m.ID) || !accountServes(who, p, m.ID)) {
+			if held && (!modelAllowed(who, p, m.ID) || !keys.accountServes(p, m.ID)) {
 				continue
 			}
 			name := cmp.Or(m.Name, m.ID)
@@ -2685,7 +2691,7 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 		// Keep the provider's key order and cooldowns, but never count a
 		// fallback model: it may use a different tokenizer.
 		p.Fallback = nil
-		for _, c := range s.candidates(p, model, provider.Anthropic) {
+		for _, c := range s.candidatesContext(r.Context(), p, model, provider.Anthropic) {
 			// A relay's OpenAI-only key can't count Anthropic tokens;
 			// Vertex AI counts Claude's at the project (Base)
 			if c.p.Base(provider.Anthropic) != "" && slices.Contains(s.usable(c.p, model), provider.Anthropic) {
@@ -3719,7 +3725,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	leadScope := scope // where the lead of a subagent is kept
 	if isGroup {
 		// a routing group: every member's keys or accounts weighed together
-		cands, pl = s.planGroupWithWires(g, ms, from, wires)
+		cands, pl = s.planGroupContext(r.Context(), g, ms, from, wires)
 		group = s.groupRef(g, ms)
 		group.Paused = paused
 		scope, mode = provider.GroupPrefix+g.ID, g.Affinity
@@ -3741,7 +3747,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			kept, _ := provider.PausedOut(fg, fms, agent, folder, ruleClock())
 			return kept
 		}
-		cands, pl = s.planPaused(p, model, from, pausedIn, wires)
+		cands, pl = s.planPausedContext(r.Context(), p, model, from, pausedIn, wires)
 		if len(cands) == 0 && len(pl.capped) > 0 && !p.CapStop && !namedProvider(r, call.Model) || handedOnOf(r) != nil {
 			// every account held at the usage cap the user set, or Codex's
 			// own sign-in handed on (codexFallBack), and no fallback left:
@@ -3754,7 +3760,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// Codex's auto-review on codex-auto-review, which no group has,
 			// goes on where its conversation's turns go (codexReviewAfter)
 			if q, ok := groupsAfter(p, model, s.codexReviewAfter(r, p, model, body)...); ok {
-				cands, pl = s.planPaused(q, model, from, pausedIn, wires)
+				cands, pl = s.planPausedContext(r.Context(), q, model, from, pausedIn, wires)
 			}
 		}
 		if handedOnOf(r) != nil {

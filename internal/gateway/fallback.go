@@ -610,23 +610,38 @@ func modelFamily(model string) provider.Protocol {
 // or accounts as its routing orders them, those resting after a recent
 // failure moved behind the rest.
 func (s *Server) candidates(p provider.Provider, model string, from provider.Protocol) []candidate {
-	out, _ := s.plan(p, model, from)
+	return s.candidatesContext(context.Background(), p, model, from)
+}
+
+func (s *Server) candidatesContext(ctx context.Context, p provider.Provider, model string, from provider.Protocol) []candidate {
+	out, _ := s.planContext(ctx, p, model, from)
 	return out
 }
 
 // plan is candidates, and for the routing trace what each stood where it
 // did by, and those left out.
 func (s *Server) plan(p provider.Provider, model string, from provider.Protocol) ([]candidate, planned) {
-	return s.planPaused(p, model, from, nil, nil)
+	return s.planContext(context.Background(), p, model, from)
+}
+
+func (s *Server) planContext(ctx context.Context, p provider.Provider, model string, from provider.Protocol) ([]candidate, planned) {
+	return s.planPausedContext(ctx, p, model, from, nil, nil)
 }
 
 // planPaused is plan, a routing group among the fallbacks (01huadalang on
 // Discord) less the models paused leaves out of it: its pause rules, as
 // a request to the group would have them; nil pauses none.
 func (s *Server) planPaused(p provider.Provider, model string, from provider.Protocol, paused func(provider.Group, []provider.Member) []provider.Member, wires func() map[string]string) ([]candidate, planned) {
+	return s.planPausedContext(context.Background(), p, model, from, paused, wires)
+}
+
+func (s *Server) planPausedContext(ctx context.Context, p provider.Provider, model string, from provider.Protocol, paused func(provider.Group, []provider.Member) []provider.Member, wires func() map[string]string) ([]candidate, planned) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var pl planned
 	add := func(q provider.Provider, m string, fallback bool) []candidate {
-		cs, aside, left, barred := perKeyBarredWithWires(q, m, from, wires)
+		cs, aside, left, barred := perKeyBarredContextWithWires(ctx, q, m, from, wires)
 		pl.left = append(pl.left, s.barredOf(barred, q, fallback, from, nil)...)
 		pl.held = append(pl.held, creditsHeld(barred)...)
 		pl.capped = append(pl.capped, capHeldOnly(barred)...)
@@ -674,7 +689,7 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 				seen[k] = true
 				return false
 			})
-			out = append(out, s.planFallbackGroup(g, ms, from, &pl, wires)...)
+			out = append(out, s.planFallbackGroup(ctx, g, ms, from, &pl, wires)...)
 			continue
 		}
 		fp, fm, ok := provider.ResolveRoute(id)
@@ -737,14 +752,14 @@ func groupsAfter(p provider.Provider, model string, also ...string) (provider.Pr
 // to, its rows added to pl as fallbacks reached through g: the group's
 // keys and accounts in its own order, sunk by its own Sink, those set
 // aside after them.
-func (s *Server) planFallbackGroup(g provider.Group, ms []provider.Member, from provider.Protocol, pl *planned, wires func() map[string]string) []candidate {
+func (s *Server) planFallbackGroup(ctx context.Context, g provider.Group, ms []provider.Member, from provider.Protocol, pl *planned, wires func() map[string]string) []candidate {
 	if len(ms) == 0 {
 		return nil
 	}
 	at, leftAt, unlistedAt := len(pl.order), len(pl.left), len(pl.unlistedW)
 	var asides []candidate
 	var wAsides []Weighed
-	out := s.planLevel(g, ms, 0, from, pl, &asides, &wAsides, []provider.Group{g}, wires)
+	out := s.planLevel(ctx, g, ms, 0, from, pl, &asides, &wAsides, []provider.Group{g}, wires)
 	if s.sinks(g.Sinks(), g.Routing) {
 		var order []Weighed
 		out, order = sinkPlanned(out, pl.order[at:])
@@ -780,10 +795,17 @@ func (s *Server) planGroup(g provider.Group, ms []provider.Member, from provider
 }
 
 func (s *Server) planGroupWithWires(g provider.Group, ms []provider.Member, from provider.Protocol, wires func() map[string]string) ([]candidate, planned) {
+	return s.planGroupContext(context.Background(), g, ms, from, wires)
+}
+
+func (s *Server) planGroupContext(ctx context.Context, g provider.Group, ms []provider.Member, from provider.Protocol, wires func() map[string]string) ([]candidate, planned) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	pl := planned{routing: g.Routing, grouped: true}
 	var asides []candidate
 	var wAsides []Weighed
-	out := s.planLevel(g, ms, 0, from, &pl, &asides, &wAsides, nil, wires)
+	out := s.planLevel(ctx, g, ms, 0, from, &pl, &asides, &wAsides, nil, wires)
 	// a member never another's stand-in goes only where the group's
 	// first, or those before it, are so set too
 	var other bool
@@ -842,10 +864,13 @@ func innerPatience(m provider.Member) int {
 // planLevel orders the models ms of g, a group depth groups down from the
 // one asked for, adding to pl's order as it goes: those set aside and
 // those unlisted it gathers for planGroup to put last.
-func (s *Server) planLevel(g provider.Group, ms []provider.Member, depth int, from provider.Protocol, pl *planned, asides *[]candidate, wAsides *[]Weighed, hold []provider.Group, wires func() map[string]string) []candidate {
+func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.Member, depth int, from provider.Protocol, pl *planned, asides *[]candidate, wAsides *[]Weighed, hold []provider.Group, wires func() map[string]string) []candidate {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var current accountIDLookup
 	keys := func(m provider.Member) []candidate {
-		cs, aside, left, barred := perKeyBarredWithWires(m.Provider, m.Model, from, wires)
+		cs, aside, left, barred := perKeyBarredContextWithWires(ctx, m.Provider, m.Model, from, wires)
 		// a group the member is reached through that is held to some
 		// accounts (Group.Accounts) holds it to them: one it leaves out
 		// is said on the plan's left, held, as a gateway key's are
@@ -853,7 +878,7 @@ func (s *Server) planLevel(g provider.Group, ms []provider.Member, depth int, fr
 		// sent on it alone, never on its provider's others
 		if by := append(slices.Clip(hold), m.Via...); m.Account != "" || slices.ContainsFunc(by, func(h provider.Group) bool { return len(h.Accounts) > 0 }) {
 			if current == nil {
-				current = provider.CurrentAccountIDs(context.Background())
+				current = provider.CurrentAccountIDs(ctx)
 			}
 			out := func(l []candidate) []candidate {
 				return slices.DeleteFunc(l, func(c candidate) bool {
@@ -933,7 +958,7 @@ func (s *Server) planLevel(g provider.Group, ms []provider.Member, depth int, fr
 					j++
 				}
 				var sub planned
-				cs := s.planLevel(m.Via[depth], ms[i:j], depth+1, from, &sub, asides, wAsides, hold, wires)
+				cs := s.planLevel(ctx, m.Via[depth], ms[i:j], depth+1, from, &sub, asides, wAsides, hold, wires)
 				cs, sub.order = s.sinkOwn(m.Via[depth], cs, sub.order)
 				pl.left = append(pl.left, sub.left...)
 				pl.capped = append(pl.capped, sub.capped...)
@@ -1029,7 +1054,7 @@ func (s *Server) planLevel(g provider.Group, ms []provider.Member, depth int, fr
 				j++
 			}
 			at := len(pl.order)
-			cs := s.planLevel(m.Via[depth], ms[i:j], depth+1, from, pl, asides, wAsides, hold, wires)
+			cs := s.planLevel(ctx, m.Via[depth], ms[i:j], depth+1, from, pl, asides, wAsides, hold, wires)
 			var order []Weighed
 			cs, order = s.sinkOwn(m.Via[depth], cs, pl.order[at:])
 			pl.order = append(pl.order[:at], order...)

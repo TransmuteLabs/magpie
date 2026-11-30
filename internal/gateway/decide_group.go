@@ -63,6 +63,10 @@ func decisionGroupOf(asked string) (g provider.Group, ms []provider.Member, ok b
 // chat — with the models of it that answer no System One left out. left
 // and order are what the routing log shows of the plan.
 func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidate, planned, []provider.Member) {
+	return s.decideTriesContext(context.Background(), g, ms)
+}
+
+func (s *Server) decideTriesContext(ctx context.Context, g provider.Group, ms []provider.Member) ([]candidate, planned, []provider.Member) {
 	ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool {
 		if m.Provider.IsExtension() {
 			return !m.Provider.ExtensionListsDecisionModel(m.Model)
@@ -72,7 +76,7 @@ func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidat
 	if len(ms) == 0 {
 		return nil, planned{}, nil
 	}
-	cs, pl := s.planGroup(g, ms, provider.Chat)
+	cs, pl := s.planGroupContext(ctx, g, ms, provider.Chat, nil)
 	cs, pl = keepDecisionCandidates(cs, pl, func(c candidate) bool {
 		return !c.p.IsExtension() || c.p.DecidesModel(c.model)
 	})
@@ -136,7 +140,7 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 			return
 		}
 	}
-	cs, pl, ms := s.decideTries(g, ms)
+	cs, pl, ms := s.decideTriesContext(r.Context(), g, ms)
 	if len(ms) == 0 {
 		writeError(w, provider.Chat, http.StatusNotFound, fmt.Sprintf("no decision model of the group %s can be asked now: their providers are switched off or gone", g.Name))
 		return
@@ -186,8 +190,12 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 // decision group's members do (fflake33 on Discord: a TypeSafe Jev key
 // out of quota was asked on every turn, the next never).
 func (s *Server) decideKeys(p provider.Provider, model string) ([]candidate, planned) {
+	return s.decideKeysContext(context.Background(), p, model)
+}
+
+func (s *Server) decideKeysContext(ctx context.Context, p provider.Provider, model string) ([]candidate, planned) {
 	p.Fallback = nil
-	cs, pl := s.plan(p, model, provider.Chat)
+	cs, pl := s.planContext(ctx, p, model, provider.Chat)
 	// an OpenAI key's gpt-6-luna is asked at OpenAI's Decisions API
 	// (askClassifierIn): each of its keys there
 	for i := range cs {
@@ -512,7 +520,7 @@ func (s *Server) askDecisionGroupWithContext(ctx context.Context, wait time.Dura
 	}
 	g = g.Live()
 	ms, _ = provider.PausedOut(g, ms, RouterAgent, "", ruleClock())
-	cs, _, _ := s.decideTries(g, ms)
+	cs, _, _ := s.decideTriesContext(ctx, g, ms)
 	// held to the group's own accounts, if it is: no request carries a
 	// caller here to hold (heldByGroup); and to who's, the accounts the
 	// group asking holds its classifier to
@@ -536,7 +544,7 @@ func (s *Server) askDecider(wait time.Duration, who access.Identity, p provider.
 }
 
 func (s *Server) askDeciderWithContext(ctx context.Context, wait time.Duration, p provider.Provider, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
-	cs, _ := s.decideKeys(p, model)
+	cs, _ := s.decideKeysContext(ctx, p, model)
 	// held to who's accounts: those the group asking holds it to
 	who := access.Caller(ctx)
 	if len(who.Accounts) > 0 {

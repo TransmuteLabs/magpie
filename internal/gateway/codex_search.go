@@ -144,13 +144,13 @@ func (s *Server) relaySearchers(r *http.Request, model string) []searchTarget {
 			keep := groupKeeps(who, g, ms)
 			ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool { return !keep[m.Provider.ID+"/"+m.Model] })
 		}
-		cs, _ = s.planGroup(keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Responses)
+		cs, _ = s.planGroupContext(r.Context(), keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Responses, nil)
 	} else {
 		p, bare, ok := provider.Resolve(model)
 		if !ok || keyHeld && !modelAllowed(who, p, bare) {
 			return nil
 		}
-		cs = s.candidates(p, bare, provider.Responses)
+		cs = s.candidatesContext(r.Context(), p, bare, provider.Responses)
 	}
 	var out []searchTarget
 	current := provider.CurrentAccountIDs(r.Context())

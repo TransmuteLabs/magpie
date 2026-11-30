@@ -412,13 +412,14 @@ func membersAllowed(who access.Identity, ms []provider.Member) bool {
 // past the request, so the next sees a group, account or key's models
 // changed, as before.
 type keyList struct {
+	ctx  context.Context
 	who  access.Identity
 	find func(string) (provider.Group, []provider.Member, bool)
 	refs map[string][]provider.AccountRef
 }
 
-func newKeyList(who access.Identity) *keyList {
-	return &keyList{who: who, find: provider.GroupFinder(), refs: map[string][]provider.AccountRef{}}
+func newKeyListContext(ctx context.Context, who access.Identity) *keyList {
+	return &keyList{ctx: ctx, who: who, find: provider.GroupFinderContext(ctx)}
 }
 
 // entryAllowed says the key is shown a model of the catalog — and some
@@ -453,9 +454,19 @@ func (k *keyList) accountServes(p provider.Provider, model string) bool {
 	if len(k.who.Accounts) == 0 {
 		return true
 	}
+	ctx := k.ctx
+	if ctx.Err() != nil {
+		return false
+	}
 	refs, ok := k.refs[p.ID]
 	if !ok {
-		refs = p.AccountIDs()
+		refs = p.AccountIDsContext(ctx)
+		if ctx.Err() != nil {
+			return false
+		}
+		if k.refs == nil {
+			k.refs = make(map[string][]provider.AccountRef)
+		}
 		k.refs[p.ID] = refs
 	}
 	return accountServesOn(k.who, p, model, refs)
@@ -465,10 +476,24 @@ func (k *keyList) accountServes(p provider.Provider, model string) bool {
 // model: an account of several set to serve other models only (#474) is
 // one the key may use, and none of the key's.
 func accountServes(who access.Identity, p provider.Provider, model string) bool {
+	return accountServesContext(context.Background(), who, p, model)
+}
+
+func accountServesContext(ctx context.Context, who access.Identity, p provider.Provider, model string) bool {
 	if len(who.Accounts) == 0 {
 		return true
 	}
-	return accountServesOn(who, p, model, p.AccountIDs())
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	refs := p.AccountIDsContext(ctx)
+	if ctx.Err() != nil {
+		return false
+	}
+	return accountServesOn(who, p, model, refs)
 }
 
 // accountServesOn is accountServes over refs, p's accounts and keys.
@@ -478,10 +503,17 @@ func accountServesOn(who access.Identity, p provider.Provider, model string, ref
 		// list holds a key to some accounts of the providers it names
 		// (AllowsAccount's rule), so one it names none of serves as it
 		// always did; one it names — an entry kept after its last account
-		// or key went — serves none, holding the key closer
+		// or key went, or an account whose identity could not be read —
+		// serves none, holding the key closer
+		if who.NamesProvider(p.ID) {
+			return false
+		}
 		return who.AllowsAccount(p.ID, "")
 	}
 	for _, r := range refs {
+		if r.ID == "" && who.NamesProvider(p.ID) {
+			continue
+		}
 		if !who.AllowsAccount(p.ID, r.ID) {
 			continue
 		}
@@ -514,7 +546,7 @@ func keyAllowed(r *http.Request, es []provider.Entry) []provider.Entry {
 			return ok && groupBarred(who, g)
 		})
 	}
-	k := newKeyList(who)
+	k := newKeyListContext(r.Context(), who)
 	out := make([]provider.Entry, 0, len(es))
 	for _, e := range es {
 		if k.entryAllowed(e) {
@@ -640,7 +672,7 @@ func accountAllowed(who access.Identity, p provider.Provider, current accountIDL
 		named, _, scoped := strings.Cut(strings.TrimSpace(entry), "/")
 		if scoped && strings.EqualFold(named, pid) {
 			id, known := current(p)
-			return known && who.AllowsAccount(pid, id)
+			return known && id != "" && who.AllowsAccount(pid, id)
 		}
 	}
 	return who.AllowsAccount(pid, "")
@@ -767,7 +799,7 @@ func (s *Server) onKeys(r *http.Request, p provider.Provider, model, asked strin
 	}
 	q := p
 	q.Fallback = nil
-	cs, pl := s.plan(q, model, provider.Chat)
+	cs, pl := s.planContext(r.Context(), q, model, provider.Chat)
 	if len(cs) == 0 && slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.Barred }) && !slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred && !w.StandIn }) {
 		return nil, http.StatusForbidden, barredError(asked, pl.left)
 	}

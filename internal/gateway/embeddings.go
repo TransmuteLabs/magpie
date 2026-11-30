@@ -165,7 +165,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	// (429) or one whose vendor fails; a model is asked on its own
 	tries := []candidate{{p: p, model: model}}
 	if isGroup {
-		cs, pl := s.planGroup(keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Chat)
+		cs, pl := s.planGroupContext(r.Context(), keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Chat, nil)
 		if len(cs) > 0 {
 			tries = cs
 		} else if slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.HeldBy != "" }) {
