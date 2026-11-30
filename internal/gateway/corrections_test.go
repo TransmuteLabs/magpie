@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,5 +272,386 @@ func TestTurnRulesExpiryDoesNotReviveStateWhenToolRoundOutgrows(t *testing.T) {
 	turnRules.Unlock()
 	if cur.input != 0 || cur.by.model != "" || !cur.answered.IsZero() {
 		t.Fatalf("outgrown tool round revived expired answer: %+v", cur)
+	}
+}
+
+func TestOutgrownToolRoundDoesNotRegressNewerTurn(t *testing.T) {
+	_, _, now, _ := smartRuled(t, "")
+	corrections.forget()
+	group, members, _ := provider.FindGroup("group/r")
+	group.Rules = []provider.Rule{
+		{Use: "b/big", Tokens: 50_000},
+		{Use: "b/big", Intent: provider.IntentHard},
+		{Use: "a/small", Intent: provider.IntentEasy},
+	}
+	const key = "outgrown-does-not-regress-newer-turn"
+	t.Cleanup(func() {
+		turnRules.Lock()
+		delete(turnRules.m, key)
+		turnRules.Unlock()
+	})
+	user := func(text string) Message {
+		return Message{Role: "user", Parts: []Part{{Kind: Text, Text: text}}}
+	}
+	askIntent := func(intent string) classifier {
+		return func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+			return verdict{Intent: intent}, nil
+		}
+	}
+	first := user("inspect parser.go")
+	ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentEasy), "")
+	ruleAnswered(key, Usage{Input: 100}, 0, candidate{model: "small", rest: "a"})
+
+	turn2 := &Request{Messages: []Message{first, {Role: "assistant"}, user("still failing")}}
+	h2 := ruleFor(key, group, members, turn2, "claude", askIntent(provider.IntentHard), "")
+	if h2.Use != "b/big" || h2.N != 2 {
+		t.Fatalf("turn 2 = %+v, want b/big on rule 2", h2)
+	}
+	ruleAnswered(key, Usage{Input: 40_000}, 0, candidate{model: "big", rest: "b"})
+
+	staleTurn1 := &Request{Messages: []Message{
+		first,
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "r1", Name: "read"}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "r1", Text: long(68_000)}}},
+	}}
+	hg := ruleFor(key, group, members, staleTurn1, "claude", nil, "")
+	if !hg.Grown || hg.Use != "b/big" {
+		t.Fatalf("stale outgrown turn 1 = %+v, want Grown on b/big", hg)
+	}
+
+	turnRules.Lock()
+	cur := turnRules.m[key]
+	turnRules.Unlock()
+	if cur.turn != 2 || cur.use != "b/big" || cur.n != 2 || cur.input != 40_000 || cur.by.model != "big" {
+		t.Fatalf("stale outgrown turn 1 clobbered turn 2: %+v", cur)
+	}
+
+	within2 := &Request{Messages: []Message{
+		first,
+		{Role: "assistant"},
+		user("still failing"),
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "r2", Name: "read"}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "r2", Text: "ok"}}},
+	}}
+	hw2 := ruleFor(key, group, members, within2, "claude", nil, "")
+	if !hw2.Held || hw2.Waits || hw2.Use != "b/big" || hw2.N != 2 {
+		t.Fatalf("within turn 2 after stale turn 1 = %+v, want Held on b/big rule 2", hw2)
+	}
+
+	ruleFor(key, group, members, turn2, "claude", askIntent(provider.IntentHard), "")
+	want := []Corrected{{Member: "a/small", Turns: 1, Corrected: 1}}
+	if got := GroupCorrections("r", now()); !slices.Equal(got, want) {
+		t.Fatalf("turn 2 retry corrections after stale outgrown = %+v, want %+v", got, want)
+	}
+}
+
+func pauseNextWithinRule(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	enter := make(chan struct{}, 1)
+	proceed := make(chan struct{})
+	var armed atomic.Bool
+	var once sync.Once
+	old := ruleMemberContexts
+	ruleMemberContexts = func(ms []provider.Member) map[string]int {
+		if armed.CompareAndSwap(false, true) {
+			enter <- struct{}{}
+			<-proceed
+		}
+		return old(ms)
+	}
+	release := func() { once.Do(func() { close(proceed) }) }
+	t.Cleanup(func() {
+		release()
+		ruleMemberContexts = old
+	})
+	return enter, release
+}
+
+func TestSameTurnTransitionsDoNotClobberNewerTurn(t *testing.T) {
+	fail := "error[E0308]: mismatched types at /tmp/a/src/lib.rs:12"
+	user := func(text string) Message {
+		return Message{Role: "user", Parts: []Part{{Kind: Text, Text: text}}}
+	}
+	askIntent := func(intent string) classifier {
+		return func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+			return verdict{Intent: intent}, nil
+		}
+	}
+	for _, mode := range []string{"outgrown", "stepUp", "stepDown"} {
+		t.Run(mode, func(t *testing.T) {
+			_, _, now, _ := smartRuled(t, "")
+			corrections.forget()
+			group, members, _ := provider.FindGroup("group/r")
+			key := "same-turn-newer-" + mode
+			t.Cleanup(func() {
+				turnRules.Lock()
+				delete(turnRules.m, key)
+				turnRules.Unlock()
+			})
+			var first Message
+			var withinReq *Request
+			var wantTurn2N int
+			var wantTurn2Input int
+			var wantCorrected string
+			switch mode {
+			case "outgrown":
+				group.Rules = []provider.Rule{
+					{Use: "b/big", Tokens: 50_000},
+					{Use: "b/big", Intent: provider.IntentHard},
+					{Use: "a/small", Intent: provider.IntentEasy},
+				}
+				first = user("inspect parser.go")
+				ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentEasy), "")
+				ruleAnswered(key, Usage{Input: 100}, 0, candidate{model: "small", rest: "a"})
+				withinReq = &Request{Messages: []Message{
+					first,
+					{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "r1", Name: "read"}}},
+					{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "r1", Text: long(68_000)}}},
+				}}
+				wantTurn2N, wantTurn2Input, wantCorrected = 2, 40_000, "a/small"
+			case "stepUp":
+				first = user("fix the build")
+				ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentEasy), "")
+				ruleAnswered(key, Usage{Input: 100}, 0, candidate{model: "small", rest: "a"})
+				withinReq = stepReq(bashCall("cargo build", fail), bashCall("cargo build", fail))
+				wantTurn2N, wantTurn2Input, wantCorrected = 1, 40_000, "a/small"
+			case "stepDown":
+				priceSmall(t)
+				first = user("fix the build")
+				ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentHard), "")
+				ruleAnswered(key, Usage{Input: 40_000}, 0, candidate{model: "big", rest: "b"})
+				withinReq = stepReq(
+					bashCall("cat parser.go", "package parser"),
+					bashCall("sed -i 's/Parse/parse/' parser.go", ""),
+					bashCall("go build ./...", ""),
+				)
+				wantTurn2N, wantTurn2Input, wantCorrected = 1, 50_000, "b/big"
+			}
+
+			entered, release := pauseNextWithinRule(t)
+			done := make(chan *RuleHit, 1)
+			var wg sync.WaitGroup
+			defer func() {
+				release()
+				wg.Wait()
+			}()
+			wg.Go(func() {
+				done <- ruleFor(key, group, members, withinReq, "claude", nil, "")
+			})
+			select {
+			case <-entered:
+			case h := <-done:
+				t.Fatalf("%s did not pause before lock: %+v", mode, h)
+			}
+
+			turn2 := &Request{Messages: []Message{first, {Role: "assistant"}, user("still failing")}}
+			ruleFor(key, group, members, turn2, "claude", askIntent(provider.IntentHard), "")
+			ruleAnswered(key, Usage{Input: wantTurn2Input}, 0, candidate{model: "big", rest: "b"})
+
+			release()
+			hit := <-done
+			wg.Wait()
+			switch mode {
+			case "outgrown":
+				if !hit.Grown || hit.Use != "b/big" {
+					t.Fatalf("outgrown hit = %+v, want Grown on b/big", hit)
+				}
+			case "stepUp":
+				if hit.Step == nil || hit.Use != "b/big" {
+					t.Fatalf("stepUp hit = %+v, want Step on b/big", hit)
+				}
+			case "stepDown":
+				if hit.Down == nil || hit.Use != "a/small" {
+					t.Fatalf("stepDown hit = %+v, want Down on a/small", hit)
+				}
+			}
+
+			turnRules.Lock()
+			cur := turnRules.m[key]
+			turnRules.Unlock()
+			if cur.turn != 2 || cur.use != "b/big" || cur.n != wantTurn2N || cur.input != wantTurn2Input || cur.by.model != "big" || cur.step != nil || cur.down != nil || cur.ruleIntent != "" {
+				t.Fatalf("%s clobbered concurrent turn 2: %+v", mode, cur)
+			}
+
+			ruleFor(key, group, members, turn2, "claude", askIntent(provider.IntentHard), "")
+			want := []Corrected{{Member: wantCorrected, Turns: 1, Corrected: 1}}
+			if got := GroupCorrections("r", now()); !slices.Equal(got, want) {
+				t.Fatalf("%s retry corrections = %+v, want %+v", mode, got, want)
+			}
+		})
+	}
+}
+
+func TestSameTurnTransitionsPreserveConcurrentRuleAnswered(t *testing.T) {
+	fail := "error[E0308]: mismatched types at /tmp/a/src/lib.rs:12"
+	user := func(text string) Message {
+		return Message{Role: "user", Parts: []Part{{Kind: Text, Text: text}}}
+	}
+	askIntent := func(intent string) classifier {
+		return func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+			return verdict{Intent: intent}, nil
+		}
+	}
+	for _, mode := range []string{"outgrown", "stepUp", "stepDown"} {
+		t.Run(mode, func(t *testing.T) {
+			_, _, now, wait := smartRuled(t, "")
+			group, members, _ := provider.FindGroup("group/r")
+			key := "same-turn-answered-" + mode
+			t.Cleanup(func() {
+				turnRules.Lock()
+				delete(turnRules.m, key)
+				turnRules.Unlock()
+			})
+			var withinReq *Request
+			var freshCand candidate
+			var wantUse string
+			var wantN int
+			var wantRuleIntent string
+			switch mode {
+			case "outgrown":
+				group.Rules = []provider.Rule{
+					{Use: "b/big", Tokens: 50_000},
+					{Use: "b/big", Intent: provider.IntentHard},
+					{Use: "a/small", Intent: provider.IntentEasy},
+				}
+				first := user("inspect parser.go")
+				ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentEasy), "")
+				ruleAnswered(key, Usage{Input: 100}, 0, candidate{model: "small", rest: "a"})
+				withinReq = &Request{Messages: []Message{
+					first,
+					{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "r1", Name: "read"}}},
+					{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "r1", Text: long(68_000)}}},
+				}}
+				freshCand = candidate{model: "small", effort: "high", rest: "a"}
+				wantUse, wantN, wantRuleIntent = "b/big", 1, ""
+			case "stepUp":
+				first := user("fix the build")
+				ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentEasy), "")
+				ruleAnswered(key, Usage{Input: 100}, 0, candidate{model: "small", rest: "a"})
+				withinReq = stepReq(bashCall("cargo build", fail), bashCall("cargo build", fail))
+				freshCand = candidate{model: "small", effort: "high", rest: "a"}
+				wantUse, wantN, wantRuleIntent = "b/big", 1, provider.IntentHard
+			case "stepDown":
+				priceSmall(t)
+				first := user("fix the build")
+				ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askIntent(provider.IntentHard), "")
+				ruleAnswered(key, Usage{Input: 40_000}, 0, candidate{model: "big", rest: "b"})
+				withinReq = stepReq(
+					bashCall("cat parser.go", "package parser"),
+					bashCall("sed -i 's/Parse/parse/' parser.go", ""),
+					bashCall("go build ./...", ""),
+				)
+				freshCand = candidate{model: "big", effort: "high", rest: "b"}
+				wantUse, wantN, wantRuleIntent = "a/small", 2, provider.IntentEasy
+			}
+
+			entered, release := pauseNextWithinRule(t)
+			done := make(chan *RuleHit, 1)
+			var wg sync.WaitGroup
+			defer func() {
+				release()
+				wg.Wait()
+			}()
+			wg.Go(func() {
+				done <- ruleFor(key, group, members, withinReq, "claude", nil, "")
+			})
+			select {
+			case <-entered:
+			case h := <-done:
+				t.Fatalf("%s did not pause before lock: %+v", mode, h)
+			}
+
+			wait(30 * time.Second)
+			answeredAt := now()
+			ruleAnswered(key, Usage{Input: 5_000, CacheRead: 42_000, CacheWrite: 8_000, CacheWrite1h: 8_000}, 15*time.Minute, freshCand)
+
+			release()
+			hit := <-done
+			wg.Wait()
+			if hit.Use != wantUse || hit.N != wantN {
+				t.Fatalf("%s hit = %+v, want %s rule %d", mode, hit, wantUse, wantN)
+			}
+
+			turnRules.Lock()
+			cur := turnRules.m[key]
+			turnRules.Unlock()
+			if cur.turn != 1 || cur.use != wantUse || cur.n != wantN || cur.ruleIntent != wantRuleIntent {
+				t.Fatalf("%s transition state = %+v, want turn 1 %s rule %d intent %q", mode, cur, wantUse, wantN, wantRuleIntent)
+			}
+			if mode == "stepUp" && cur.step == nil {
+				t.Fatalf("stepUp did not record step: %+v", cur)
+			}
+			if mode == "stepDown" && cur.down == nil {
+				t.Fatalf("stepDown did not record down: %+v", cur)
+			}
+			if cur.input != 55_000 || !cur.answered.Equal(answeredAt) || cur.hour.tokens != 50_000 || !cur.hour.at.Equal(answeredAt) || cur.cold != 15*time.Minute || cur.by.model != freshCand.model || cur.by.effort != freshCand.effort || cur.by.rest != freshCand.rest || cur.by.before == nil {
+				t.Fatalf("%s clobbered concurrent ruleAnswered: %+v", mode, cur)
+			}
+		})
+	}
+}
+
+func TestSameTurnStepDownDoesNotOverwriteConcurrentStepUp(t *testing.T) {
+	smartRuled(t, "")
+	priceSmall(t)
+	group, members, _ := provider.FindGroup("group/r")
+	const key = "same-turn-stepdown-vs-stepup"
+	t.Cleanup(func() {
+		turnRules.Lock()
+		delete(turnRules.m, key)
+		turnRules.Unlock()
+	})
+	askHard := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+		return verdict{Intent: provider.IntentHard}, nil
+	}
+	first := Message{Role: "user", Parts: []Part{{Kind: Text, Text: "fix the build"}}}
+	ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", askHard, "")
+	ruleAnswered(key, Usage{Input: 40_000}, 0, candidate{model: "big", rest: "b"})
+
+	settledReq := stepReq(
+		bashCall("cat parser.go", "package parser"),
+		bashCall("sed -i 's/Parse/parse/' parser.go", ""),
+		bashCall("go build ./...", ""),
+	)
+	fail := "error[E0308]: mismatched types at /tmp/a/src/lib.rs:12"
+	stuckReq := stepReq(bashCall("cargo build", fail), bashCall("cargo build", fail))
+
+	entered, release := pauseNextWithinRule(t)
+	done := make(chan *RuleHit, 1)
+	var wg sync.WaitGroup
+	defer func() {
+		release()
+		wg.Wait()
+	}()
+	wg.Go(func() {
+		done <- ruleFor(key, group, members, settledReq, "claude", nil, "")
+	})
+	select {
+	case <-entered:
+	case h := <-done:
+		t.Fatalf("stepDown did not pause before lock: %+v", h)
+	}
+
+	hDown := ruleFor(key, group, members, settledReq, "claude", nil, "")
+	if hDown.Down == nil || hDown.Use != "a/small" {
+		t.Fatalf("concurrent stepDown = %+v, want Down on a/small", hDown)
+	}
+	hUp := ruleFor(key, group, members, stuckReq, "claude", nil, "")
+	if hUp.Step == nil || hUp.Down == nil || hUp.Use != "b/big" {
+		t.Fatalf("concurrent stepUp = %+v, want Step and Down on b/big", hUp)
+	}
+
+	release()
+	hit := <-done
+	wg.Wait()
+	if hit.Down == nil || hit.Use != "a/small" {
+		t.Fatalf("stale stepDown hit = %+v, want Down on a/small", hit)
+	}
+
+	turnRules.Lock()
+	cur := turnRules.m[key]
+	turnRules.Unlock()
+	if cur.turn != 1 || cur.use != "b/big" || cur.n != 1 || cur.ruleIntent != provider.IntentHard || cur.step == nil || cur.down == nil {
+		t.Fatalf("stale stepDown overwrote concurrent stepUp: %+v", cur)
 	}
 }

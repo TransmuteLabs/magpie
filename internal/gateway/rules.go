@@ -27,6 +27,10 @@ import (
 // decision is kept from; tests set it.
 var ruleClock = time.Now
 
+// ruleMemberContexts is memberContexts; tests wrap it to pause before
+// publishing a within-turn transition.
+var ruleMemberContexts = memberContexts
+
 // RuleHit is what the trace tells of a group's rules for a request.
 type RuleHit struct {
 	N   int    `json:"n"`             // the rule, from 1; 0 when none matched
@@ -382,7 +386,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 	if within {
 		// the same turn: what was decided as it began, while the group
 		// still has that rule; else nothing moves it
-		ctx := memberContexts(ms) // before the lock: it reads the catalog
+		ctx := ruleMemberContexts(ms) // before the lock: it reads the catalog
 		if had {
 			q.Intent = tr.intent // as the classifier said when the turn began
 		}
@@ -419,9 +423,27 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		if !hit.Waits && hit.Effort != "" && !req.ThinkOff {
 			hit.Pick, hit.Wanted = tr.effort, tr.wanted
 		}
+		cur, hasCur := turnRules.m[key]
+		live := hasCur && now.Sub(cur.at) <= stickKeep
 		if grown, ok := outgrown(g, ctx, hit, q); ok {
 			hit = grown
-			turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: tr.down}
+			if live {
+				if cur.turn > turn || (had && tr.turn == turn && cur.turn != turn) {
+					return hit
+				}
+				if cur.turn == turn && cur.use != "" && (ctx[cur.use] == 0 || ctx[cur.use] >= ctx[hit.Use]) {
+					return hit
+				}
+			}
+			next := turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, intent: q.Intent, size: size}
+			if live {
+				next.input, next.answered, next.hour, next.cold, next.by = cur.input, cur.answered, cur.hour, cur.cold, cur.by
+				if cur.turn == turn {
+					next.intent = cmp.Or(cur.intent, q.Intent)
+					next.effort, next.wanted, next.down = cur.effort, cur.wanted, cur.down
+				}
+			}
+			turnRules.m[key] = next
 			return hit
 		}
 		if hit.Held && tr.step != nil {
@@ -432,7 +454,11 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			// before keeps that it was, and moves down no more
 			hit = up
 			hit.Down = tr.down
-			turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentHard, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, step: hit.Step, down: tr.down}
+			if live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil {
+				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, now, size
+				cur.ruleIntent, cur.step = provider.IntentHard, hit.Step
+				turnRules.m[key] = cur
+			}
 			return hit
 		} else if hit.Held && tr.down != nil {
 			hit.Down = tr.down // moved down earlier in the turn, and held there
@@ -441,14 +467,16 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			// still move up again (stepUp); the next turn reads it as on
 			// that rule
 			hit = dn
-			turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentEasy, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: hit.Down}
-			return hit
-		}
-		if had && !hit.Waits {
-			if cur, ok := turnRules.m[key]; ok && cur.turn == tr.turn && now.Sub(cur.at) <= stickKeep {
-				cur.at, cur.size = now, size
+			if live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil && cur.down == nil {
+				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, now, size
+				cur.ruleIntent, cur.down = provider.IntentEasy, hit.Down
 				turnRules.m[key] = cur
 			}
+			return hit
+		}
+		if had && !hit.Waits && live && cur.turn == tr.turn {
+			cur.at, cur.size = now, size
+			turnRules.m[key] = cur
 		}
 		return hit
 	}
