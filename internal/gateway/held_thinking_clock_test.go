@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // geminiThought is a Gemini stream's chunk with nothing but reasoning,
@@ -101,6 +103,7 @@ func TestHeldOnTheClockOnlyWhatIsHeld(t *testing.T) {
 		{"ended", []string{geminiThought}, func(h *holdWriter) { h.ended = true }},
 		{"stuck", []string{geminiThought}, func(h *holdWriter) { h.stuck = "quiet" }},
 		{"handed over", []string{geminiThought}, func(h *holdWriter) { h.handedOver = true }},
+		{"want whole", []string{geminiThought}, func(h *holdWriter) { h.wantWhole = true }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, rec := heldGemini(t, c.chunks...)
@@ -113,5 +116,74 @@ func TestHeldOnTheClockOnlyWhatIsHeld(t *testing.T) {
 				t.Fatalf("let through on the clock: %q", rec.Body.String())
 			}
 		})
+	}
+}
+
+// onClock enforces hold limits without committing 200 OK ahead of watch's
+// began+keepHeldAfter gate when h.since predates watch's start.
+func TestHeldOnClockDoesNotKeepAliveBeforeWatchGate(t *testing.T) {
+	k, w := keepHeldAfter, watchEvery
+	keepHeldAfter, watchEvery = 2*time.Second, 5*time.Millisecond
+	t.Cleanup(func() { keepHeldAfter, watchEvery = k, w })
+
+	const lead = `event: response.created` + "\n" + `data: {"type":"response.created"}` + "\n\n"
+	rec := httptest.NewRecorder()
+	h := newHoldWriter(rec, true)
+	h.streams = true
+	h.alive = &keptAlive{proto: provider.Responses, streams: true, told: time.Now()}
+	h.Header().Set("Content-Type", "text/event-stream")
+	h.WriteHeader(http.StatusOK)
+	h.Write([]byte(lead))
+
+	h.mu.Lock()
+	h.since = time.Now().Add(-(keepHeldAfter + time.Second))
+	h.onClock()
+	directSent := h.alive.sent
+	h.mu.Unlock()
+	if directSent || rec.Flushed || rec.Body.Len() > 0 {
+		t.Fatalf("onClock committed keepalive early: sent=%v flushed=%v body=%q", directSent, rec.Flushed, rec.Body.String())
+	}
+
+	end := h.watch()
+	time.Sleep(30 * time.Millisecond)
+	end()
+
+	h.mu.Lock()
+	sent, passing := h.alive.sent, h.passing
+	h.mu.Unlock()
+	if sent || passing || rec.Flushed || rec.Body.Len() > 0 {
+		t.Fatalf("watch committed keepalive before began+keepHeldAfter: sent=%v passing=%v flushed=%v body=%q", sent, passing, rec.Flushed, rec.Body.String())
+	}
+}
+
+// When a held stream's limit expires on the same tick that keepQuiet is due,
+// onClock releases the held stream with its vendor headers before keepQuiet
+// can commit a notes-only 200 and prepend a keepalive comment.
+func TestHeldOnClockReleasesBeforeKeepQuiet(t *testing.T) {
+	k, w := keepHeldAfter, watchEvery
+	keepHeldAfter, watchEvery = time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { keepHeldAfter, watchEvery = k, w })
+
+	const lead = `event: response.created` + "\n" + `data: {"type":"response.created"}` + "\n\n"
+	rec := httptest.NewRecorder()
+	h := newHoldWriter(rec, true)
+	h.streams = true
+	h.alive = &keptAlive{proto: provider.Responses, streams: true, told: time.Now()}
+	h.Header().Set("Content-Type", "text/event-stream")
+	h.Header().Set("X-Vendor-Header", "preserved")
+	h.WriteHeader(http.StatusOK)
+	h.Write([]byte(lead))
+
+	if !watched(h, holdLead+time.Second) {
+		t.Fatal("held stream did not release past holdLead")
+	}
+	if got := rec.Header().Get("X-Vendor-Header"); got != "preserved" {
+		t.Fatalf("vendor header lost to premature keepAlive: got %q body=%q", got, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), ": keepalive") {
+		t.Fatalf("spurious keepalive before release: %q", rec.Body.String())
+	}
+	if !strings.HasPrefix(rec.Body.String(), lead) {
+		t.Fatalf("released body did not start with held event: %q", rec.Body.String())
 	}
 }

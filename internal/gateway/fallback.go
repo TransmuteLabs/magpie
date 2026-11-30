@@ -3612,12 +3612,14 @@ func (h *holdWriter) scan() {
 		h.flow()
 		return
 	}
-	h.checkHeld()
+	h.checkHeld(true)
 }
 
 // checkHeld applies the stream limits using the events already scanned.
-// Both Write and watch call it with h.mu held.
-func (h *holdWriter) checkHeld() {
+// Both Write (allowKeepAlive true) and watch (allowKeepAlive false) call it
+// with h.mu held. Clock-driven keepalives stay in watch/keepQuiet so onClock
+// never commits 200 OK ahead of watch's began+keepHeldAfter gate.
+func (h *holdWriter) checkHeld(allowKeepAlive bool) {
 	if h.wantWhole {
 		return
 	}
@@ -3652,7 +3654,7 @@ func (h *holdWriter) checkHeld() {
 		h.flow()
 		return
 	}
-	if (h.thinking || h.buffered || waiting || h.keptQuiet()) && (time.Since(h.since) >= keepHeldAfter || h.alive != nil && h.alive.sent) {
+	if allowKeepAlive && (h.thinking || h.buffered || waiting || h.keptQuiet()) && (time.Since(h.since) >= keepHeldAfter || h.alive != nil && h.alive.sent) {
 		h.keepAlive()
 	}
 }
@@ -4241,10 +4243,13 @@ func (h *holdWriter) watch() func() {
 				// an agent already kept alive (keepQueued, an earlier try)
 				// goes on hearing one every keepaliveEvery: waiting
 				// keepHeldAfter again left it up to twice that with none
-				if time.Since(began) >= keepHeldAfter || h.alive != nil && h.alive.sent {
-					h.keepQuiet()
+				keep := time.Since(began) >= keepHeldAfter || h.alive != nil && h.alive.sent
+				if !(keep && h.checkStuck()) {
+					h.onClock()
+					if keep {
+						h.keepQuiet()
+					}
 				}
-				h.onClock()
 				h.mu.Unlock()
 			case <-deadline:
 				deadline = nil
@@ -4282,10 +4287,21 @@ func (h *holdWriter) watch() func() {
 // candidate; one that ended, failed, was let go or handed over is the
 // gateway's to settle.
 func (h *holdWriter) onClock() {
-	if !h.stream || h.passing || h.whole || h.held.Len() == 0 || h.failure != 0 || h.ended || h.handedOver || h.slow || h.stuck != "" || h.looped != "" || h.relooped || h.ctx != nil && h.ctx.Err() != nil {
+	if !h.stream || h.passing || h.whole || h.wantWhole || h.held.Len() == 0 || h.failure != 0 || h.ended || h.handedOver || h.slow || h.stuck != "" || h.looped != "" || h.relooped || h.ctx != nil && h.ctx.Err() != nil {
 		return
 	}
-	h.checkHeld()
+	h.checkHeld(false)
+}
+
+func (h *holdWriter) checkStuck() bool {
+	if h.slow || h.relooped || h.ended || h.stuck != "" || h.alive == nil || h.alive.proto == provider.Gemini || h.ctx != nil && h.ctx.Err() != nil {
+		return false
+	}
+	if !h.heard.IsZero() && time.Since(h.heard) >= translatedQuietLongest {
+		h.endStuck(time.Since(h.heard))
+		return true
+	}
+	return false
 }
 
 // keepQuiet keeps the agent of a stream alive with SSE comments while the
@@ -4304,16 +4320,6 @@ func (h *holdWriter) onClock() {
 // still answer instead; passed, a comment goes between two lines of it.
 func (h *holdWriter) keepQuiet() {
 	if h.slow || h.relooped || h.ended || h.stuck != "" || h.alive == nil || h.alive.proto == provider.Gemini || h.ctx != nil && h.ctx.Err() != nil {
-		return
-	}
-	if !h.heard.IsZero() && time.Since(h.heard) >= translatedQuietLongest {
-		h.endStuck(time.Since(h.heard))
-		return
-	}
-	if !h.passing && h.stream && h.failure == 0 && !h.whole && !h.wantWhole && h.held.Len() > 0 && h.alive.tooQuiet(0) {
-		// a stream held while its vendor is quiet: Codex would hang up
-		// before the next event let it through (agentQuietMost)
-		h.flow()
 		return
 	}
 	if !h.passing {
