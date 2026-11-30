@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -120,6 +121,23 @@ func TestPluginCardActions(t *testing.T) {
 	}
 	if _, err := RunPluginAction(ctx, "fakeco", "full@fake", "top-up", a.Actions[1].Ref); err == nil {
 		t.Fatal("another account's reference ran an action")
+	}
+	if err := SetOff("fakeco", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunPluginAction(ctx, "fakeco", "a@fake", "top-up", a.Actions[1].Ref); err != errNoCardAction {
+		t.Fatalf("a disabled provider accepted its old action: %v", err)
+	}
+	if err := SetOff("fakeco", false); err != nil {
+		t.Fatal(err)
+	}
+	cfg := settings.Load()
+	cfg.NoAccountDiscovery = true
+	if err := settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunPluginAction(ctx, "fakeco", "a@fake", "top-up", a.Actions[1].Ref); err != errNoCardAction {
+		t.Fatalf("a stale action was accepted with account discovery off: %v", err)
 	}
 	got := strings.Join(pressed(), "|")
 	if got != "a@fake top-up|full@fake use-reset|a@fake plain|a@fake boom" {

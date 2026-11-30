@@ -42,9 +42,12 @@ func RunPluginAction(ctx context.Context, provider, user, id, ref string) (plugi
 		return plugin.ActionResult{}, errNoCardAction
 	}
 	actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	r, err := plugin.AccountAction(actx, pp.ID, selected.Slot, id, &selected.AuthEpoch)
+	r, err := plugin.AccountAction(ViaLogin(actx, provider, selected.User), pp.ID, selected.Slot, id, &selected.AuthEpoch)
 	cancel()
-	// what it did shows on the card: read it again, whatever came of it
+	if err != nil {
+		return r, err
+	}
+	// Read the card again so it shows what the action did.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	RefreshUsage(rctx, provider, selected.User)
 	cancel()
@@ -56,9 +59,18 @@ func pluginCardAccount(ctx context.Context, provider, user, id, ref string) (plu
 	if len(ref) != sha256.Size*2 || ctx.Err() != nil {
 		return plugin.Provider{}, nil, false
 	}
+	if off, err := currentUsageDiscovery(ctx); off || err != nil {
+		return plugin.Provider{}, nil, false
+	}
 	for _, pp := range plugin.Cached() {
-		if PluginID(pp.ID) != provider || !pp.Actions {
+		if PluginID(pp.ID) != provider || !pp.Actions || !pp.Usage || !pp.SignedIn ||
+			UsageWithheld(pp.ID) || movingNow(pp.ID) || currentSubscriptionOwners(ctx).frozen(pp.ID) {
 			continue
+		}
+		for _, p := range storedFile().Providers {
+			if (p.ID == provider || p.ID == pp.ID && PluginServes(pp.ID)) && (p.Hidden || p.Off) {
+				return plugin.Provider{}, nil, false
+			}
 		}
 		for _, l := range pluginLoginsContext(ctx, pp) {
 			selected := pluginUsageOf(pp, l)

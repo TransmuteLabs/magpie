@@ -19,6 +19,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	const pass, lan, bark, gh = "hunter2-proxy-pass", "sk-magpie-statelanstatelanstatelan0123", "bark-state-key-0123", "ghp_statetokenstatetoken0123"
 	const tg, dc = "7123:state-telegram-token", "https://discord.com/api/webhooks/1/state-discord-hook"
 	const poToken, poUser = "aStatePushoverTokenForTests001", "uStatePushoverUserKeyForTest01"
+	const otelToken = "state-otlp-header-token"
 	h := Handler(nil, nil)
 	call := func(method, path, body string) string {
 		t.Helper()
@@ -41,6 +42,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	s.UpdateProxy = "https://inline-update:fixture-update@127.0.0.1:18803"
 	s.TelegramToken, s.TelegramChat, s.DiscordWebhook = tg, "12345", dc
 	s.PushoverToken, s.PushoverUser = poToken, poUser
+	s.OTel.Headers = map[string]string{"Authorization": "Bearer " + otelToken}
 	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +52,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 		if path == "/api/state?last=1" && body == "null\n" {
 			t.Fatal("no state was kept for the next start")
 		}
-		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser} {
+		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser, otelToken} {
 			if strings.Contains(body, secret) {
 				t.Errorf("%s carries %q", path, secret)
 			}
@@ -64,5 +66,8 @@ func TestStateSendsNoCredentials(t *testing.T) {
 		after.PluginProxy != saved.PluginProxy || after.PluginProxyCustom != saved.PluginProxyCustom ||
 		after.UpdateProxy != saved.UpdateProxy || after.UpdateProxyCustom != saved.UpdateProxyCustom {
 		t.Fatal("the inline proxies on disk were changed")
+	}
+	if after.OTel.Headers["Authorization"] != "Bearer "+otelToken {
+		t.Fatal("the observability credential on disk was changed")
 	}
 }

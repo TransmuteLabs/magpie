@@ -3844,6 +3844,7 @@ func stateSettings(s settings.Settings) settings.Settings {
 	s.PluginProxy, s.PluginProxyCustom = "", ""
 	s.UpdateProxy, s.UpdateProxyCustom = "", ""
 	s.PushoverToken, s.PushoverUser = "", ""
+	s.OTel.Headers = nil
 	return s
 }
 
