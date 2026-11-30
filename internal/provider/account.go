@@ -554,7 +554,8 @@ func claudeUltraSince(plan string, acct map[string]any) bool {
 
 // claudeProfileHolds says the profile acct is that of the account whose
 // sign-in c is, as far as magpie knows: no saved account but the
-// profile's own holds the sign-in. A Claude Code started on one account
+// profile's own holds the sign-in or held it before a renewal.
+// A Claude Code started on one account
 // can write its profile after magpie signed it in to another (netfishx
 // on X, claudeSignInOwner), and that profile names no plan of this one.
 func claudeProfileHolds(c claudeCredentials, acct map[string]any) bool {
@@ -567,8 +568,13 @@ func claudeProfileHolds(c claudeCredentials, acct map[string]any) bool {
 	if l.Profile, err = json.Marshal(acct); err != nil {
 		return false
 	}
-	same, others := claudeHolders(sharedLogins(), l)
-	return same || len(others) == 0
+	ls := sharedLogins()
+	same, others := claudeHolders(ls, l)
+	if same || len(others) != 0 {
+		return same
+	}
+	_, renewed := claudeRenewedHeld(ls, l)
+	return !renewed
 }
 
 // claudeProfileIs says the profile acct is the one of the account magpie

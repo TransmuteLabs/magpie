@@ -318,6 +318,24 @@ func TestClaudeProUpgradedToUltraReadsUltra(t *testing.T) {
 		if q := claudeSubscriptionUsage(context.Background(), "g@example.com"); q.Plan != "pro" {
 			t.Errorf("Usage card plan %q under another's profile, want pro", q.Plan)
 		}
+
+		// Record the crossing while the original tokens still establish
+		// who holds the sign-in. Then renew both tokens under that profile.
+		rememberLogins(true)
+		renewed := creds("pro", "default_claude_ai")
+		oauth := renewed["claudeAiOauth"].(map[string]any)
+		oauth["accessToken"], oauth["refreshToken"] = "sk-ant-oat01-renewed", "sk-ant-ort01-renewed"
+		writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), renewed)
+		forgetAccountCaches()
+		if p, ok := claudeAccount(); !ok || p.Account.User != "g@example.com" || p.Account.Plan != "pro" {
+			t.Error("provider should retain the renewed account's own name and plan")
+		}
+		if l, ok := liveLogin("claude"); !ok || l.User != "g@example.com" || l.Plan != "pro" {
+			t.Errorf("renewed login: ok=%v, user=%q, plan=%q; want g@example.com and pro", ok, l.User, l.Plan)
+		}
+		if q := claudeSubscriptionUsage(context.Background(), "g@example.com"); q.Plan != "pro" {
+			t.Errorf("Usage card plan %q after renewal under another's profile, want pro", q.Plan)
+		}
 	})
 
 	// a saved account: what Claude Code keeps in its own directory, after
