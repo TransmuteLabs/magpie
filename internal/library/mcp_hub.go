@@ -840,8 +840,10 @@ func (b *backend) tools(ctx context.Context) ([]map[string]json.RawMessage, erro
 		}
 		done := make(chan struct{})
 		b.listing = done
+		was, had := b.list, b.at
 		b.mu.Unlock()
 		all, err := b.listAll(ctx)
+		changed := err == nil && (had.IsZero() || !sameTools(was, all))
 		b.mu.Lock()
 		b.listing, b.listErr, b.gaveUp = nil, err, err != nil && ctx.Err() != nil
 		close(done)
@@ -854,8 +856,6 @@ func (b *backend) tools(ctx context.Context) ([]map[string]json.RawMessage, erro
 			}
 			return nil, err
 		}
-		was, had := b.list, b.at
-		changed := had.IsZero() || !sameTools(was, all)
 		if changed {
 			// the Version changes before the list is given out: a reader
 			// that has the new list has its Version too (#8375)
