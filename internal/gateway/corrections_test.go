@@ -241,3 +241,35 @@ func TestTurnRulesExpiryOnHigherTurnDropsStaleState(t *testing.T) {
 		t.Fatalf("expired transition recorded correction: %+v", got)
 	}
 }
+
+func TestTurnRulesExpiryDoesNotReviveStateWhenToolRoundOutgrows(t *testing.T) {
+	_, _, _, wait := smartRuled(t, "")
+	group, members, _ := provider.FindGroup("group/r")
+	group.Rules = []provider.Rule{{Use: "b/big", Tokens: 50_000}}
+	const key = "expiry-outgrown-tool-round"
+	t.Cleanup(func() {
+		turnRules.Lock()
+		delete(turnRules.m, key)
+		turnRules.Unlock()
+	})
+	first := Message{Role: "user", Parts: []Part{{Kind: Text, Text: "read the file"}}}
+	ruleFor(key, group, members, &Request{Messages: []Message{first}}, "claude", nil, "")
+	ruleAnswered(key, Usage{Input: 120_000}, 0, candidate{model: "small", rest: "a"})
+
+	wait(stickKeep + time.Minute)
+	toolRound := &Request{Messages: []Message{
+		first,
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "read", Name: "read"}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "read", Text: long(68_000)}}},
+	}}
+	hit := ruleFor(key, group, members, toolRound, "claude", nil, "")
+	if !hit.Grown || hit.Use != "b/big" {
+		t.Fatalf("large tool round after expiry = %+v, want larger member", hit)
+	}
+	turnRules.Lock()
+	cur := turnRules.m[key]
+	turnRules.Unlock()
+	if cur.input != 0 || cur.by.model != "" || !cur.answered.IsZero() {
+		t.Fatalf("outgrown tool round revived expired answer: %+v", cur)
+	}
+}

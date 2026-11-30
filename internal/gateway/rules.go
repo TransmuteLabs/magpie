@@ -325,6 +325,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 	tr, had := turnRules.m[key]
 	turnRules.Unlock()
 	if had && now.Sub(tr.at) > stickKeep {
+		tr = turnRule{}
 		had = false
 	}
 	if had && tr.input > q.Tokens {
