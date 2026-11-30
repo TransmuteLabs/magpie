@@ -53,7 +53,11 @@ func TestPluginCardActions(t *testing.T) {
 	}
 
 	cards := map[string]SubscriptionQuota{}
-	for _, q := range fetchSubscriptionUsage(ctx) {
+	read, discovered := fetchSubscriptionUsage(ctx)
+	if !discovered {
+		t.Fatal("subscription discovery did not finish")
+	}
+	for _, q := range read {
 		if q.Provider == "fakeco" {
 			cards[q.User] = q
 		}

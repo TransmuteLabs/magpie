@@ -68,7 +68,7 @@ func TestSearchAPISignInNotLeftOut(t *testing.T) {
 	leftOut := func() bool {
 		t.Helper()
 		var s settingsJSON
-		searchState(&s)
+		searchState(&s, provider.All(), provider.Served())
 		if slices.ContainsFunc(s.SearchChoices, func(c searchChoiceJSON) bool { return c.ID == p.ID }) {
 			t.Fatalf("%s offered as a searcher: %+v", p.ID, s.SearchChoices)
 		}
