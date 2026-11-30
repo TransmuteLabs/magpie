@@ -207,6 +207,58 @@ func agySwitchesKeyring() bool {
 	return err == nil && p.SwitchOnly && p.IsPlugin()
 }
 
+// AgyOn is the account agy is signed in to, read from where agy keeps its
+// sign-in (agyKeyringHere: on Windows Credential Manager's
+// gemini:antigravity), which the Antigravity app reads too: "" when none
+// is stored. where names that store. It is read only with Only switch
+// agy's sign-in on, as magpie reads and writes it then anyway: with it
+// off, "", "", nil. magpie's own list can name another account when agy
+// was signed in outside magpie (#1762), so `magpie accounts` shows this
+// one beside it.
+func AgyOn() (email, where string, err error) {
+	if !agySwitchesKeyring() {
+		return "", "", nil
+	}
+	kr, err := agyKeyringHere()
+	if err != nil {
+		return "", "agy's keyring", err
+	}
+	live, err := kr.Read()
+	switch {
+	case errors.Is(err, errAgyNoEntry):
+		return "", kr.Where(), nil
+	case err != nil:
+		return "", kr.Where(), err
+	}
+	s, err := agyParse(live)
+	if err != nil {
+		return "", kr.Where(), errors.New("it isn't a sign-in magpie can read")
+	}
+	return s.Email, kr.Where(), nil
+}
+
+// AntigravitySwitchesAs is the subscription a switch of Antigravity's
+// accounts switches, from the CLI or the GUI alike: "antigravity" while
+// its built-in or the withdrawn Antigravity plugin serves them. Once the
+// built-in is retired its saved list serves nothing, and reordering it
+// moved neither agy nor the Antigravity app while saying it had (#1762):
+// agy's sign-in is switched as agy-cli's, with Only switch agy's sign-in
+// on, which writes the keyring entry both read. With agy-cli not added,
+// or that off, the switch is refused, saying which.
+func AntigravitySwitchesAs() (string, error) {
+	if _, own := pluginOfAgent("antigravity"); own || !BuiltinRetired("antigravity") {
+		return "antigravity", nil
+	}
+	id := PluginID(agyCLIID)
+	if _, ok := PluginOf(id); !ok {
+		return "", errors.New("Antigravity's built-in is retired and its saved accounts serve nothing; agy's accounts are agy-cli's, which isn't added: magpie accounts add antigravity adds it; nothing was changed")
+	}
+	if !agySwitchesKeyring() {
+		return "", errors.New("Antigravity's built-in is retired and its saved accounts serve nothing; agy and the Antigravity app are switched as agy-cli's accounts with Only switch agy's sign-in on: magpie accounts switch-only agy-cli on; nothing was changed")
+	}
+	return id, nil
+}
+
 // agyAuthOf is an agy-cli sign-in in plugin-auth.json: the email it is
 // named by and its home's id ("" for agy's own).
 func agyAuthOf(raw json.RawMessage) (email, homeID string) {
@@ -247,6 +299,16 @@ func switchAgyLogin(pp plugin.Provider, user string) error {
 	}
 	email, homeID := agyAuthOf(raw)
 	if homeID == "" { // agy's own already: only the list's order moves
+		// unless agy was signed in to another account since, outside
+		// magpie: the list's order would then say agy is on an account
+		// it isn't, and magpie has no sign-in of it to give agy (#1762)
+		on, where, err := AgyOn()
+		if err != nil {
+			return fmt.Errorf("magpie couldn't read agy's sign-in in %s, so it doesn't know who agy is signed in to; nothing was changed (%v)", where, err)
+		}
+		if want := firstNonEmpty(email, user); on != "" && !strings.EqualFold(on, want) {
+			return fmt.Errorf("agy is signed in to %s, not %s: it was signed in outside magpie, which kept no sign-in of %s to give it; sign in to %s again (magpie accounts add antigravity); nothing was changed", on, want, want, want)
+		}
 		return switchSideLogin(agent, user, ls)
 	}
 	home := agyAccountHome(homeID)
