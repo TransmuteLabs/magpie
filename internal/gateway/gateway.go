@@ -2906,7 +2906,8 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 			// a provider set to compact natively is asked Codex's own (#1099)
 			if bodyHas(body, `"compaction`) {
 				var compact bool
-				if body, compact = codexInputAs(body, true, s.nativeCompactionFor(modelOf(body))); compact {
+				asked := compactionAskedModel(r, modelOf(body))
+				if body, compact = codexInputAs(body, true, s.nativeCompactionFor(asked)); compact {
 					s.codexCompact(w, r, body)
 					return
 				}

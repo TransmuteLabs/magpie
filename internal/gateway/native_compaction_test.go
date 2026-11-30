@@ -69,8 +69,11 @@ func TestNativeCompactionPassesTheTrigger(t *testing.T) {
 
 	// on
 	nativeOn(t, "fake")
+	if err := provider.SaveGroup(provider.Group{Name: "Compact", Members: []string{"fake/m1"}, Routing: provider.Ordered}); err != nil {
+		t.Fatal(err)
+	}
 	f.reply = nativeSealedReply("gAAAAB-sealed-by-relay")
-	code, body = nativeAsk(t, "fake/m1", compactTurn)
+	code, body = nativeAsk(t, "group/compact:high", compactTurn)
 	if code != 200 {
 		t.Fatalf("on: %d %s", code, body)
 	}

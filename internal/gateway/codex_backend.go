@@ -213,7 +213,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Models-Etag", codexcat.WithTag(codexCachedListEtag(r), codexListTag()))
 			r = r.WithContext(context.WithValue(r.Context(), codexCatalogReply{}, true))
 			most := s.bodyLimitOf()
-			native := s.nativeCompactionFor(model)
+			native := s.nativeCompactionFor(compactionAskedModel(r, model))
 			// a summary magpie asks for a thread over the limit (one of
 			// inline images, #7938) goes with its images as a note and
 			// long tool outputs clipped, when that brings it under: Codex
@@ -316,7 +316,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			// them reads (#2582, #2642: one of Codex's own models compacted
 			// natively whatever the setting, and the conversation was held
 			// to that account)
-			body, compact := codexInputAs(withModel(body, id), true, s.nativeCompactionFor(id))
+			body, compact := codexInputAs(withModel(body, id), true, s.nativeCompactionFor(compactionAskedModel(r, id)))
 			if compact {
 				s.codexCompact(w, r, body)
 				return
@@ -328,7 +328,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// to the model the user set for that, as written, as one through
 		// magpie's accounts does in serve (maskRouteFor)
 		if to := codexMaskRoute(r, rest, body); to != "" {
-			body, compact := codexInputAs(withModel(body, to), true, s.nativeCompactionFor(to))
+			body, compact := codexInputAs(withModel(body, to), true, s.nativeCompactionFor(compactionAskedModel(r, to)))
 			if compact {
 				s.codexCompact(w, r, body)
 				return
@@ -2190,7 +2190,7 @@ func (s *Server) codexReviewLead(r *http.Request, p provider.Provider, model str
 // it had them, which the fallback's reply follows.
 func (s *Server) codexFallBack(w http.ResponseWriter, r *http.Request, body []byte, kept *keptAlive) {
 	id := "codex/" + modelOf(body)
-	body, _ = codexInputAs(withModel(body, id), true, s.nativeCompactionFor(id))
+	body, _ = codexInputAs(withModel(body, id), true, s.nativeCompactionFor(compactionAskedModel(r, id)))
 	s.serve(w, r.WithContext(context.WithValue(r.Context(), handedOnKey{}, kept)), provider.Responses, body)
 }
 

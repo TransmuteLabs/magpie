@@ -29,9 +29,10 @@ func (s *Server) responsesCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteAsked(r.Context(), model)
+	asked := compactionAskedModel(r, model)
 	if local, seals := compactCheckpoints(body); !local {
 		_, recorded := checkpointOfSealed(seals)
-		if recorded || s.nativeCompactionForWire(model, s.carriesCompaction) {
+		if recorded || s.nativeCompactionFor(asked) {
 			// The planner must see the same checkpoints as the endpoint
 			// before it can pin the request to their recorded writer.
 			if !slices.Equal(seals, sealedCompactions(body)) {
@@ -39,7 +40,7 @@ func (s *Server) responsesCompact(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), unaryCompactKey{}, true))
-			body = keyTiered(r, codexTiered(r, fastTier(body), model), model)
+			body = keyTiered(r, codexTiered(r, fastTier(body), asked), asked)
 			s.serveAgent(w, r, provider.Responses, body)
 			return
 		}
@@ -57,7 +58,7 @@ func (s *Server) responsesCompact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, provider.Responses, http.StatusBadRequest, "could not prepare compaction input")
 		return
 	}
-	body = keyTiered(r, codexTiered(r, fastTier(body), model), model)
+	body = keyTiered(r, codexTiered(r, fastTier(body), asked), asked)
 	s.compactConversation(w, r, body, true)
 }
 

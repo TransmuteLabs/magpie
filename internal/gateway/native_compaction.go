@@ -105,6 +105,16 @@ func (s *Server) compactsNatively(p provider.Provider, model string) bool {
 	return p.CompactsOn(model) && s.carriesCompaction(p, model)
 }
 
+// compactionAskedModel resolves the target as serve will without changing the
+// model in the client's request.
+func compactionAskedModel(r *http.Request, model string) string {
+	if id, ok := namedFor(r, model); ok {
+		model = id
+	}
+	asked, _ := askedAt(model)
+	return asked
+}
+
 // nativeCompactionFor is whether Codex's compaction_trigger for the model
 // it asked (a provider's model, or a routing group) goes on as Codex sent
 // it: every member of a group compacting natively, as any of them may

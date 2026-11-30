@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,17 +26,23 @@ import (
 // untouched; the next /responses carrying it goes back there (#1099).
 func TestResponsesCompactRelayed(t *testing.T) {
 	const reply = `{"id":"resp_c1","object":"response.compaction","created_at":1,"output":[{"type":"compaction","id":"cmp_1","encrypted_content":"gAAAAopaque=="}],"usage":{"input_tokens":120,"output_tokens":30,"total_tokens":150}}`
-	for _, path := range []string{"/v1/responses/compact", "/responses/compact"} {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range []struct{ path, model string }{
+		{"/v1/responses/compact", "fake/m1"},
+		{"/responses/compact", "fake/m1"},
+		{"/v1/responses/compact", "group/compact:high"},
+	} {
+		t.Run(tc.path+"/"+tc.model, func(t *testing.T) {
 			f := &fake{t: t, ctype: "application/json", reply: reply}
 			setup(t, provider.Responses, f)
 			if err := provider.SetNativeCompaction("fake", true); err != nil {
 				t.Fatal(err)
 			}
+			if err := provider.SaveGroup(provider.Group{Name: "Compact", Members: []string{"fake/m1"}, Routing: provider.Ordered}); err != nil {
+				t.Fatal(err)
+			}
 			// an earlier compaction in the input stays the client's: not
 			// magpie's summary path (handle's codexCompact)
-			code, body := post(t, path, `{"model":"fake/m1","instructions":"summarise",
-			  "input":[{"type":"compaction","encrypted_content":"gAAAAearlier=="},{"type":"message","role":"user","content":[{"type":"input_text","text":"fix the bug"}]}]}`)
+			code, body := post(t, tc.path, fmt.Sprintf(compactAsked, tc.model))
 			if code != 200 {
 				t.Fatalf("%d %s", code, body)
 			}
@@ -67,7 +74,7 @@ func TestResponsesCompactRelayed(t *testing.T) {
 			if err := provider.SetNativeCompaction("fake", false); err != nil {
 				t.Fatal(err)
 			}
-			code, body = post(t, path, `{"model":"fake/m1","input":[
+			code, body = post(t, tc.path, `{"model":"fake/m1","input":[
 				{"type":"compaction","encrypted_content":"gAAAAopaque=="},
 				{"role":"user","content":"continue after changing the preference"}]}`)
 			if code != http.StatusOK || f.calls != 2 || f.path != "/v1/responses/compact" ||
