@@ -229,7 +229,8 @@ func SetSwitchOnly(id string, on bool) error {
 	if err != nil {
 		return err
 	}
-	if !p.isAgyCLI() && (p.Account == nil || p.Account.Agent != p.ID || p.ID != "codex" && p.ID != "claude") {
+	agy := p.isAgyCLI()
+	if !agy && (p.Account == nil || p.Account.Agent != p.ID || p.ID != "codex" && p.ID != "claude") {
 		return fmt.Errorf("magpie doesn't route %s's own requests for account failover", p.Name)
 	}
 	p.SwitchOnly = on
@@ -237,6 +238,9 @@ func SetSwitchOnly(id string, on bool) error {
 		// ticked again, it starts off: switching by itself is asked for
 		// each time (#1908)
 		p.AutoSwitch = false
+	}
+	if agy {
+		defer forgetAgyOn() // AgyOnHeld reads the keyring again once ticked
 	}
 	return Save(*p)
 }

@@ -718,6 +718,9 @@ type accountJSON struct {
 	// (provider.UsageWithheld), so each row says why, not "No allowance
 	// reported" (KorwinTeo on X)
 	NoUsage bool `json:"noUsage,omitempty"`
+	// agy-cli's: the account agy and the Antigravity app are really
+	// signed in to, which its row is marked by (provider.MarkAgyOn, #1762)
+	provider.AgySignIn
 }
 
 // agentNamed is agent.Find among the agents built once for the request
@@ -1127,6 +1130,10 @@ func desktopNumbers(agents []agentUse) map[string]string {
 	return out
 }
 
+// markAgyOn is provider.MarkAgyOn, which a test replaces: it reads agy's
+// keyring.
+var markAgyOn = provider.MarkAgyOn
+
 func providerInfo(p provider.Provider, agents []agentUse) providerJSON {
 	return providerInfoWith(p, p.Listing(), agents, desktopNumbers(agents))
 }
@@ -1376,6 +1383,9 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 			out.Account.Agent, out.Account.Builtin = p.ID, pp.ID
 			out.Account.NoUsage = provider.UsageWithheld(pp.ID)
 			out.Account.Logins = provider.Logins(p.ID)
+			if pp.ID == provider.AgyCLIID {
+				out.Account.AgySignIn = markAgyOn(out.Account.Logins)
+			}
 			if out.Icon == "" || out.Icon == "generic" {
 				out.Icon = out.Account.Icon
 			}
