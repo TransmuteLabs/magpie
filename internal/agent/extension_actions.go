@@ -80,17 +80,69 @@ func extensionAgentsContext(parent context.Context, home string, existing []*Age
 		if !extensionSameHome(record.Home, home) || record.Phase == "disconnected" {
 			continue
 		}
-		if slices.ContainsFunc(out, func(a *Agent) bool {
+		sameOwner := func(a *Agent) bool {
 			return a.ID == record.Agent && a.extensionMetadata != nil && a.extensionMetadata.plugin == record.Plugin &&
 				extensionBindingSameDescriptor(a.extensionMetadata.descriptor, record.Descriptor)
-		}) {
+		}
+		out = slices.DeleteFunc(out, func(a *Agent) bool {
+			if sameOwner(a) || !extensionAgentCollidesWithRecord(a, record) {
+				return false
+			}
+			if errs != nil && a.extensionMetadata != nil &&
+				(a.extensionMetadata.plugin != record.Plugin || a.ID != record.Agent) {
+				errs[a.extensionMetadata.plugin] = fmt.Sprintf("agent %q conflicts with active binding %s/%s", a.ID, record.Plugin, record.Agent)
+			}
+			return true
+		})
+		if slices.ContainsFunc(out, sameOwner) {
 			continue
 		}
-		out = slices.DeleteFunc(out, func(a *Agent) bool { return a.ID == record.Agent })
 		base := extensionProfileBase(home, record.Descriptor, existing)
 		out = append(out, extensionControlledAgent(home, host, ExtensionAgent{Plugin: record.Plugin, Agent: record.Descriptor.Clone()}, base))
 	}
 	return out
+}
+
+func extensionAgentCollidesWithRecord(a *Agent, record extensionBindingRecord) bool {
+	if a == nil {
+		return false
+	}
+	identities := map[string]bool{strings.ToLower(record.Agent): true}
+	for _, alias := range record.Descriptor.Aliases {
+		identities[strings.ToLower(alias)] = true
+	}
+	if identities[strings.ToLower(a.ID)] {
+		return true
+	}
+	for _, alias := range a.Aliases {
+		if identities[strings.ToLower(alias)] {
+			return true
+		}
+	}
+	if a.extensionMetadata == nil {
+		return false
+	}
+	agentTarget := a.ID
+	if a.extensionMetadata.descriptor.Profile != nil {
+		agentTarget = a.extensionMetadata.descriptor.Profile.Target
+	}
+	if strings.EqualFold(agentTarget, extensionBindingTarget(record)) {
+		return true
+	}
+	if a.extensionMetadata.descriptor.Launch != nil && record.Descriptor.Launch != nil {
+		agentBin := a.Bin
+		if agentBin == "" {
+			agentBin = a.extensionMetadata.descriptor.Bin
+		}
+		recordBin := record.Bin
+		if recordBin == "" {
+			recordBin = record.Descriptor.Bin
+		}
+		if agentBin != "" && recordBin != "" && strings.EqualFold(agentBin, recordBin) {
+			return true
+		}
+	}
+	return false
 }
 
 func installedExtensionAgents(host *extension.Manager, home string, existing []*Agent, errs map[string]string) []*Agent {
