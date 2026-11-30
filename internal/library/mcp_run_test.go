@@ -158,8 +158,8 @@ func TestRunCodexFormatTargetsKeepAssignmentAndSerenaContext(t *testing.T) {
 	runOn, runWired = true, func(*agent.Agent) bool { return true }
 	t.Cleanup(func() { runOn, runWired = on, wired })
 
-	ok(t)(SaveServer("", Server{Name: "only-cindy", Command: "synthetic-command", Agents: []string{"cindy"}}))
-	ok(t)(SaveServer("", Server{Name: "serena", Command: "serena", Args: []string{"start-mcp-server"}, Agents: []string{"codex", "cindy"}}))
+	ok(t)(SaveServer("", Server{Name: "only-cindy", Transport: "stdio", Command: "synthetic-command", Agents: []string{"cindy"}}))
+	ok(t)(SaveServer("", Server{Name: "serena", Transport: "stdio", Command: "serena", Args: []string{"start-mcp-server"}, Agents: []string{"codex", "cindy"}}))
 	if got := read(t, cindy); !strings.Contains(got, RunPath+"only-cindy") || strings.Contains(got, RunPath+"serena") {
 		t.Fatalf("Cindy's servers: %s", got)
 	}
