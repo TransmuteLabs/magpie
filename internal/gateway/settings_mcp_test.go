@@ -137,8 +137,9 @@ func TestSettingsMCPHubPreservesCallerRestriction(t *testing.T) {
 	if m := readMCP(t, hubPost(h, "claude", here, toolsList, held...)); len(m.Result.Tools) != 0 {
 		t.Fatalf("settings exposed to a restricted caller: %+v", m.Result.Tools)
 	}
-	if m := readMCP(t, hubPost(h, "claude", here, call, held...)); !m.Result.IsError || len(f.ran()) != 0 {
-		t.Fatalf("caller restriction did not reach the hub: %+v, ran %v", m, f.ran())
+	if m := readMCP(t, hubPost(h, "claude", here, call, held...)); m.Error == nil ||
+		!strings.Contains(m.Error.Message, "Magpie Settings is only given to a local caller with an unrestricted key") || len(f.ran()) != 0 {
+		t.Fatalf("caller restriction did not reach the hub: %+v, ran %v", m.Error, f.ran())
 	}
 	if m := readMCP(t, hubPost(h, "claude", here, call)); m.Result.IsError || len(f.ran()) != 1 {
 		t.Fatalf("local owner could not call Settings: %+v, ran %v", m, f.ran())

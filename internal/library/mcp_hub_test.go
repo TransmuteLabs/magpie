@@ -1020,6 +1020,8 @@ func TestHubKeepsThisComputersOwnServersHere(t *testing.T) {
 		{Server{Transport: "stdio", Command: "magpie", Args: []string{"mcp", "image"}}, true, true},
 		{Server{Transport: "stdio", Command: "magpie", Args: []string{"mcp", "memory"}}, true, true},
 		{Server{Transport: "http", URL: "http://10.0.0.2:3425/mcp/magpie/hub"}, true, false},
+		{Server{Transport: "http", URL: "http://127.0.0.1:3425" + gateway.SettingsMCPPath}, true, false},
+		{Server{Transport: "http", URL: "http://127.0.0.1:3425" + gateway.SessionsMCPPath}, true, false},
 		{Server{Transport: "stdio", Command: "npx", Args: []string{"server-filesystem"}}, false, true},
 		{Server{Transport: "http", URL: "https://mcp.example.com/mcp"}, false, false},
 		{Server{Plugin: "notes", Transport: "http", URL: "http://127.0.0.1:1/x"}, false, true},
@@ -1035,6 +1037,10 @@ func TestHubKeepsThisComputersOwnServersHere(t *testing.T) {
 		if got, want := hubServerOf(&c.s).Memory, len(c.s.Args) > 1 && c.s.Args[1] == "memory"; got != want {
 			t.Errorf("%+v: memory %v, want %v", c.s, got, want)
 		}
+	}
+	s := hubServerOf(&Server{Transport: "http", URL: "http://127.0.0.1:3425" + gateway.SettingsMCPPath})
+	if (gateway.HubVisitor{Held: true}).Gives(s) || !(gateway.HubVisitor{}).Gives(s) {
+		t.Errorf("settings URL lost the caller's restrictions: %+v", s)
 	}
 	keyed := gateway.WithHubVisitor(here, gateway.HubVisitor{Away: true, Key: "k1"})
 	if got := servers(keyed); !slices.Equal(got, []string{"fake", browserServerName}) && !slices.Equal(got, []string{browserServerName, "fake"}) {

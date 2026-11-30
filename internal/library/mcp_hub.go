@@ -332,13 +332,23 @@ func hubAbouts(ss []*Server) []gateway.HubServer {
 // another magpie's router (keepsSession), and magpie's image, memory,
 // sessions and settings servers.
 func hereOnly(s *Server) bool {
+	if s.Remote() && s.Plugin == "" {
+		if u, err := url.Parse(s.URL); err == nil {
+			switch u.Path {
+			case gateway.ImageMCPPath, gateway.MemoryMCPPath, gateway.SessionsMCPPath, gateway.BrowserMCPPath:
+				return true
+			}
+		}
+	}
 	return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) || isSettings(s)
 }
 
-// isSettings is whether s is magpie's own settings server (`magpie mcp
-// settings`), which reads how this computer's magpie is set up and changes
-// it.
+// isSettings is whether s points to Magpie Settings, by command or URL.
 func isSettings(s *Server) bool {
+	if s.Remote() && s.Plugin == "" {
+		u, err := url.Parse(s.URL)
+		return err == nil && u.Path == gateway.SettingsMCPPath
+	}
 	return len(s.Args) >= 2 && s.Args[1] == "settings" && ownServer(s)
 }
 
@@ -370,8 +380,8 @@ func (theHub) Tools(ctx context.Context, agentID string) []gateway.HubTool {
 	ss, direct := hubGiven(agentID)
 	ss = visitorServers(ctx, ss)
 	if gateway.FromRouter(ctx) {
-		// another magpie's router: not given a Remote magpie's back
-		ss = slices.DeleteFunc(ss, func(s *Server) bool { return s.Bridge != "" })
+		// Exclude peer routers, including peers added by URL.
+		ss = slices.DeleteFunc(ss, hubBridge)
 	}
 	lists := make([][]gateway.HubTool, len(ss))
 	listed := make([]bool, len(ss))
@@ -429,7 +439,7 @@ func (theHub) Call(ctx context.Context, agentID, server, tool string, args json.
 		return nil, fmt.Errorf("it isn't switched on for %s in magpie's Library", gateway.HubAgentOf(agentID))
 	}
 	s := ss[i]
-	if s.Bridge != "" && gateway.FromRouter(ctx) {
+	if hubBridge(s) && gateway.FromRouter(ctx) {
 		return nil, errors.New("it is another magpie's router, which isn't run for a magpie's router")
 	}
 	if slices.Contains(s.DisabledTools, tool) {

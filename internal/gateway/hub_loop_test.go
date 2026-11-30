@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -65,6 +67,21 @@ func TestHubLoopGivesNothing(t *testing.T) {
 	init := `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`
 	if m := readMCP(t, hubPostAt(h, HubMCPAll+"/agy", here, init, RouterHeader, self)); m.Error != nil || m.Result.ServerInfo.Name != "magpie" {
 		t.Errorf("initialize through itself: %+v", m)
+	}
+}
+
+func TestHubLoopClosesEventStreamBeforeSubscription(t *testing.T) {
+	fresh(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // A broken implementation must return from the fixture too.
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, HubMCPAll, nil)
+	req.RemoteAddr = here
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set(RouterHeader, catalog.Self())
+	w := httptest.NewRecorder()
+	New().Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusLoopDetected || w.Header().Get("Content-Type") == "text/event-stream" {
+		t.Fatalf("loop response: %d %v", w.Code, w.Header())
 	}
 }
 

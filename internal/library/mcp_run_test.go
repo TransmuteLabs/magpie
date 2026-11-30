@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,7 @@ func runFixture(t *testing.T) (*httptest.Server, string, runSpec) {
 		t.Fatal(err)
 	}
 	logf := filepath.Join(t.TempDir(), "starts")
-	spec := runSpec{Command: self, Args: []string{"-test.run=^TestFakeRunServer$"}, Env: map[string]string{"MAGPIE_FAKE_RUN": logf}}
+	spec := runSpec{Command: self, Args: []string{"-test.run=^TestFakeRunServer$"}, Env: map[string]string{"MAGPIE_FAKE_RUN": logf}, agents: []string{"codex"}}
 	resetRuns(t)
 	l := &Library{MCP: []*Server{{Name: "fake", Command: spec.Command, Args: spec.Args, Env: spec.Env, Agents: []string{"codex"}}}}
 	if err := l.save(); err != nil {
@@ -98,7 +99,7 @@ func TestRunReloadsPolicyBeforeGiven(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			sandbox(t)
 			resetRuns(t)
-			spec := runSpec{Command: "synthetic-command"}
+			spec := runSpec{Command: "synthetic-command", agents: []string{"codex"}}
 			l := &Library{MCP: []*Server{{Name: "fake", Command: spec.Command, Agents: []string{"codex"}}}}
 			if err := l.save(); err != nil {
 				t.Fatal(err)
@@ -139,6 +140,40 @@ func TestRunReloadsPolicyBeforeGiven(t *testing.T) {
 				t.Fatal("revoked server created a session")
 			}
 		})
+	}
+}
+
+func TestRunCodexFormatTargetsKeepAssignmentAndSerenaContext(t *testing.T) {
+	h := sandbox(t)
+	resetRuns(t)
+	holdApp(t, h, "Cindy.app", "com.xd.cindycn")
+	t.Setenv("APPDATA", filepath.Join(h, "AppData", "Roaming"))
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cindy := filepath.Join(cfg, "CindyGlobal", "codex-home", "config.toml")
+	write(t, cindy, "")
+	on, wired := runOn, runWired
+	runOn, runWired = true, func(*agent.Agent) bool { return true }
+	t.Cleanup(func() { runOn, runWired = on, wired })
+
+	ok(t)(SaveServer("", Server{Name: "only-cindy", Command: "synthetic-command", Agents: []string{"cindy"}}))
+	ok(t)(SaveServer("", Server{Name: "serena", Command: "serena", Args: []string{"start-mcp-server"}, Agents: []string{"codex", "cindy"}}))
+	if got := read(t, cindy); !strings.Contains(got, RunPath+"only-cindy") || strings.Contains(got, RunPath+"serena") {
+		t.Fatalf("Cindy's servers: %s", got)
+	}
+	if spec, found := runSpecOf("only-cindy"); !found || spec.Command != "synthetic-command" {
+		t.Fatalf("Cindy's shared server: %+v, found %v", spec, found)
+	}
+	if spec, found := runSpecOf("serena"); !found || !slices.Equal(spec.Args, []string{"start-mcp-server", "--context", "codex"}) {
+		t.Fatalf("shared Serena: %+v, found %v", spec, found)
+	}
+	runs.Lock()
+	runs.given = nil
+	runs.Unlock()
+	if _, found := runSpecOf("only-cindy"); !found {
+		t.Fatal("Cindy's existing configuration stopped working before the first sync")
 	}
 }
 

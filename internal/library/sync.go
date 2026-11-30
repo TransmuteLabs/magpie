@@ -62,8 +62,8 @@ type Result struct {
 	// dropped are the servers taken out of an agent's config, as it had
 	// them, whose processes go once no agent runs them (mcp_reap.go)
 	dropped []*Server
-	// run are the servers given Codex as the gateway's, which magpie runs
-	// for it (mcp_run.go), by name
+	// run are the servers given agents through the gateway (mcp_run.go),
+	// by name
 	run map[string]runSpec
 	// mcpOnly: the agents' MCP files alone were written (changeMCP)
 	mcpOnly bool
@@ -426,11 +426,12 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		s = forSerena(s, id)
 		// a server the user keeps direct is started by Codex itself, in
 		// the thread's folder (#4382): magpie would start it from home
-		if run && s.Hub != HubDirect {
+		if run && s.Hub != HubDirect && sharesRunCommand(s, id) {
 			if via, spec, ok := runVia(s, base); ok {
 				if res.run == nil {
 					res.run = map[string]runSpec{}
 				}
+				spec.agents = append(res.run[s.Name].agents, id)
 				s, res.run[s.Name] = via, spec
 			}
 		}

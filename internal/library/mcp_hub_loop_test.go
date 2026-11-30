@@ -17,6 +17,28 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 )
 
+func TestHubExcludesManualRouterFromPeerTools(t *testing.T) {
+	hubSandbox(t)
+	peer := newFakeRouter(t, false, "search")
+	ok(t)(SaveServer("", Server{Name: "peer", Transport: "http", URL: peer.url()}))
+	ok(t)(SetMCPHub(true))
+	hub := theHub{}
+	if ts := hub.Tools(t.Context(), ""); len(ts) != 1 || ts[0].Server != "peer" {
+		t.Fatalf("local tools: %v", ts)
+	}
+	before := peer.listed()
+	ctx := gateway.WithRouter(t.Context(), "peer-router")
+	if ts := hub.Tools(ctx, ""); len(ts) != 0 {
+		t.Errorf("tools advertised to a peer: %v", ts)
+	}
+	if _, err := hub.Call(ctx, "", "peer", "search", json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "isn't run for a magpie's router") {
+		t.Errorf("unexpected result for peer call: %v", err)
+	}
+	if peer.listed() != before {
+		t.Error("peer request refreshed the peer's own catalog")
+	}
+}
+
 // JiasongShao on X: a server in the Library at this magpie's own router,
 // http://127.0.0.1:3425/mcp/magpie/hub/agy, ticked for agy behind the
 // router, had the router list itself, and that list list itself again,

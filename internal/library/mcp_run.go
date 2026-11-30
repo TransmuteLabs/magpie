@@ -56,6 +56,7 @@ type runSpec struct {
 	Args     []string          `json:"args"`
 	Env      map[string]string `json:"env"`
 	Settings bool              `json:"settings,omitempty"`
+	agents   []string          // Library targets this spec was given to
 	// Idle is how long the server is kept with nothing asked of it, 0
 	// for runIdle, -1 for as long as magpie runs (Server.idleFor)
 	Idle time.Duration `json:"idle,omitempty"`
@@ -99,7 +100,7 @@ func specOf(s *Server) (runSpec, bool) {
 var runs struct {
 	sync.Mutex
 	sessions map[string]*runSession
-	// given are the servers the last sync gave Codex this way, by name
+	// given are the servers the last sync gave agents this way, by name
 	given map[string]runSpec
 	// wired is, by agent, whether the last sync gave it servers this way
 	wired map[string]bool
@@ -110,8 +111,8 @@ var runs struct {
 }
 
 // runsFor says whether t's agent is given servers through the gateway at
-// base: Codex on this machine, on magpie, reaching the gateway as this
-// machine does.
+// base: an agent using Codex's config format on this machine, on magpie,
+// reaching the gateway as this machine does.
 func runsFor(t *Target, base string) bool {
 	return runOn && t.MCP != nil && t.MCP.Format == fmtCodex && !t.MCP.WSL && t.Agent != nil &&
 		t.Agent.WSL == "" && agent.KeyAt(base) == gateway.Token && runWired(t.Agent)
@@ -196,12 +197,12 @@ func runGiven(given map[string]runSpec) {
 // it, or, before a sync has, as the library has it. Use the saved Library
 // like hubServers so serving a direct request cannot wait for agent files.
 func runSpecOf(name string) (runSpec, bool) {
-	l, err := load()
+	l, err := readSaved()
 	if err != nil {
 		return runSpec{}, false
 	}
 	s := l.server(name)
-	if s == nil || !slices.Contains(s.Agents, "codex") || s.Hub == HubDirect {
+	if s == nil || s.Remote() || s.Command == "" || len(s.Agents) == 0 || s.Hub == HubDirect {
 		return runSpec{}, false
 	}
 	runs.Lock()
@@ -209,9 +210,29 @@ func runSpecOf(name string) (runSpec, bool) {
 	runs.Unlock()
 	if given != nil {
 		spec, ok := given[name]
-		return spec, ok
+		spec.Settings = spec.Settings || isSettings(s)
+		return spec, ok && slices.ContainsFunc(spec.agents, func(id string) bool {
+			return slices.Contains(s.Agents, id)
+		})
 	}
-	return specOf(forSerena(npxDirect(s), "codex"))
+	// A client may reconnect before the first Library sync after restart.
+	l.heal()
+	if slices.Contains(s.Agents, "codex") {
+		return specOf(forSerena(npxDirect(s), "codex"))
+	}
+	for _, t := range Targets() {
+		id := t.Agent.ID
+		if slices.Contains(s.Agents, id) && sharesRunCommand(s, id) && runsFor(t, gatewayOf(t)) {
+			return specOf(forSerena(npxDirect(s), id))
+		}
+	}
+	return runSpec{}, false
+}
+
+// A shared URL carries no client identity. Keep Serena local to agents
+// that need a different command from the one used by Codex.
+func sharesRunCommand(s *Server, id string) bool {
+	return serenaAt(s) < 0 || serenaContextOf(id) == serenaContexts["codex"]
 }
 
 type runSession struct {
@@ -620,7 +641,7 @@ func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
 			http.Error(w, "magpie gives Codex no server called "+name, http.StatusNotFound)
 			return
 		}
-		runStream(w, r, name, sid)
+		runStream(w, r, name, sid, spec)
 		return
 	case http.MethodPost:
 	default:
@@ -806,13 +827,12 @@ func runInitialize(w http.ResponseWriter, name string, spec runSpec, m rpcIn) {
 
 // runStream is a GET's event stream: the server's messages while no
 // request's stream is open.
-func runStream(w http.ResponseWriter, r *http.Request, name, sid string) {
+func runStream(w http.ResponseWriter, r *http.Request, name, sid string, spec runSpec) {
 	if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		http.Error(w, "a GET here is an event stream", http.StatusNotAcceptable)
 		return
 	}
-	spec, ok := runSpecOf(name)
-	if !ok || sid == "" {
+	if sid == "" {
 		http.Error(w, "no session", http.StatusNotFound)
 		return
 	}

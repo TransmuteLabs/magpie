@@ -72,8 +72,10 @@ func isRouter(s *Server) bool {
 		return false
 	}
 	u, err := url.Parse(s.URL)
-	return err == nil && strings.HasPrefix(u.Path, gateway.HubMCPAll)
+	return err == nil && (u.Path == gateway.HubMCPAll || strings.HasPrefix(u.Path, gateway.HubMCPPath))
 }
+
+func hubBridge(s *Server) bool { return s.Bridge != "" || isRouter(s) }
 
 // unwatched is whether b's list is another magpie's router's that no
 // event stream holds, listed routerFresh ago or more. b.mu is held.
@@ -162,7 +164,8 @@ func (c *httpSession) listen(ctx context.Context, opened, changed func()) error 
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusMethodNotAllowed || res.StatusCode/100 == 2 && !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+	if res.StatusCode == http.StatusMethodNotAllowed || res.StatusCode == http.StatusLoopDetected ||
+		res.StatusCode/100 == 2 && !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
 		return errNoStream
 	}
 	if res.StatusCode/100 != 2 {

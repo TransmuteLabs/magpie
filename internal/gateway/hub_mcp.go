@@ -610,6 +610,10 @@ func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
 	agent := r.PathValue("agent")
 	if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		if mcpServes(w, r, "magpie's MCP hub", hubServerName) {
+			if routerLoop(routerVia(r)) {
+				http.Error(w, errHubLoop, http.StatusLoopDetected)
+				return
+			}
 			s.hubEvents(w, r)
 		}
 		return
