@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,12 +86,7 @@ type AgentCount struct {
 	Deletable bool   `json:"deletable"`
 }
 
-// Deletable says whether magpie can move an agent's sessions to its trash:
-// those kept as files of their own, in a layout magpie knows whole.
-func Deletable(agent string) bool {
-	if extensionSourceAgent(agent) {
-		return false
-	}
+func nativeDeletable(agent string) bool {
 	switch agent {
 	case "claude", "qoder", "qoder-cn", "workbuddy", "workbuddy-ai", "codebuddy", "codex", "pi", "raft", "cindy", "omp", "cursor", "dsh", "droid", "agy", "grok":
 		return true
@@ -98,12 +94,21 @@ func Deletable(agent string) bool {
 	return false
 }
 
+// Deletable says whether magpie can move an agent's sessions to its trash:
+// those kept as files of their own, in a layout magpie knows whole.
+func Deletable(agent string) bool {
+	if !nativeDeletable(agent) {
+		return false
+	}
+	return checkNativeHistoryClaim(context.Background(), agent) == nil
+}
+
 // rowDeletable says whether one session of an agent can be moved to the
 // trash, and, for one that can't of an agent whose sessions can, why. A
 // read-only session can't, except a Cursor editor transcript whose chat
 // the editor keeps no longer (fileMore.loose): it is files of its own.
-func rowDeletable(agent string, s Session, fs []file) (bool, string) {
-	if !Deletable(agent) {
+func rowDeletable(agent string, deletable bool, s Session, fs []file) (bool, string) {
+	if !deletable {
 		return false, ""
 	}
 	if !s.ReadOnly {
@@ -359,6 +364,8 @@ func listAgentWith(agent string, all []file, quick bool) []Managed {
 	copyIDs := copiesByKeeper(copies, groups)
 	price, releasePrices := pricer()
 	titles := codexTitleOf()
+	agentDeletable := Deletable(agent)
+	agentForget := !agentDeletable && cliGone(agent)
 	out := []Managed{}
 	for k, fs := range groups {
 		if copies[k] != "" {
@@ -372,8 +379,8 @@ func listAgentWith(agent string, all []file, quick bool) []Managed {
 		listed(&s)
 		// a WSL distro's too (TJHHHH): moved out over \\wsl.localhost
 		m := Managed{Session: s, Files: len(fs)}
-		m.Deletable, m.Undeletable = rowDeletable(agent, s, fs)
-		m.Forget = !Deletable(agent) && Forgettable(agent)
+		m.Deletable, m.Undeletable = rowDeletable(agent, agentDeletable, s, fs)
+		m.Forget = agentForget
 		m.Deletable = m.Deletable || m.Forget
 		for _, f := range fs {
 			m.Size += f.size
@@ -508,8 +515,11 @@ const manifest = "session.json"
 // ~/.claude, and Restore puts it back there.
 func Delete(agent, id string) (Trashed, error) {
 	prepareSourcesBeforeRead()
-	if !Deletable(agent) {
+	if !nativeDeletable(agent) {
 		return Trashed{}, fmt.Errorf("magpie can't delete %s sessions", agent)
+	}
+	if err := checkNativeHistoryClaim(context.Background(), agent); err != nil {
+		return Trashed{}, err
 	}
 	if !safeID.MatchString(id) {
 		return Trashed{}, errors.New("no such session")
@@ -545,7 +555,7 @@ func Delete(agent, id string) (Trashed, error) {
 	if len(fs) == 0 {
 		return Trashed{}, errors.New("no such session")
 	}
-	if ok, why := rowDeletable(agent, s, fs); !ok {
+	if ok, why := rowDeletable(agent, true, s, fs); !ok {
 		if why == "cursor-editor" {
 			return Trashed{}, errors.New("Cursor's editor keeps this chat in its own database: delete it in Cursor")
 		}
@@ -975,7 +985,7 @@ func Trash() []Trashed {
 // trashFolder is a trash key's folder, or "" for a key that isn't one.
 func trashFolder(key string) string {
 	agent, name, ok := strings.Cut(key, "/")
-	if !ok || (!Deletable(agent) && agent != gatewayTrash) || name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+	if !ok || (!nativeDeletable(agent) && agent != gatewayTrash) || name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
 		return ""
 	}
 	return filepath.Join(TrashDir(), agent, name)
@@ -1002,6 +1012,14 @@ func Purge(key string) error {
 	}
 	if fi, err := os.Lstat(filepath.Join(dir, manifest)); err != nil || !fi.Mode().IsRegular() {
 		return errors.New("no such deleted session")
+	}
+	if !isGatewayKey(key) {
+		keyAgent, _, _ := strings.Cut(key, "/")
+		unlockOwner, err := lockNativeHistoryMutation(keyAgent)
+		if err != nil {
+			return err
+		}
+		defer unlockOwner()
 	}
 	return os.RemoveAll(dir)
 }

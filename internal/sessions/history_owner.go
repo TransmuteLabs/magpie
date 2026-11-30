@@ -187,7 +187,10 @@ func checkNativeHistoryClaim(ctx context.Context, agent string) error {
 	if err != nil {
 		return errors.Join(extension.ErrActionChanged, err)
 	}
-	if claims.owners[agent] || extensionSourceAgent(agent) {
+	if claims.owners[agent] {
+		return extension.ErrActionChanged
+	}
+	if !nativeSourceOwner(agent) && extensionSourceAgent(agent) {
 		return extension.ErrActionChanged
 	}
 	return nil

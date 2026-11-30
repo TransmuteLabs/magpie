@@ -14,6 +14,12 @@ Explicit native takeover uses `magpie sessions sources bind <module> <source>
 Bind and release retain the owner's revision and identity checks, including
 release after the module is disabled. Listing and help never grant read consent.
 
+Native History Delete, Restore and Purge consult durable bindings and storage
+consents before changing files. A stale prepared source view cannot authorize
+a mutation while a native source is delegated, or keep its former owner locked
+out after release. The per-agent list reuses one deletability decision for its
+rows.
+
 ## Sources of truth
 
 | Responsibility | Source and symbols |

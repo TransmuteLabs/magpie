@@ -292,6 +292,7 @@ func moveCodexProvider(id, to string, admit func() error) (CodexMove, error) {
 	if !codexProviderRe.MatchString(to) {
 		return CodexMove{}, fmt.Errorf("%q isn't a provider id", to)
 	}
+	refreshSourceAuthority(context.Background())
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	mu.Lock()

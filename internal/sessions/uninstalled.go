@@ -39,7 +39,7 @@ func Forgettable(agent string) bool { return !Deletable(agent) && cliGone(agent)
 
 // Removable says whether Delete is on an agent's rows: they go to the
 // trash, or, with the agent uninstalled, off the list (Forget).
-func Removable(agent string) bool { return Deletable(agent) || Forgettable(agent) }
+func Removable(agent string) bool { return Deletable(agent) || cliGone(agent) }
 
 // Forget takes a listed session of an agent that is gone off the list, as
 // DeleteGateway does for one seen only through the gateway: its note is in
