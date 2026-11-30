@@ -1622,20 +1622,29 @@ function expandLink(a) {
     const want = open ? null : a.id;
     const read = want && agentPrefsOf(a) && !prefs;
     const cold = !window.agentDetailsClick;
+    const current = () => request === agentExpandRequest && b.isConnected && view === "agents";
     try {
-      if (read || cold) {
+      if (read || cold || agentDetailsNeed(a, want)) {
         const label = [...b.childNodes];
+        let done = false;
         b.disabled = true;
         saving(b, t("Loading…"));
         try {
-          await Promise.all([read && loadSettings(), cold && import("./agentcompact.js")]);
+          await Promise.all([
+            read && loadSettings(),
+            (async () => {
+              if (cold) await import("./agentcompact.js");
+              if (!done && current()) await agentDetailsLoad(a, want);
+            })(),
+          ]);
         } finally {
+          done = true;
           b.disabled = false;
           doneSaving(b);
           b.replaceChildren(...label);
         }
       }
-      await agentDetailsClick(a, b, want, request);
+      if (current()) agentDetailsClick(a, b, want, request);
     } catch (err) {
       if (request === agentExpandRequest && b.isConnected) statusErr(err);
     }

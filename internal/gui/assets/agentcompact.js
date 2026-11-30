@@ -382,31 +382,24 @@ window.agentAirDetails = (a, line) => {
   return out;
 };
 
-window.agentDetailsClick = async (a, button, want, request) => {
-  const current = () => request === agentExpandRequest && button.isConnected && view === "agents";
-  if (!current()) return;
-  const own = want && agentPrefsOf(a);
-  const compact = own && !agentDetailsLoaded(a);
-  const kimi = want && subLine(a) && !window.kimiSubLine;
-  const speed = want && speedOf(a) && !window.speedField;
-  // Read settings and load optional rows before the sheet measures its height.
-  if (compact || kimi || speed) {
-    const label = [...button.childNodes];
-    button.disabled = true;
-    saving(button, t("Loading…"));
-    try {
-      await Promise.all([
-        compact && agentDetailsReady(a),
-        kimi && import("./kimisub.js"),
-        speed && import("./agentspeed.js"),
-      ]);
-    } finally {
-      button.disabled = false;
-      doneSaving(button);
-      button.replaceChildren(...label);
-    }
-    if (!current()) return;
-  }
+// Optional Details rows load before the sheet measures its height, matching
+// connectPanel's own gates so a cold click shows one loading state and opens
+// at its final height.
+const agentDetailsModules = (a, want) => {
+  if (!want) return [];
+  const own = agentPrefsOf(a);
+  const loads = [];
+  if (own && a.fields.length && !window.agentWindowFill) loads.push(() => import("./agentwindow.js"));
+  if (own && ompAdvisorHas(a) && !window.ompAdvisorRows) loads.push(() => import("./ompadvisor.js"));
+  if (a.models && !a.noNames && !window.agentSuffixPick) loads.push(() => import("./agentsuffix.js"));
+  if (subLine(a) && !window.kimiSubLine) loads.push(() => import("./kimisub.js"));
+  if (speedOf(a) && !window.speedField) loads.push(() => import("./agentspeed.js"));
+  return loads;
+};
+window.agentDetailsNeed = (a, want) => agentDetailsModules(a, want).length > 0;
+window.agentDetailsLoad = (a, want) => Promise.all(agentDetailsModules(a, want).map((load) => load()));
+window.agentDetailsClick = (a, button, want, request) => {
+  if (request !== agentExpandRequest || !button.isConnected || view !== "agents") return;
   const shut = document.querySelector("#agents .row.agent.expanded > .ag-exp");
   agentExpanded = want;
   // Close the previous sheet before rendering and opening the new one.
@@ -417,14 +410,6 @@ window.agentDetailsClick = async (a, button, want, request) => {
   });
 };
 
-// Its own context windows come in the same sheet, last (agentwindow.js).
-const agentDetailsLoaded = (agent) => (!agent.fields.length || window.agentWindowFill)
-  && (!ompAdvisorHas(agent) || window.ompAdvisorRows) && (agent.noNames || window.agentSuffixPick);
-const agentDetailsReady = (agent) => Promise.all([
-  agent.fields.length && import("./agentwindow.js"),
-  ompAdvisorHas(agent) && import("./ompadvisor.js"),
-  !agent.noNames && import("./agentsuffix.js"),
-]);
 window.agentDetailsSheet = async (box, open, done) => {
   await Promise.resolve();
   if (!box || !box.animate || calm()) { done?.(); return; }
