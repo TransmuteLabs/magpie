@@ -72,7 +72,7 @@ func bridgeHeaders(key string) map[string]string {
 // routerAt is whether u is a magpie's router at host (scheme and host).
 func routerAt(u, host string) bool {
 	p, err := url.Parse(u)
-	return err == nil && strings.EqualFold(p.Scheme+"://"+p.Host, host) && strings.HasPrefix(p.Path, gateway.HubMCPAll)
+	return err == nil && strings.EqualFold(p.Scheme+"://"+p.Host, host) && isHubPath(cleanMCPPath(p.Path))
 }
 
 // originOf is u's scheme and host.
@@ -334,7 +334,7 @@ func keptBridge(old *Server, s *Server) {
 func ownPrefixes(hub []*Server, listed []bool, direct []*Server) []string {
 	var out []string
 	add := func(s *Server) {
-		if s.Bridge == "" {
+		if !hubBridge(s) {
 			out = append(out, gateway.HubToolName(s.Name, ""))
 		}
 	}

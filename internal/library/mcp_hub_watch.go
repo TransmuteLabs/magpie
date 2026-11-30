@@ -26,14 +26,11 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/yetone/magpie/internal/gateway"
 )
 
 // hubGen counts the lists of the hub's servers that came out other than
@@ -63,14 +60,23 @@ var routerFresh = 30 * time.Second
 // isRouter is whether s is another magpie's router, reached over
 // streamable HTTP: a Remote magpie's (Bridge), or one the user added.
 func isRouter(s *Server) bool {
-	if s.Transport != "http" || s.URL == "" {
+	if s.Transport != "http" || s.Plugin != "" || s.URL == "" {
 		return false
 	}
-	u, err := url.Parse(s.URL)
-	return err == nil && (u.Path == gateway.HubMCPAll || strings.HasPrefix(u.Path, gateway.HubMCPPath))
+	p, ok := cleanURLPath(s.URL)
+	return ok && isHubPath(p)
 }
 
-func hubBridge(s *Server) bool { return s.Bridge != "" || isRouter(s) }
+func hubBridge(s *Server) bool {
+	if s.Bridge != "" {
+		return true
+	}
+	if !s.Remote() || s.Plugin != "" || s.URL == "" {
+		return false
+	}
+	p, ok := cleanURLPath(s.URL)
+	return ok && isHubPath(p)
+}
 
 // unwatched is whether b's list is another magpie's router's that no
 // event stream holds, listed routerFresh ago or more. b.mu is held.

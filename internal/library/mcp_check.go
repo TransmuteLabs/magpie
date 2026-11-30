@@ -105,7 +105,21 @@ const checkAtOnce = 4
 
 const mcpProtocol = "2025-06-18"
 
-var checkClient = &http.Client{Transport: checkTransport()}
+var checkClient = &http.Client{Transport: checkTransport(), CheckRedirect: checkClientRedirect}
+
+func checkClientRedirect(next *http.Request, via []*http.Request) error {
+	if len(via) == 0 || next.URL == nil || via[0].URL == nil {
+		return http.ErrUseLastResponse
+	}
+	if err := provider.KeepsCredentials(next, via); err != nil {
+		return err
+	}
+	orig, dest := cleanMCPPath(via[0].URL.Path), cleanMCPPath(next.URL.Path)
+	if isHereOnlyMCPPath(dest) && dest != orig {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
 
 func checkTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
@@ -121,7 +135,7 @@ func checkTransport() http.RoundTripper {
 type viaRemoteMagpie struct{ next http.RoundTripper }
 
 func (t viaRemoteMagpie) RoundTrip(r *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), gateway.HubMCPAll) {
+	if strings.HasSuffix(cleanMCPPath(r.URL.Path), gateway.HubMCPAll) {
 		r = r.WithContext(provider.ViaRemoteMagpieAt(r.Context(), r.URL))
 	}
 	return t.next.RoundTrip(r)
@@ -987,8 +1001,10 @@ func remoteHeaders(ctx context.Context, s *Server) (http.Header, *ServerHealth) 
 	// through: a router that finds itself among them, this one at its own
 	// address included, gives nothing (gateway.RouterVia); a request of a
 	// session sends the routers of its own call (httpSession.post)
-	if u, err := url.Parse(s.URL); err == nil && strings.HasPrefix(u.Path, gateway.HubMCPAll) {
-		h.Set(gateway.RouterHeader, gateway.RouterVia(ctx))
+	if s.Plugin == "" {
+		if p, ok := cleanURLPath(s.URL); ok && isHubPath(p) {
+			h.Set(gateway.RouterHeader, gateway.RouterVia(ctx))
+		}
 	}
 	if s.Transport == "http" && mcpauth.SignedIn(s.Name, s.URL) {
 		tok, err := mcpauth.Token(ctx, s.Name)

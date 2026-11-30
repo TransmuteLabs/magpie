@@ -42,6 +42,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	stdpath "path"
 	"slices"
 	"sort"
 	"strings"
@@ -347,11 +348,8 @@ func hubAbouts(ss []*Server) []gateway.HubServer {
 // sessions and settings servers.
 func hereOnly(s *Server) bool {
 	if s.Remote() && s.Plugin == "" {
-		if u, err := url.Parse(s.URL); err == nil {
-			switch u.Path {
-			case gateway.ImageMCPPath, gateway.MemoryMCPPath, gateway.SessionsMCPPath, gateway.BrowserMCPPath:
-				return true
-			}
+		if p, ok := cleanURLPath(s.URL); ok && isHereOnlyMCPPath(p) {
+			return true
 		}
 	}
 	return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) || isSettings(s)
@@ -360,10 +358,44 @@ func hereOnly(s *Server) bool {
 // isSettings is whether s points to Magpie Settings, by command or URL.
 func isSettings(s *Server) bool {
 	if s.Remote() && s.Plugin == "" {
-		u, err := url.Parse(s.URL)
-		return err == nil && u.Path == gateway.SettingsMCPPath
+		p, ok := cleanURLPath(s.URL)
+		return ok && isSettingsPath(p)
 	}
 	return len(s.Args) >= 2 && s.Args[1] == "settings" && ownServer(s)
+}
+
+func cleanURLPath(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	return cleanMCPPath(u.Path), true
+}
+
+func cleanMCPPath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if p[0] != '/' {
+		p = "/" + p
+	}
+	return stdpath.Clean(p)
+}
+
+func isHubPath(p string) bool {
+	return p == gateway.HubMCPAll || strings.HasPrefix(p, gateway.HubMCPPath)
+}
+
+func isSettingsPath(p string) bool {
+	return p == gateway.SettingsMCPPath
+}
+
+func isHereOnlyMCPPath(p string) bool {
+	switch p {
+	case gateway.ImageMCPPath, gateway.MemoryMCPPath, gateway.SessionsMCPPath, gateway.BrowserMCPPath, gateway.SettingsMCPPath:
+		return true
+	}
+	return isHubPath(p)
 }
 
 // isSessions is whether s is magpie's own sessions server (`magpie mcp
@@ -429,10 +461,14 @@ func (theHub) Tools(ctx context.Context, agentID string) []gateway.HubTool {
 		}()
 	}
 	wg.Wait()
+	return mergeHubTools(ss, listed, lists, direct)
+}
+
+func mergeHubTools(ss []*Server, listed []bool, lists [][]gateway.HubTool, direct []*Server) []gateway.HubTool {
 	own := ownPrefixes(ss, listed, direct)
 	var out []gateway.HubTool
 	for i, l := range lists {
-		if ss[i].Bridge != "" && len(own) > 0 {
+		if hubBridge(ss[i]) && len(own) > 0 {
 			l = slices.DeleteFunc(l, func(t gateway.HubTool) bool { return twinTool(t.Tool, own) })
 		}
 		out = append(out, l...)
@@ -490,8 +526,11 @@ func (theHub) Call(ctx context.Context, agentID, server, tool string, args json.
 // Magpie Browser. No other server is sent it.
 func keepsSession(s *Server) bool {
 	if s.Remote() {
-		u, err := url.Parse(s.URL)
-		return err == nil && strings.HasPrefix(u.Path, gateway.HubMCPAll)
+		if s.Plugin != "" {
+			return false
+		}
+		p, ok := cleanURLPath(s.URL)
+		return ok && isHubPath(p)
 	}
 	return len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "browser"
 }

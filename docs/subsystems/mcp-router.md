@@ -42,6 +42,13 @@ Gateway health checks, the MCP router and Codex's direct MCP runner read the las
 The router advances its tool-list version before publishing a changed
 backend list. The list comparison runs outside the backend lock.
 
+The router classifies built-in endpoints and peer routers by their
+canonical URL path. Servers added by URL use the same peer filtering as
+managed bridges. Remote MCP redirects stay on the credential's origin,
+with the same-host HTTPS upgrade allowed. A redirect into a protected
+Magpie endpoint is followed only when the configured URL already identifies
+that endpoint.
+
 Calls from `run_code` use the same tool resolution and key checks as direct
 calls. Each attempt has its own Usage entry, including a refusal during
 resolution. The entry carries the calling key and tool name without tool
