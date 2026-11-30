@@ -322,6 +322,7 @@ SDK 1.24 allows a package-relative executable on an explicit
 uses the existing profile binding and shell ownership checks. Once
 connected, launch resolves the checked package file before passing the
 model and user arguments. Disconnect releases the original command.
+It restores the saved wrapper block for each recorded shell profile path.
 Arguments after `--` reach the agent verbatim. Magpie recognises model
 overrides and plain launch options only before that separator.
 

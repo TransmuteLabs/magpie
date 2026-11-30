@@ -248,20 +248,13 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 		if launch.err != nil {
 			return nil, launch.err
 		}
-		var body update.ShellBody
 		if action.Preview().Binding.Connected {
-			body = launch.function
+			shell, err = update.PlanShellFunction(controller.bin, launch.function)
 		} else if record.Phase == "owned" {
-			body = func(kind, _ string) string {
-				for _, original := range record.Shells {
-					if original.Kind == kind {
-						return original.Before
-					}
-				}
-				return ""
-			}
+			shell, err = update.PlanShellRestoration(controller.bin, record.Shells)
+		} else {
+			shell, err = update.PlanShellFunction(controller.bin, nil)
 		}
-		shell, err = update.PlanShellFunction(controller.bin, body)
 		if err != nil {
 			return nil, err
 		}

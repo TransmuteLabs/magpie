@@ -144,6 +144,68 @@ func TestExtensionAgentLaunchOnlyOrdinaryLifecycle(t *testing.T) {
 	}
 }
 
+func TestExtensionAgentLaunchDisconnectRestoresEachShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses zsh and bash profiles")
+	}
+	_, home := launchAgentFixture(t, launchAgentDescriptor())
+	t.Setenv("ZDOTDIR", home)
+	bash := ".bashrc"
+	if runtime.GOOS == "darwin" {
+		bash = ".bash_profile"
+	}
+	profiles := []string{bash, ".zshrc"}
+	for _, name := range profiles {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(launchShellPreimage(name)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := Find("fixture-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	zdotdir := filepath.Join(home, "other-zsh")
+	if err := os.Mkdir(zdotdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newProfile := filepath.Join(zdotdir, ".zshrc")
+	newProfileBody := launchShellPreimage("other-zsh/.zshrc")
+	if err := os.WriteFile(newProfile, []byte(newProfileBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZDOTDIR", zdotdir)
+	a, err = Find("fixture-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range profiles {
+		got, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != launchShellPreimage(name) {
+			t.Errorf("%s lost its own original block on disconnect: %q", name, got)
+		}
+	}
+	got, err := os.ReadFile(newProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != newProfileBody {
+		t.Errorf("disconnect changed an unowned profile: %q", got)
+	}
+}
+
+func launchShellPreimage(profile string) string {
+	return "# personal\n# >>> magpie fixture-launch >>>\n# original for " + profile + "\n# <<< magpie fixture-launch <<<\n"
+}
+
 func TestExtensionAgentProfileExplicitOwnershipAndHeldBaseFence(t *testing.T) {
 	descriptor := launchAgentDescriptor()
 	descriptor.Profile = &sdk.AgentProfile{Target: "codex"}

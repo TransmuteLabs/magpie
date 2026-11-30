@@ -65,7 +65,7 @@ func PlanShellFunction(name string, body ShellBody) (*ShellFunctionPlan, error) 
 			return nil, err
 		}
 	}
-	plan := &ShellFunctionPlan{}
+	var snapshots []ShellFunctionSnapshot
 	for _, profile := range homeProfiles() {
 		raw, err := os.ReadFile(profile.Path)
 		created := false
@@ -88,17 +88,38 @@ func PlanShellFunction(name string, body ShellBody) (*ShellFunctionPlan, error) 
 				return nil, errors.New("shell function body contains ownership markers")
 			}
 		}
-		plan.snapshots = append(plan.snapshots, ShellFunctionSnapshot{
+		snapshots = append(snapshots, ShellFunctionSnapshot{
 			Path: profile.Path, Kind: profile.Kind, Name: name, Before: before, After: after, Created: created,
 		})
 	}
-	raw, err := json.Marshal(plan.snapshots)
+	return newShellFunctionPlan(snapshots)
+}
+
+// PlanShellRestoration puts back each owned profile's original block using
+// its recorded path. Installed shells and their profile paths may have changed.
+func PlanShellRestoration(name string, snapshots []ShellFunctionSnapshot) (*ShellFunctionPlan, error) {
+	if !shellPlanName(name) {
+		return nil, errors.New("invalid shell function identity")
+	}
+	restore := append([]ShellFunctionSnapshot(nil), snapshots...)
+	for index := range restore {
+		snapshot := &restore[index]
+		if snapshot.Name != name || !fnInHome(snapshot.Path) {
+			return nil, errors.New("shell function snapshot has no host-owned path")
+		}
+		snapshot.Before, snapshot.After = snapshot.After, snapshot.Before
+		snapshot.Created = false
+	}
+	return newShellFunctionPlan(restore)
+}
+
+func newShellFunctionPlan(snapshots []ShellFunctionSnapshot) (*ShellFunctionPlan, error) {
+	raw, err := json.Marshal(snapshots)
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(raw)
-	plan.revision = hex.EncodeToString(digest[:])
-	return plan, nil
+	return &ShellFunctionPlan{snapshots: snapshots, revision: hex.EncodeToString(digest[:])}, nil
 }
 
 func (plan *ShellFunctionPlan) Revision() string { return plan.revision }
