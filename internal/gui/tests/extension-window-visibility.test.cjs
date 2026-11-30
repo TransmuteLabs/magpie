@@ -98,7 +98,8 @@ async function ready(page, tok) {
   const f = page.frames().find((f) => f.url().includes(tok))
     || await page.waitForEvent("framenavigated", { predicate: (f) => f.url().includes(tok) });
   assert.ok(f, "the frame is attached");
-  await f.waitForFunction(() => !!window.magpie?.theme);
+  // Chromium can pause animation frames for a hidden panel.
+  await f.waitForFunction(() => !!window.magpie?.theme, null, { polling: 25 });
   return f;
 }
 
