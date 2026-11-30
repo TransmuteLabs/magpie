@@ -360,10 +360,7 @@ func ombListedOnce() error {
 	if ombListStale(a.Path, a.Dir) {
 		return synced(a.Sync)
 	}
-	if ombBotsPending(a.Path, a.Dir) {
-		return ombMoveBotsIdle(a.Path, a.Dir)
-	}
-	return nil
+	return ombMoveBotsIdle(a.Path, a.Dir)
 }
 
 func ombChange(path, dir string, intent builtinomb.SettingsIntent) error {

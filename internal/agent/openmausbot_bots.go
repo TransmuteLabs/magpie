@@ -39,8 +39,11 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -254,7 +257,14 @@ func ombBotsFixed(name string, raw []byte, api []string, moved map[string]string
 // choice to move to magpie's engine at path, as it is to be written; none
 // while that engine isn't OpenAI-compatible. A file that can't be read or
 // parsed is left out.
-func ombBotsWanted(path, dir string) map[string][]byte {
+type ombBotChange struct {
+	name, target string
+	info         fs.FileInfo
+	before       [sha256.Size]byte
+	body         []byte
+}
+
+func ombBotsWanted(path, dir string) []ombBotChange {
 	if ombDriver(path) != ombAPIDriver {
 		return nil
 	}
@@ -263,10 +273,18 @@ func ombBotsWanted(path, dir string) map[string][]byte {
 		return nil
 	}
 	var moved map[string]string
-	out := map[string][]byte{}
+	var out []ombBotChange
 	for _, name := range ombBotFiles {
 		f := filepath.Join(dir, name)
-		raw, err := os.ReadFile(f)
+		target, err := edit.Target(f)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(target)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		raw, err := os.ReadFile(target)
 		if err != nil || !bytes.Contains(raw, []byte(`"`+magpieID+`"`)) {
 			continue
 		}
@@ -274,7 +292,7 @@ func ombBotsWanted(path, dir string) map[string][]byte {
 			moved = ombMovedModels()
 		}
 		if b := ombBotsFixed(name, raw, api, moved); b != nil {
-			out[f] = b
+			out = append(out, ombBotChange{name: f, target: target, info: info, before: sha256.Sum256(raw), body: b})
 		}
 	}
 	return out
@@ -285,13 +303,38 @@ func ombBotsWanted(path, dir string) map[string][]byte {
 // caller knows OpenMausBot isn't running.
 func ombMoveBots(path, dir string) error {
 	var errs []error
-	for f, b := range ombBotsWanted(path, dir) {
-		if err := edit.WriteAtomic(f, b); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, change := range ombBotsWanted(path, dir) {
+		if err := edit.WriteAtomicChecked(change.target, change.body, change.check, nil); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	ombPendingSeen.forget()
 	return errors.Join(errs...)
+}
+
+func (c ombBotChange) check() error {
+	if ombBotsHeld() {
+		return errOMBRunning
+	}
+	conflict := fmt.Errorf("%s changed while moving OpenMausBot's model choices", c.name)
+	target, err := edit.Target(c.name)
+	if err != nil || target != c.target {
+		return errors.Join(conflict, err)
+	}
+	current, err := os.Stat(target)
+	if err != nil || !os.SameFile(current, c.info) || current.Mode() != c.info.Mode() {
+		return errors.Join(conflict, err)
+	}
+	src, err := os.Open(target)
+	if err != nil {
+		return errors.Join(conflict, err)
+	}
+	defer src.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, src); err != nil || !bytes.Equal(hash.Sum(nil), c.before[:]) {
+		return errors.Join(conflict, err)
+	}
+	return nil
 }
 
 // ombMoveBotsIdle is ombMoveBots while OpenMausBot isn't running.

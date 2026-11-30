@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -323,5 +324,31 @@ func TestOpenMausBotBotsMovedOnRestart(t *testing.T) {
 	}
 	if a.AppBehind() != nil {
 		t.Fatal("still offered after the restart")
+	}
+}
+
+func TestOpenMausBotBotsKeepConcurrentEdit(t *testing.T) {
+	ombHeld(t, false)
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	writeFile(t, config, `{"instances":{"magpie":{"driver":"`+ombAPIDriver+`","config":{"managedModels":["relay/gpt-5.5"]}}}}`)
+	bots := filepath.Join(dir, "bots.json")
+	writeFile(t, bots, `[{"id":"b1","modelSelection":{"instanceId":"magpie","model":"relay/gpt-5.5","effort":"high"}}]`)
+	wanted := ombBotsWanted(config, dir)
+	if len(wanted) != 1 || wanted[0].name != bots {
+		t.Fatalf("expected one bot migration, got %d", len(wanted))
+	}
+	const newer = `[{"id":"b2"}]`
+	err := edit.Filtered(func(path string, body []byte) []byte {
+		if path == wanted[0].target {
+			writeFile(t, bots, newer)
+		}
+		return body
+	}, func() error { return ombMoveBots(config, dir) })
+	if err == nil || !strings.Contains(err.Error(), "changed while moving") {
+		t.Fatalf("expected an edit conflict, got %v", err)
+	}
+	if got := readFile(bots); got != newer {
+		t.Fatalf("concurrent edit was lost: %s", got)
 	}
 }
