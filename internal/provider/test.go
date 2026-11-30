@@ -925,6 +925,10 @@ func (p Provider) byProbeCost(ms []catalog.Model) []catalog.Model {
 	}
 	s := settings.Load()
 	r := p.Pricer()
+	var ids localIDs
+	if p.IsOpenCode() {
+		ids = p.ids()
+	}
 	type rank struct {
 		tier int // 0 free, 1 priced, 2 unpriced
 		cost float64
@@ -934,9 +938,11 @@ func (p Provider) byProbeCost(ms []catalog.Model) []catalog.Model {
 		if _, ok := ranks[m.ID]; ok {
 			continue
 		}
+		raw := m
+		raw.ID = ids.ownOf(m.ID)
 		rk := rank{tier: 2}
 		switch {
-		case p.CountFree || p.costsNothing(m) || r.ListsFree(s, m):
+		case p.CountFree || p.costsNothing(raw) || r.ListsFree(s, m):
 			rk = rank{tier: 0}
 		default:
 			if up, ok := userPrice(s, p, m.ID); ok {

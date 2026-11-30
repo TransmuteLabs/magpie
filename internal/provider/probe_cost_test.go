@@ -181,3 +181,62 @@ func TestByProbeCost(t *testing.T) {
 		t.Errorf("idsByProbeCost %v", got)
 	}
 }
+
+func TestByProbeCostKeepsRenamedOpenCodeFreeInFreeTier(t *testing.T) {
+	detectHome(t)
+	body := `{"opencode":{"id":"opencode","name":"OpenCode Zen","models":{` +
+		`"big-pickle":{"id":"big-pickle","name":"Big Pickle","cost":{"input":0,"output":0}},` +
+		`"cat-jam-free":{"id":"cat-jam-free","name":"Cat Jam Free","cost":{"input":0,"output":0}},` +
+		`"claude-opus-5-5":{"id":"claude-opus-5-5","name":"Claude Opus 5.5","cost":{"input":4,"output":20}}` +
+		`}}}`
+	if err := os.MkdirAll(filepath.Dir(catalog.CachePath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalog.CachePath(), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	catalog.Reset()
+	t.Cleanup(catalog.Reset)
+
+	p, err := FromPreset("opencode-zen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := Add(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := []catalog.Model{
+		{ID: "big-pickle"},
+		{ID: "brand-new-free"},
+		{ID: "cat-jam-free"},
+		{ID: "claude-opus-5-5"},
+	}
+	if err := catalog.SaveLive(id, p.Chat, live); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetModelID(id+"/big-pickle", "trial-chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetModelID(id+"/brand-new-free", "trial-new"); err != nil {
+		t.Fatal(err)
+	}
+	q, err := Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := []catalog.Model{
+		{ID: "claude-opus-5-5"},
+		{ID: "trial-chat"},
+		{ID: "trial-new"},
+		{ID: "cat-jam-free"},
+	}
+	var got []string
+	for _, m := range q.byProbeCost(ms) {
+		got = append(got, m.ID)
+	}
+	want := "trial-chat trial-new cat-jam-free claude-opus-5-5"
+	if s := strings.Join(got, " "); s != want {
+		t.Errorf("byProbeCost order\n got %s\nwant %s", s, want)
+	}
+}

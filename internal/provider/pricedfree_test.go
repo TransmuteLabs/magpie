@@ -133,3 +133,67 @@ func TestPricerAllocatesNothingPerModel(t *testing.T) {
 		}
 	}
 }
+
+func TestPricedFreeResolvesLocalModelID(t *testing.T) {
+	prefsHome(t)
+	data := `{
+		"zfree":{"models":{
+			"shared":{"id":"shared","cost":{"input":0,"output":0,"cache_read":0}},
+			"paid":{"id":"paid","cost":{"input":1,"output":2}}
+		}},
+		"zz-coding-plan":{"models":{
+			"plan-model":{"id":"plan-model","cost":{"input":0,"output":0}}
+		}}
+	}`
+	if err := os.WriteFile(catalog.CachePath(), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	catalog.Reset()
+	t.Cleanup(catalog.Reset)
+
+	free := Provider{ID: "zf", Name: "ZF", Catalog: "zfree", Key: "k", Chat: "http://127.0.0.1:9/v1"}
+	plan := Provider{ID: "zc", Name: "ZC", Catalog: "zz-coding-plan", Key: "k", Chat: "http://127.0.0.1:9/v1"}
+	both := Provider{ID: "zb", Name: "ZB", Catalog: "zz-coding-plan,zfree", Key: "k", Chat: "http://127.0.0.1:9/v1"}
+	for _, p := range []Provider{free, plan, both} {
+		if err := Save(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		ref, local string
+	}{
+		{"zf/shared", "alias-free"},
+		{"zc/plan-model", "alias-plan"},
+		{"zb/shared", "alias-shared"},
+		{"zb/plan-model", "shared"},
+	} {
+		if _, _, err := SetModelID(tc.ref, tc.local); err != nil {
+			t.Fatalf("SetModelID(%q, %q): %v", tc.ref, tc.local, err)
+		}
+	}
+
+	none := settings.Settings{}
+	for _, tc := range []struct {
+		p     Provider
+		model string
+		want  bool
+	}{
+		{free, "alias-free", true},
+		{plan, "alias-plan", false},
+		{both, "alias-shared", true},
+		{both, "shared", false},
+	} {
+		if got := tc.p.PricedFree(none, tc.model); got != tc.want {
+			t.Errorf("%s's %s: PricedFree %v, want %v", tc.p.ID, tc.model, got, tc.want)
+		}
+		samePricer(t, tc.p, none, tc.model)
+		if got := tc.p.Pricer().ListsFree(none, catalog.Model{ID: tc.model}); got != tc.want {
+			t.Errorf("%s's %s: ListsFree %v, want %v", tc.p.ID, tc.model, got, tc.want)
+		}
+	}
+
+	got := free.FreeOf(none, []catalog.Model{{ID: "alias-free"}, {ID: "paid"}})
+	if len(got) != 1 || got[0].ID != "alias-free" {
+		t.Errorf("FreeOf renamed free model = %v, want [alias-free]", got)
+	}
+}

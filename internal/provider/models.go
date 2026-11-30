@@ -2515,14 +2515,22 @@ func (p Provider) listedFree(c priceCats, model string, pr catalog.Price, ok boo
 		// a plan's catalog (zai-coding-plan) lists what its members pay
 		// per token, nothing, not what the model costs: only a catalog
 		// that is no plan's says it is free
-		// copied only when a plan's is among them: every $0 model of a
-		// catalog was a copy on each Providers ask
 		isPlan := func(c string) bool { return strings.Contains(c, "-plan") }
-		plain := c.priced
-		if slices.ContainsFunc(plain, isPlan) {
-			plain = slices.DeleteFunc(slices.Clone(plain), isPlan)
+		if !slices.ContainsFunc(c.priced, isPlan) {
+			return true
 		}
+		plain := slices.DeleteFunc(slices.Clone(c.priced), isPlan)
 		var buf [4]string
+		if own := p.OwnModelID(model); own != model {
+			for _, m := range c.priceNames(buf[:0], own) {
+				if pr, ok := catalog.PricedBy(plain, m); ok {
+					return zeroPrice(pr)
+				}
+				if _, ok := catalog.PricedBy(c.priced, m); ok {
+					return false
+				}
+			}
+		}
 		for _, m := range c.priceNames(buf[:0], model) {
 			if pr, ok := catalog.PricedBy(plain, m); ok {
 				return zeroPrice(pr)
