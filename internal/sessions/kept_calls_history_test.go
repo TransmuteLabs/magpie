@@ -78,6 +78,39 @@ func TestKeptCallsFollowHistoryAuthority(t *testing.T) {
 }
 
 func TestGoneAndRelistedCallsRespectHistoryFence(t *testing.T) {
+	t.Run("stale history holds an expired pack", func(t *testing.T) {
+		manageSetup(t)
+		Reset()
+		path := filepath.Join(t.TempDir(), "departed.jsonl")
+		packCalls(&callFile{Path: path, Agent: "codex", Calls: []Call{
+			{Agent: "codex", Time: time.Now(), Tokens: Tokens{Input: 3}},
+		}})
+		flushCallPack()
+		packs, err := filepath.Glob(filepath.Join(callCacheDir(), "*.pack"))
+		if err != nil || len(packs) != 1 {
+			t.Fatalf("expected one cached pack: %v, %v", packs, err)
+		}
+		old := time.Now().Add(-2 * time.Minute)
+		if err := os.Chtimes(packs[0], old, old); err != nil {
+			t.Fatal(err)
+		}
+		stale := InspectCallHistory()
+		delegateHistoryForTest(t, "claude")
+		if stale.Current() || !stale.allows("codex") {
+			t.Fatal("fixture must invalidate the snapshot while it still allows Codex")
+		}
+		root := callCacheDir()
+		on := map[string]struct{}{}
+		hold := keepGoneForHistory(stale, root, on, map[string]bool{})
+		sweepCallPacks(root, on, hold)
+		if _, err := os.Stat(packs[0]); err != nil {
+			t.Fatalf("stale history did not retain the expired pack: %v", err)
+		}
+		if files := keptFilesOf(t, "codex"); len(files) != 0 {
+			t.Fatalf("stale history wrote kept files: %v", files)
+		}
+	})
+
 	t.Run("delegated agent holds an expired pack", func(t *testing.T) {
 		manageSetup(t)
 		Reset()

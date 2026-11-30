@@ -134,18 +134,6 @@ func keepGoneForHistory(history CallHistory, root string, on map[string]struct{}
 		}
 		goneMu.Unlock()
 	}
-	if len(all) == 0 {
-		if !history.Current() && len(packed) > 0 {
-			goneMu.Lock()
-			if goneGeneration == gen {
-				for p := range packed {
-					delete(goneSeen, p)
-				}
-			}
-			goneMu.Unlock()
-		}
-		return hold
-	}
 	var calls []Call
 	for _, g := range all {
 		if st := loadCalls(file{path: g.path, agent: g.agent}); st != nil {
@@ -153,21 +141,29 @@ func keepGoneForHistory(history CallHistory, root string, on map[string]struct{}
 		}
 	}
 	if !history.Current() {
-		if hold == nil {
-			hold = map[string]bool{}
-		}
-		goneMu.Lock()
 		for _, g := range all {
 			if g.shard != "" {
+				if hold == nil {
+					hold = map[string]bool{}
+				}
 				hold[g.shard] = true
 			}
 		}
+		// Nothing was archived under this snapshot. Keep the inspected packs
+		// even if the caller's next authority check sees the old state again.
+		for _, pack := range packed {
+			hold = holdPack(hold, pack)
+		}
+		goneMu.Lock()
 		if goneGeneration == gen {
 			for p := range packed {
 				delete(goneSeen, p)
 			}
 		}
 		goneMu.Unlock()
+		return hold
+	}
+	if len(all) == 0 {
 		return hold
 	}
 	if _, err := keepCallNumbers(calls, ""); err != nil {
