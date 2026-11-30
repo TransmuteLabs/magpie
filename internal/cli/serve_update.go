@@ -51,11 +51,13 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 		case !update.Newer(want, version):
 			return provider.RemoteUpdate{State: "current"}
 		}
-		if s := settings.Load(); s.NoAutoUpdate || s.NoAutoDownload {
+		s := settings.Load()
+		if s.NoAutoUpdate || s.NoAutoDownload {
 			return provider.RemoteUpdate{State: "off"}
 		}
 		app := update.Bundle()
 		exe, err := updateExecutable()
+		var hook update.Hook
 		switch {
 		case follow == nil:
 			return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
@@ -70,15 +72,12 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 				return provider.RemoteUpdate{State: "unsupported", Why: "package", Manager: p.Name(), Command: p.Command()}
 			}
 			if !update.Writable(filepath.Dir(exe)) {
-				if updateInContainer() {
-					// the update webhook set pulls the image instead
-					if h := update.UpdateHook(); h.On() {
-						update.FireHook(h, want, version, false)
-						return provider.RemoteUpdate{State: "updating"}
-					}
+				if !updateInContainer() {
+					return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
+				}
+				if hook = update.HookOf(s); !hook.On() {
 					return provider.RemoteUpdate{State: "unsupported", Why: "container"}
 				}
-				return provider.RemoteUpdate{State: "unsupported", Why: "not-writable"}
 			}
 		}
 		if !serveUpdating.CompareAndSwap(false, true) {
@@ -94,6 +93,10 @@ func serveUpdateAsked(follow *serveFollow) func(want string) provider.RemoteUpda
 				return
 			}
 			if !update.Newer(rel.Version, version) {
+				return
+			}
+			if hook.On() {
+				update.FireHook(hook, rel.Version, version, false)
 				return
 			}
 			if err := servePutIn(ctx, rel, app, exe); err != nil {

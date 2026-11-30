@@ -101,6 +101,27 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 		}
 	}
 
+	// A remote asks this Magpie to check. The webhook receives the
+	// locally offered release even when the remote runs a newer one.
+	u.mu.Lock()
+	u.asked = time.Now()
+	u.latest = &update.Release{Version: "0.1.5003"}
+	u.mu.Unlock()
+	if got := u.updateAsked("0.1.9999"); got.State != "updating" {
+		t.Fatalf("remote update: %+v", got)
+	}
+	select {
+	case got := <-asked:
+		if !strings.Contains(got, `"version":"0.1.5003"`) {
+			t.Fatalf("remote ask used the wrong release: %q", got)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the remote update did not ask the webhook")
+	}
+	eventually(t, "the remote update hook never finished", func() bool {
+		return update.HookNow().State == "sent"
+	})
+
 	// the settings page says the host and that a token is set, never either
 	st := settingsState()
 	if st.UpdateHookHost != host || !st.UpdateHookTokenSet || st.UpdateHookEnv || !st.UpdateHookShow {

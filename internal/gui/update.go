@@ -848,8 +848,11 @@ func (u *updater) json() updateJSON { return u.jsonIn("") }
 // Notes held in another language are asked for again in lang, at most
 // once a minute; the page's next look has them.
 func (u *updater) jsonIn(lang string) updateJSON {
+	return u.jsonWithHook(lang, update.UpdateHook())
+}
+
+func (u *updater) jsonWithHook(lang string, hook update.Hook) updateJSON {
 	busy, handover := restartBusy(), handsOver()
-	hook := update.UpdateHook() // settings.json is read outside u.mu
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if lang != "" {
@@ -1161,7 +1164,8 @@ func updateRoutes(mux *http.ServeMux, w Windows) {
 				return
 			}
 		}
-		switch j := updates.json(); {
+		hook := update.UpdateHook()
+		switch j := updates.jsonWithHook("", hook); {
 		case j.State == "ready":
 			if restartFrom(w, in.View) {
 				rw.WriteHeader(http.StatusNoContent)
@@ -1178,11 +1182,12 @@ func updateRoutes(mux *http.ServeMux, w Windows) {
 			// again first, as for the release page below
 			if updates.askedOver(time.Minute) {
 				updates.recheck(true)
-				if j = updates.json(); j.Hook == nil {
+				hook = update.UpdateHook()
+				if j = updates.jsonWithHook("", hook); j.Hook == nil {
 					break
 				}
 			}
-			update.FireHook(update.UpdateHook(), j.Latest, Version, true)
+			update.FireHook(hook, j.Latest, j.Current, true)
 		case j.State == "available" && j.Stuck == "package":
 			// the package manager updates it: the release page's download
 			// isn't for this install

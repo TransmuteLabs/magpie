@@ -244,17 +244,21 @@ func (u *updater) autoTick(s settings.Settings) {
 	if s.NoAutoUpdate || !s.AutoRestart {
 		return
 	}
+	u.mu.Lock()
+	restart, waiting, skip := u.autoRestart, u.waiting, u.autoSkip
+	var imageVersion string
+	if u.state == "available" && u.stuck == "container" && u.latest != nil {
+		imageVersion = u.latest.Version
+	}
+	u.mu.Unlock()
 	// in a container the update webhook updates it, once per version
 	// (FireHook), with downloads automatic and nothing in flight
-	if j := u.json(); j.Hook != nil {
+	if hook := update.HookOf(s); imageVersion != "" && hook.On() {
 		if !s.NoAutoDownload && u.idle() {
-			update.FireHook(update.UpdateHook(), j.Latest, Version, false)
+			update.FireHook(hook, imageVersion, Version, false)
 		}
 		return
 	}
-	u.mu.Lock()
-	restart, waiting, skip := u.autoRestart, u.waiting, u.autoSkip
-	u.mu.Unlock()
 	if restart == nil || waiting {
 		return
 	}

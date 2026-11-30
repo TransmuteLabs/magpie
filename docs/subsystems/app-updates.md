@@ -36,6 +36,11 @@ verify the downloaded app's strict signature integrity, then compare its team
 with the installed app's team. This includes the existing handling of ad-hoc
 apps with empty team identifiers. Bare-binary updates retain their normal path.
 
+A container that cannot replace its binary can delegate an update to its
+configured webhook. Settings and backups keep the webhook URL and token
+local. A remote Magpie can request an update check. The receiver selects
+the image version from its own feed and channel before calling the webhook.
+
 With automatic downloads enabled, the first restart checks the selected feed
 and channel for the newest version and can replace an older staged download.
 The restart following that check's download does not check again. With automatic

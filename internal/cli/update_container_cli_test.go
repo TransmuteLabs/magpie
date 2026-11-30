@@ -116,4 +116,29 @@ func TestUpdateInContainerAsksTheWebhook(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "answered 401") || strings.Contains(err.Error(), "s3cr3t") {
 		t.Fatalf("a webhook that refuses: %v", err)
 	}
+
+	mu.Lock()
+	status = http.StatusOK
+	mu.Unlock()
+	wasPackaged := updatePackagedBy
+	updatePackagedBy = func(string) *update.Packaged { return nil }
+	t.Cleanup(func() { updatePackagedBy = wasPackaged })
+	if remote := serveUpdateAsked(&serveFollow{exe: exe})("0.1.9999"); remote.State != "updating" {
+		t.Fatalf("remote update: %+v", remote)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if result := update.HookNow(); result.State == "sent" {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(got) != 3 || got[2] != "Bearer s3cr3t-token 0.1.11 0.1.10" {
+				t.Fatalf("remote ask used the wrong release: %q", got)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the remote update did not finish its webhook call")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

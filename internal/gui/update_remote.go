@@ -23,15 +23,25 @@ func (u *updater) updateAsked(want string) provider.RemoteUpdate {
 	case !update.Newer(want, Version):
 		return provider.RemoteUpdate{State: "current"}
 	}
-	if s := settings.Load(); s.NoAutoUpdate || s.NoAutoDownload {
+	s := settings.Load()
+	if s.NoAutoUpdate || s.NoAutoDownload {
 		return provider.RemoteUpdate{State: "off"}
 	}
 	u.mu.Lock()
 	restart, bundle, exe, stuck, packaged := u.autoRestart, u.bundle, u.exe, u.stuck, u.packaged
 	u.mu.Unlock()
-	if h := update.UpdateHook(); stuck == "container" && h.On() {
-		// the update webhook pulls the image of want (Sunwuyuan on Discord)
-		update.FireHook(h, want, Version, false)
+	if stuck == "container" && update.HookOf(s).On() {
+		// A remote ask triggers a check. The image comes from this
+		// installation's selected feed and channel, as for a binary update.
+		if u.askedOver(time.Minute) {
+			u.recheck(false)
+		}
+		hook := update.UpdateHook()
+		j := u.jsonWithHook("", hook)
+		if j.Hook == nil || j.Latest == "" {
+			return provider.RemoteUpdate{State: "unsupported", Why: "container"}
+		}
+		update.FireHook(hook, j.Latest, j.Current, false)
 		return provider.RemoteUpdate{State: "updating"}
 	}
 	if bundle == "" && exe == "" || restart == nil {
