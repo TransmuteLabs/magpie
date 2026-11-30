@@ -443,8 +443,8 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentEasy, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: hit.Down}
 			return hit
 		}
-		if had {
-			if cur, ok := turnRules.m[key]; ok {
+		if had && !hit.Waits {
+			if cur, ok := turnRules.m[key]; ok && cur.turn == tr.turn && now.Sub(cur.at) <= stickKeep {
 				cur.at, cur.size = now, size
 				turnRules.m[key] = cur
 			}
@@ -578,9 +578,13 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 	}
 	turnRules.Lock()
-	input, answered, hour, cold, by := tr.input, tr.answered, tr.hour, tr.cold, tr.by
+	var input int
+	var answered time.Time
+	var hour hourCache
+	var cold time.Duration
+	var by answeredBy
 	recordCorrection := false
-	if cur, ok := turnRules.m[key]; ok {
+	if cur, ok := turnRules.m[key]; ok && now.Sub(cur.at) <= stickKeep {
 		if cur.turn > turn {
 			turnRules.Unlock()
 			return hit
@@ -589,7 +593,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		input, answered, hour, cold, by = cur.input, cur.answered, cur.hour, cur.cold, cur.by
 		// Claim the transition under the same lock as the turn update so
 		// concurrent retries cannot record the previous answer again.
-		recordCorrection = cur.turn < turn && now.Sub(cur.at) <= stickKeep && !req.subagent
+		recordCorrection = cur.turn < turn && !req.subagent
 	}
 	turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, ruleIntent: ruleIntent, by: by, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, cold: cold}
 	if len(turnRules.m) > 4096 {

@@ -156,3 +156,88 @@ func TestConcurrentTurnRetriesCountOneCorrection(t *testing.T) {
 		t.Fatalf("concurrent retry corrections = %+v, want %+v", got, want)
 	}
 }
+
+func TestTurnRulesExpiryAllowsLowerTurnReuseAndDropsStaleAnswer(t *testing.T) {
+	_, _, now, wait := smartRuled(t, "")
+	corrections.forget()
+	group, members, _ := provider.FindGroup("group/r")
+	user := func(text string) Message {
+		return Message{Role: "user", Parts: []Part{{Kind: Text, Text: text}}}
+	}
+	askIntent := func(intent string) classifier {
+		return func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+			return verdict{Intent: intent}, nil
+		}
+	}
+	const key = "expiry-lower-turn-reuse"
+	t.Cleanup(func() {
+		turnRules.Lock()
+		delete(turnRules.m, key)
+		turnRules.Unlock()
+	})
+	var five []Message
+	for _, w := range []string{"t1", "t2", "t3", "t4", "t5"} {
+		if len(five) > 0 {
+			five = append(five, Message{Role: "assistant"})
+		}
+		five = append(five, user(w))
+	}
+	ruleFor(key, group, members, &Request{Messages: five}, "claude", askIntent(provider.IntentHard), "")
+	ruleAnswered(key, Usage{Input: 120_000}, 0, candidate{model: "big", rest: "b"})
+
+	// Past stickKeep, the expired entry must not block a fresh turn 1 or carry stale input/by.
+	wait(stickKeep + time.Minute)
+	freshTurn1 := []Message{user("t1")}
+	h1 := ruleFor(key, group, members, &Request{Messages: freshTurn1}, "claude", askIntent(provider.IntentEasy), "")
+	if h1.Use != "a/small" || h1.Tokens >= 1000 {
+		t.Fatalf("post-expiry turn 1 = %+v, want a/small without stale input floor", h1)
+	}
+	within1 := &Request{Messages: []Message{
+		user("t1"),
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "c1", Name: "bash"}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "c1", Text: "ok"}}},
+	}}
+	hw := ruleFor(key, group, members, within1, "claude", nil, "")
+	if !hw.Held || hw.Waits || hw.Use != "a/small" {
+		t.Fatalf("post-expiry within turn 1 = %+v, want Held on a/small", hw)
+	}
+	ruleAnswered(key, Usage{Input: 64}, 0, candidate{model: "small", rest: "a"})
+	freshTurn2 := &Request{Messages: []Message{user("t1"), {Role: "assistant"}, user("still failing")}}
+	ruleFor(key, group, members, freshTurn2, "claude", askIntent(provider.IntentHard), "")
+	want := []Corrected{{Member: "a/small", Turns: 1, Corrected: 1}}
+	if got := GroupCorrections("r", now()); !slices.Equal(got, want) {
+		t.Fatalf("post-expiry corrections = %+v, want %+v", got, want)
+	}
+}
+
+func TestTurnRulesExpiryOnHigherTurnDropsStaleState(t *testing.T) {
+	_, _, now, wait := smartRuled(t, "")
+	corrections.forget()
+	group, members, _ := provider.FindGroup("group/r")
+	user := func(text string) Message {
+		return Message{Role: "user", Parts: []Part{{Kind: Text, Text: text}}}
+	}
+	askEasy := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
+		return verdict{Intent: provider.IntentEasy}, nil
+	}
+	const key = "expiry-higher-turn-clean"
+	t.Cleanup(func() {
+		turnRules.Lock()
+		delete(turnRules.m, key)
+		turnRules.Unlock()
+	})
+	ruleFor(key, group, members, &Request{Messages: []Message{user("t1")}}, "claude", askEasy, "")
+	ruleAnswered(key, Usage{Input: 120_000}, 0, candidate{model: "small", rest: "a"})
+
+	wait(stickKeep + time.Minute)
+	ruleFor(key, group, members, &Request{Messages: []Message{user("t1"), {Role: "assistant"}, user("still failing")}}, "claude", askEasy, "")
+	turnRules.Lock()
+	cur := turnRules.m[key]
+	turnRules.Unlock()
+	if cur.input != 0 || cur.by.model != "" {
+		t.Fatalf("expired higher-turn state leaked: input=%d by=%+v", cur.input, cur.by)
+	}
+	if got := GroupCorrections("r", now()); got != nil {
+		t.Fatalf("expired transition recorded correction: %+v", got)
+	}
+}
