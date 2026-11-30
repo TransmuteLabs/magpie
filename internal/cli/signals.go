@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/gateway"
-	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
@@ -124,11 +123,10 @@ var (
 // oneself (Windows), it exits as a shell reports such a process. A var so
 // tests can see what a signal would do.
 var die = func(s os.Signal) {
-	stopSDKComponents()
-	// the plugin hosts it started end with it, as at any exit (#7146):
+	// SDK workers and plugin hosts end with it, as at any exit (#7146):
 	// one renewing a sign-in is given the time EndHosts gives it, and
 	// one past that is killed with what it started
-	savedWithin(plugin.EndHosts, hostsOnSignal)
+	stopRuntimeHelpers(hostsOnSignal)
 	raise(s)
 	code := 1
 	if n, ok := s.(syscall.Signal); ok {

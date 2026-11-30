@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -340,13 +341,53 @@ func Main(v string) {
 // models outlived the command that started it, its Chrome profiles held
 // (#7146).
 func exit(code int) {
-	stopSDKComponents()
-	plugin.EndHosts()
+	stopRuntimeHelpers(0)
 	endProcess(code)
 }
 
+var runtimeStop struct {
+	mu   sync.Mutex
+	done chan struct{}
+}
+
+const sdkStopTimeout = 10 * time.Second
+
+var (
+	stopSDKHook  = stopSDKComponents
+	endHostsHook = plugin.EndHosts
+)
+
+func stopRuntimeHelpers(hostsWait time.Duration) {
+	runtimeStop.mu.Lock()
+	if done := runtimeStop.done; done != nil {
+		runtimeStop.mu.Unlock()
+		if hostsWait <= 0 {
+			<-done
+		} else {
+			timer := time.NewTimer(sdkStopTimeout + hostsWait)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+			}
+		}
+		return
+	}
+	done := make(chan struct{})
+	runtimeStop.done = done
+	runtimeStop.mu.Unlock()
+
+	defer close(done)
+	stopSDKHook()
+	if hostsWait > 0 {
+		savedWithin(endHostsHook, hostsWait)
+		return
+	}
+	endHostsHook()
+}
+
 func stopSDKComponents() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sdkStopTimeout)
 	defer cancel()
 	if err := extension.EndDefault(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "magpie: stop SDK components:", err)
@@ -357,8 +398,7 @@ func prepareReexec(stopProfile func()) {
 	if stopProfile != nil {
 		stopProfile()
 	}
-	stopSDKComponents()
-	plugin.EndHosts()
+	stopRuntimeHelpers(0)
 }
 
 // runTUI runs the TUI, which quits on Ctrl+C and SIGTERM itself once it

@@ -244,9 +244,16 @@ func (ho *handover) run() {
 // over has to quit (quitBy), for what its end flushes; exitNow is
 // os.Exit, which tests stand in for.
 var (
-	quitGrace = 3 * time.Minute
-	exitNow   = os.Exit
+	quitGrace      = 3 * time.Minute
+	handoverOSExit = os.Exit
+	exitNow        = exitAfterHandover
 )
+
+func exitAfterHandover(code int) {
+	shutdownEndProbes()
+	endRuntimeHelpers()
+	handoverOSExit(code)
+}
 
 // quitDeadline is the deadline quitBy set, nil before a handover.
 var quitDeadline atomic.Pointer[time.Timer]

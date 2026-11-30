@@ -1482,6 +1482,12 @@ that one keeps serving the agents and the Quit goes on).
   nothing is left to cut off. `TestRestoreOnQuitAndRewireOnStart`,
   `TestRestoreOnQuitLeavesUserDisconnected`, `TestRestoreAgentsOnQuit`,
   `TestRestoreOnQuitKeptUnlessSent` and `restore-on-quit.test.cjs`.
+  The desktop shutdown callback closes SDK workers and plugin hosts after
+  restoring agents and handling staged updates. A handover also closes the
+  old process's workers, including when the handover watchdog ends it. This
+  shares the CLI teardown so a desktop return to main cannot stop them twice.
+  See [shutdown.go](../../internal/gui/shutdown.go) and
+  [the CLI teardown](../../internal/cli/main.go).
   A successful relaunch keeps the agents connected across ordinary,
   manual-update and automatic-update restarts, including a failed Unix
   handover's fallback (`restartArranged`). A relaunch that fails leaves

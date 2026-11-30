@@ -20,7 +20,6 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
-	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/autostart"
 	"github.com/yetone/magpie/internal/ccswitchlink"
@@ -458,7 +457,8 @@ func Run(version string, showMain bool, link string) error {
 		// A version downloaded but not restarted into is installed on the
 		// way out, so the next launch is the new one.
 		// Quitting doesn't come back to main on a Mac (NSApp terminate:
-		// exits), so the CLIs still being asked something end here.
+		// exits), so the CLIs still being asked something, SDK workers,
+		// and plugin hosts end here.
 		// Account failover magpie wrote into Codex goes with the gateway
 		// this process serves: Codex left pointed at it would retry till
 		// magpie is open again (Leon920717 on X). The next start writes it
@@ -470,31 +470,7 @@ func Run(version string, showMain bool, link string) error {
 			unhookNoActivate()
 			stopEfficiencyMode()
 			stopServing()
-			proc.EndProbes()
-			if handedOver.Load() {
-				return
-			}
-			if served.Load() != nil {
-				ended, err := agent.EndCodexFailover()
-				if err != nil {
-					log.Println("codex failover:", err)
-				}
-				// the threads Codex has open keep the gateway's address
-				// they began with: a relay serves them there on Codex's
-				// own sign-in once the gateway has let go (codexrelay;
-				// idkatbro on X: 503 "Unknown error" till magpie reopened)
-				if ended {
-					if err := agent.RelayOpenCodex(); err != nil {
-						log.Println("codex relay:", err)
-					}
-				}
-			}
-			// the compactions magpie made in Codex's threads written as
-			// Codex's own, for the threads no Codex has open: with magpie
-			// gone they still go on (LukeMa on X)
-			agent.PortCodexRollouts(3 * time.Second)
-			restoreAgentsOnQuit()
-			updates.install(false)
+			finishDesktopShutdown()
 		},
 		// Wails exits on some webview errors; say why before it does.
 		ErrorHandler: func(err error) { webView2Failed(h.app, err) },

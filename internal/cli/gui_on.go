@@ -26,6 +26,7 @@ func runGUI(showMain bool, link string) error {
 var openApp = func(showMain bool, link string) error {
 	proc.UserPath()
 	gui.Started = ownSignals // once Wails handles them: it quits through OnShutdown
+	gui.StopRuntime = stopGUIRuntime
 	return gui.Run(version, showMain, link)
 }
 
@@ -58,7 +59,12 @@ var openPanel = func() error {
 	proc.UserPath()
 	gui.OpenPanel = true
 	gui.Started = ownSignals // once Wails handles them: it quits through OnShutdown
+	gui.StopRuntime = stopGUIRuntime
 	return gui.Run(version, false, "")
+}
+
+func stopGUIRuntime() {
+	stopRuntimeHelpers(hostsOnSignal)
 }
 
 // startLog has the app write its log to a file as well as stderr
