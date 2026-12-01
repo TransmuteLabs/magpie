@@ -1015,7 +1015,8 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 func (s *Server) compactCapped(on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
 	c := candidate{p: *on, model: model, rest: on.ID}
 	now := time.Now()
-	h := s.nearCapHeld(c, now)
+	// Native compaction has no handed-off account lane at this point.
+	h := s.nearCapHeld(c, now, 0)
 	if h == nil {
 		return "", time.Time{}, false
 	}
