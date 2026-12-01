@@ -256,15 +256,23 @@ func (s *Server) PromptTextWithPolicy(policy settings.RequestTextPolicy, id int6
 // for the item clicked next. False when the body can't be read: the
 // archive kept only its start, or masking failed.
 func ArchivedPromptText(from provider.Protocol, body []byte, id int64, kind string, withText bool, tokens int) (PromptText, bool) {
+	return ArchivedPromptTextWithPolicy(settings.ReadRequestTextPolicy(), from, body, id, kind, withText, tokens)
+}
+
+// ArchivedPromptTextWithPolicy reuses the preview policy from the archive read.
+func ArchivedPromptTextWithPolicy(policy settings.RequestTextPolicy, from provider.Protocol, body []byte, id int64, kind string, withText bool, tokens int) (PromptText, bool) {
 	if !slices.Contains(partOrder, kind) {
 		return PromptText{}, false
 	}
-	body, done, ok := archivedMasked(id, body)
+	body, done, ok := archivedMasked(policy, id, body)
 	defer done()
 	if !ok {
 		return PromptText{}, false
 	}
 	pt, ok := promptTextOf(from, body, id, kind, withText, tokens)
+	if !policy.Use(nil) {
+		return PromptText{}, false
+	}
 	pt.From = "archive"
 	return pt, ok
 }
@@ -309,26 +317,37 @@ var lastArchived = archivedBodyCache{ttl: archivedBodyTTL, now: time.Now}
 
 // archivedMasked is body lean and masked, its pictures held for the
 // reader until done is called.
-func archivedMasked(id int64, body []byte) (masked []byte, done func(), ok bool) {
+func archivedMasked(policy settings.RequestTextPolicy, id int64, body []byte) (masked []byte, done func(), ok bool) {
 	none := func() {}
-	if len(body) == 0 {
+	if policy.Hidden || len(body) == 0 {
 		return nil, none, false
 	}
 	sum := sha256.Sum256(body)
-	lastArchived.Lock()
-	if lastArchived.id == id && lastArchived.sum == sum && lastArchived.body != nil {
+	var cached []byte
+	var cachedImages []int64
+	// Invalidation holds the policy lock before taking the cache lock.
+	if !policy.Use(func() {
+		lastArchived.Lock()
+		defer lastArchived.Unlock()
+		if lastArchived.id != id || lastArchived.sum != sum || lastArchived.body == nil {
+			return
+		}
 		now := lastArchived.now()
 		if lastArchived.ttl > 0 && now.Sub(lastArchived.when) > lastArchived.ttl {
 			lastArchived.dropLocked()
-		} else {
-			lastArchived.when = now
-			b, images := lastArchived.body, lastArchived.images
-			holdImages(images)
-			lastArchived.Unlock()
-			return b, func() { letGoImages(images) }, true
+			return
 		}
+		lastArchived.when = now
+		cached, cachedImages = lastArchived.body, lastArchived.images
+		holdImages(cachedImages)
+	}) {
+		return nil, none, false
 	}
-	lastArchived.Unlock()
+	if cached != nil {
+		return cached, func() { letGoImages(cachedImages) }, true
+	}
+
+	// Masking may read settings and invoke SDK code. It runs outside both locks.
 	body, images := leanImages(body, true)
 	if len(body) > promptBodyMax {
 		letGoImages(images)
@@ -339,16 +358,24 @@ func archivedMasked(id int64, body []byte) (masked []byte, done func(), ok bool)
 		return nil, none, false
 	}
 	if retained := retainedPromptBody(masked); retained != nil {
-		lastArchived.Lock()
-		old := lastArchived.images
-		holdImages(images) // the cache owns a separate reference from this reader
-		lastArchived.id, lastArchived.sum, lastArchived.body, lastArchived.images, lastArchived.when = id, sum, retained, images, lastArchived.now()
-		if lastArchived.ttl > 0 {
-			lastArchived.sweep.arm(lastArchived.ttl, lastArchived.sweepExpired)
+		if !policy.Use(func() {
+			lastArchived.Lock()
+			defer lastArchived.Unlock()
+			old := lastArchived.images
+			holdImages(images) // the cache owns a separate reference from this reader
+			lastArchived.id, lastArchived.sum, lastArchived.body, lastArchived.images, lastArchived.when = id, sum, retained, images, lastArchived.now()
+			if lastArchived.ttl > 0 {
+				lastArchived.sweep.arm(lastArchived.ttl, lastArchived.sweepExpired)
+			}
+			letGoImages(old)
+		}) {
+			letGoImages(images)
+			return nil, none, false
 		}
-		lastArchived.Unlock()
-		letGoImages(old)
 		masked = retained
+	} else if !policy.Use(nil) {
+		letGoImages(images)
+		return nil, none, false
 	}
 	return masked, func() { letGoImages(images) }, true
 }

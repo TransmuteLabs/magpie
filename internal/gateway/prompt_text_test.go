@@ -3,10 +3,13 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/masking"
@@ -147,7 +150,7 @@ func TestPromptTextBoundsMaskedBodies(t *testing.T) {
 	tr.keepBody(4, provider.Anthropic, []byte(small), true)
 
 	masked := make([]byte, promptBodyMax)
-	tr.maskedBody(4, masked)
+	tr.maskedBody(4, masked, nil)
 	if _, done, ok := tr.keptBodyOf(1); ok {
 		done()
 		t.Fatal("masking kept the oldest prompt past the shared byte limit")
@@ -159,7 +162,7 @@ func TestPromptTextBoundsMaskedBodies(t *testing.T) {
 	}
 
 	tr.keepBody(5, provider.Anthropic, []byte(small), true)
-	tr.maskedBody(5, make([]byte, promptBodyMax+1))
+	tr.maskedBody(5, make([]byte, promptBodyMax+1), nil)
 	if _, done, ok := tr.keptBodyOf(5); ok {
 		done()
 		t.Fatal("kept a masked prompt over the per-body limit")
@@ -202,7 +205,7 @@ func TestArchivedPromptDoesNotKeepOversizedMask(t *testing.T) {
 		lastArchived.Unlock()
 	})
 
-	got, done, ok := archivedMasked(archiveID, archive)
+	got, done, ok := archivedMasked(settings.ReadRequestTextPolicy(), archiveID, archive)
 	defer done()
 	if !ok || !bytes.Equal(got, masked) {
 		t.Fatal("the current archive read lost its masked result")
@@ -212,6 +215,113 @@ func TestArchivedPromptDoesNotKeepOversizedMask(t *testing.T) {
 	lastArchived.Unlock()
 	if retained {
 		t.Fatal("the archive cache kept a masked prompt over the per-body limit")
+	}
+}
+
+type blockingArchiveMasker struct {
+	masking.Masker
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (m blockingArchiveMasker) JSONHitsContext(_ context.Context, body []byte) ([]byte, []gwmw.Hit) {
+	if bytes.Contains(body, []byte("pending archive preview")) {
+		close(m.entered)
+		<-m.release
+	}
+	return body, nil
+}
+
+func TestArchivePreviewPrivacyInvalidatesCacheAndInFlightMask(t *testing.T) {
+	fresh(t)
+	if err := settings.SaveForm(settings.Settings{Redact: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	policy := settings.ReadRequestTextPolicy()
+	entered, release := make(chan struct{}), make(chan struct{})
+	remove := gwmw.Mask(blockingArchiveMasker{entered: entered, release: release})
+	t.Cleanup(remove)
+
+	var workers sync.WaitGroup
+	var released sync.Once
+	unblock := func() { released.Do(func() { close(release) }) }
+	defer func() {
+		unblock()
+		workers.Wait()
+		lastArchived.Lock()
+		lastArchived.dropLocked()
+		lastArchived.Unlock()
+	}()
+
+	cached := dsBigPNG(64<<10, "archive-privacy-cached")
+	pending := dsBigPNG(64<<10, "archive-privacy-pending")
+	imageKept := func(image string) bool {
+		keptImages.Lock()
+		defer keptImages.Unlock()
+		_, ok := keptImages.bySum[sha256.Sum256([]byte(image))]
+		return ok
+	}
+	archiveKept := func() bool {
+		lastArchived.Lock()
+		defer lastArchived.Unlock()
+		return lastArchived.body != nil || len(lastArchived.images) != 0 || lastArchived.sweep.timer != nil
+	}
+
+	if _, ok := ArchivedPromptTextWithPolicy(policy, provider.Chat, imageBody(cached), 12001, PartChat, true, 0); !ok {
+		t.Fatal("initial archive preview was not readable")
+	}
+	if !archiveKept() || !imageKept(cached) {
+		t.Fatal("initial preview and its image were not cached")
+	}
+
+	body := bytes.Replace(imageBody(pending), []byte(`"look"`), []byte(`"pending archive preview"`), 1)
+	read := make(chan bool, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		_, ok := ArchivedPromptTextWithPolicy(policy, provider.Chat, body, 12002, PartChat, true, 0)
+		read <- ok
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("archive preview did not reach the masker")
+	}
+	if !imageKept(pending) {
+		t.Fatal("the blocked preview never acquired its image")
+	}
+
+	saved := make(chan error, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		saved <- settings.SaveForm(settings.Settings{Redact: true, HideRequestText: true}, true)
+	}()
+	select {
+	case err := <-saved:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("privacy save waited for archive masking")
+	}
+	if archiveKept() || imageKept(cached) {
+		t.Error("disabling previews retained the cached archive body or its image")
+	}
+	if err := settings.SaveForm(settings.Settings{Redact: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	select {
+	case ok := <-read:
+		if ok {
+			t.Error("the old preview became readable after off and on")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("archive preview did not finish after masking was released")
+	}
+	if archiveKept() || imageKept(pending) {
+		t.Fatal("the invalidated preview repopulated the cache or retained its image")
 	}
 }
 

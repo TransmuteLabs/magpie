@@ -47,6 +47,10 @@ var requestTextServers struct {
 
 func init() {
 	settings.OnRequestTextInvalidated(func() {
+		lastArchived.Lock()
+		lastArchived.dropLocked()
+		lastArchived.Unlock()
+
 		requestTextServers.Lock()
 		defer requestTextServers.Unlock()
 		for ref := range requestTextServers.live {

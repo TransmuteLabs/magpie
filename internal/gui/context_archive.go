@@ -214,9 +214,13 @@ func archivedPromptText(rw http.ResponseWriter, r *http.Request, policy settings
 	if route.Prompt != nil {
 		tokens = route.Prompt.Tokens
 	}
-	pt, ok := gateway.ArchivedPromptText(c.from, []byte(c.request.Body), id, kind, withText, tokens)
+	pt, ok := gateway.ArchivedPromptTextWithPolicy(policy, c.from, []byte(c.request.Body), id, kind, withText, tokens)
 	if !ok {
-		writeGone(rw, "unread")
+		if !policy.Use(nil) {
+			writeGone(rw, "hidden")
+		} else {
+			writeGone(rw, "unread")
+		}
 		return gateway.PromptText{}, false
 	}
 	return pt, true

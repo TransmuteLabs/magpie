@@ -12,6 +12,7 @@ import (
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // dsBigPNG is a picture's base64 of about n bytes, unlike any other of
@@ -189,6 +190,7 @@ func imageBody(imgs ...string) []byte {
 // when the archived body naming it is replaced. It used to stay until
 // keptImagesMax (128 MB) pushed it out, in memory and never shown again.
 func TestKeptImagesGoWithTheirBodies(t *testing.T) {
+	policy := settings.ReadRequestTextPolicy()
 	n0, size0 := keptImagesHolding()
 	a, b, c := dsBigPNG(64<<10, "gone-a"), dsBigPNG(64<<10, "gone-b"), dsBigPNG(64<<10, "gone-c")
 	kept := func(im string) bool {
@@ -232,7 +234,7 @@ func TestKeptImagesGoWithTheirBodies(t *testing.T) {
 	}
 
 	// the archived body's pictures go when another is read
-	arch, adone, ok := archivedMasked(900, imageBody(c))
+	arch, adone, ok := archivedMasked(policy, 900, imageBody(c))
 	if !ok || !strings.Contains(string(arch), imageRef) {
 		t.Fatalf("archive: %v %.200s", ok, arch)
 	}
@@ -240,7 +242,7 @@ func TestKeptImagesGoWithTheirBodies(t *testing.T) {
 	if !kept(c) {
 		t.Fatal("c went with the archived body still last read")
 	}
-	if _, adone, ok = archivedMasked(901, imageBody(b)); !ok {
+	if _, adone, ok = archivedMasked(policy, 901, imageBody(b)); !ok {
 		t.Fatal("archive 901 not read")
 	}
 	adone()
@@ -253,7 +255,7 @@ func TestKeptImagesGoWithTheirBodies(t *testing.T) {
 	if !kept(b) {
 		t.Fatal("b went while the last archived body names it")
 	}
-	if _, adone, ok = archivedMasked(902, imageBody()); !ok {
+	if _, adone, ok = archivedMasked(policy, 902, imageBody()); !ok {
 		t.Fatal("archive 902 not read")
 	}
 	adone()
