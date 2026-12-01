@@ -62,7 +62,7 @@ func HasTranscript(agent string) bool {
 		return false
 	}
 	switch agent {
-	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "omp", "cursor", "opencode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes":
+	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "omp", "cursor", "opencode", "zcode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes":
 		return true
 	}
 	return false
@@ -454,7 +454,7 @@ func readNativeHistoryParts(ctx context.Context, s Session, read historyRead, ad
 		}
 	}
 	switch s.Agent {
-	case "opencode":
+	case "opencode", "zcode":
 		return openCodeTranscript(ctx, s, spokenOnly, add)
 	case "cursor":
 		return cursorTranscript(ctx, s.Path, spokenOnly, add)

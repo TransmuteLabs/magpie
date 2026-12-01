@@ -19,6 +19,9 @@ import (
 
 func TestCarryUsesDelegatedSourceRoutes(t *testing.T) {
 	carrySetup(t)
+	// Only Codex is installed in this fixture. The delegated route to OMP
+	// below is provided by the extension.
+	agentThere = func(agent string) bool { return agent == "codex" }
 	if err := SetReads(nil, map[string]bool{"claude": true, "pi": true}); err != nil {
 		t.Fatal(err)
 	}

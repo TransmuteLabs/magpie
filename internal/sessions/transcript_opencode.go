@@ -19,7 +19,18 @@ func openCodeTranscript(ctx context.Context, s Session, spokenOnly bool, add fun
 	// opened and given back under it, and read from without it
 	mu.Lock()
 	release := useDBs()
-	files := openCodeFiles()
+	var files []file
+	if s.Agent == "zcode" {
+		// the listing's join counts every message of every session, and
+		// took ~20s on a large database (zcode_titles.go): a transcript
+		// needs the one session's rows
+		f, ok := zcodeFileOf(s)
+		if ok {
+			files = []file{f}
+		}
+	} else {
+		files = openCodeFiles()
+	}
 	mu.Unlock()
 	defer func() {
 		mu.Lock()
@@ -29,6 +40,12 @@ func openCodeTranscript(ctx context.Context, s Session, spokenOnly bool, add fun
 	for _, f := range files {
 		if f.m().sid != s.ID {
 			continue
+		}
+		if s.Agent == "zcode" {
+			if z, ok := f.m().oc.(zcDB); ok {
+				return zcodeTranscriptRows(ctx, z, s.ID, spokenOnly, add)
+			}
+			return ErrNoTranscript
 		}
 		if v, ok := f.m().oc.(ocV2DB); ok {
 			rows, err := v.db.QueryContext(ctx, "SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq", s.ID)
