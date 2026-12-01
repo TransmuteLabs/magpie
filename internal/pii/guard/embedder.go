@@ -92,10 +92,10 @@ func loadEmbedNet(path string) (*net, error) {
 	}
 	var missing error
 	get := func(name string, dtype int, dims ...int64) *tensor {
-		t := ts[name]
 		if missing != nil {
-			return t
+			return nil
 		}
+		t := ts[name]
 		if t == nil {
 			missing = fmt.Errorf("the model has no %s", name)
 			return nil
@@ -153,18 +153,13 @@ func loadEmbedNet(path string) (*net, error) {
 		return out
 	}
 	// mats are matrices [k, n_i] as one [k, Σn_i], by column
-	mats := func(k int64, names ...string) qmat {
+	mats := func(k, width int64, names ...string) qmat {
 		var parts []*tensor
 		var scales []float32
 		var zps []int32
 		n := 0
 		for _, name := range names {
-			q := ts[name+"_quantized"]
-			if q == nil || len(q.dims) != 2 {
-				get(name+"_quantized", tInt8, k, -1)
-				return qmat{}
-			}
-			q = get(name+"_quantized", tInt8, k, q.dims[1])
+			q := get(name+"_quantized", tInt8, k, width)
 			s := scalar(name + "_scale")
 			z := get(name+"_zero_point", tInt8)
 			if missing != nil {
@@ -177,17 +172,9 @@ func loadEmbedNet(path string) (*net, error) {
 			}
 			n += int(q.dims[1])
 		}
-		m := qmat{k: int(k), n: n, w: make([]int8, int(k)*n), scale: scales, zp: zps, sum: make([]int32, n)}
-		c := 0
+		m := qmat{k: int(k), n: n, scale: scales, zp: zps}
 		for _, q := range parts {
-			pn := int(q.dims[1])
-			for pc := 0; pc < pn; pc, c = pc+1, c+1 {
-				for r := 0; r < m.k; r++ {
-					v := int8(q.raw[r*pn+pc])
-					m.w[c*m.k+r] = v
-					m.sum[c] += int32(v)
-				}
-			}
+			m.src = append(m.src, q.raw)
 		}
 		return m
 	}
@@ -211,26 +198,28 @@ func loadEmbedNet(path string) (*net, error) {
 		// value, the attention's output, up and down
 		b := 1525 + 13*i
 		name := func(off int) string { return fmt.Sprintf("onnx::MatMul_%d", b+off) }
-		l.qkv = mats(hidden, name(0), name(1), name(4))
+		l.qkv = mats(hidden, hidden, name(0), name(1), name(4))
 		l.qkvBias = append(append(fl(p+"attention.self.query.bias", hidden), fl(p+"attention.self.key.bias", hidden)...), fl(p+"attention.self.value.bias", hidden)...)
-		l.attnOut = mats(hidden, name(10))
+		l.attnOut = mats(hidden, hidden, name(10))
 		l.attnBias = fl(p+"attention.output.dense.bias", hidden)
 		l.ln1w = fl(p+"attention.output.LayerNorm.weight", hidden)
 		l.ln1b = fl(p+"attention.output.LayerNorm.bias", hidden)
-		l.up = mats(hidden, name(11))
+		l.up = mats(hidden, inter, name(11))
 		l.upBias = fl(p+"intermediate.dense.bias", inter)
 		l.smooth = ones
-		l.down = mats(inter, name(12))
+		l.down = mats(inter, hidden, name(12))
 		l.downBias = fl(p+"output.dense.bias", hidden)
 		l.ln2w = fl(p+"output.LayerNorm.weight", hidden)
 		l.ln2b = fl(p+"output.LayerNorm.bias", hidden)
-		if missing == nil && (l.qkv.n != 3*hidden || l.attnOut.n != hidden || l.up.n != inter || l.down.n != hidden) {
-			missing = fmt.Errorf("layer %d's matmuls are %d %d %d %d wide", i, l.qkv.n, l.attnOut.n, l.up.n, l.down.n)
-		}
 	}
 	if missing != nil {
 		return nil, missing
 	}
-	nt.word = slices.Clone(nt.word)
+	// Keep mapped weights in place. On the heap, copy just the word
+	// table so it does not retain the entire ONNX file.
+	if !ts["embeddings.word_embeddings.weight_quantized"].mapped {
+		nt.word = slices.Clone(nt.word)
+	}
+	fillMats(path+".prep", nt.mats())
 	return nt, nil
 }

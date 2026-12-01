@@ -290,8 +290,20 @@ func imageGenOff() (map[string]any, bool) {
 // imageMCPDraw starts generate_image's drawing and answers with what it
 // made, or, while it is still drawing after imageMCPWithin, with its id.
 func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]any {
+	j, refused := s.imageDraw(r, raw, imageMCPBase(r))
+	if refused != nil {
+		return refused
+	}
+	return s.imageMCPAwait(r, j, true)
+}
+
+// imageDraw starts drawing what raw, generate_image's arguments, asks
+// for, as r's caller: the job, whose result names each image at its URL
+// under base, or the tool error it is refused with. The chat page draws
+// through it too (chatTurn.draw).
+func (s *Server) imageDraw(r *http.Request, raw json.RawMessage, base string) (*imageJob, map[string]any) {
 	if off, ok := imageGenOff(); ok {
-		return off
+		return nil, off
 	}
 	var a struct {
 		Prompt     string   `json:"prompt"`
@@ -305,14 +317,14 @@ func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]a
 		Resolution string   `json:"resolution"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return toolResult("invalid arguments: "+err.Error(), true)
+		return nil, toolResult("invalid arguments: "+err.Error(), true)
 	}
 	if strings.TrimSpace(a.Prompt) == "" {
-		return toolResult(GenerateImageTool+" needs a prompt", true)
+		return nil, toolResult(GenerateImageTool+" needs a prompt", true)
 	}
 	resolution, err := ImageTier(a.Resolution, a.Size)
 	if err != nil {
-		return toolResult(err.Error(), true)
+		return nil, toolResult(err.Error(), true)
 	}
 	req := map[string]any{"prompt": a.Prompt, "n": max(1, min(a.N, maxDrawings)), "response_format": "b64_json"}
 	// a model named goes to the images API named, so a gateway key's
@@ -320,7 +332,7 @@ func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]a
 	if strings.TrimSpace(a.Model) != "" {
 		ref, err := mediaModelFor(r, GenerateImageTool, a.Model)
 		if err != nil {
-			return toolResult(err.Error(), true)
+			return nil, toolResult(err.Error(), true)
 		}
 		req["model"] = ref
 	}
@@ -336,7 +348,7 @@ func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]a
 		for _, ref := range a.References {
 			src, err := mcpImageSrc(r, strings.TrimSpace(ref), GenerateImageTool)
 			if err != nil {
-				return toolResult(err.Error(), true)
+				return nil, toolResult(err.Error(), true)
 			}
 			size += len(src)
 			images = append(images, map[string]string{"image_url": src})
@@ -346,14 +358,13 @@ func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]a
 	who := access.Caller(r.Context())
 	release, err := reserveFor(r.Context(), who, int64(size), "", limitClock())
 	if err != nil {
-		return toolResult(err.Error(), true)
+		return nil, toolResult(err.Error(), true)
 	}
 	body, _ := json.Marshal(req)
 	path := "/v1/images/generations"
 	if edit {
 		path = "/v1/images/edits"
 	}
-	base := imageMCPBase(r)
 	// the drawing goes on when the call has answered: a job of its own,
 	// with the call's caller (its key, its agent) but not its end
 	in := inProcess(r, context.WithoutCancel(r.Context()), http.MethodPost, path, body)
@@ -365,7 +376,7 @@ func (s *Server) imageMCPDraw(r *http.Request, raw json.RawMessage) map[string]a
 		s.images(edit)(rec, in.WithContext(ctx))
 		return s.imageMCPDrawn(rec, who.KeyID, base, AskedTier(resolution, a.Size))
 	})
-	return s.imageMCPAwait(r, j, true)
+	return j, nil
 }
 
 // imageMCPDrawn is the tool result of the images API's answer: each image
@@ -679,6 +690,16 @@ func (s *Server) imageMCPStart(key string, use *mcpUse, draw func() map[string]a
 	return j
 }
 
+// forgetJob releases results whose job ID was never returned to a caller.
+func (st *imageMCPStore) forgetJob(id string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.jobs, id)
+	if delay, more := st.pruneExpiredLocked(st.clock()); more {
+		st.sweep.arm(delay, st.sweepExpired)
+	}
+}
+
 // imageMCPAwait waits up to imageMCPWithin for j. When dropOnDone is true
 // (the initial generate_image call, before j.id is ever exposed), a completed
 // job is dropped from the store immediately so its inline payload is not
@@ -690,13 +711,7 @@ func (s *Server) imageMCPAwait(r *http.Request, j *imageJob, dropOnDone bool) ma
 	case <-j.done:
 		mcpUseOf(r.Context()).from(j.use)
 		if dropOnDone {
-			st := &s.imageStore
-			st.mu.Lock()
-			delete(st.jobs, j.id)
-			if delay, more := st.pruneExpiredLocked(st.clock()); more {
-				st.sweep.arm(delay, st.sweepExpired)
-			}
-			st.mu.Unlock()
+			s.imageStore.forgetJob(j.id)
 		}
 		return j.result
 	case <-limit.C:

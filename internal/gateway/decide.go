@@ -190,6 +190,9 @@ func jevState(prev before, effort bool, text string) map[string]string {
 	if effort && prev.Effort != "" {
 		st["previous_message_reasoning"] = prev.Effort
 	}
+	if prev.Task != "" {
+		st["opening_task"] = prev.Task
+	}
 	if prev.User != "" {
 		st["previous_user_message"] = prev.User
 	}
@@ -220,6 +223,9 @@ func intentAsk(prev before) string {
 // naming only the state's keys that are there.
 func priorAsk(prev before) string {
 	var keys []string
+	if prev.Task != "" {
+		keys = append(keys, "`opening_task` (the user's first message in the conversation, the task it began with)")
+	}
 	if prev.User != "" {
 		keys = append(keys, "`previous_user_message` (the user's message before it)")
 	}
@@ -558,7 +564,7 @@ func (s *Server) askJev(ctx context.Context, wait time.Duration, p provider.Prov
 	// remote Jev is none of those members
 	if !p.SkipsRedaction() {
 		var err error
-		if text, prev.User, prev.Reply, prev.Tools, err = maskedState(ctx, text, prev.User, prev.Reply, prev.Tools); err != nil {
+		if text, prev.Task, prev.User, prev.Reply, prev.Tools, err = maskedState(ctx, text, prev.Task, prev.User, prev.Reply, prev.Tools); err != nil {
 			return verdict{}, err // fails closed: never sent unmasked
 		}
 	}
@@ -589,8 +595,8 @@ func (s *Server) askJev(ctx context.Context, wait time.Duration, p provider.Prov
 // maskedState masks what Jev is told of a turn, each as maskedText does:
 // the message, the turn before, and the latest tool calls with what they
 // gave back (a command's token, a printed .env).
-func maskedState(ctx context.Context, text, user, reply, tools string) (string, string, string, string, error) {
-	out := [4]string{text, user, reply, tools}
+func maskedState(ctx context.Context, text, task, user, reply, tools string) (string, string, string, string, string, error) {
+	out := [5]string{text, task, user, reply, tools}
 	var all maskHits
 	for i, v := range out {
 		if v == "" {
@@ -598,13 +604,13 @@ func maskedState(ctx context.Context, text, user, reply, tools string) (string, 
 		}
 		_, m, h, err := maskTextHits(ctx, v)
 		if err != nil {
-			return "", "", "", "", err
+			return "", "", "", "", "", err
 		}
 		out[i] = m
 		all.add(h)
 	}
 	noteMasked(nil, "decide", all, strings.Join(out[:], "\n"), 0, "", "")
-	return out[0], out[1], out[2], out[3], nil
+	return out[0], out[1], out[2], out[3], out[4], nil
 }
 
 // systemOne posts body to p's System One API and returns the answer,
@@ -875,12 +881,16 @@ func (s *Server) serveSystemOneBody(w http.ResponseWriter, r *http.Request, body
 	}
 	// a decision model the user disabled (#1867), or a group of them all
 	// disabled, is refused as a chat model is
-	if refuseOff(w, provider.Chat, q.Model) {
+	if refuseOff(w, r, provider.Chat, q.Model) {
 		return
 	}
 	// a routing group of decision models: each of them in turn
 	// (decide_group.go)
 	if g, ms, ok, status, err := decisionGroupOf(q.Model); err != nil {
+		if !decideTold(r, q.Model) {
+			writeError(w, provider.Chat, http.StatusNotFound, unknownModel(r, q.Model, ""))
+			return
+		}
 		writeError(w, provider.Chat, status, err.Error())
 		return
 	} else if ok {
@@ -895,6 +905,10 @@ func (s *Server) serveSystemOneBody(w http.ResponseWriter, r *http.Request, body
 		if st := provider.DecideRouteStatus(err); st == http.StatusNotFound && s.systemOneByDecisions(w, r, body, q.Model) {
 			return
 		}
+		if !decideTold(r, q.Model) {
+			writeError(w, provider.Chat, http.StatusNotFound, unknownModel(r, q.Model, ""))
+			return
+		}
 		writeError(w, provider.Chat, provider.DecideRouteStatus(err), err.Error())
 		return
 	}
@@ -905,13 +919,16 @@ func (s *Server) serveSystemOneBody(w http.ResponseWriter, r *http.Request, body
 		asked = p.ID + "/" + model
 	}
 	if msg, off := modelOff(p, model, asked); off {
-		writeError(w, provider.Chat, http.StatusForbidden, msg)
+		writeError(w, provider.Chat, http.StatusForbidden, toldOff(r, asked, msg))
 		return
 	}
 	// a gateway key held to some models (#882) is refused another; a
 	// decision model is a model, and System One asks one directly
 	if keyWho, held := keyHolds(r); held && !modelAllowed(keyWho, p, model) {
 		st, msg := keyModelRefusal(w, keyWho, p.ID+"/"+model)
+		if st == http.StatusForbidden && asked != p.ID+"/"+model {
+			msg = keyModelError(keyWho, asked) // as asked: where magpie found it is not the key's to learn
+		}
 		writeError(w, provider.Chat, st, msg)
 		return
 	}

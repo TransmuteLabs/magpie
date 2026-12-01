@@ -169,6 +169,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie gateway-key groups [add <name> <account>...|set <group> <account>...|rename <group> <name>|remove <group>]   named account groups a key's accounts can name
   magpie gateway-key quotas <id> [on|off]   whether a key held to a budget, models or accounts is told the quotas of what it may use
   magpie gateway-key concurrency <id> [<n>|off]   at most n of a key's requests at once; the rest wait their turn
+  magpie gateway-key sessions <id> [<n>|off]   at most n of a key's conversations at once; a new one past them is turned away until one has been idle 30 minutes
   magpie gateway-key mcp <id> [all|none|<server>|<server>/<tool> ...]   the MCP servers and tools a key may use
   magpie gateway-key access <id> [read-only|full]   read-only: the key reads quotas and usage (GET /, /v1/magpie/quotas, /v1/magpie/usage) and uses no model, MCP server or write
   magpie gateway-key admin <id> [off|local|any]   let the key manage providers, accounts and gateway keys through /v1/magpie/admin/ (local: from this computer only)
@@ -973,6 +974,7 @@ func set(a *agent.Agent, key, value string) error {
 	}
 	before := f.Get()
 	wired := a.Wired()
+	linked := agent.LinkedOf(a)
 	// a magpie model picked on an agent not connected yet connects it
 	// first, as the Agents page's picker does (#1900): the agent is wired
 	// in, and Disconnect puts back what it had before
@@ -1003,6 +1005,7 @@ func set(a *agent.Agent, key, value string) error {
 			fmt.Println(muted.Render("  ↻ " + n))
 		}
 	}
+	saidLinked(linked)
 	return nil
 }
 
@@ -1048,6 +1051,7 @@ func showField(a *agent.Agent, f *agent.Field) error {
 // took the model they had set away with magpie's)
 func disconnect(a *agent.Agent) error {
 	before := a.Values()
+	linked := agent.LinkedOf(a)
 	if err := a.Disconnect(); err != nil {
 		return err
 	}
@@ -1068,7 +1072,17 @@ func disconnect(a *agent.Agent) error {
 			fmt.Println(muted.Render("  ↻ " + n))
 		}
 	}
+	saidLinked(linked)
 	return nil
+}
+
+// saidLinked prints what a change switched in the agents linked to the
+// one changed (agent.Linked: Orca with the Codex it runs), so neither
+// moves unsaid (eerttreeeert on X)
+func saidLinked(l agent.Linked) {
+	if said := l.Said(); said != "" {
+		fmt.Println(muted.Render("  ↻ " + said))
+	}
 }
 
 // goneDefault says what `magpie <id> default` did for the agent of a

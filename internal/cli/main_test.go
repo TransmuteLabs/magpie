@@ -55,6 +55,7 @@ func TestMain(m *testing.M) {
 	if role := os.Getenv(sdkExitEnv); role != "" {
 		os.Exit(sdkExitChild(role))
 	}
+	testenv.NoTestLog() // #8401
 	os.Exit(testenv.RunIn(m, func(string) { testenv.Offline() }))
 }
 

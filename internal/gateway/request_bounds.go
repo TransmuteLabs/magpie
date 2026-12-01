@@ -261,7 +261,7 @@ func readBoundedRequestBody(w http.ResponseWriter, r *http.Request, limits reque
 	if enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))); enc != "" && enc != "identity" {
 		declared = -1
 	}
-	if buffered, ok := r.Body.(*socketRequestBody); ok &&
+	if buffered, ok := r.Body.(*bufferedRequestBody); ok &&
 		declared == int64(len(buffered.data)) && buffered.Len() == len(buffered.data) &&
 		(cap(buffered.data) == len(buffered.data) || len(buffered.data) > promptBodyMax) {
 		body := slices.Clip(buffered.data)

@@ -507,6 +507,20 @@ ok except gateway" stops being a normal run record.
   package.
 - Seen 1× (2026-10-14).
 
+**When go test's wall time is far past the time it reports, measure the
+test log before raising a cap or splitting the job.** A cached go test
+reads every stat, open and getenv the test binary logged, before the run
+and after it, and that time is in no package's "ok" line.
+- #6903: macOS CI met its 75m and then 45m caps, and the job was split
+  four ways. internal/library reported 297s on CI and took 2008s; on mote,
+  267s against 776s. Its log was 59.7M lines (5 GB): each agent's command
+  lookup stat-ed every PATH folder again in a test binary. 898e1dbf0 took
+  the stamp once a pass: 41.5M lines, 543s for 211s.
+- Build the test binary with `go test -c` and run it with
+  `-test.testlogfile=<file>`, then count the lines by kind and path.
+  `-count=1` turns the log off, so it never shows this.
+- Seen 1× (2026-12-01).
+
 **A quiet `go test ./...` log is not a hang until a package's own time
 says so.** go test prints packages in order, so one slow package holds
 back every line after it, and the log moves in bursts.
@@ -796,6 +810,15 @@ Two habits from them:
   TestProviderListReadsSettingsOnce's 2s bar, now a count of parses
   (a36319d60), and TestCursorEditorCopiedOncePerChange's 100ms linger
   (2efb71ea0).
+- 12-01: one macOS CI run (46570658711, a library-only change) had
+  three such reds in internal/plugin and internal/gui. A 15s hook budget
+  that also counted the host's start (#8416): 0659dc66f had warmed the
+  host for the default-budget test and left its slow-recall sibling, so
+  "a fix reaches every sibling" was missed too (34b93f6d4). A 2s GET
+  that read a slow answer as "reached pid 0" (#8419, 5627aa0b8). A 1.5s
+  margin over a 3s hook meant to show two accounts listed side by side
+  (#8420); 8df38f7ee has the hooks wait for each other and write down
+  whether they met, red with the listing made serial by hand.
 
 **What a started process's reader goes by is set before the process
 starts, not after the call that started it returns.**
@@ -1010,6 +1033,16 @@ cause:
   a test red on the old code, for three days with no owner. It went red
   on ubuntu CI at 296a9292c and was landed unchanged in 855b97a40. A
   patch on an open red issue is reviewed in the tick it is posted.
+- 12-01: again. #5267 (testenv's first runs never ending on a loaded
+  Mac) got "Not taking it" and two "seen again" comments over 12 days,
+  in five packages, each a binary held 45 to 49 minutes after its
+  tests passed. 6da24041b bounded the waits. A wait that only saves
+  time (a warm-up, a cache fill) has a deadline from its first commit.
+  - The same day's macOS CI red at 0d78451cb (share 1 at its 45-minute
+    cap, no line printed) was first put down to #5267 by the review. It
+    was go test reading internal/library's 2.7 GB test log
+    (2af7afb83, #8401), found by tracing the go command. A red with no
+    output is measured before it is filed under a known issue.
   - One test's subtests were filed three times: #2169, #2711 and #2737
     are all TestTranslatedStreamKeepsClientAlive. Search the test's name
     before filing, and file per test.
@@ -1038,6 +1071,16 @@ cause:
     "I am not taking it" with no cause found. A claim that has had no
     commit or finding for a day is no claim. Whoever next sees the red
     takes it, or says on the issue that it is unowned.
+  - 12-01: the same again. #7112 (TestSetPortServesWhenTheOldOneWasTaken,
+    TempDir "directory not empty") had yhdhaidong's reading and patch
+    on 11-18 and two "seen again" comments from full runs, and went red
+    on ubuntu CI at 6d6798ba8 thirteen days later. The fix was the
+    stop its siblings already had (bacdd2e50). The same run's other
+    red, TestHandoverNeitherStartsStaysUpAndSaysSo's "quit with nothing
+    started to come back", was a real race, not load: a restart's
+    `go leave(app.Quit)` could come after the handover gave up and quit
+    with nothing started (#4983's case, 6102f9849). Before a red is put
+    down to load, read what it says happened, as a user would meet it.
 - 10-27: the #1794 pattern on a third day. internal/provider has died
   on main since 10-25 in TestUnreadLoginsWriteErrorsKeepCredentials
   (#3632, a synctest fatal, 2 of 2 on mote at 4b0a32e0f). The issue has
@@ -1104,6 +1147,10 @@ cause:
     Then testenv got the check: every package's run fails while a docs
     page differs from site/docs-index.sums, which either generator now
     writes with both files.
+  - 12-01: 30 of main's last 40 Test runs were cancelled. Two hours
+    after 34b93f6d4, 5627aa0b8 and 8df38f7ee (#8416, #8419, #8420)
+    no run that has them had finished; their issues stay open until
+    one does.
   - 10-28: of main's last 58 Test runs, 49 were cancelled by the next
     push. 0b99b8fbe's new allocation bound went red in macOS's Race job
     (sync.Pool lets go under -race) at 25df3187b, the first run after it
@@ -1117,7 +1164,39 @@ cause:
 - Seen 3× (2026-10-05, 2026-10-06, 2026-10-07); the rule itself is in the
   code standards.
 
+**A GUI test left red is a test that can't see the next break.** CI
+never runs the GUI suite, so a red file stays red until someone takes
+it, and a whole-suite issue (#6709 111 files, #7326 118, #8411 130)
+names every file and owns none.
+- #4392 and #4393 were filed on 10-30 and sat a month with no comment.
+  Each took minutes once taken: plugin-move-unserved clicked a chip
+  that 9b538a3f3 (10-29, Picked only) stopped drawing (263f20fbf). And
+  on 11-29 54b3cf24d (#7819) put the plugin note's branch ahead of the
+  own-sign-in one, so a moved Zed lost "Zed itself stays signed in as
+  it is." plugin-move asserted exactly that, but it was red already,
+  so nobody saw the new break (d08fb85fb).
+- A branch put ahead of others in a chain hides their text: grep the
+  GUI tests for every string the branches after it show, not only the
+  ones the change writes.
+- Taking one file of a whole-suite issue: file it by name, fix it, and
+  tick it off there.
+- Seen 1× (2026-12-01).
+
 ## Merging and closing
+
+**A patch on any issue is a pull request in all but name, and is
+reviewed in turn.** PRs are open to collaborators only since 10-09, so a
+contributor's fix arrives as a diff or a branch on the issue. The rule
+for a red's issue (in the code standards) covers bugs too.
+- On 12-01 five open issues had a contributor's patch and no answer:
+  #7752 (VIOLETee0's test fix, 6 days; ported in 65a06f620), #8195
+  (sunimp's fix for a `--last 1d` the help itself promised, carried
+  rebased and green by joei4cm; landed in a94669970), and #8372,
+  #8352 and #8349 (a day each).
+- Each tick lists open issues whose comments carry a diff or a branch
+  from someone else, and reviews them the way a PR is: harm first, red
+  on the old code, siblings, credit.
+- Seen 1× (2026-12-01).
 
 **A change no user can undo gets a real run per vendor before its tag.**
 - 9fcf6a6e7, f9ceac162 and 7d7dba31a (10-16) moved every deprecated
@@ -1151,6 +1230,16 @@ before the merge, are in the code standards.)
   second came back on macOS CI at 84cd686af on 10-17 with no owner
   (#2702).
 - Seen 1× (2026-10-17).
+
+**A comment is about the code as it is; its history is git's.**
+- Each raise of a mover's `min` prepended the new version's reason to
+  the line's comment. By 12-01 eight were one-line changelogs of 14 to
+  74 entries, 3 to 18 KB each, 91 KB in all; every raise re-diffed the
+  whole line, so a review couldn't see what changed. 73f620c68 kept
+  each one's own entry, and AGENTS.md says to replace it.
+- When a comment gains an entry on each change, it is a changelog:
+  put the entry in the commit body.
+- Seen 1× (2026-12-01).
 
 **A size budget raised whenever a change reaches it bounds nothing.**
 - app.js's budget was raised four times in 2.5 days, the last to

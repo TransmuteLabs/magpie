@@ -1189,7 +1189,16 @@ lifetime with `runTTLFor`:
   `withCaller` takes it off what comes in, so no vendor is sent it.
   `default` gives `claudeRunTTL`: this computer's own pick, or an hour,
   as Claude Code keeps it on a subscription.
-- Else the marks decide, five minutes for a mark with no ttl.
+- Else the marks decide, five minutes for a mark with no ttl. That
+  reading is Claude Code's alone (by its `claude-cli/` User-Agent, or
+  the agent another magpie named), whose 5m pick is a mark with no ttl,
+  and an opted-in client's (`X-Magpie-Cache-Marks: client`). Any other
+  client's marks that name no ttl are the API's default, not a pick
+  (`bareMarksNoPick`, `Request.bareTTL`), and its run goes on to
+  `claudeRunTTL`: a third-party desktop assistant's `{"type":"ephemeral"}`
+  gave every run `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, and a chat paused
+  past five minutes wrote its whole prompt again (#8260). Its explicit
+  `"ttl":"5m"` is still kept.
 - Else `claudeRunTTL`.
 
 Claude Code marks five minutes with no ttl, whether its user picked them
@@ -1210,7 +1219,8 @@ marks decide as before. Chat and Responses requests carry no marks and
 keep `claudeRunTTL`; warmup and usage runs have no request and keep it
 too (`cleanClaudeEnv`). `TestAskedCacheTTL`,
 `TestClaudeRunKeepsTheUsersCacheTTL`, `TestClaudeCacheTTLFromAMagpieOnly`,
-`TestClaudeCacheTTLOf`, `TestClaudeCacheTTLReachesTheRemoteMagpie`.
+`TestClaudeCacheTTLOf`, `TestClaudeCacheTTLReachesTheRemoteMagpie`,
+`TestThirdPartyBareMarksPickNothing`.
 
 ## Client-placed cache marks (#1717)
 
@@ -1724,6 +1734,14 @@ is either refused or kept and then taken out by `removeRun`.
   is never told and whose fields (`cch`, `cc_prompt_id`, `cc_prev_req`…)
   change every turn; with it in, no next turn found its run (#1638). The
   exact match is that key, from `nextTurn`'s split of the next request.
+- `hashMessages` reads a text or tool result without the tag
+  billion-context (bili) starts it with, `<acp tokens="…" type="…"
+  time="…">mNNNNN</acp>` and a newline (`withoutContextTag`, #8189). bili
+  sits between Claude Code and magpie and tags every message, the reply
+  too, but the reply only from the request after the one it answered.
+  With the tag in, no next turn found its run, and each was told to a new
+  Claude Code with the whole conversation written to the cache again.
+  `TestContextTaggedConversationGoesOnInItsRun` holds it.
 - It also keeps a `looseTurn`: the same settings without the tools, the
   message count, the conversation before the last turn (hashed; its system
   prompt also without the billing line), and the
@@ -2477,6 +2495,21 @@ again as the reply begins (`relay`'s `begin`), once the turn's own
 `rate_limit_event` is in. A run on Claude Code's own home that has moved to
 another account says nothing (`ClaudeCodeMovedOff`), as its event isn't
 kept either.
+Each window also gets its `anthropic-ratelimit-unified-<window>-status`
+(`allowed`, `allowed_warning` or `rejected`) when Claude Code told one
+for it (gakiclin1 on X): the window's own in the event's
+`unifiedWindows` (Claude Code reads it from the reply's `-5h-status`,
+`-7d-status` headers; the tap does the same in the interactive mode), or
+the event's `status` on the window its `rateLimitType` names, Anthropic's
+representative claim, when that window tells none of its own
+(`claudeLimits`). It is kept beside the share and reset it came with and
+said only while the window kept is that one (`claudeStatusTold`): a later
+reading of the window without a status, a `/usage` read of another share,
+or a renewal leaves it off, and the second `limitHeaders` takes back one
+the first set. Any other value is dropped (`ClaudeLimitStatus`), as
+Claude Code drops it. The unified `-status`, `-representative-claim` and
+the overage headers aren't said on a reply that succeeded (#7405 is about
+the 429's).
 An event names only some windows (often `five_hour` alone): the rest
 stand as last kept, after a restart as `quotas.json` kept them, when
 they haven't renewed since (`keptClaudeWindows`; ifccod7391564 on X: the

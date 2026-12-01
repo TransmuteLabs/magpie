@@ -27,10 +27,15 @@ type OpenCodeModel struct {
 	Entry any    `json:"entry"`
 }
 
-// OpenCodeModels returns the catalog identity and magpie's models for
-// OpenCode, in OpenCode 2's words when two; set by the agent package,
+// OpenCodeModels is magpie's models for OpenCode, in OpenCode 2's words
+// when two, their variants for the protocol api (the provider's in
+// OpenCode's config, "" for Chat Completions); set by the agent package,
 // which writes OpenCode's config.
-var OpenCodeModels func(ctx context.Context, caller string, two bool) (catalog string, models []OpenCodeModel)
+var OpenCodeModels func(two bool, api string) []OpenCodeModel
+
+// OpenCodeModelsForCaller also returns the catalog identity used to generate
+// the list, so visibility and key filtering use that same catalog.
+var OpenCodeModelsForCaller func(ctx context.Context, caller string, two bool, api string) (catalog string, models []OpenCodeModel)
 
 // The agent adapter checks the exact caller against the current SDK binding.
 // A usage prefix such as opencode can hide a profile installed since startup.
@@ -49,12 +54,17 @@ func openCodeCatalogCaller(r *http.Request) string {
 // openCodeModels answers /v1/models?format=opencode and =opencode2:
 // {"models": [{"id", "entry"}]}, a list so the order stays magpie's (a
 // JSON object's integer-like keys come first in JavaScript). Only the
-// models of OpenCode's catalog the key asking may use (keyListed).
+// models of OpenCode's catalog the key asking may use (keyListed). api
+// is the protocol the plugin's provider is on, its variants in that
+// protocol's words.
 func openCodeModels(w http.ResponseWriter, r *http.Request, two bool) {
 	agent := "opencode"
 	list := []OpenCodeModel{}
-	if OpenCodeModels != nil {
-		agent, list = OpenCodeModels(r.Context(), openCodeCatalogCaller(r), two)
+	api := r.URL.Query().Get("api")
+	if OpenCodeModelsForCaller != nil {
+		agent, list = OpenCodeModelsForCaller(r.Context(), openCodeCatalogCaller(r), two, api)
+	} else if OpenCodeModels != nil {
+		list = OpenCodeModels(two, api)
 	}
 	shown, _ := provider.CatalogFor(agent)
 	may := map[string]bool{}

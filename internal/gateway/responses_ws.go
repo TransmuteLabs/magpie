@@ -1197,13 +1197,13 @@ func escapedSize(raw []byte) int {
 	return len(raw) + 5*(bytes.Count(raw, []byte("<"))+bytes.Count(raw, []byte(">"))+bytes.Count(raw, []byte("&")))
 }
 
-// socketRequestBody reads immutable turn bytes. GetBody has its own cursor.
-type socketRequestBody struct {
+// bufferedRequestBody passes immutable turn bytes between request readers.
+type bufferedRequestBody struct {
 	bytes.Reader
 	data []byte
 }
 
-func (*socketRequestBody) Close() error { return nil }
+func (*bufferedRequestBody) Close() error { return nil }
 
 // request is the POST a turn stands for: the upgrade's own request, its
 // URL, Host, address and headers, with the turn as its body.
@@ -1252,7 +1252,7 @@ func (rs *responsesSocket) request(ctx context.Context, body []byte, hasClientMe
 			req.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
 		}
 	}
-	req.Body = &socketRequestBody{Reader: *bytes.NewReader(body), data: body}
+	req.Body = &bufferedRequestBody{Reader: *bytes.NewReader(body), data: body}
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))

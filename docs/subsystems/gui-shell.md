@@ -1348,8 +1348,36 @@ on `#view-groups`, cleared once the page is hidden) and always where the
 header has no tab of its own for the page; beside the sidebar, opened from
 its own tab, it has none. Escape does the same while the button shows and
 nothing on the page takes it: not in a field, nor with a group's editor,
-Import or Select open, nor under a modal. The app has no ⌘[ anywhere, so
-none here (`routing-groups-back.test.cjs`).
+Import or Select open, nor under a modal (`routing-groups-back.test.cjs`).
+⌘[ and the mouse's Back take it too, as every sub-page's back control
+(below).
+The mouse's side buttons go Back and Forward through the window's sub-pages
+as a browser's do (xMopf7RF on X: Usage › Requests › a request, whose
+`‹ Requests` the Back button didn't take), and so do ⌘[ / ⌘] on the Mac and
+Alt+← / Alt+→ elsewhere, outside a text field. The app keeps no history
+(`show` only replaces the URL), so one handler, `backforward.js` (imported
+by app.js in the window, not the panel or a browser page), takes Back as
+the back control in sight: an element marked `data-back`, a page's own
+before the header's `#navBack` (a request's `.led-req-back`, a redaction's
+detail, Routing's `.rt-gback` and a shared group's). It runs the control's
+`onclick` with the reader's event, so the page's own guard asks before
+unsaved work goes (Routing's group editor, the provider editor through
+`show`) and `scrollOnPurpose` puts the list back where it was. A control's
+`forward()`, read before Back runs, says how to open again what Back closed;
+Forward is offered only while the page is still the one Back left, so
+anything opened meanwhile drops it. Nothing happens, and nothing scrolls,
+with no back control in sight, under a dialog or menu, or while one runs.
+`#navBack`'s click moved into the module too. Engines differ in what they
+hand the page: Chromium (WebView2) sends button 3 and 4 and would go back in
+its own history on the mouseup, so that is cancelled; the Mac's WebKit
+sends button 3 and 4 as mousedown, mouseup and auxclick (tried on mote with
+CGEvent's other buttons); WebKitGTK 2.52 sends both as button 0 with only
+an auxclick (its `WebEventFactory` knows buttons 1 to 3), so on the GTK 3
+build `side_buttons` in [`titlebar_gtk3.go`](../../internal/gui/titlebar_gtk3.go)
+connects to the web view's `button-press-event`, which runs before
+WebKit's, and sets `window.magpieSide` to which button it was for the
+auxclick that follows. The GTK 4 build and native WebView2 weren't tried.
+See `back-forward.test.cjs`.
 The page's New group goes through `newGroup`, which asks before replacing a
 dirty group draft; Cancel retains the draft and Discard opens the new editor.
 `newGroupWith` applies the same guard when creating a group from a model and
@@ -1911,15 +1939,24 @@ while the new version starts (#4521). See `TestUpdateInATerminalRestartsTheAppWi
 A restart magpie makes by itself (Settings' Restart automatically,
 `magpie update` from a terminal, a Remote magpie's ask, another copy
 replacing this one's binary; `restartBySelf` in
-[`update.go`](../../internal/gui/update.go)) comes back in the tray
-alone, with no window, on every system, and takes no focus
-([`quiet_restart.go`](../../internal/gui/quiet_restart.go)). It used to
-bring the window back when it was up (#2096), minimised if it was
-(#3495), and eating_dream on X, with checks every half hour, had it put
-back over their work after every update. A restart the user clicked
-opens the window as it was. An older version restarting into this one
-still asks for its window as it was, and its mark (`<seconds>
-minimised`) is still read. See `TestRestartBySelfComesBackToTheTray`.
+[`update.go`](../../internal/gui/update.go)) brings the main window
+back when it was open (StringKe on X: after an update only the menu bar
+icon was left), at its saved place and size, maximised if it was
+(`placeMain`), and leaves it closed when it was closed (`mainAsLeft`,
+`bySelfWindow`). A window minimised at the restart comes back minimised
+on Windows (#3495) and not at all on the Mac (#5926). The window comes
+back behind the app in front, so it never covers the user's work
+(eating_dream on X, who had it put back over their work after every
+update, which is why 269e54de5 brought nothing back for a while): on
+the Mac `showQuietly` shows it through Wails, so its close button
+works, at alpha 0, orders it back and restores its alpha (`showBehind`
+in [`space_darwin.go`](../../internal/gui/space_darwin.go)); on
+Windows the no-activate hook keeps it from activating. Linux brings
+none back, since its quiet show still asks for focus (#6634). The mark
+(`<seconds>[ minimised]`, [`quiet_restart.go`](../../internal/gui/quiet_restart.go))
+tells the new version the restart was quiet. A restart the user clicked
+opens the window as it was. See `TestRestartBySelfBringsTheWindowBack`
+and `TestQuietShowStaysBehind` (an AppKit run).
 
 A restart magpie makes by itself also waits while the user is using one of
 magpie's own windows (BESTLJP0412 on X: the window closed and came back
@@ -1944,8 +1981,13 @@ or, without handover, settles after a request, and the window alone when
 nothing is in flight (T3tzuu on X: no Claude subscription, and the line
 named its replies). A restart the user asked for (the pill,
 Settings › Version, the tray) never waits for it. A window left open
-and unused for longer is not in use, so the restart still comes. See
+and unused for longer is not in use, so the restart still comes. It
+also waits while the main window is full screen (StringKe on X: the
+window came back out of its Space, `heldAt` asks `inFullscreen`, set in
+app.go; `fullHeld` lets `/api/update` say `using` without asking the
+main thread under the updater's lock). See
 `TestAutoRestartWaitsWhileTheWindowIsUsed`,
+`TestAutoRestartWaitsWhileTheWindowIsFullScreen`,
 `TestTerminalUpdateWaitsWhileTheWindowIsUsed` and `update-using.test.cjs`.
 
 The app and `magpie web` open together each have an updater of their own

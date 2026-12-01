@@ -694,6 +694,9 @@ type Server struct {
 	// the requests in flight of each gateway key with a MaxConcurrency,
 	// and those waiting their turn (key_slots.go)
 	keyLanes lanes
+	// the conversations active on each gateway key, and on each key or
+	// account of a provider, with a MaxSessions (session_cap.go)
+	keySessionSet, acctSessions sessionSet
 	// each account's one turn at a time near its usage cap (cap_near.go)
 	nearCap nearCaps
 	// what a turn spends on each account, for nearCap (cap_near.go)
@@ -1257,7 +1260,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handler(sharedListener bool) http.Handler {
 	mux := s.routes()
-	next := s.protocolEntry(keyLimited(agentHeld(s.keySlots(mux, mux))))
+	next := s.protocolEntry(keyLimited(agentHeld(s.keySessions(mux, s.keySlots(mux, mux)))))
 	next = readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(s.keptBodyRequests(s.accountTaskRequests(next)))))
 	next = retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(next))))))
 	if sharedListener {
@@ -2585,8 +2588,10 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	r = withClone(r, provider.Anthropic, body)
 	named := unprefixed(model)
+	stood := false // put on another model, as serve says it moved it
 	if m := claudeTierStandIn(r, agentOf(r), model); m != "" {
 		model = m // counted on the model the request will go to
+		stood = true
 	}
 	model, _ = askedAt(model) // counted as the model, whatever its effort
 	id := unprefixed(model)
@@ -2601,18 +2606,23 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	if pick.Moved() {
 		id = pick.To
+		stood = true
 	}
 	p, model, ok := provider.Resolve(id)
 	// a gateway key held to some models (#882) counts no tokens on one it
 	// may not use, as it would be refused serving it
-	if countHeld(w, r, provider.Anthropic, id) {
+	askedName := named
+	if stood {
+		askedName = id
+	}
+	if countHeld(w, r, provider.Anthropic, id, askedName) {
 		return
 	}
 	// a routing group held to some accounts counts on one of them, or
 	// the local estimate says the count, as for a key's (countOn)
 	r = heldByGroupAt(r, id)
 	// nor on one the user disabled (#1867)
-	if countOff(w, provider.Anthropic, id) {
+	if countOff(w, r, provider.Anthropic, id) {
 		return
 	}
 	// nor on a decision model or a group of them, which hold no
@@ -2965,10 +2975,10 @@ func (s *Server) gemini(w http.ResponseWriter, r *http.Request) {
 	case "countTokens":
 		// a gateway key held to some models (#882) counts no tokens on one
 		// it may not use, as it would be refused serving it
-		if countHeld(w, r, provider.Gemini, model) {
+		if countHeld(w, r, provider.Gemini, model, model) {
 			return
 		}
-		if countOff(w, provider.Gemini, model) { // nor a disabled one (#1867)
+		if countOff(w, r, provider.Gemini, model) { // nor a disabled one (#1867)
 			return
 		}
 		s.geminiCount(w, model, body)
@@ -3258,6 +3268,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		return m
 	}
+	// Claude Code's auto mode check, which the usage caps set on accounts
+	// and keys don't hold (capsPass), told before the body is changed
+	passCaps := capsPass(r, agent, from, body)
 	if m := classifierStandIn(agent, from, asked, body); m != "" {
 		// Claude Code's auto mode classifier on its sonnet tier, which
 		// follows a main model /model has moved: the model it moved to
@@ -3363,7 +3376,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// left goes on without the rest (provider.membersIn)
 	if msg, off := idOff(asked); off {
 		call.Status, call.Error = 403, "model disabled"
-		writeError(w, from, 403, msg)
+		writeError(w, from, 403, toldOff(r, asked, msg))
 		turnedAway()
 		return
 	}
@@ -3372,30 +3385,34 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	}
 	if !ok {
 		call.Status, call.Error = 404, "unknown model"
-		if off, isOff := provider.SwitchedOff(asked); isOff {
+		// how a provider or group the gateway key wasn't given stands is
+		// not its to read: such a key is told magpie knows no such model,
+		// with only the models it may use (aiandcloud on X)
+		told := nameTold(r, asked)
+		if off, isOff := provider.SwitchedOff(asked); isOff && told {
 			call.Error = "provider switched off"
 			writeError(w, from, 404, switchedOff(off, call.Model))
 			turnedAway()
 			return
 		}
-		msg := unknownModel(call.Model, "")
+		msg := unknownModel(r, call.Model, "")
 		if moved != nil && asked != call.Model {
 			// magpie put it on another model (Claude Desktop's moves), and
 			// that one is gone: name it, not the one the client asked for,
 			// which magpie serves (#6719: "magpie knows no model X; did
 			// you mean X?")
-			msg = unknownModel(asked, fmt.Sprintf(" (magpie sent this request for %q there)", call.Model))
+			msg = unknownModel(r, asked, fmt.Sprintf(" (magpie sent this request for %q there)", call.Model))
 		}
-		if g, ok := provider.DisabledGroup(asked); ok {
+		if g, ok := provider.DisabledGroup(asked); ok && told {
 			call.Error = "group switched off"
 			msg = fmt.Sprintf("the routing group %s is switched off in Magpie, so %q is not served; switch it on again on Magpie's Routing page to use it", g.Name, call.Model)
-		} else if g, _, ok := provider.FindGroup(asked); ok && g.Decides() {
+		} else if g, _, ok := provider.FindGroup(asked); ok && g.Decides() && told {
 			// a group of decision models answers System One, not this
 			call.Status, call.Error = 400, "a decision group"
 			writeError(w, from, 400, decisionGroupRefused(g))
 			turnedAway()
 			return
-		} else if g, ok := emptyGroup(asked); ok {
+		} else if g, ok := emptyGroup(asked); ok && told {
 			// a group of its own with nothing in it now — its patterns
 			// match no model served (#766) — said so, not the whole list
 			msg = emptyGroupError(g)
@@ -3482,6 +3499,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			checked = g.Ref()
 		}
 		st, msg := keyModelRefusal(w, keyWho, checked)
+		if st == http.StatusForbidden && !(isGroup && groupBarred(keyWho, g)) && moved == nil && checked != call.Model {
+			// a model no stand-in moved is named as the client sent it,
+			// a bare id, an alias or auto/<model>: the provider magpie
+			// found it at is not the key's to learn (aiandcloud on X)
+			msg = keyModelError(keyWho, call.Model)
+		}
 		call.Status, call.Error = st, "model not allowed for the gateway key"
 		if st == http.StatusTooManyRequests {
 			call.Error, call.Usage.ErrType = msg, "gateway_key_limit"
@@ -3700,6 +3723,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		writeError(w, from, 400, videoRefused(call.Model, ""))
 		turnedAway()
 		return
+	}
+	if passCaps {
+		// the room a cap keeps on an account or key is the check's to use
+		// (maoye_eth on X): its fallbacks and groups are passed in plan
+		p.CapsPassed = true
+		ms = capsPassing(ms)
 	}
 	// a careful provider's capped accounts read again now where what is
 	// known of their usage is too old to send on (plugins#349)
@@ -4383,6 +4412,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		handed.waited = 0
 	}
 	policyRejected := false
+	// the conversation counted on the try's key or account, for its
+	// provider's MaxSessions (session_cap.go): let go as the next try
+	// begins, as one never answered there, and kept on the one that
+	// answers as the request ends. Told only when a limit asks: it may
+	// hash the conversation's opening
+	var convo, convoAt string
+	var convoLeave func(kept bool)
+	defer func() {
+		if convoLeave != nil {
+			answered := call.Status > 0 && call.Status < 400
+			convoLeave(answered)
+			if answered {
+				s.acctSessions.movedFrom(convo, convoAt)
+			}
+		}
+	}()
 	for i := 0; i < len(cands); i++ {
 		if failedRow != nil {
 			failedRow()
@@ -4395,6 +4440,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if onWay != nil {
 			onWay()
 			onWay = nil
+		}
+		if convoLeave != nil {
+			convoLeave(false)
+			convoLeave = nil
 		}
 		if outcome := extensionAttempt.Outcome(true); outcome != nil {
 			terminalOutcome = decisionFailure(outcome, extensionAttempt)
@@ -4516,6 +4565,39 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			failTo(w, kept, from, call.Status, cmp.Or(msg, call.Error))
 			break
+		}
+		if n := c.p.SessionLimit(); n > 0 {
+			if convo == "" {
+				convo = capSession(who.agent, r.Header, body)
+			}
+			leave, full, _ := s.acctSessions.enter([]sessionCap{{c.who(), n}}, convo)
+			if full != nil {
+				returnHanded()
+				// a conversation new to it, past the conversations its
+				// provider lets each key or account serve at once: the
+				// next is asked, as past one at capacity, with nothing
+				// held against this one (gakiclin1 on X)
+				msg := acctSessionsSaid(c.label(), n)
+				skipped = append(skipped, c.label()+": "+msg)
+				if i < len(cands)-1 {
+					continue
+				}
+				// every one left is full: the agent is told the failure
+				// of one asked before, else the limit. Not to be retried
+				// at once, nor to rest a magpie that uses this one as its
+				// remote for its conversations that go on here
+				if other != nil {
+					tellEarlier(other)
+					break
+				}
+				call.Status, call.Error, call.Usage.ErrType = http.StatusTooManyRequests, msg, "account_sessions"
+				if !kept.sent {
+					w.Header().Set("X-Should-Retry", "false")
+				}
+				failTo(w, kept, from, call.Status, call.Error)
+				break
+			}
+			convoLeave, convoAt = leave, c.who()
 		}
 		var nearUsed, nearAhead float64
 		var near bool
@@ -5923,7 +6005,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) {
 				t.Tries[len(t.Tries)-1] = try
 				if call.To != "" {
-					t.Usage = append(t.Usage, routeUsage(call.Provider, c.model, providerKeyID, call.Usage)...)
+					t.Usage = append(t.Usage, routeUsage(call.Provider, c.model, providerKeyID, call.Usage, try.Tier, try.TierServed)...)
 				}
 			})
 			skipped = append(skipped, c.label()+": "+call.Error)
@@ -5969,7 +6051,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) {
 				t.Tries[len(t.Tries)-1] = try
 				if call.To != "" {
-					t.Usage = append(t.Usage, routeUsage(call.Provider, c.model, providerKeyID, call.Usage)...)
+					t.Usage = append(t.Usage, routeUsage(call.Provider, c.model, providerKeyID, call.Usage, try.Tier, try.TierServed)...)
 				}
 			})
 			skipped = append(skipped, c.label()+": "+call.Error)
@@ -6926,7 +7008,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			t.TitleLink = &link
 		}
 		if call.To != "" {
-			t.Usage = append(t.Usage, routeUsage(call.Provider, model, providerKeyID, call.Usage)...)
+			t.Usage = append(t.Usage, routeUsage(call.Provider, model, providerKeyID, call.Usage, wentTier, call.Usage.Tier)...)
 		}
 		t.Tokens = call.Usage.Input + call.Usage.Output + call.Usage.CacheRead + call.Usage.CacheWrite
 		t.FirstReasoning, t.ReasoningHidden = call.FirstReasoning, call.ReasoningHidden
@@ -11189,7 +11271,25 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 	if stream {
 		return s.streamTranslated(w, r, p, from, to, request, model, zen, u)
 	}
-	res, actual, err := s.forwardTranslated(r.Context(), p, to, request, model, r.Header)
+	// asked whole of a provider the user added, as the client asked
+	// (wholeAsAsked), unless its backend turned that away for the model
+	whole := zen == nil && wholeAsAsked(p, to) && s.fits(p.ID, streamOnlyRefused(model), to)
+	asked := p
+	if whole {
+		asked.StreamOff = true
+	}
+	res, actual, err := s.forwardTranslated(r.Context(), asked, to, request, model, r.Header)
+	if err == nil && whole && badRequest(res.StatusCode) {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		res.Body.Close()
+		res.Body = io.NopCloser(bytes.NewReader(b))
+		if provider.StreamRequired(wordsOf(b)) {
+			// a backend that only streams: asked streamed, and so from
+			// then on (stream_refused.go)
+			s.markUnfit(p.ID, streamOnlyRefused(model), actual)
+			res, actual, err = s.forwardTranslated(r.Context(), p, to, request, model, r.Header)
+		}
+	}
 	if err != nil {
 		return writeError(w, from, 502, nameOnce(p, err.Error())), err.Error()
 	}

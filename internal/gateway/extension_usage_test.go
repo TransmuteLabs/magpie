@@ -89,7 +89,7 @@ func TestNormalizedExecutionUsageReachesAllMediaAccountingOwners(t *testing.T) {
 				matched = true
 				if len(route.Usage) != 2 || route.Usage[0].Input != 11 || route.Usage[1].Input != 17 ||
 					route.Usage[1].CacheWrite1h != 3 || route.Usage[1].ReportedCost == nil ||
-					route.Usage[1].PricingRecord().CostAt(catalog.Price{Input: 50}) != 0.002 {
+					route.Usage[1].PricingRecord(route.Time).CostAt(catalog.Price{Input: 50}) != 0.002 {
 					t.Fatalf("ordinary routing history lost deferred or monetary evidence: %+v", route.Usage)
 				}
 			}
@@ -110,13 +110,13 @@ func TestNormalizedExecutionUsageDoesNotInventCurrencyConversion(t *testing.T) {
 		record.ReportedCost.Currency != "EUR" || record.CostAt(catalog.Price{Input: 2}) == 42 {
 		t.Fatalf("a reported non-USD amount acquired an invented USD value: %+v", record)
 	}
-	routes := routeUsage("vendor", "model", "", totals)
-	if len(routes) != 1 || routes[0].PricingRecord().OwnCost != nil ||
+	routes := routeUsage("vendor", "model", "", totals, "", "")
+	if len(routes) != 1 || routes[0].PricingRecord(time.Time{}).OwnCost != nil ||
 		routes[0].ReportedCost.Currency != "EUR" {
 		t.Fatalf("routing history lost a non-USD reported amount: %+v", routes)
 	}
 	zero := 0.0
-	if routes := routeUsage("vendor", "model", "", Usage{Credits: &zero}); len(routes) != 1 {
+	if routes := routeUsage("vendor", "model", "", Usage{Credits: &zero}, "", ""); len(routes) != 1 {
 		t.Fatal("a measured zero credit amount disappeared with absent token counts")
 	}
 }

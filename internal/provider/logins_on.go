@@ -141,6 +141,8 @@ func (p Provider) alsoOnWithPicks(ctx context.Context) []Provider {
 	out := p.alsoOnContext(ctx, false)
 	for i, q := range out {
 		out[i] = withPicks(q, p)
+		// a request the caps don't hold is held by none of them
+		out[i].CapsPassed = p.CapsPassed
 	}
 	return out
 }

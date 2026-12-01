@@ -95,8 +95,9 @@ type RuleHit struct {
 	Stay *RuleStay `json:"stay,omitempty"`
 	// Step: within the turn, what the agent's tools said showed the model
 	// the turn's easy rule sent it to stuck (stepsOf), and the turn moved
-	// up to the rule a hard task matches, for the rest of it; set on the
-	// turn's requests after the move too, as they are held there
+	// up to the rule a hard task matches; set on the turn's requests after
+	// the move too, as they are held there, until a move down (Down)
+	// takes the turn back to its easy rule
 	Step *RuleStep `json:"step,omitempty"`
 	// Down: within the turn, the agent's tools showed the model the
 	// turn's hard rule sent it to changing files with nothing failing
@@ -238,10 +239,12 @@ type turnRule struct {
 	// cold is how long the vendor that answered last keeps the
 	// conversation cached unread (coldAfter); 0 is cacheCold
 	cold time.Duration
-	// step is the turn's move up within it (stepUp), held to its end
+	// step is the turn's latest move up within it (stepUp)
 	step *RuleStep
-	// down is the turn's move down within it (stepDown): once a turn, and
-	// never after a move up, so a turn can't swing between its members
+	// down is the turn's move down within it (stepDown): once a turn, so
+	// a turn can't swing between its members; up, down and up again is
+	// as far as it goes. Which of the two came last is the rule the turn
+	// is on (ruleIntent)
 	down *RuleStep
 }
 
@@ -393,10 +396,11 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		// what the turn's tools said, read before the lock, and only for a
 		// turn on its easy rule that could move up, or on its hard rule
 		// that could move down; what moving down would cost is reckoned
-		// here too, as it reads the catalog and the settings
+		// here too, as it reads the catalog and the settings. A turn moves
+		// down once at most: up, down and up again is as far as it goes
 		var steps *turnSteps
 		down, downCost := -1, (*RuleCost)(nil)
-		if had && tr.step == nil && tr.turn == turn {
+		if had && tr.turn == turn {
 			if tr.down == nil {
 				down = downRule(g, tr, q)
 			}
@@ -463,33 +467,36 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			turnRules.m[key] = next
 			return hit
 		}
-		if hit.Held && tr.step != nil {
-			hit.Step, hit.Down = tr.step, tr.down // moved up earlier in the turn, and held there
-		} else if up, ok := stepUp(g, ctx, tr, hit, q, steps); ok {
+		if up, ok := stepUp(g, ctx, tr, hit, q, steps); ok {
 			// held on the hard rule from here: the next turn reads it as
 			// on that rule (keepsMember's ruleIntent). A turn moved down
 			// before keeps that it was, and moves down no more
 			hit = up
 			hit.Down = tr.down
-			if !stale && live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil {
+			if !stale && live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == tr.step && cur.down == tr.down {
 				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, writeNow, size
 				cur.ruleIntent, cur.step = provider.IntentHard, hit.Step
 				turnRules.m[key] = cur
 			}
 			return hit
-		} else if hit.Held && tr.down != nil {
-			hit.Down = tr.down // moved down earlier in the turn, and held there
 		} else if dn, ok := stepDown(g, ctx, tr, hit, q, steps, down, downCost); ok {
 			// held on the easy rule from here, which a stuck round can
 			// still move up again (stepUp); the next turn reads it as on
-			// that rule
+			// that rule. A turn moved up before comes back down once its
+			// tools settle, as Shift-1 hands a turn back after a few
+			// requests, instead of spending the strong model's price on
+			// the rest of it; the trace names the latest move, this one
 			hit = dn
-			if !stale && live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == nil && cur.down == nil {
+			if !stale && live && cur.turn == tr.turn && cur.use == tr.use && cur.n == tr.n && cur.step == tr.step && cur.down == nil {
 				cur.use, cur.n, cur.at, cur.size = hit.Use, hit.N, writeNow, size
 				cur.ruleIntent, cur.down = provider.IntentEasy, hit.Down
 				turnRules.m[key] = cur
 			}
 			return hit
+		} else if hit.Held && tr.step != nil && (tr.down == nil || tr.ruleIntent == provider.IntentHard) {
+			hit.Step, hit.Down = tr.step, tr.down
+		} else if hit.Held && tr.down != nil {
+			hit.Down = tr.down
 		}
 		if had && !stale && !hit.Waits && live && cur.turn == tr.turn {
 			cur.at, cur.size = writeNow, size
@@ -529,6 +536,9 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		// what was said before it, for a follow-up that says little of
 		// its own (@HirotaNagai on X): from the same parsed, masked request
 		prev.User, prev.Reply = turnBefore(req)
+		// and the task the conversation began with, which the two
+		// latest messages of a long session seldom say
+		prev.Task = openingTask(req)
 		// and how the agent's latest tool calls went: "fix it" after a
 		// failed build is more work than its words say (Switchyard's
 		// judge sees them too)

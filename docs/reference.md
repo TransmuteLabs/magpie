@@ -442,8 +442,9 @@ keeps magpie's search; Settings › Models › Web search set to magpie's
 search for models that search by themselves wins over it.
 
 `magpie usage` (and `--csv`) takes `today`, `7d`, `30d` or `all`, each from a
-local midnight, or a window ending now: `--last 24h` (any Go duration, `90m`)
-or `--days 1.5`; the CSV then holds that window's calls only (#2075).
+local midnight, or a window ending now: `--last 24h` (any Go duration, `90m`,
+or days as `1d` and `1.5 days`) or `--days 1.5`; the CSV then holds that
+window's calls only (#2075).
 
 `magpie usage` also lists **upstream provider keys** to help check upstream bills.
 Each request records the fingerprint and saved name of the key that actually
@@ -2634,9 +2635,16 @@ and switch it, as Claude Code's does. With the setting off they offer the
 switch too, naming no account: picking one asks to turn the setting on
 first. magpie renews the account with
 Google first and keeps a copy of what agy had in `agy-keyring-backup.json`
-in magpie's folder. Quit agy and the Antigravity app first: one still
-running keeps the account it started on and writes it back over the
-switch, so magpie refuses, naming what is running, and changes nothing.
+in magpie's folder. agy and the Antigravity app keep the account they
+started on and write it back over a switch, so none is made while one
+runs or a turn is under way. A pick in the window is kept instead
+(jimlee0824v2 on X): with only the Antigravity app open, idle for two
+minutes, magpie quits it, switches agy and opens it again; otherwise a
+line says what it waits for, and magpie makes the switch once that has
+quit or finished, quitting and reopening the app then if it is still
+open and idle. A turn is never cut short, and an app still asking
+something in its window after the quit is left open. `magpie accounts
+switch` refuses as before, naming what is running, and changes nothing.
 agy started with a Gemini API key or Vertex AI in its environment isn't
 switched. The warm-up sends nothing on these accounts.
 

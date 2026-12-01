@@ -55,25 +55,30 @@ func openCodeEffortKey(path, agent string) string {
 	return "opencode-effort:" + path + ":" + agent
 }
 
-// openCodeOffered are the variants OpenCode has for model v, one of
-// magpie's as the config at path names it (v1 the gateway as the agent
-// reaches it), from the catalog id's list; levels leaves the fast ones out.
-// nil when v is not one of magpie's.
-func openCodeOffered(id, path, v1, v string, levels bool) []string {
-	return openCodeOfferedFrom(id, v1, v, levels, func(key string) (string, bool) { return edit.GetJSON(path, key) })
+// openCodeOffered are the variants OpenCode at a place has for model v,
+// one of magpie's as the config at path names it, from the catalog id's
+// list, on the protocol picked (opencode_protocol.go); levels leaves the
+// fast ones out. nil when v is not one of magpie's.
+func openCodeOffered(at place, id, path, v string, levels bool) []string {
+	return openCodeOfferedFrom(at, id, v, levels, func(key string) (string, bool) { return edit.GetJSON(path, key) })
 }
 
-func openCodeOfferedFrom(id, v1, v string, levels bool, get func(string) (string, bool)) []string {
+func openCodeOfferedFrom(at place, id, v string, levels bool, get func(string) (string, bool)) []string {
 	p, ref, ok := strings.Cut(v, "/")
-	if !ok || p == "" || p != magpieID && openCodeOwnGatewayProvider(ref, v1, get) != p {
+	if !ok || p == "" || p != magpieID && openCodeOwnGatewayProvider(ref, at.v1(), get) != p {
 		return nil
+	}
+	api := ""
+	if id == "opencode" {
+		api = openCodeProtocol(at)
 	}
 	for _, m := range sharedModels(id) {
 		if m.ID != ref {
 			continue
 		}
+		m.CodexFast = m.CodexFast && !levels
 		var out []string
-		for _, p := range openCodeVariants(m.Efforts, m.CodexFast && !levels) {
+		for _, p := range openCodeModelVariants(m, api) {
 			out = append(out, p.k)
 		}
 		return out

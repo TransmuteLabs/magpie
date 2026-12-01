@@ -152,14 +152,24 @@ func openCodeModelList(block any) []gateway.OpenCodeModel {
 }
 
 func init() {
-	gateway.OpenCodeModels = func(ctx context.Context, caller string, two bool) (string, []gateway.OpenCodeModel) {
-		catalog := extensionProfileCatalog(ctx, caller, "opencode")
-		block := magpieProviderJSONAt("opencode", catalog, gateway.URL())
-		if two {
-			block = openCodeNative(block)
-		}
-		return catalog, openCodeModelList(block)
+	gateway.OpenCodeModels = func(two bool, api string) []gateway.OpenCodeModel {
+		return openCodeDiscoveryModels("opencode", two, api)
 	}
+	gateway.OpenCodeModelsForCaller = func(ctx context.Context, caller string, two bool, api string) (string, []gateway.OpenCodeModel) {
+		catalog := extensionProfileCatalog(ctx, caller, "opencode")
+		return catalog, openCodeDiscoveryModels(catalog, two, api)
+	}
+}
+
+func openCodeDiscoveryModels(catalog string, two bool, api string) []gateway.OpenCodeModel {
+	if _, ok := openCodePackages[api]; !ok {
+		api = ""
+	}
+	block := magpieProviderJSONOn("opencode", catalog, gateway.URL(), api)
+	if two {
+		block = openCodeNative(block)
+	}
+	return openCodeModelList(block)
 }
 
 // openCodePluginFor is the plugin's source for magpie's block: the
@@ -168,8 +178,16 @@ func init() {
 func openCodePluginFor(block any) string {
 	b, _ := block.(map[string]any)
 	o, _ := b["options"].(map[string]any)
+	// the protocol the models' variants are for, which the plugin asks
+	// them on (opencode_protocol.go)
+	api := ""
+	for k, npm := range openCodePackages {
+		if npm == b["npm"] {
+			api = k
+		}
+	}
 	data, _ := json.Marshal(map[string]any{
-		"baseURL": o["baseURL"], "apiKey": o["apiKey"],
+		"baseURL": o["baseURL"], "apiKey": o["apiKey"], "api": api,
 		"v1": openCodeModelList(block), "v2": openCodeModelList(openCodeNative(block)),
 	})
 	return strings.Replace(openCodePluginSource, "__MAGPIE__", string(data), 1)
