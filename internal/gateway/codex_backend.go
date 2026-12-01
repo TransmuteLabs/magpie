@@ -1021,7 +1021,7 @@ func (s *Server) compactCapped(on *provider.Provider, model string, body []byte,
 		return "", time.Time{}, false
 	}
 	c.capped = h
-	ws := barredOf([]candidate{c}, c.p, false, provider.Responses, nil)
+	ws := s.barredOf([]candidate{c}, c.p, false, provider.Responses, nil)
 	if cp, ok := checkpointOf(body); ok && sealed {
 		msg, back := checkpointCappedError(model, cp, ws, now)
 		return msg, back, true
