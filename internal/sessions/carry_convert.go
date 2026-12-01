@@ -54,6 +54,29 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+// carryItem is one thing said in a conversation, in neither agent's form.
+type carryItem struct {
+	Kind   string   // user | assistant | call | result
+	Text   string   // what was said; a result's output
+	Images []string // a user's images, as data: URLs
+	// a call's: its tool and input, the shell line when it ran one, and
+	// the folder it ran in
+	Name    string
+	Input   string
+	Shell   string
+	Workdir string
+	ID      string // a call's, and its result's
+	IsError bool
+	// a call's result, once paired
+	Result string
+	Done   bool
+	Time   time.Time
+}
+
+// carryResultMax is the most of one tool's output carried over: the rest is
+// cut, as a model's context would have cut it.
+const carryResultMax = 64 << 10
+
 // CarryResult is a session carried over: the new one, and the line that
 // opens it in its folder.
 type CarryResult struct {
@@ -355,36 +378,56 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 	if !saysSomething(items) {
 		return CarryResult{}, errors.New("nothing was said in the session")
 	}
-	if sourceBeforePublish != nil {
-		sourceBeforePublish()
-	}
 	if err := check(); err != nil {
 		return CarryResult{}, err
+	}
+	// Check native files while the publisher still owns rollback. OpenCode
+	// imports through a separate process and has only the surrounding checks.
+	validate := func(result *CarryResult, published bool) error {
+		if published {
+			if sourceBeforePublish != nil {
+				sourceBeforePublish()
+			}
+			result.Command = resumeCommand("", to, result.ID, s.Cwd, result.Path)
+			if result.Command == "" {
+				return errors.New("native session conversion has no resume command")
+			}
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		return ctx.Err()
 	}
 	now := time.Now()
 	var result CarryResult
 	switch to {
 	case "claude":
-		result, err = writeClaudeCarry(s.Cwd, items, now)
+		result, err = writeClaudeCarry(s.Cwd, items, now, validate)
 	case "codex":
-		result, err = writeCodexCarry(targetPath, s.Cwd, items, now)
+		result, err = writeCodexCarry(targetPath, s.Cwd, items, now, validate)
 	case "opencode":
+		if sourceBeforePublish != nil {
+			sourceBeforePublish()
+		}
+		if err := check(); err != nil {
+			return CarryResult{}, err
+		}
 		result, err = writeOpenCodeCarry(s.Agent, s.Cwd, s.Title, items, now)
+		if err == nil {
+			result.Command = resumeCommand("", to, result.ID, s.Cwd, result.Path)
+			if result.Command == "" {
+				return CarryResult{}, errors.New("native session conversion has no resume command")
+			}
+			err = check()
+		}
 	case "grok":
-		result, err = writeGrokCarry(targetPath, s.Cwd, s.Title, items, now)
+		result, err = writeGrokCarry(targetPath, s.Cwd, s.Title, items, now, validate)
 	case "pi":
-		result, err = writePiCarry(s.Cwd, items, now)
+		result, err = writePiCarry(s.Cwd, items, now, validate)
 	case "omp":
-		result, err = writeOmpCarry(s.Cwd, s.Title, items, now)
+		result, err = writeOmpCarry(s.Cwd, s.Title, items, now, validate)
 	}
 	if err != nil {
-		return CarryResult{}, err
-	}
-	result.Command = resumeCommand("", to, result.ID, s.Cwd, result.Path)
-	if result.Command == "" {
-		return CarryResult{}, errors.New("native session conversion has no resume command")
-	}
-	if err := check(); err != nil {
 		return CarryResult{}, err
 	}
 	if info, err := os.Lstat(storePath(result.Path)); err == nil {
@@ -773,7 +816,7 @@ func codexItem(p cxCarryPayload, at time.Time) []carryItem {
 		return []carryItem{{Kind: "call", Name: "shell", ID: p.CallID, Input: strings.Join(p.Action.Command, " "),
 			Shell: shellLine(p.Action.Command), Workdir: p.Action.WorkingDirectory, Time: at}}
 	case "function_call_output", "custom_tool_call_output":
-		return []carryItem{{Kind: "result", ID: p.CallID, Text: codexOutput(p.Output), Time: at}}
+		return []carryItem{{Kind: "result", ID: p.CallID, Text: sessionformat.CodexOutput(p.Output), Time: at}}
 	case "compaction", "compaction_summary":
 		// magpie's own summary is read; OpenAI's is encrypted for OpenAI only
 		if msg, ours := codexsummary.Message(p.EncryptedContent); ours && msg != nil {
@@ -894,31 +937,65 @@ func carryStamp(at, now time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
-// writeNew publishes a complete new session without replacing an existing file.
-func writeNew(path string, lines [][]byte) error {
-	dir := filepath.Dir(path)
+type carryPublicationCheck func(result *CarryResult, published bool) error
+
+type carryDocument struct {
+	name  string
+	lines [][]byte
+}
+
+// publishNativeCarry links the session's files without replacing existing ones.
+// Nesting the publishers keeps earlier files eligible for rollback until the
+// last file has passed the ownership check.
+func publishNativeCarry(result CarryResult, documents []carryDocument, checks ...carryPublicationCheck) (CarryResult, error) {
+	dir := filepath.Dir(result.Path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return CarryResult{}, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return CarryResult{}, err
 	}
 	defer root.Close()
-	_, err = extension.PublishSessionDocument(root, filepath.Base(path), func(out io.Writer) error {
-		for _, line := range lines {
-			if _, err := out.Write(line); err != nil {
-				return err
+	opened, err := root.Stat(".")
+	if err != nil {
+		return CarryResult{}, err
+	}
+	var publish func(int) error
+	publish = func(index int) error {
+		document := documents[index]
+		_, err := extension.PublishSessionDocument(root, document.name, func(out io.Writer) error {
+			for _, line := range document.lines {
+				if _, err := out.Write(line); err != nil {
+					return err
+				}
+				if _, err := io.WriteString(out, "\n"); err != nil {
+					return err
+				}
 			}
-			if _, err := io.WriteString(out, "\n"); err != nil {
-				return err
+			return nil
+		}, func(_ map[string]fs.FileInfo, published bool) error {
+			last := index == len(documents)-1
+			for _, check := range checks {
+				if err := check(&result, published && last); err != nil {
+					return err
+				}
 			}
-		}
-		return nil
-	}, func(map[string]fs.FileInfo, bool) error {
-		return nil
-	})
-	return err
+			current, err := os.Stat(dir)
+			if err != nil || !os.SameFile(opened, current) {
+				return errors.Join(extension.ErrActionChanged, err)
+			}
+			if published && !last {
+				return publish(index + 1)
+			}
+			return nil
+		})
+		return err
+	}
+	if err := publish(0); err != nil {
+		return CarryResult{}, err
+	}
+	return result, nil
 }
 
 // jsonLine is v as one line of JSON, <, > and & as they are, as the
@@ -948,7 +1025,7 @@ func randHex(n int) string {
 // cwd: <claude dir>/projects/<cwd as Claude names it>/<uuid>.jsonl, each
 // line naming the one before it as its parent, its fields in Claude Code's
 // order.
-func writeClaudeCarry(cwd string, items []carryItem, now time.Time) (CarryResult, error) {
+func writeClaudeCarry(cwd string, items []carryItem, now time.Time, checks ...carryPublicationCheck) (CarryResult, error) {
 	name, err := claudeProjectName(cwd)
 	if err != nil {
 		return CarryResult{}, err
@@ -1021,10 +1098,8 @@ func writeClaudeCarry(cwd string, items []carryItem, now time.Time) (CarryResult
 				"sourceToolAssistantUUID", by)
 		}
 	}
-	if err := writeNew(path, lines); err != nil {
-		return CarryResult{}, err
-	}
-	return CarryResult{Agent: "claude", ID: id, Path: path}, nil
+	return publishNativeCarry(CarryResult{Agent: "claude", ID: id, Path: path},
+		[]carryDocument{{filepath.Base(path), lines}}, checks...)
 }
 
 // ord is a JSON object whose fields are written in the order given, as the
@@ -1090,7 +1165,7 @@ func splitDataURL(u string) (string, string, bool) {
 // gives its own. Each user message and answer is written as Codex's own
 // event too, which its TUI shows a resumed session's history from. Codex
 // adds the thread to its state database itself when it opens it.
-func writeCodexCarry(home, cwd string, items []carryItem, now time.Time) (CarryResult, error) {
+func writeCodexCarry(home, cwd string, items []carryItem, now time.Time, checks ...carryPublicationCheck) (CarryResult, error) {
 	u, err := uuid.NewV7()
 	if err != nil {
 		return CarryResult{}, err
@@ -1153,8 +1228,6 @@ func writeCodexCarry(home, cwd string, items []carryItem, now time.Time) (CarryR
 			add(it.Time, "response_item", o("type", "function_call_output", "call_id", callID, "output", out))
 		}
 	}
-	if err := writeNew(path, lines); err != nil {
-		return CarryResult{}, err
-	}
-	return CarryResult{Agent: "codex", ID: id, Path: path}, nil
+	return publishNativeCarry(CarryResult{Agent: "codex", ID: id, Path: path},
+		[]carryDocument{{filepath.Base(path), lines}}, checks...)
 }

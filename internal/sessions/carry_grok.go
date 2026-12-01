@@ -209,7 +209,7 @@ func grokModel(dir string) string {
 
 // writeGrokCarry writes items as a new Grok Build session of the folder
 // cwd under dir.
-func writeGrokCarry(dir, cwd, title string, items []carryItem, now time.Time) (CarryResult, error) {
+func writeGrokCarry(dir, cwd, title string, items []carryItem, now time.Time, checks ...carryPublicationCheck) (CarryResult, error) {
 	u, err := uuid.NewV7()
 	if err != nil {
 		return CarryResult{}, err
@@ -290,15 +290,12 @@ func writeGrokCarry(dir, cwd, title string, items []carryItem, now time.Time) (C
 		"current_model_id", grokModel(dir), "chat_format_version", 1, "generated_title", title)
 	// updates.jsonl last: magpie lists a session by it, so it is listed
 	// once the rest is there
-	for _, f := range []struct {
-		name  string
-		lines [][]byte
-	}{{"chat_history.jsonl", chat}, {"summary.json", [][]byte{jsonLine(summary)}}, {"updates.jsonl", updates}} {
-		if err := writeNew(filepath.Join(folder, f.name), f.lines); err != nil {
-			return CarryResult{}, err
-		}
-	}
-	return CarryResult{Agent: "grok", ID: id, Path: filepath.Join(folder, "updates.jsonl")}, nil
+	return publishNativeCarry(CarryResult{Agent: "grok", ID: id, Path: filepath.Join(folder, "updates.jsonl")},
+		[]carryDocument{
+			{"chat_history.jsonl", chat},
+			{"summary.json", [][]byte{jsonLine(summary)}},
+			{"updates.jsonl", updates},
+		}, checks...)
 }
 
 // grokDescription is the description a run_terminal_command call needs:

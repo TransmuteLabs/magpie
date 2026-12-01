@@ -404,7 +404,7 @@ func piModelChoice(cwd string) (provider, model string) {
 }
 
 // writePiCarry writes items as a new Pi session of the folder cwd.
-func writePiCarry(cwd string, items []carryItem, now time.Time) (CarryResult, error) {
+func writePiCarry(cwd string, items []carryItem, now time.Time, checks ...carryPublicationCheck) (CarryResult, error) {
 	u, err := uuid.NewV7()
 	if err != nil {
 		return CarryResult{}, err
@@ -423,10 +423,8 @@ func writePiCarry(cwd string, items []carryItem, now time.Time) (CarryResult, er
 		lines = append(lines, jsonLine(o("type", "model_change", "id", id(), "parentId", nilIfEmpty(last),
 			"timestamp", carryStamp(now, now), "provider", provider, "modelId", model)))
 	}
-	if err := writeNew(path, lines); err != nil {
-		return CarryResult{}, err
-	}
-	return CarryResult{Agent: "pi", ID: sid, Path: path}, nil
+	return publishNativeCarry(CarryResult{Agent: "pi", ID: sid, Path: path},
+		[]carryDocument{{filepath.Base(path), lines}}, checks...)
 }
 
 // ompTitleSlot is omp's first line: the title in a line of 256 bytes
@@ -495,7 +493,7 @@ func ompFolderName(cwd string) string {
 }
 
 // writeOmpCarry writes items as a new omp session of the folder cwd.
-func writeOmpCarry(cwd, title string, items []carryItem, now time.Time) (CarryResult, error) {
+func writeOmpCarry(cwd, title string, items []carryItem, now time.Time, checks ...carryPublicationCheck) (CarryResult, error) {
 	u, err := uuid.NewV7()
 	if err != nil {
 		return CarryResult{}, err
@@ -514,8 +512,6 @@ func writeOmpCarry(cwd, title string, items []carryItem, now time.Time) (CarryRe
 	lines := [][]byte{slot, jsonLine(header)}
 	more, _ := piLines(cwd, "", items, now, piEntryIDs())
 	lines = append(lines, more...)
-	if err := writeNew(path, lines); err != nil {
-		return CarryResult{}, err
-	}
-	return CarryResult{Agent: "omp", ID: sid, Path: path}, nil
+	return publishNativeCarry(CarryResult{Agent: "omp", ID: sid, Path: path},
+		[]carryDocument{{filepath.Base(path), lines}}, checks...)
 }

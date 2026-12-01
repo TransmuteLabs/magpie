@@ -423,3 +423,44 @@ func TestConverterRetainsHistoryOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeGrokCarryRollsBackAfterSourceTakeover(t *testing.T) {
+	carrySetup(t)
+	t.Setenv("GROK_HOME", t.TempDir())
+	source, ok := Find("claude", carryClaude)
+	if !ok {
+		t.Fatal("missing source session")
+	}
+	pattern := filepath.Join(GrokDir(), "sessions", grokFolder(source.Cwd), "*", "updates.jsonl")
+	previous := sourceBeforePublish
+	t.Cleanup(func() { sourceBeforePublish = previous })
+	var folder string
+	sourceBeforePublish = func() {
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) == 0 {
+			return
+		}
+		if len(files) != 1 {
+			t.Fatal("expected one newly published Grok session", files)
+		}
+		folder = filepath.Dir(files[0])
+		for _, name := range []string{"chat_history.jsonl", "summary.json"} {
+			if _, err := os.Stat(filepath.Join(folder, name)); err != nil {
+				t.Fatal("missing Grok companion file", name, err)
+			}
+		}
+		delegateHistoryForTest(t, "claude")
+	}
+
+	result, err := CarryOver(source, "grok")
+	if !errors.Is(err, extension.ErrActionChanged) || result != (CarryResult{}) || folder == "" {
+		t.Fatalf("late source takeover did not reject publication: %+v, %v", result, err)
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("rejected Grok conversion left output: %v, %v", entries, err)
+	}
+}
