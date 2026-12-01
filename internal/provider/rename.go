@@ -166,6 +166,7 @@ func mapModelRefs(f *file, to func(string) string) {
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, to)
 		g.MapClassifiers(to)
 		g.Pick = to(g.Pick)
+		g.Review = to(g.Review)
 	}
 }
 

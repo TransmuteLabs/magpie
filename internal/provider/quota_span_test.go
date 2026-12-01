@@ -68,6 +68,7 @@ func TestQuotaSpanCarriesEveryWindowField(t *testing.T) {
 		"trayKind":  "the GUI's menu bar picker (gui.withTrayKinds)",
 		"trayExtra": "the GUI's menu bar picker (gui.withTrayKinds)",
 		"heldBy":    "the GUI's all-accounts sum (WithHeldWindows)",
+		"alertAt":   "the usage alert's own share (dueAlerts)",
 	}
 	names := func(t reflect.Type) map[string]bool {
 		out := map[string]bool{}
@@ -92,7 +93,7 @@ func TestQuotaSpanCarriesEveryWindowField(t *testing.T) {
 	bal := 6291.0
 	full := QuotaWindow{Balance: &bal, Unlimited: true, Name: "Credits", Used: 40, ResetsAt: &at, Display: "1 / 2", Text: true, Amount: 1, Limit: 2, Unit: "credits",
 		RunsOutAt: &at, RunsOut: 3, Outlasts: 4, Pool: "P", Lane: "images", Holds: &WindowHolds{}, HoldsWhy: "x", Spent: &bal, SpentSince: &at,
-		Error: "not read", AsOf: &at, Unknown: true, Aside: true}
+		Error: "not read", AsOf: &at, Unknown: true, Aside: true, Group: true}
 	got := quotaReport(t.Context(), []SubscriptionQuota{{Provider: "p", Windows: []QuotaWindow{full}}}, nil, nil, at)
 	b, _ := json.Marshal(got[0].Windows[0])
 	var m map[string]any

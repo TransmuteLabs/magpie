@@ -37,7 +37,7 @@ func applyGatewayHooks(w http.ResponseWriter, r *http.Request, from provider.Pro
 		return w, body, func() {}
 	}
 	// Derive provenance and identity once, before either runtime can enrich the
-	// body. Neither receives HTTP headers, auth, key names or peer addresses.
+	// body. Neither receives HTTP headers, key secrets or peer addresses.
 	info := sdk.GatewayContext{
 		Origin: gatewayOrigin(r), Protocol: string(from), Model: modelOf(body),
 		Stream: streamOf(body), Path: r.URL.Path, Agent: agentOf(r),
@@ -65,7 +65,7 @@ func applyGatewayHooks(w http.ResponseWriter, r *http.Request, from provider.Pro
 		run := plugin.GatewayBegin(r.Context(), body, plugin.GatewayContext{
 			Origin: info.Origin, Protocol: info.Protocol, Model: info.Model, Stream: info.Stream,
 			Path: info.Path, Agent: info.Agent, Session: info.Session, Kind: info.Kind,
-			Cwd: info.Cwd, Query: info.Query, Caller: pluginCaller(r.Context()),
+			Cwd: info.Cwd, Query: info.Query, Caller: pluginCaller(r.Context()), Key: hookKey(r),
 		})
 		waited()
 		if run != nil {

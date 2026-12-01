@@ -184,7 +184,10 @@ type QuotaSpan struct {
 	// Aside: using the window up doesn't stop the account
 	// (QuotaWindow.Aside): WorkBuddy's plan and extra credits beside its
 	// Total credits, which does
-	Aside          bool `json:"aside,omitempty"`
+	Aside bool `json:"aside,omitempty"`
+	// Group: a quota group the user named on a custom provider
+	// (QuotaWindow.Group); its name is theirs, not a window's to translate
+	Group          bool `json:"group,omitempty"`
 	amountPresence uint8
 }
 
@@ -291,7 +294,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 				AsOf: w.AsOf, Error: w.Error, Unknown: w.Unknown,
 				Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Balance: w.Balance,
 				amountPresence: w.amountPresence,
-				Spent:          w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Aside: w.Aside}
+				Spent:          w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Aside: w.Aside, Group: w.Group}
 			if allows != nil {
 				span.Holds, span.HoldsWhy = nil, ""
 			}

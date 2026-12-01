@@ -266,6 +266,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		// the record names the try that had it last, not the first
 		// planned (noteMaskedUntil)
 		m, noted := noteMaskedUntil(r, "systemone", hits, string(body), tr.ID, cs[0].p.ID, asked)
+		noteRulesAlone(r, hits)
 		if m != nil {
 			s.trace.update(tr, func(t *Route) { t.Masked = m })
 		}

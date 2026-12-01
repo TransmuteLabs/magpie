@@ -1597,6 +1597,9 @@ type aUsage struct {
 	// model's call, billed at its rates and in no total above (#6977).
 	// It is read, never told: anthropic() leaves it out.
 	Iterations []aIteration `json:"iterations,omitempty"`
+	// Quota: as cUsage's. It is read, never told: anthropic() leaves it
+	// out.
+	Quota json.RawMessage `json:"quota,omitempty"`
 }
 
 // aIteration is one entry of usage.iterations: "message" for the
@@ -1622,7 +1625,8 @@ type aOutputDetails struct {
 }
 
 func (u aUsage) usage() Usage {
-	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown}
+	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown,
+		Counted: quotaModel(u.Quota)}
 	if c := u.CacheCreation; c != nil {
 		out.cacheCreationReported = true
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0

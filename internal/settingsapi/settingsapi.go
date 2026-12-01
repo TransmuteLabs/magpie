@@ -353,7 +353,7 @@ func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) 
 	in.PluginOptions = cur.PluginOptions     // set on its own (plugin-option)
 	in.CheckinOff = cur.CheckinOff           // set on its own (checkin-account)
 	settings.CarryPerModel(&in, &cur)
-	in.Wallpaper = cur.Wallpaper // set on its own (appearance/wallpaper)
+	in.Wallpaper, in.WallpaperShow = cur.Wallpaper, cur.WallpaperShow // set on their own (appearance/wallpaper)
 	in.LAN, in.LANKey = cur.LAN, cur.LANKey
 	in.LANKeyID = cur.LANKeyID
 	// Bark has its own route (bark); the page never sees its key

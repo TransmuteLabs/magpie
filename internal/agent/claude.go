@@ -778,6 +778,10 @@ func claudeIn(at place) *Agent {
 	// it go with it when magpie next looks (Follow).
 	mainKey := at.key("claude.main")
 	wroteMain := func() string { return cmp.Or(stashShared()[mainKey], env("ANTHROPIC_MODEL")) }
+	// mainWordKey is the word RouteModels.MainWord last wrote, so the alias magpie
+	// wrote, and only that, goes back to the id once Desktop no longer
+	// asks for it (Sync)
+	mainWordKey := at.key("claude.main_word")
 	// how Claude Code signs in to magpie (its sign-in field): with magpie's
 	// key, or ("claudeai") with its own claude.ai sign-in, which it keeps
 	// so: an empty ANTHROPIC_AUTH_TOKEN leaves it signed in, where a key
@@ -908,14 +912,17 @@ func claudeIn(at place) *Agent {
 		ownOption := func() bool { return customOption || at.spell == nil && claudeShellEnv(claudeCustomOptionEnv) != "" }
 		replace := provider.OwnModelsHidden("claude") || claudeNarrowed() && !ownOption()
 		// With the lineup replaced, each tier a model is on gets a row of
-		// its own, its model the tier's word, as the lineup's tier rows
+		// its own too, its model the tier's word, as the lineup's tier rows
 		// are: without one, "sonnet" named no row, and an app that runs
 		// Claude Code with "sonnet" and matches it against /model's rows by
 		// name (claude-agent-acp's resolveModelPreference, AWS Quick) took
 		// "Claude Sonnet 5.5", the real Claude model, while the user had
-		// put Sonnet on DeepSeek in magpie (LBaoheng24070 on X). The row
-		// stands for the tier's model, whose own row goes, as Claude Code
-		// leaves out a row naming a tier's model beside its lineup.
+		// put Sonnet on DeepSeek in magpie (LBaoheng24070 on X). The
+		// tier's model keeps its own row, by its id, for an app that
+		// lists the models by id (T3 Code: the model was in its list
+		// nowhere, #8378), and the tier rows come after the models', each
+		// named for its tier, so three tiers on one model aren't three
+		// rows of one name.
 		var onTier, tierWords []string
 		for _, t := range claudeTiers {
 			v := claudeReadOwn(spell(tiers[t]))
@@ -923,7 +930,6 @@ func claudeIn(at place) *Agent {
 				continue
 			}
 			if replace {
-				onTier = append(onTier, v)
 				tierWords = append(tierWords, t)
 			} else if _, e := tierAt(v); e != "" {
 				onTier = append(onTier, v)
@@ -957,21 +963,21 @@ func claudeIn(at place) *Agent {
 			return claudeSameModel(v, o.Value) || claudeSameModel(v, spell(o.Value))
 		}
 		via := viaMagpieShared(at.list("claude"), "")
-		// a tier's row is named as its model's would be, the tier first
-		for _, t := range tierWords {
-			v := claudeReadOwn(spell(tiers[t]))
-			label, note := v, "via magpie"
-			if i := slices.IndexFunc(via, func(o Option) bool { return sameAs(v, o) }); i >= 0 {
-				label, note = named(via[i])
-			}
-			rows = append(rows, builtinclaude.ModelPickerRow{Model: t, Label: label, Description: strings.ToUpper(t[:1]) + t[1:] + " · " + note})
-		}
 		for _, o := range via {
 			if slices.ContainsFunc(onTier, func(v string) bool { return sameAs(v, o) }) {
 				continue
 			}
 			label, note := named(o)
 			rows = append(rows, builtinclaude.ModelPickerRow{Model: spell(mark1M(o.Value)), Label: label, Description: note})
+		}
+		// a tier's row is named as its model's would be, with the tier
+		for _, t := range tierWords {
+			v := claudeReadOwn(spell(tiers[t]))
+			label, note := v, "via magpie"
+			if i := slices.IndexFunc(via, func(o Option) bool { return sameAs(v, o) }); i >= 0 {
+				label, note = named(via[i])
+			}
+			rows = append(rows, builtinclaude.ModelPickerRow{Model: t, Label: label + " (" + strings.ToUpper(t[:1]) + t[1:] + ")", Description: note})
 		}
 		// the switch that leaves a picker's own models out (#1642) reaches
 		// here too (#4548, raclen): /model is fed by magpie all the same, so
@@ -1280,7 +1286,12 @@ func claudeIn(at place) *Agent {
 		if err := applyClaudeRouteFlags(path, at, builtinclaude.RouteFlagsOptions{Desktop: desktop}); err != nil {
 			return err
 		}
-		return restoreClaudeRoute(at, path, nextModel, effort, modelSettings("", nil, desktop, claudeRestoreWindows))
+		word := peek(mainWordKey)
+		if err := restoreClaudeRoute(at, path, nextModel, effort, modelSettings("", nil, desktop, claudeRestoreWindows)); err != nil {
+			return err
+		}
+		forgetValues(word)
+		return nil
 	}
 	var writeTiers func(main string, tiers map[string]string) error
 	set := func(v string) error {
@@ -1374,14 +1385,25 @@ func claudeIn(at place) *Agent {
 	}
 
 	routeModels := func(main string, tiers map[string]string) builtinclaude.RouteModels {
+		id := spell(main)
 		return builtinclaude.RouteModels{
-			Main:         spell(main),
+			Main:         id,
 			Opus:         spell(tiers["opus"]),
 			Sonnet:       spell(tiers["sonnet"]),
 			Haiku:        spell(tiers["haiku"]),
 			Fable:        spell(tiers["fable"]),
-			LocalAliases: at.id == "",
+			LocalAliases: at.id == "" && !anthropicID(id) && desktopCodeOwn(at.home),
 		}
+	}
+	// wroteWord says "model" is the word magpie wrote for its main model:
+	// the one it stashed, or, written before the stash had one, the alias
+	// of the main model it last wrote (wroteAlias)
+	wroteWord := func() bool {
+		cur := jsonGet(path, "model")()
+		if w := stashShared()[mainWordKey]; w != "" {
+			return cur == w
+		}
+		return wroteAlias()
 	}
 
 	// writeRoute routes Claude Code through the gateway with main as its
@@ -1436,9 +1458,10 @@ func claudeIn(at place) *Agent {
 		if err != nil {
 			return err
 		}
+		routedModels := routeModels(main, tiers)
 		result, err := applyClaudeRouteSettings(path, builtinclaude.RouteSettingsOptions{
 			GatewayURL: gw, GatewayToken: tok,
-			Models:         routeModels(main, tiers),
+			Models:         routedModels,
 			Subagent:       subagentModel,
 			OutputTokens:   claudeOutput(outModels...),
 			PreviousOutput: saved[outputKey],
@@ -1452,6 +1475,7 @@ func claudeIn(at place) *Agent {
 		owned, _ := json.Marshal(result.Claims)
 		updates := claudeRouteEnvUpdates(at, saved, result.Env)
 		updates[mainKey], updates[wroteAt], updates[outputKey], updates[routeClaimsKey] = main, gw, result.Output, string(owned)
+		updates[mainWordKey] = routedModels.MainWord()
 		maps.Copy(updates, claudeModelSettingsUpdates(at, result.ModelSettings))
 		stash(updates)
 		onboard()
@@ -1921,14 +1945,20 @@ func claudeIn(at place) *Agent {
 			}) {
 				return writeTiers(curTiers())
 			}
-			// the model an older magpie wrote as an id of magpie's goes in
-			// as the alias of its tier
+			// the model as RouteModels.MainWord says it now, should Desktop's Code tab
+			// have come or gone: an id of magpie's goes in as the alias of
+			// its tier while Desktop asks for one, and the alias magpie
+			// wrote goes back to the id when it doesn't, as every older
+			// magpie's alias does (#8378). A model the user set is theirs.
 			if m, ts := curTiers(); m != "" {
 				word, cur := routeModels(m, ts).MainWord(), jsonGet(path, "model")()
 				if cur != word && word != spell(m) {
 					if r, _ := tierAt(claudeReadOwn(cur)); isMagpie(strings.TrimSuffix(r, "[1m]")) {
 						return writeTiers(m, ts)
 					}
+				}
+				if cur != word && word == spell(m) && wroteWord() {
+					return writeTiers(m, ts)
 				}
 			}
 			if err := repairClaudeRouteEnv(at, path); err != nil {
@@ -2378,6 +2408,13 @@ func claudeOutput(models ...string) int {
 		return 0
 	}
 	return n
+}
+
+// anthropicID says Anthropic's API knows the model by the id as it is: a
+// bare claude-… (provider.ClaudeBare), not a provider's "a/claude-…".
+func anthropicID(id string) bool {
+	id = strings.TrimSuffix(id, "[1m]")
+	return strings.HasPrefix(id, "claude-") && !strings.Contains(id, "/")
 }
 
 // claudeManaged is where an administrator's Claude Code settings live; a var

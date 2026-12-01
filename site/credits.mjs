@@ -418,6 +418,15 @@ export function credit(commits, { issueAuthors = {}, exclude = [], xAccounts = {
     if (gh) known.add(lower(gh));
     for (const co of (c.coauthors || []).map(coName)) if (human(co.name, co.email)) known.add(lower(co.name));
   });
+  // a body that opens with the subject's lone bracketed name is about that
+  // person: "(wowbbs)" over "wowbbs (and shamen_xiaohong) keep check-in
+  // free accounts in one group" (00d8aac59), as written, case and all; not
+  // a commit's hash ("7d369c217 put each partner's tagline", 1ca965e7d) nor
+  // a sponsor ("Kimi (a sponsor) asked", d1436466a)
+  const opens = (c, n) => {
+    const b = String(c.body || "").trimStart();
+    return b.split(/[\s(,:;]/, 1)[0] === n && !/^[0-9a-f]{7,}$/.test(n) && !/^\S+\s+\(a sponsor\)/.test(b);
+  };
   return commits.map((c, i) => {
     const people = new Map();
     const add = (name, via, github) => {
@@ -431,7 +440,7 @@ export function credit(commits, { issueAuthors = {}, exclude = [], xAccounts = {
       people.set(key, { key, name, via: via ? [via] : [], github: github || "" });
     };
     for (const n of parsed[i].names) {
-      if (!(n.sure || known.has(lower(n.name)) || (DIGITED.test(n.name) && !/^[0-9a-f]+$/i.test(n.name)) || NUMBERED.test(n.name))) continue;
+      if (!(n.sure || known.has(lower(n.name)) || opens(c, n.name) || (DIGITED.test(n.name) && !/^[0-9a-f]+$/i.test(n.name)) || NUMBERED.test(n.name))) continue;
       // an X handle a GitHub profile names is that GitHub person
       const gh = n.via === "X" ? onX.get(lower(n.name)) : (n.via === "Discord" || !n.via) && !n.github ? onDiscord(n.name) : "";
       if (gh) { if (!left(n.name, ex) && !left(sameOf(lower(n.name)) || n.name, ex)) add(gh, n.via, gh); continue; }
@@ -823,6 +832,25 @@ export function cards(people, times, plugins = {}) {
     out.lines = (p.releases || []).flatMap((r) => { const k = mark(r.v, plugins); return r.what.map((t) => ({ v: k.text, href: k.href, t })); });
     Object.assign(out, role(out.lines));
     return out;
+  });
+}
+
+// The deck (/cards, public/deck.js): every card, numbered order, with no
+// more than its two sides draw: the first four lines of its back and how
+// many it has in all (count), its title in each language the site has
+// (t: en, zh, ja), and its picture at the size a card in the hand shows.
+export const DECK_LANGS = ["en", "zh", "ja"];
+export function deck(list) {
+  return list.slice().sort((a, b) => a.no - b.no).map((c) => {
+    const o = { id: c.id, name: c.name, no: c.no, n: c.n };
+    if (c.github) o.github = c.github;
+    else if (c.x) o.x = c.x;
+    if (c.pic) o.pic = c.pic.replace(/\?s=\d+$/, "?s=160").replace(/_400x400(?=\.\w+$|$)/, "_bigger");
+    if (c.since) o.since = c.since;
+    o.lines = c.lines.slice(0, 4).map((l) => ({ v: l.v, t: l.t }));
+    if (c.lines.length > 4) o.count = c.lines.length;
+    o.t = DECK_LANGS.map((l) => titleOf(c, l));
+    return o;
   });
 }
 

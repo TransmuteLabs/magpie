@@ -9,6 +9,7 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/middleware"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/usage"
@@ -175,6 +176,16 @@ func gatewayQuery(req *Request) string {
 		}
 	}
 	return ""
+}
+
+// hookKey names the gateway key r authenticated with to the hooks: id and
+// name only, never the secret; nil when no key did.
+func hookKey(r *http.Request) *plugin.GatewayKey {
+	who := access.Caller(r.Context())
+	if who.KeyID == "" {
+		return nil
+	}
+	return &plugin.GatewayKey{ID: who.KeyID, Name: who.KeyName}
 }
 
 // gatewayOrigin exposes provenance, never credentials or peer addresses.

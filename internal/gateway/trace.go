@@ -191,6 +191,9 @@ type Route struct {
 	Routed  bool   `json:"routed,omitempty"`
 	// Upstream: the provider an aggregator said answered behind it
 	Upstream string `json:"upstream,omitempty"`
+	// Counted: the model the reply's usage says the request was counted
+	// against, as the last try has it (Usage.Counted)
+	Counted string `json:"counted,omitempty"`
 	// Prompt: what the prompt held, part by part, and the window it went
 	// into (prompt.go)
 	Prompt *Prompt `json:"prompt,omitempty"`
@@ -578,6 +581,9 @@ type Try struct {
 	// Upstream: the provider an aggregator said answered behind it
 	// (OpenRouter's DeepInfra, Novita …)
 	Upstream string `json:"upstream,omitempty"`
+	// Counted: the model its reply's usage says the request was counted
+	// against, when that names one (Usage.Counted)
+	Counted string `json:"counted,omitempty"`
 	// Pin: the upstream the try asked the Cline API to serve it from
 	// (provider.ClinePassAsked), "" when it asked for none
 	Pin string `json:"pin,omitempty"`
@@ -588,8 +594,13 @@ type Try struct {
 	TierServed string `json:"tierServed,omitempty"`
 	Fail       string `json:"fail,omitempty"` // why it failed, as rest tells it
 	Error      string `json:"error,omitempty"`
-	Rest       *Rest  `json:"rest,omitempty"`  // how long it now sits out; none when it was the last to try
-	Again      int64  `json:"again,omitempty"` // ms waited before it was tried again, the last one left
+	// Reviewed: what the group's reviewer made of the answer
+	// (provider.Group.Review): "approved", "redo" (sent back, Error says
+	// why) or "unreviewed" (the reviewer couldn't be asked, and it went
+	// as it was); "" when it wasn't read
+	Reviewed string `json:"reviewed,omitempty"`
+	Rest     *Rest  `json:"rest,omitempty"`  // how long it now sits out; none when it was the last to try
+	Again    int64  `json:"again,omitempty"` // ms waited before it was tried again, the last one left
 	// Kept: Again was waited though others were left, because the
 	// conversation is kept on this one for what its vendor cached of it,
 	// so it is asked once more before it moves (keptAgain, jiabubu)

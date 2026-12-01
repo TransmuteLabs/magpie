@@ -149,7 +149,8 @@ func TestRecentReadDropsRequestTextAfterExternalSwitch(t *testing.T) {
 	if len(calls) != 1 || calls[0].RequestBody != "" || calls[0].ResponseBody != "" {
 		t.Fatalf("recent reader gave previews from before the switch: %+v", calls)
 	}
-	if _, ok := s.trace.keptBodyOf(1); ok {
+	if _, done, ok := s.trace.keptBodyOf(1); ok {
+		done()
 		t.Fatal("recent reader left the old context body in memory")
 	}
 }

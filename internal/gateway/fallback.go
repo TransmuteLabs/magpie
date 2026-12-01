@@ -2064,7 +2064,13 @@ func modelRetired(status int, body []byte) bool {
 	}
 	// the words are matched decoded, too (#1669)
 	body = wordsOf(body)
-	return retiredWords.Match(body) && !quotaWords.Match(body)
+	if quotaWords.Match(body) {
+		return false
+	}
+	// OpenCode Go's 400 for a model its plan doesn't include ("Model
+	// hy4-flash-free isn't included in OpenCode Go", plugins#1818) is
+	// about the model alone, as its 410 for one deprecated is
+	return retiredWords.Match(body) || provider.OpenCodeNotIncluded(string(body))
 }
 
 // zenModelGone is OpenCode Zen's 401 for a model it no longer serves,
@@ -3128,6 +3134,11 @@ type holdWriter struct {
 	// before it was complete" and its 429 halfway went to the summary
 	// as the only answer, the next account never asked
 	wantWhole bool
+	// review: held whole for the group's reviewer (review.go) only while
+	// it is an answer: the first tool call lets it go as it comes, as a
+	// reply not held whole would, and a Responses reply cut short goes
+	// to the agent as it would have
+	review bool
 
 	// upstreamKeys are the headers of the vendor's reply heardUpstream put
 	// in header (#4145)
@@ -3602,6 +3613,14 @@ func (h *holdWriter) scan() {
 			break
 		}
 		h.scanned += end
+		if h.review && callBegins(rest[:end]) {
+			// a tool call, which streamEvent can take for the reply's
+			// lead: no answer to review, and the rest goes as it comes
+			h.review, h.wantWhole = false, false
+			h.spoke = true
+			h.flow()
+			return
+		}
 		switch kind, status, msg := streamEvent(rest[:end]); kind {
 		case eventLead:
 			continue
@@ -3641,7 +3660,7 @@ func (h *holdWriter) scan() {
 		}
 		h.spoke = true
 		if h.wantWhole {
-			if why, ok := endedIncomplete(rest[:end]); ok {
+			if why, ok := endedIncomplete(rest[:end]); ok && !h.review {
 				h.failure, h.failMsg = http.StatusBadGateway, why
 				return
 			}

@@ -1214,10 +1214,16 @@ are two kinds:
 
 - **From the file as it is.** oh-my-pi forks a Pi session: `Carry.Command`
   is `omp --fork <file>` run in the session's folder (#845).
-- **Converted** (`Carry.Convert`, no command). A Claude Code session can go
-  on in Codex, and a Codex one in Claude Code, when the other agent is
-  installed (`agentThere`: its binary on the PATH or its config folder,
-  checked at most every 30s). Listing converts nothing. When the user picks
+- **Converted** (`Carry.Convert`, no command). Claude Code, Codex,
+  OpenCode, Grok Build, Pi and omp sessions each go on in any of the other
+  five (`convertsTo`; OpenCode, Grok Build, Pi and omp from @Crayon_CN on
+  X), except Pi for omp, which forks it as it is. Raft's and Cindy's
+  agents (Pi's own files; omp forks them as it is too) and Qoder's CLI
+  (`qoder`, `qoder-cn`, Claude Code's form) are read the same way and go
+  on in those six; nothing is written for them, since their sessions are
+  opened by their own app or need a sign-in magpie can't try. Offered when that
+  agent is installed (`agentThere`: its binary on the PATH or its config
+  folder, OpenCode's binary only, checked at most every 30s). Listing converts nothing. When the user picks
   it, `POST /api/sessions/carry` `{agent, id, to, open}` calls
   `sessions.CarryOver`
   ([`carry_convert.go`](../../internal/sessions/carry_convert.go)). The linked
@@ -1236,16 +1242,38 @@ What a conversion carries:
   caveat. For Codex, the `response_item`s, or a `compacted` line's
   `replacement_history` in place of what came before it. Codex's
   `<environment_context>`, `<user_instructions>`, AGENTS.md and developer
-  messages are left out.
+  messages are left out. For OpenCode
+  ([`carry_opencode.go`](../../internal/sessions/carry_opencode.go)),
+  OpenCode 2's `session_message` rows in order, or OpenCode 1's messages
+  and parts; a completed compaction's summary stands for what came before
+  it, and synthetic and system rows and a skill's text are left out. For
+  Grok Build ([`carry_grok.go`](../../internal/sessions/carry_grok.go)),
+  `chat_history.jsonl` beside the listed `updates.jsonl`: a user line's
+  `<user_query>` only (the rest is Grok Build's folder, rules and saved
+  paths), and no line with no `prompt_index`, a `synthetic_reason`, or of
+  type system or reasoning. For Pi and omp
+  ([`carry_pi.go`](../../internal/sessions/carry_pi.go)), the entries from
+  the leaf back by `parentId`, as Pi builds its context: the latest
+  `compaction` is its summary in Pi's own words, then the entries from
+  `firstKeptEntryId`; a `branch_summary` the same way; `context_edit`
+  drops or replaces a message; a `!` command (`bashExecution`) is the text
+  Pi sends for it, unless `excludeFromContext` (`!!`). Custom entries
+  (omp's reminders, digests and exits) are left out.
 - **Pasted images**, as data URLs, into the target's own image block.
 - **Shell calls**, in the target's native shape with their output: Claude
-  Code's Bash and Codex's `exec_command`, `shell`, `shell_command` and
-  `local_shell_call`. Any other tool (Read, Edit, Write, `apply_patch` as a
+  Code's Bash, Codex's `exec_command`, `shell`, `shell_command` and
+  `local_shell_call`, OpenCode's `shell` (`bash` in OpenCode 1, and a `!`
+  command the user ran), Grok Build's `run_terminal_command`, and Pi's and
+  omp's `bash`. A
+  failed shell call stays failed, except from Grok Build, whose results
+  have no error flag. Any other tool (Read, Edit, Write, `apply_patch` as a
   custom tool, MCP tools) is written as the agent's own text: its name,
   input and result in fences. A result is cut at 64 KiB.
 - **Not carried:** thinking, reasoning, signatures and encrypted content, and
-  a compaction encrypted by OpenAI. Of compactions, only magpie's own
-  summary is read.
+  a compaction encrypted by OpenAI. Of Claude Code and Codex compactions,
+  only magpie's own summary is read. OpenCode's attached files that aren't
+  images, and images Grok Build dropped (it keeps only a notice of them in
+  `chat_history.jsonl`). The model: every target goes on with its own.
 
 What it writes:
 
@@ -1261,6 +1289,38 @@ What it writes:
   `response_item`s are written, plus the `event_msg` user and agent messages
   the TUI shows as history. Codex indexes the file into its state database
   itself on resume, so magpie writes no index. `codex resume <id>` opens it.
+- **OpenCode:** its database is written by OpenCode alone, so the
+  conversation goes to its own importer, `opencode session import
+  --standalone --directory <cwd> <file>` (OpenCode 2), as a session export
+  in a temp file that is removed after. Ids are minted as OpenCode mints
+  them, and the importer must say the one magpie made. Assistant messages
+  have model `carried` under the source agent's id, with no tokens or
+  cost; the session has no model, so OpenCode goes on with its own.
+  `CarryResult.Path` is `<opencode.db>#<id>`. `opencode --session <id>`
+  opens it. OpenCode 1, with no importer, gets the importer's error.
+- **Grok Build:** `<GROK_HOME>/sessions/<cwd with every byte but A-Z a-z
+  0-9 - . _ ~ %-escaped>/<uuidv7>/`: `chat_history.jsonl` (what it resumes
+  from, the prompt in `<user_query>`), `summary.json` (with
+  `current_model_id`, without which `grok --resume` says the session
+  doesn't exist: the newest session's model, else config.toml's
+  `[models].default`, else `default`) and `updates.jsonl` last, which its
+  history view and magpie's listing read. No `turn_completed` is written,
+  so nothing counts as spent. `grok --resume <id>` opens it.
+- **Pi:** `<PI_CODING_AGENT_SESSION_DIR, else ~/.pi/agent/sessions/--<cwd
+  with / \ : as ->-->/<time>_<uuidv7>.jsonl`, a `session` header (version
+  3) and entries chained by `parentId` with 8-hex ids. Assistant messages
+  have api and provider `carried` and model `<synthetic>` with zero usage;
+  a shell call is a `bash` toolCall (`cd <dir> && ` when it ran
+  elsewhere) and its `toolResult`. A last `model_change` names the
+  provider and model of the project's `.pi/settings.json` over
+  `~/.pi/agent/settings.json`, so Pi resumes on the user's model, not the
+  carried one; with none set, none is written. `pi --session <id>` opens
+  it.
+- **omp:** the same entries under `~/.omp/agent/sessions/<cwd as omp names
+  it>/` (`$XDG_DATA_HOME/omp/sessions` when that folder exists, not on
+  Windows), headed by omp's 256-byte title slot and a header with the
+  session's title. No `model_change`: omp skips `<synthetic>` and goes on
+  with its default role. `omp --resume <id>` opens it.
 
 The source file is only read. The new file is written to a temp file
 beside it, synced and renamed, and is never written over an existing path.
@@ -1268,14 +1328,30 @@ beside it, synced and renamed, and is never written over an existing path.
 the new file exists, so asking twice for an unchanged session gives the
 same one.
 
-Not converted: Pi, omp, OpenCode, Kimi, Cursor and the other agents, and
-sessions in WSL.
+Not converted: Kimi, Cursor and the other agents, and sessions in WSL. Grok Build's sessions still have no transcript (`TranscriptOf`).
 
 Verification: `TestCarryClaudeToCodex`, `TestCarryCodexToClaude` (real
 Claude Code 2.1.310 and Codex 0.162.1 files in `testdata/carry`),
-`TestCarryConvertOffered`, `TestCarryImagesAndCompaction` and
-`TestCarryPiToOmp`; browser `sessions-convert.test.cjs` and
-`sessions-talk.test.cjs`.
+`TestCarryConvertOffered`, `TestCarryImagesAndCompaction`,
+`TestCarryPiToOmp`; `TestCarryGrokRead`, `TestCarryGrokToCodexAndClaude`,
+`TestCarryClaudeToGrok`, `TestGrokCarryModel`, `TestCarryOpenCodeRead`,
+`TestCarryOpenCodeOut`, `TestCarryToOpenCode`, `TestOpenCodeImportedID`
+and `TestCarryGrokCutAndEmpty` (a real Grok Build 1.0.67 session in
+`testdata/carry/grok-tools` and real OpenCode 2.3.2 rows in
+`opencode-v2.jsonl`); browser `sessions-convert.test.cjs` and
+`sessions-talk.test.cjs`. Each direction was opened and continued once in
+the real Grok Build 1.0.67 and OpenCode 2.3.2 against a local fake model.
+Pi and omp: `TestCarryPiRead`, `TestCarryPiBranchAndEdits`,
+`TestCarryPiCutAndEmpty`, `TestCarryClaudeToPi`, `TestPiCarryModel`,
+`TestCarryOmpRead`, `TestCarryCodexToOmp`, `TestCarryPiOmpRound`,
+`TestOmpTitleSlot` and `TestOmpFolderName` (a real Pi 1.7.0 session with a
+compaction in `testdata/carry/pi-tools.jsonl`, a real omp 19.3.0 one in
+`omp-tools.jsonl`); `TestCarryFromRaftCindyQoder` (qodercli 1.1.89's
+lines in `testdata/qoder-1.1.89`). Real Claude Code, Codex, OpenCode and Grok Build
+sessions were converted to Pi and omp and resumed in Pi 1.7.0 and omp
+19.3.0, and real Pi and omp sessions converted to the other four and
+resumed in OpenCode, Grok Build, Codex and Pi, against a local fake
+model.
 
 ## Usage over the gateway, and subagents
 

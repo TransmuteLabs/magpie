@@ -4445,6 +4445,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 		}
 	}()
+	// the group's reviewer (provider.Group.Review, review.go): another
+	// member's answer is held for it to read while one of its candidates
+	// is left, and a turn whose answer it sent back goes to it first
+	reviewer, reviewKey, reviewTurnN := "", "", 0
+	var reviewReq *Request
+	if isGroup && g.Review != "" && !wantWhole && reviews(from) && !ownReview(r) {
+		reviewReq = ruleReq
+		if reviewReq == nil {
+			reviewReq, _ = parse(from, body)
+		}
+		if reviewReq != nil {
+			reviewer, reviewKey = g.Review, ruleKey(g, r.Header, reviewReq)
+			reviewTurnN, _, _ = turnBegun(reviewReq)
+			if redone(reviewKey, reviewTurnN, time.Now()) {
+				cands = reviewerFirst(cands, 0, reviewer)
+			}
+		}
+	}
 	for i := 0; i < len(cands); i++ {
 		if failedRow != nil {
 			failedRow()
@@ -4800,13 +4818,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// asked again, of it or of the next candidate. Only a stream the
 		// agent has the headers of already is held, to be told in it
 		pass := c.p.PassesErrors()
+		// an answer of a member the group's reviewer reads is held whole
+		// for it (review.go)
+		reviewed := !pass && reviewsAfter(cands, i, reviewer)
 		hw := newHoldWriter(w, kept.sent || !pass && (!last || len(briefLeft) > 0 || len(strictLeft) > 0 || again < max(lastRetries, rateRetries) || other != nil || autoPicks(c) && repicked < 2 ||
-			patience > 0 && rounds < replanRounds && (waitFrom.IsZero() || time.Since(waitFrom) < patience) || wantWhole))
+			patience > 0 && rounds < replanRounds && (waitFrom.IsZero() || time.Since(waitFrom) < patience) || wantWhole || reviewed))
 		hw.group = isGroup
 		bindProjectRefusal(hw, extensionAttempt, c.p)
 		// a compaction's summary is held to its end, for a cut or an
 		// error halfway to go to the next candidate (#2274)
-		hw.wantWhole = wantWhole && !pass
+		hw.wantWhole = (wantWhole || reviewed) && !pass
+		hw.review = reviewed
 		// a group member's reply that said nothing at all goes to the
 		// next member while one is left (emptyEnded, #6712); the last
 		// one's goes as it came
@@ -4846,7 +4868,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// the last of a strict conversation's own isn't, for a refusal,
 		// while Strict left others out (strictLeft)
 		refusedLast := last && len(strictLeft) == 0
-		if !pass && handsOver(streams, refusedLast || noRetell && len(otherThanClaudeAccounts(cands[i+1:])) == 0, wantWhole, from, refusals) {
+		if !pass && handsOver(streams, refusedLast || noRetell && len(otherThanClaudeAccounts(cands[i+1:])) == 0, wantWhole || reviewed, from, refusals) {
 			// reasoning that went through as it came, and a refusal after
 			// it with nothing yet said: the next candidate answers in the
 			// same stream (refusalHandover; yhwangl on X)
@@ -5597,6 +5619,23 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				}
 			}
 		}
+		reviewedAs := ""
+		if hw.review && !hw.passing && hw.failure == 0 && hw.code() >= 200 && hw.code() < 300 && r.Context().Err() == nil {
+			// an answer that ends the turn, held whole: the reviewer reads
+			// it before the agent has it
+			if said, ok := finalAnswer(from, hw.held.Bytes()); ok {
+				redo, why, err := s.review(ownOperation(r.Context()), reviewReq, said, reviewer)
+				switch {
+				case err != nil:
+					reviewedAs = "unreviewed"
+				case redo:
+					reviewedAs = "redo"
+					hw.failure, hw.failMsg = http.StatusBadGateway, reviewRedo+": "+why
+				default:
+					reviewedAs = "approved"
+				}
+			}
+		}
 		if hw.failure != 0 { // the stream failed before any of it was sent
 			call.Status, call.Error = hw.failure, nameOnce(c.p, hw.failMsg)
 			if hw.turnedAway {
@@ -5630,7 +5669,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		ended = time.Now()
 		try := Try{ID: c.rest, Model: c.model, Effort: wentAt, Picked: picked, Fixed: fixed, RuleEffort: ruled, MappedFrom: mappedFrom, Fast: fast, Start: began, Done: true, Status: call.Status, Millis: ended.Sub(began).Milliseconds(), Error: call.Error, Queued: queued,
-			Served: call.Usage.Served, Upstream: call.Usage.Upstream, Pin: c.p.ClinePassAsked(c.model), Tier: wentTier, TierServed: call.Usage.Tier, Auto: autoPicked(),
+			Served: call.Usage.Served, Upstream: call.Usage.Upstream, Counted: call.Usage.Counted, Pin: c.p.ClinePassAsked(c.model), Tier: wentTier, TierServed: call.Usage.Tier, Auto: autoPicked(),
 			Net: nt.timing(began, queued), SentBy: sentBy(c.p)}
 		if resetFirst != nil {
 			// the reset spent for it before it was asked
@@ -5766,7 +5805,23 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			i--
 			continue
 		}
+		try.Reviewed = reviewedAs
 		watched.attempt(call, try, c.p.ID, sent, hw, capture)
+		if reviewedAs == "redo" {
+			// the reviewer sent the answer back: it answers in its place,
+			// its candidates next, and the rest of the turn goes to it
+			// first. Nobody rests: the answer was the model's, not the
+			// account's
+			if other == nil {
+				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+			}
+			cands = reviewerFirst(cands, i+1, reviewer)
+			noteRedone(reviewKey, reviewTurnN, time.Now())
+			try.Fail = failOther
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			skipped = append(skipped, c.label()+": "+call.Error)
+			continue
+		}
 		if hw.stream && hw.failure != 0 && !hw.passing && !hw.refused && !outgrew && !c.p.PassesErrors() &&
 			streamEffortRefused(hw.failure, hw.errBody(), wentAt) && !s.turnedAway(c.p, c.model, wentAt, call.To) &&
 			admitRequestRetry(r.Context(), c.p.ID, 0) {
@@ -7037,7 +7092,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		if n := len(t.Tries); n > 0 && call.Status < 400 {
 			t.Served, t.Swapped, t.Routed = t.Tries[n-1].Served, t.Tries[n-1].Swapped, t.Tries[n-1].Routed
-			t.Upstream = t.Tries[n-1].Upstream
+			t.Upstream, t.Counted = t.Tries[n-1].Upstream, t.Tries[n-1].Counted
 		}
 		t.Archive = call.archiveName()
 	})
@@ -7971,6 +8026,11 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// asks it; else the refusal says where it is served (51bit.eth on
 		// Discord)
 		res, err = provider.RetryOpenCodeFreeOnZen(p, to, req, res, again)
+		if err == nil {
+			// a 410 for a deprecated model names its replacement as
+			// magpie serves it (plugins#1818)
+			res = provider.OpenCodeReplacement(p, res)
+		}
 	}
 	if err != nil {
 		return res, err

@@ -107,12 +107,15 @@ func TestPromptTextKeepsOnlyTheLastBodies(t *testing.T) {
 		tr.keepBody(id, provider.Anthropic, body, false)
 	}
 	for id := int64(1); id <= promptBodies+2; id++ {
-		if _, ok := tr.keptBodyOf(id); ok != (id > 2) {
+		_, done, ok := tr.keptBodyOf(id)
+		done()
+		if ok != (id > 2) {
 			t.Fatalf("body %d kept %v", id, ok)
 		}
 	}
 	tr.keepBody(100, provider.Anthropic, make([]byte, promptBodyMax+1), false)
-	if _, ok := tr.keptBodyOf(100); ok {
+	if _, done, ok := tr.keptBodyOf(100); ok {
+		done()
 		t.Fatal("kept a body over promptBodyMax")
 	}
 	big := make([]byte, promptBodiesMax/3)
@@ -123,10 +126,13 @@ func TestPromptTextKeepsOnlyTheLastBodies(t *testing.T) {
 	for _, b := range tr.bodies {
 		total += len(b.body)
 	}
-	if _, ok := tr.keptBodyOf(203); !ok || total > promptBodiesMax {
+	_, done, ok := tr.keptBodyOf(203)
+	done()
+	if !ok || total > promptBodiesMax {
 		t.Fatalf("kept %d bytes", total)
 	}
-	if _, ok := tr.keptBodyOf(200); ok {
+	if _, done, ok := tr.keptBodyOf(200); ok {
+		done()
 		t.Fatal("kept the oldest past promptBodiesMax")
 	}
 }
@@ -142,23 +148,29 @@ func TestPromptTextBoundsMaskedBodies(t *testing.T) {
 
 	masked := make([]byte, promptBodyMax)
 	tr.maskedBody(4, masked)
-	if _, ok := tr.keptBodyOf(1); ok {
+	if _, done, ok := tr.keptBodyOf(1); ok {
+		done()
 		t.Fatal("masking kept the oldest prompt past the shared byte limit")
 	}
-	if kept, ok := tr.keptBodyOf(4); !ok || kept.plain || !bytes.Equal(kept.body, masked) {
+	kept, done, ok := tr.keptBodyOf(4)
+	defer done()
+	if !ok || kept.plain || !bytes.Equal(kept.body, masked) {
 		t.Fatal("masking lost the latest prompt")
 	}
 
 	tr.keepBody(5, provider.Anthropic, []byte(small), true)
 	tr.maskedBody(5, make([]byte, promptBodyMax+1))
-	if _, ok := tr.keptBodyOf(5); ok {
+	if _, done, ok := tr.keptBodyOf(5); ok {
+		done()
 		t.Fatal("kept a masked prompt over the per-body limit")
 	}
 
 	backing := make([]byte, len(small), 64<<10)
 	copy(backing, small)
 	tr.keepBody(6, provider.Anthropic, backing, false)
-	if kept, ok := tr.keptBodyOf(6); !ok || cap(kept.body) > 2*len(small) || !bytes.Equal(kept.body, backing) {
+	kept, done, ok = tr.keptBodyOf(6)
+	defer done()
+	if !ok || cap(kept.body) > 2*len(small) || !bytes.Equal(kept.body, backing) {
 		t.Fatal("the kept prompt still pins its spare capacity")
 	}
 }
@@ -185,13 +197,13 @@ func TestArchivedPromptDoesNotKeepOversizedMask(t *testing.T) {
 	t.Cleanup(func() {
 		lastArchived.Lock()
 		if lastArchived.id == archiveID {
-			lastArchived.body = nil
-			lastArchived.id = 0
+			lastArchived.dropLocked()
 		}
 		lastArchived.Unlock()
 	})
 
-	got, ok := archivedMasked(archiveID, archive)
+	got, done, ok := archivedMasked(archiveID, archive)
+	defer done()
 	if !ok || !bytes.Equal(got, masked) {
 		t.Fatal("the current archive read lost its masked result")
 	}

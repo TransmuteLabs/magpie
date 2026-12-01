@@ -8,9 +8,11 @@ package sessions
 // Pi session (its version-3 entries, messages, tool calls and results,
 // thinking; the model from its assistant messages, as omp names models
 // provider/id) and writes a new omp session from it, the Pi file untouched.
-// The other way doesn't work: Pi opens a file only when its first line is
-// the session header, and omp's first line is its title. Claude Code's and
-// Codex's sessions are converted for each other (carry_convert.go).
+// The other way Pi can't: it opens a file only when its first line is the
+// session header, and omp's first line is its title, so an omp session is
+// converted for Pi. Claude Code's, Codex's, OpenCode's, Grok Build's, Pi's
+// and omp's sessions are converted for each other (carry_convert.go), and
+// Raft's, Cindy's and Qoder's for them.
 
 import (
 	"context"
@@ -56,11 +58,15 @@ type carryOption struct {
 	Carry
 	linked    *sdk.SessionConverter
 	installed SessionExtension
+	native    bool
 }
 
 func (option carryOption) convert(ctx context.Context, owner sessionHistoryOwner) (CarryResult, error) {
 	if option.linked != nil {
 		return convertLinkedSession(ctx, owner, *option.linked)
+	}
+	if option.native {
+		return convertNativeSession(ctx, owner, option.Agent)
 	}
 	return carryExtensionOwned(ctx, owner, option.installed)
 }
@@ -73,7 +79,7 @@ func eachCarry(s Session, offer func(carryOption) bool) {
 	if s.ReadOnly || s.WSL != "" || s.Path == "" || s.Cwd == "" {
 		return
 	}
-	directOMP := native && s.Agent == "pi" && ompThere()
+	directOMP := native && (s.Agent == "pi" || s.Agent == "raft" || s.Agent == "cindy") && ompThere()
 	if directOMP {
 		if !offer(carryOption{Carry: Carry{Agent: "omp", Command: inFolder(s.Cwd, "omp --fork "+argQuote(s.Path))}}) {
 			return
@@ -81,19 +87,21 @@ func eachCarry(s Session, offer func(carryOption) bool) {
 	}
 	routes := extensionSessionRoutes(s.Agent)
 	if native {
-		for index := range linkedSessionConverters {
-			converter := &linkedSessionConverters[index]
-			if converter.Descriptor.From != s.Agent {
-				continue
-			}
-			target := converter.Descriptor.To
+		for _, target := range convertsTo[s.Agent] {
 			choice := carryOption{Carry: Carry{Agent: target, Convert: true}}
 			installed := slices.IndexFunc(routes, func(route SessionExtension) bool { return route.Session.To == target })
 			if installed >= 0 {
 				choice.installed = routes[installed]
 				routes = slices.Delete(routes, installed, installed+1)
 			} else if agentThere(target) {
-				choice.linked = converter
+				index := slices.IndexFunc(linkedSessionConverters[:], func(converter sdk.SessionConverter) bool {
+					return converter.Descriptor.From == s.Agent && converter.Descriptor.To == target
+				})
+				if index >= 0 {
+					choice.linked = &linkedSessionConverters[index]
+				} else {
+					choice.native = true
+				}
 			} else {
 				continue
 			}

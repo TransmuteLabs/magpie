@@ -74,6 +74,12 @@ func (p Provider) available() []catalog.Model {
 }
 
 func (p Provider) availableModels(ctx context.Context) ([]catalog.Model, bool) {
+	models, confirmed := p.listedModelsContext(ctx)
+	return p.withoutOpenCodeDeprecated(models), confirmed
+}
+
+// listedModelsContext is the list before OpenCode's deprecated models are removed.
+func (p Provider) listedModelsContext(ctx context.Context) ([]catalog.Model, bool) {
 	if p.ListsOff() {
 		// the ids added by hand alone (Exposed)
 		return nil, false
