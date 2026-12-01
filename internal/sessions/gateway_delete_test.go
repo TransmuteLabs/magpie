@@ -2,11 +2,14 @@ package sessions
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // A deleted gateway session's text waits in magpie's trash no longer than
@@ -58,6 +61,74 @@ func TestGatewayDeleteTrashExpires(t *testing.T) {
 	if got, _ := GatewayTranscript("claude", "s1"); len(got.Parts) == 0 {
 		t.Fatal("restore didn't put the unexpired text back")
 	}
+}
+
+func TestGatewayTrashPruneRevalidatesBetweenBoundedBatches(t *testing.T) {
+	gatewayHome(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	gatewayKeep(t, 1, -1)
+	policy := settings.Load()
+	old := now.AddDate(0, 0, -3).Format(time.DateOnly)
+	makeBucket := func(session, name string) string {
+		t.Helper()
+		dir := filepath.Join(TrashDir(), gatewayTrash, session, "files", name)
+		if err := os.MkdirAll(filepath.Join(dir, "nested"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "nested", "turn.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	var paths []string
+	for i := range gatewayPruneBatch + 1 {
+		paths = append(paths, makeBucket(fmt.Sprintf("session-%03d", i), old))
+	}
+	recent := makeBucket("recent", now.Format(time.DateOnly))
+	interrupted := makeBucket("interrupted", gatewayExpiredPrefix+old)
+	marker := func(path string) string {
+		return filepath.Join(filepath.Dir(path), gatewayExpiredPrefix+filepath.Base(path))
+	}
+	assertExists := func(path string, exists bool) {
+		t.Helper()
+		_, err := os.Stat(path)
+		if exists && err != nil || !exists && !os.IsNotExist(err) {
+			t.Fatalf("%s: expected exists=%v, stat error=%v", path, exists, err)
+		}
+	}
+
+	calls := 0
+	current, err := pruneGatewayTrash(gatewayCutoff(policy, now), func(expire func() error) (bool, error) {
+		calls++
+		if calls == 2 {
+			// The first batch's physical cleanup completed after releasing
+			// the fence and before attempting a second batch.
+			for _, path := range paths[:gatewayPruneBatch] {
+				assertExists(marker(path), false)
+			}
+		}
+		valid, err := withGatewayPrunePolicy(policy, func() error {
+			if err := expire(); err != nil {
+				return err
+			}
+			for _, path := range paths[:gatewayPruneBatch] {
+				assertExists(path, false)
+				assertExists(filepath.Join(marker(path), "nested", "turn.json"), true)
+			}
+			assertExists(paths[gatewayPruneBatch], true)
+			return nil
+		})
+		if calls == 1 && valid && err == nil {
+			gatewayKeep(t, -1, -1)
+		}
+		return valid, err
+	})
+	if err != nil || current || calls != 2 {
+		t.Fatalf("expected stale retention on second batch, got current=%v calls=%d err=%v", current, calls, err)
+	}
+	assertExists(interrupted, false)
+	assertExists(recent, true)
+	assertExists(paths[gatewayPruneBatch], true)
 }
 
 // Delete forever erases the trashed text and keeps the session off the list

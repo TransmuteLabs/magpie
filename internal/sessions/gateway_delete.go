@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -239,6 +240,83 @@ func clearGatewayTrash(expired func(date string) bool) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Expiry renames a bucket out of the manifest's date namespace before
+// reclaiming it. Restore looks up the original date recorded by Delete.
+// The marker stays under files so explicit Clear and Purge can reclaim it.
+const gatewayExpiredPrefix = ".expired-"
+
+func pruneGatewayTrash(cutoff time.Time, withBatch func(func() error) (bool, error)) (bool, error) {
+	type bucket struct {
+		path string
+		info os.FileInfo
+	}
+	paths, dates := gatewayTrashFiles()
+	var candidates []bucket
+	var errs []error
+	reclaim := func(path string) {
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for i, path := range paths {
+		name := filepath.Base(path)
+		if date, marked := strings.CutPrefix(name, gatewayExpiredPrefix); marked {
+			if _, err := time.Parse(time.DateOnly, date); err == nil {
+				reclaim(path)
+			}
+			continue
+		}
+		if !gatewayDayGone(dates[i], cutoff) {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		candidates = append(candidates, bucket{path, info})
+	}
+	for batch := range slices.Chunk(candidates, gatewayPruneBatch) {
+		var expired []string
+		current, err := withBatch(func() error {
+			for _, b := range batch {
+				info, err := os.Lstat(b.path)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				if !os.SameFile(info, b.info) {
+					continue
+				}
+				marker := filepath.Join(filepath.Dir(b.path), gatewayExpiredPrefix+filepath.Base(b.path))
+				if err := os.Rename(b.path, marker); err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						errs = append(errs, err)
+					}
+					continue
+				}
+				expired = append(expired, marker)
+			}
+			return nil
+		})
+		// The bucket is no longer restorable. Tree removal may be large,
+		// so it runs outside both gatewayMu and the Settings fence.
+		for _, marker := range expired {
+			reclaim(marker)
+		}
+		if err != nil || !current {
+			return false, errors.Join(append(errs, err)...)
+		}
+	}
+	return true, errors.Join(errs...)
 }
 
 func isGatewayKey(key string) bool { return strings.HasPrefix(key, gatewayTrash+"/") }

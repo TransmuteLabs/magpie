@@ -307,11 +307,22 @@ func SearchGateway(ctx context.Context, agent, id, needle string) (Hit, bool, er
 
 // ---- a gateway session's title ----------------------------------------------
 
-// gatewayTitles keeps a recorded session's title by the file it was read
-// from: its first line is written once and never again.
-var gatewayTitles sync.Map // path -> string
+// gatewayTitles is guarded by gatewayMu. A result is valid from cutoff
+// through firstCounted, inclusive. A later cutoff can still skip the
+// same leading expired lines when the file snapshot has not changed.
+var gatewayTitles = map[string]gatewayTitleRead{}
+
+type gatewayTitleRead struct {
+	info         os.FileInfo
+	title        string
+	cutoff       time.Time
+	firstCounted time.Time
+	counted      bool
+	expiredBytes int64
+}
 
 const gatewayTitleLines = 8
+const gatewayTitleCacheMax = 8192
 
 // GatewayTitle is what a gateway session was first asked, made one short
 // line, from the first turns magpie recorded of it; "" when it recorded
@@ -370,10 +381,7 @@ func gatewayTitleIn(root string, days []string, agent, id string, cutoff time.Ti
 	}
 	gatewayMu.Lock()
 	defer gatewayMu.Unlock()
-	boundaryDay := cutoff.UTC().Format(time.DateOnly)
 	for _, day := range days {
-		// A cached first title can expire while the rest of its day stays.
-		cacheable := day != boundaryDay
 		dir := filepath.Join(root, day, gatewayIdentity(agent, id))
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -393,20 +401,7 @@ func gatewayTitleIn(root string, days []string, agent, id string, cutoff time.Ti
 			return names[i] < names[j]
 		})
 		for _, name := range names {
-			path := filepath.Join(dir, name)
-			if cacheable {
-				if t, ok := gatewayTitles.Load(path); ok {
-					if t != "" {
-						return t.(string)
-					}
-					continue
-				}
-			}
-			t, whole := gatewayFileTitle(path, agent, id, cutoff)
-			if cacheable && (t != "" || whole) {
-				gatewayTitles.Store(path, t)
-			}
-			if t != "" {
+			if t := gatewayFileTitle(filepath.Join(dir, name), agent, id, cutoff); t != "" {
 				return t
 			}
 		}
@@ -414,41 +409,82 @@ func gatewayTitleIn(root string, days []string, agent, id string, cutoff time.Ti
 	return ""
 }
 
-// gatewayFileTitle reads a recorded file's first turns for the user's first
-// words; whole says the answer won't change as the file grows.
-func gatewayFileTitle(path, agent, id string, cutoff time.Time) (title string, whole bool) {
+// gatewayFileTitle reads the first eligible prompt under gatewayMu.
+func gatewayFileTitle(path, agent, id string, cutoff time.Time) string {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > gatewaySessionMax {
+		delete(gatewayTitles, path)
+		return ""
+	}
+	result := gatewayTitleRead{info: info, cutoff: cutoff}
+	cached := gatewayTitles[path]
+	if sameCodexSnapshot(cached.info, info) && !cutoff.Before(cached.cutoff) {
+		if !cached.counted || !cutoff.After(cached.firstCounted) {
+			return cached.title
+		}
+		result.expiredBytes = cached.expiredBytes
+	}
+	delete(gatewayTitles, path)
+
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return ""
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.Size() > gatewaySessionMax {
-		return "", false
+	opened, err := f.Stat()
+	if err != nil || !sameCodexSnapshot(info, opened) {
+		return ""
 	}
 	end, err := gatewayCompleteSize(f, info.Size())
 	if err != nil {
-		return "", false
+		return ""
 	}
-	scan := bufio.NewScanner(io.LimitReader(f, end))
+	scan := bufio.NewScanner(io.NewSectionReader(f, result.expiredBytes, end-result.expiredBytes))
 	scan.Buffer(make([]byte, 64<<10), gatewayTurnMax+1)
+	offset := result.expiredBytes
+	scan.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		offset += int64(advance)
+		return advance, token, err
+	})
 	lines := 0
 	for scan.Scan() {
 		var turn GatewayTurn
 		if json.Unmarshal(scan.Bytes(), &turn) == nil && turn.Agent == agent && turn.Session == id {
 			if turn.Time.Before(cutoff) {
+				if lines == 0 {
+					result.expiredBytes = offset
+				}
 				continue
 			}
-			if t := firstAsked(agent, turn.Input); t != "" {
-				return t, true
+			if !result.counted || turn.Time.Before(result.firstCounted) {
+				result.firstCounted, result.counted = turn.Time, true
+			}
+			if result.title = firstAsked(agent, turn.Input); result.title != "" {
+				break
 			}
 		}
 		lines++
 		if lines >= gatewayTitleLines {
-			return "", true
+			break
 		}
 	}
-	return "", !strings.HasSuffix(path, ".jsonl")
+	after, err := os.Lstat(path)
+	if err != nil || !sameCodexSnapshot(info, after) {
+		return ""
+	}
+	if scan.Err() == nil {
+		// Old date buckets can disappear without another title lookup.
+		// Cap retained snapshots even if those paths are never seen again.
+		if len(gatewayTitles) >= gatewayTitleCacheMax {
+			for old := range gatewayTitles {
+				delete(gatewayTitles, old)
+				break
+			}
+		}
+		gatewayTitles[path] = result
+	}
+	return result.title
 }
 
 // firstAsked is the first thing the user wrote in a request: not a tag an

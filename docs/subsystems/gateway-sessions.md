@@ -925,6 +925,12 @@ store once (`gatewayWhere`). Tests: `internal/sessions/gateway_keep_test.go`,
 the recording card and the trash note word); browser
 `gateway-keep.test.cjs`, `sessions-to-settings.test.cjs`.
 
+Hourly trash expiry checks the recording generation and current retention
+policy for each bounded batch. A rename removes an expired date from the
+restore path, then recursive cleanup runs outside the settings and recorder
+locks. The title cache tracks the file snapshot and the cutoff interval so
+polling can reuse an exact title while its eligible turns remain unchanged.
+
 `GET /api/sessions/transcript` still prefers a matching native session. Otherwise
 it reads a known gateway session's last 128 retained exchanges. A full exact
 previous-history prefix is omitted from the next request, while repeated new

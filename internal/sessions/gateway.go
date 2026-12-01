@@ -299,11 +299,16 @@ func pruneGatewayConversations(now time.Time, policy settings.Settings, walk fun
 	limit, limited := policy.GatewayKeepBytes()
 	gatewayMu.Lock()
 	root, generation := gatewayDir(), gatewayGeneration
-	// A deleted session's text in magpie's trash expires as it would have.
-	current, err := withGatewayPrunePolicy(policy, func() error {
-		return clearGatewayTrash(func(d string) bool { return gatewayDayGone(d, cutoff) })
-	})
 	gatewayMu.Unlock()
+	// A deleted session's text in magpie's trash expires as it would have.
+	current, err := pruneGatewayTrash(cutoff, func(expire func() error) (bool, error) {
+		gatewayMu.Lock()
+		defer gatewayMu.Unlock()
+		if generation != gatewayGeneration || root != gatewayDir() {
+			return false, nil
+		}
+		return withGatewayPrunePolicy(policy, expire)
+	})
 	if err != nil || !current {
 		return err
 	}
