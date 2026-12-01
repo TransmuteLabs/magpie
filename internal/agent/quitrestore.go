@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -78,6 +79,10 @@ func RestoreOnQuit(as []*Agent) (restored []string, err error) {
 			ok, e = a.extensionMetadata.restoreOnQuit()
 		} else {
 			e = a.Disconnect()
+			var follows *FollowsError
+			if errors.As(e, &follows) {
+				continue // The engines this agent follows go off on their own turns.
+			}
 			ok = e == nil
 		}
 		if e != nil {
