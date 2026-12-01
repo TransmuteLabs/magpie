@@ -469,6 +469,13 @@ func TestSettingsSpecializedEndpointsFollowPublicationContract(t *testing.T) {
 			},
 		},
 		{
+			name:  "wallpaper-opacity",
+			path:  "/api/appearance/wallpaper",
+			body:  `{"show":28}`,
+			saved: func(s settings.Settings) bool { return s.WallpaperShow == 28 },
+			shown: func(s settingsJSON) bool { return s.WallpaperShow == 28 },
+		},
+		{
 			name:  "agent-compact-pct",
 			path:  "/api/settings/agent-compact-pct",
 			body:  `{"agent":"codex","pct":85}`,

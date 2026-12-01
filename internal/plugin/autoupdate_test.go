@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,6 +113,25 @@ func TestCheckUpdatesFollowsTheUsersChoice(t *testing.T) {
 		if got := AutoUpdates(Load().Plugins[i]); got != tc.auto {
 			t.Errorf("AutoUpdates(%s) = %v, want %v", tc.spec, got, tc.auto)
 		}
+	}
+}
+
+func TestSetAutoUpdateRequiresListLock(t *testing.T) {
+	storeSandbox(t)
+	const before = `{"plugins":[{"spec":"` + pkg + `@latest"}]}`
+	writeList(t, before)
+	if err := os.Mkdir(listPath()+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAutoUpdate(pkg, AutoUpdateOff); !errors.Is(err, errPluginListBusy) {
+		t.Errorf("SetAutoUpdate with unavailable lock = %v, want %v", err, errPluginListBusy)
+	}
+	after, err := os.ReadFile(listPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != before {
+		t.Errorf("plugins.json changed without the list lock: %s", after)
 	}
 }
 

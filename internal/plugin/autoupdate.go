@@ -51,7 +51,9 @@ func SetAutoUpdate(name, value string) error {
 	if !slices.Contains([]string{"", AutoUpdateOn, AutoUpdateOff}, value) {
 		return fmt.Errorf("automatic updates are %q, %q or default, not %q", AutoUpdateOn, AutoUpdateOff, value)
 	}
-	listFileMu.Lock()
+	if !listFileMu.LockChecked() {
+		return errPluginListBusy
+	}
 	listMu.Lock()
 	defer listMu.Unlock()
 	defer listFileMu.Unlock()

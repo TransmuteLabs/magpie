@@ -456,15 +456,13 @@ func appearanceRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, fmt.Errorf("a background image is a PNG, JPEG, GIF or WebP picture of %d MB at most", maxWallpaper>>20))
 			return
 		}
+		var err error
 		if in.Show != nil {
-			if err := setWallpaperShow(*in.Show); err != nil {
-				fail(rw, err)
-				return
-			}
-			writeJSON(rw, settingsState())
-			return
+			err = setWallpaperShow(*in.Show)
+		} else {
+			err = setWallpaper(in.Data, in.Remove)
 		}
-		if err := setWallpaper(in.Data, in.Remove); err != nil {
+		if err != nil {
 			fail(rw, err)
 			return
 		}
