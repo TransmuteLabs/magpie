@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -270,7 +269,13 @@ func (s *Server) keySessions(mux *routeMux, next http.Handler) http.Handler {
 			if !ok {
 				return
 			}
-			r.Body, r.ContentLength = &bufferedRequestBody{Reader: *bytes.NewReader(b), data: b}, int64(len(b))
+			buffer := newBufferedRequestBody(b)
+			if socket, ok := r.Body.(*socketRequestBody); ok {
+				socket.bufferedRequestBody = buffer
+			} else {
+				r.Body = &buffer
+			}
+			r.ContentLength = int64(len(b))
 			body = b
 		}
 		if session == "" {

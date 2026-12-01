@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -91,6 +92,18 @@ type requestLimits struct {
 	body        int64
 	readTimeout time.Duration
 }
+
+// bufferedRequestBody passes immutable turn bytes between request readers.
+type bufferedRequestBody struct {
+	bytes.Reader
+	data []byte
+}
+
+func newBufferedRequestBody(body []byte) bufferedRequestBody {
+	return bufferedRequestBody{Reader: *bytes.NewReader(body), data: body}
+}
+
+func (*bufferedRequestBody) Close() error { return nil }
 
 func (s *Server) requestBody(w http.ResponseWriter, r *http.Request, from provider.Protocol) ([]byte, bool) {
 	return s.readRequestBody(w, r, from, 0)
@@ -261,7 +274,14 @@ func readBoundedRequestBody(w http.ResponseWriter, r *http.Request, limits reque
 	if enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))); enc != "" && enc != "identity" {
 		declared = -1
 	}
-	if buffered, ok := r.Body.(*bufferedRequestBody); ok &&
+	var buffered *bufferedRequestBody
+	switch b := r.Body.(type) {
+	case *bufferedRequestBody:
+		buffered = b
+	case *socketRequestBody:
+		buffered = &b.bufferedRequestBody
+	}
+	if buffered != nil &&
 		declared == int64(len(buffered.data)) && buffered.Len() == len(buffered.data) &&
 		(cap(buffered.data) == len(buffered.data) || len(buffered.data) > promptBodyMax) {
 		body := slices.Clip(buffered.data)
