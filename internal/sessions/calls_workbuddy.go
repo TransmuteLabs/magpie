@@ -181,11 +181,9 @@ func bytesSum(b []byte) string {
 // keeps (#8273). A shard kept with the stamp of size and time it held before
 // is read again once.
 //
-// gateway is the ids one read of the file leaves out, taken once a read
-// (begin, or the first line read on from a kept shard) rather than a line,
-// and never older than ModelsStamp: a models.json changed in between leaves
-// ModelsStamp behind, so the next append reads the file again from the start.
-// It is not kept on disk, and a clone starts without it (cloneState).
+// gateway holds the IDs from the same snapshot as ModelsStamp. readCalls
+// attaches them to the private scan state after it validates the old carry.
+// The map is transient and a clone starts without it (cloneState).
 type buddyCallCarry struct {
 	Last, ModelsStamp string
 	gateway           map[string]bool
@@ -193,24 +191,7 @@ type buddyCallCarry struct {
 
 func buddyCallsBegin(st *callFile, f file) {
 	st.Session = strings.TrimPrefix(f.key, f.agent+":")
-	sum, ids := buddyGatewayIDs(buddyDir(f.agent))
-	st.Buddy = &buddyCallCarry{ModelsStamp: sum, gateway: ids}
-}
-
-func buddyCallsKept(st *callFile) bool {
-	if st.Buddy == nil {
-		return false
-	}
-	sum, _ := buddyGatewayIDs(buddyDir(st.Agent))
-	return st.Buddy.ModelsStamp == sum
-}
-
-// buddyGatewayCall is buddyGateway for a usage line of the read st is in.
-func buddyGatewayCall(st *callFile, id string) bool {
-	if st.Buddy.gateway == nil {
-		_, st.Buddy.gateway = buddyGatewayIDs(buddyDir(st.Agent))
-	}
-	return buddyGatewayIn(st.Buddy.gateway, id)
+	st.Buddy = &buddyCallCarry{}
 }
 
 // buddyCallLine reads WorkBuddy's or CodeBuddy Code's usage lines, which repeat
@@ -250,7 +231,7 @@ func buddyCallLine(st *callFile, b []byte) {
 func workbuddyCall(st *callFile, l wbLine, b []byte) (Call, bool) {
 	// a call made to magpie's gateway is the gateway's record to keep, not
 	// this one's: see workbuddyGateway
-	if buddyGatewayCall(st, l.ProviderData.RequestModel) {
+	if buddyGatewayIn(st.Buddy.gateway, l.ProviderData.RequestModel) {
 		return Call{}, false
 	}
 	u := l.ProviderData.Usage

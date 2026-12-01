@@ -1506,10 +1506,10 @@ or a changed models.json on the next append, rebuilds the calls from the
 start. The carry's `ModelsStamp` is the digest of models.json's bytes
 (`buddyGatewayIDs`), not its size and time, so a rewrite within one mtime tick at the same
 size is seen too (#8273); a shard kept with the size-and-time stamp it held
-before is read again once. The lines of one read go by one reading of models.json, taken
-no earlier than the stamp: a change in between leaves the stamp behind, and
-the next append reads the session again. A shard the whole-file reader saved
-has no carry, so it is read again once (`buddyCallsKept`);
+before is read again once. Each changed-session read takes one models.json snapshot. Its digest
+validates the carry and its IDs classify every scanned line. A change during
+the scan is picked up on the next append. A shard the whole-file reader saved
+has no carry, so the next append reads it again from the start.
 `callParseVersions` is not raised, so no other agent's calls and none of
 usage's caches are rebuilt. See `TestBuddyCallsAppendAndResume`,
 `TestBuddyCallsWaitForWholeLine`, `TestBuddyCallsRecheckGatewayOnAppend`,

@@ -229,21 +229,40 @@ func TestBuddyCallsModelsChangedMidRead(t *testing.T) {
 	line := func(id string, input int) string {
 		return fmt.Sprintf(`{"timestamp":1790503210000,"type":"message","role":"assistant","providerData":{"messageId":%q,"model":"hy3","requestModelId":"custom-local:relay/hy3","usage":{"inputTokens":%d,"outputTokens":2}}}`, id, input) + "\n"
 	}
-	if err := os.WriteFile(path, []byte(line("a", 100)+line("b", 200)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(line("a", 100)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f := file{agent: "workbuddy", path: path, key: "workbuddy:44444444-aaaa-4bbb-8ccc-000000000009", main: true}
 	if !stat(&f) {
 		t.Fatal("session not listed")
 	}
+	if got := readCalls(f); len(got.Calls) != 0 {
+		t.Fatalf("gateway prefix counted locally: %+v", got.Calls)
+	}
+	appendText(t, path, line("b", 200))
+	if !stat(&f) {
+		t.Fatal("append not listed")
+	}
+	var injected bool
 	scanHook = func(p string, off int64) {
-		if p == path {
-			os.WriteFile(models, []byte(`[{"id":"relay/hy3","vendor":"openai"}]`), 0o600)
-			os.Chtimes(models, pin, pin)
+		if p != path {
+			return
 		}
+		if off <= 0 {
+			t.Fatalf("expected suffix scan, got offset %d", off)
+		}
+		if err := os.WriteFile(models, []byte(`[{"id":"relay/hy3","vendor":"openai"}]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(models, pin, pin); err != nil {
+			t.Fatal(err)
+		}
+		injected = true
 	}
 	t.Cleanup(func() { scanHook = nil })
-	readCalls(f)
+	if got := readCalls(f); !injected || len(got.Calls) != 0 {
+		t.Fatalf("suffix did not use validated gateway snapshot: injected=%v calls=%+v", injected, got.Calls)
+	}
 	scanHook = nil
 	appendText(t, path, "{}\n")
 	if !stat(&f) {
@@ -258,7 +277,7 @@ func TestBuddyCallsModelsChangedMidRead(t *testing.T) {
 	}
 }
 
-// models.json is looked at a few times a read of a session, not once a
+// models.json is looked at once per read of a session, not once a
 // line: just after it was written each look reads it whole (filememo).
 func TestBuddyCallsReadModelsOncePerRead(t *testing.T) {
 	setup(t)
@@ -298,7 +317,7 @@ func TestBuddyCallsReadModelsOncePerRead(t *testing.T) {
 		if got := len(readCalls(f).Calls); got != want {
 			t.Fatalf("%d calls, want %d", got, want)
 		}
-		if n := reads.Load(); n > 2 {
+		if n := reads.Load(); n != 1 {
 			t.Fatalf("models.json looked at %d times for one read of the session", n)
 		}
 	}

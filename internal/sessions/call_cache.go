@@ -367,9 +367,9 @@ var lineCallReaders = map[string]lineCallReader{
 	"cindy":        {piCallsBegin, readPiCallLine, piCallsKept},
 	"omp":          {piCallsBegin, readPiCallLine, piCallsKept},
 	"grok":         {grokCallsBegin, grokCallLine, grokCallsKept}, // #4423
-	"workbuddy":    {buddyCallsBegin, buddyCallLine, buddyCallsKept},
-	"workbuddy-ai": {buddyCallsBegin, buddyCallLine, buddyCallsKept},
-	"codebuddy":    {buddyCallsBegin, buddyCallLine, buddyCallsKept},
+	"workbuddy":    {buddyCallsBegin, buddyCallLine, nil},
+	"workbuddy-ai": {buddyCallsBegin, buddyCallLine, nil},
+	"codebuddy":    {buddyCallsBegin, buddyCallLine, nil},
 }
 
 // callLock is the lock a file's calls are read under, so that two readers
@@ -454,7 +454,14 @@ func readCalls(f file) *callFile {
 		callsMu.Unlock()
 		return st
 	}
-	if r, ok := lineCallReaders[f.agent]; ok && r.kept != nil && old != nil && !r.kept(old) {
+	var models buddyModels
+	buddy := isBuddy(f.agent)
+	if buddy {
+		models.sum, models.ids = buddyGatewayIDs(buddyDir(f.agent))
+		if old != nil && (old.Buddy == nil || old.Buddy.ModelsStamp != models.sum) {
+			old = nil
+		}
+	} else if r, ok := lineCallReaders[f.agent]; ok && r.kept != nil && old != nil && !r.kept(old) {
 		old = nil
 	}
 	st := prepareCalls(f, withCallRevisions(old), owned)
@@ -469,6 +476,9 @@ func readCalls(f file) *callFile {
 	} else if r, ok := lineCallReaders[f.agent]; ok {
 		if st.Off == 0 {
 			r.begin(st, f)
+		}
+		if buddy {
+			st.Buddy.ModelsStamp, st.Buddy.gateway = models.sum, models.ids
 		}
 		line, thin = r.line, nil
 	}
