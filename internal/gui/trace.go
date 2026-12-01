@@ -37,6 +37,7 @@ type routeJSON struct {
 	Cost         float64 `json:"cost"`
 	Priced       bool    `json:"priced"`
 	Unpriced     int     `json:"unpriced"`
+	CostProvider string  `json:"costProvider,omitempty"`
 }
 
 // Name polling reuses the history evidence already loaded by this view. Never
@@ -90,7 +91,8 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 	}
 	routes = gw.ResolveTitleParents(routes)
 	out := make([]routeJSON, 0, len(routes))
-	priceOf := usage.NewPricer()
+	priceOf := usage.NewCoster()
+	renames := provider.UsageRenames()
 	ids := make([]string, 0, len(routes))
 	for _, r := range routes {
 		if r.Agent == "codex" {
@@ -119,13 +121,32 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 		}
 		r.LastConvs = nil // the page names no session by them
 		r.Usage = cacheCounted(r.Usage)
-		recs := make([]usage.Record, len(r.Usage))
-		for i, u := range r.Usage {
-			recs[i] = u.PricingRecord(r.Time)
+		var cost float64
+		var priced, mixed bool
+		unpriced, costProvider := 0, ""
+		for _, u := range r.Usage {
+			record := u.PricingRecord(r.Time)
+			// Old history and calls without token counts have no known cost.
+			if record.Input+record.Output == 0 {
+				continue
+			}
+			amount, known := priceOf(record)
+			if !known {
+				unpriced++
+				continue
+			}
+			cost += amount
+			id := renames.Of(record.Provider, record.Time)
+			if !priced {
+				costProvider = id
+			} else if id != costProvider {
+				mixed = true
+			}
+			priced = true
 		}
-		sum := priceOf(recs)
-		// Old history and calls without token counts stay unknown, not free.
-		priced := sum.Calls > sum.Unpriced && sum.Input+sum.Output > 0
+		if mixed {
+			costProvider = ""
+		}
 		name := ""
 		if r.Agent == "codex" {
 			id := r.Session
@@ -134,7 +155,7 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 			}
 			name = titles[id]
 		}
-		out = append(out, routeJSON{Route: r, SessionTitle: name, Cost: sum.Cost, Priced: priced, Unpriced: sum.Unpriced})
+		out = append(out, routeJSON{Route: r, SessionTitle: name, Cost: cost, Priced: priced, Unpriced: unpriced, CostProvider: costProvider})
 	}
 	return out
 }

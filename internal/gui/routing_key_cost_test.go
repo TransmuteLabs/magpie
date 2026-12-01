@@ -104,12 +104,18 @@ func TestRouteKeyCostsMatchRequestCSV(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/gateway/route?id="+strconv.FormatInt(route.ID, 10), nil))
-		var got routeJSON
+		var got struct {
+			routeJSON
+			CostProvider string `json:"costProvider"`
+		}
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 			t.Fatalf("request details: %d %s", w.Code, w.Body)
 		}
 		if !got.Priced || math.Abs(got.Cost-row.Cost) > 1e-12 {
 			t.Errorf("request details cost %.9f disagrees with CSV key %s cost %.9f", got.Cost, row.ProviderKeyID, row.Cost)
+		}
+		if got.CostProvider != "relay" {
+			t.Errorf("key %s currency owner = %q, want relay", row.ProviderKeyID, got.CostProvider)
 		}
 		if len(route.Usage) != 1 || route.Usage[0].PricingRecord(time.Time{}).ProviderKeyID != row.ProviderKeyID {
 			t.Errorf("request history lost the billed key: %+v, ledger key %s", route.Usage, row.ProviderKeyID)
@@ -130,5 +136,61 @@ func TestRouteKeyCostsMatchRequestCSV(t *testing.T) {
 	var old routeJSON
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &old) != nil || !old.Priced || math.Abs(old.Cost-0.03196) > 1e-12 {
 		t.Fatalf("old history guessed a key: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRouteCostProviderFollowsPricedUsage(t *testing.T) {
+	sandboxHome(t)
+	primary := gateway.RouteUsage{Provider: "fixture-cny", Model: "fixture-model", Input: 100,
+		ReportedCost: &usage.ReportedCost{Amount: 0.25, Currency: "USD"}}
+	other := gateway.RouteUsage{Provider: "fixture-usd", Model: "fixture-model", Input: 100,
+		ReportedCost: &usage.ReportedCost{Amount: 0.50, Currency: "USD"}}
+	free := primary
+	free.ReportedCost = &usage.ReportedCost{Currency: "USD"}
+	unpriced := other
+	unpriced.ReportedCost = nil
+	noTokens := other
+	noTokens.Input = 0
+	tests := []struct {
+		name     string
+		usage    []gateway.RouteUsage
+		provider string
+		cost     float64
+		priced   bool
+		unpriced int
+	}{
+		{"ignores_unbilled_fallback", []gateway.RouteUsage{primary}, "fixture-cny", 0.25, true, 0},
+		{"ignores_unknown_price", []gateway.RouteUsage{unpriced, primary}, "fixture-cny", 0.25, true, 1},
+		{"ignores_missing_tokens", []gateway.RouteUsage{noTokens, primary}, "fixture-cny", 0.25, true, 0},
+		{"keeps_known_zero_price", []gateway.RouteUsage{free}, "fixture-cny", 0, true, 0},
+		{"omits_owner_for_mixed_providers", []gateway.RouteUsage{primary, other, primary}, "", 1, true, 0},
+		{"omits_owner_without_priced_tokens", []gateway.RouteUsage{unpriced, noTokens}, "", 0, false, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := pricedRoutes([]gateway.Route{{
+				Time: time.Now(), Agent: "pi", Provider: "fixture-usd", Usage: tt.usage,
+				Tries: []gateway.Try{{ID: "fixture-usd#key", Status: 503}, {ID: "fixture-cny@account", Status: 200}},
+			}})
+			body, err := json.Marshal(rows[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				CostProvider *string `json:"costProvider"`
+				Cost         float64 `json:"cost"`
+				Priced       bool    `json:"priced"`
+				Unpriced     int     `json:"unpriced"`
+			}
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+			if tt.provider == "" && got.CostProvider != nil ||
+				tt.provider != "" && (got.CostProvider == nil || *got.CostProvider != tt.provider) ||
+				got.Cost != tt.cost || got.Priced != tt.priced || got.Unpriced != tt.unpriced {
+				t.Fatalf("route price = %s, want owner %q, cost %g, priced %t, unpriced %d",
+					body, tt.provider, tt.cost, tt.priced, tt.unpriced)
+			}
+		})
 	}
 }
