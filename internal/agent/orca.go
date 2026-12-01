@@ -206,27 +206,50 @@ func orca(home, cfg string) *Agent {
 					if err := follows(a); err != nil {
 						return err
 					}
-					js := orcaJoinedNow()
-					forget(orcaJoinedKey)
-					for _, j := range js {
-						if e := orcaEngine(j.Agent); e != nil {
-							if err := leave(e, j); err != nil {
-								return err
-							}
+					type departure struct {
+						agent *Agent
+						join  orcaJoined
+					}
+					var engines []departure
+					for _, j := range orcaJoinedNow() {
+						e := orcaEngine(j.Agent)
+						if e == nil || !e.Wired() {
+							continue
+						}
+						release, err := extensionBaseLock(home, e.ID)
+						if err != nil {
+							return err
+						}
+						defer release()
+						engines = append(engines, departure{agent: e, join: j})
+					}
+					for _, e := range engines {
+						if err := leave(e.agent, e.join); err != nil {
+							return err
 						}
 					}
+					forget(orcaJoinedKey)
 					return nil
 				}
 				es := installed()
 				if len(es) == 0 {
 					return errOrcaNoEngine
 				}
-				js := orcaJoinedNow()
-				var now []orcaJoined
+				var joining []*Agent
 				for _, e := range es {
 					if e.Wired() {
 						continue
 					}
+					release, err := extensionBaseLock(home, e.ID)
+					if err != nil {
+						return err
+					}
+					defer release()
+					joining = append(joining, e)
+				}
+				js := orcaJoinedNow()
+				var now []orcaJoined
+				for _, e := range joining {
 					j := orcaJoined{Agent: e.ID, Off: e.Disconnected()}
 					if _, err := e.ConnectHow(); err != nil {
 						// what this connect put on goes off again

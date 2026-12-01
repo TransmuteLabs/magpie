@@ -171,6 +171,12 @@ var kiroCrewJoin = func(id string) (bool, error) {
 	if a == nil || !a.Detected() {
 		return false, nil
 	}
+	home, _ := homes()
+	release, err := extensionBaseLock(home, a.ID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	off := a.Disconnected()
 	if _, err := a.ConnectHow(); err != nil {
 		return false, err
@@ -185,17 +191,25 @@ var kiroCrewJoin = func(id string) (bool, error) {
 // kept as it was.
 var kiroCrewLeave = func() error {
 	j, ok := kiroCrewJoinedNow()
-	forget(kiroCrewJoinedKey)
 	if !ok {
+		forget(kiroCrewJoinedKey)
 		return nil
 	}
 	a := kiroCrewAgent(j.Agent)
 	if a == nil || !a.Wired() {
+		forget(kiroCrewJoinedKey)
 		return nil
 	}
+	home, _ := homes()
+	release, err := extensionBaseLock(home, a.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := a.Disconnect(); err != nil {
 		return err
 	}
+	forget(kiroCrewJoinedKey)
 	if !j.Off {
 		forget(a.ID + disconnectedKey)
 	}

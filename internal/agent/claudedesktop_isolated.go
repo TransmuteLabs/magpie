@@ -153,9 +153,10 @@ func desktopClaudeRow(home string) *Agent {
 // other folder: ~/.claude's Claude Code, and the isolated Desktop's own
 // where it has one.
 func desktopClaudeSync(home string) {
-	_ = claude(home).Sync()
+	_ = extensionBaseMutation(home, "claude", func() error { return claude(home).Sync() })
 	if isDir(desktopIsolatedClaudeDir(home)) {
-		_ = desktopClaudeRow(home).Sync()
+		row := desktopClaudeRow(home)
+		_ = extensionBaseMutation(home, row.ID, row.Sync)
 	}
 }
 

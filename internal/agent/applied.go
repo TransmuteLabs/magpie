@@ -1013,7 +1013,11 @@ func (a *Agent) Disconnect() (err error) {
 	// the user's say, kept till they connect it again: nothing magpie does
 	// by itself (a start's Sync, Codex's account failover) puts magpie back
 	// in, this Disconnect's own writes included (paynezhuang on Discord)
-	stash(map[string]string{a.ID + disconnectedKey: "1"})
+	// Orca's delegated disconnect can refuse before touching either engine.
+	// Record Orca's own disconnect only after those writes succeed.
+	if a.ID != "orca" {
+		stash(map[string]string{a.ID + disconnectedKey: "1"})
+	}
 	// the user's own say over a harness Kiro Crew's connect put on
 	kiroCrewUserLeft(a.ID)
 	// and over one Orca runs on
@@ -1080,7 +1084,11 @@ func (a *Agent) Disconnect() (err error) {
 		}
 	}
 	b, _ := json.Marshal(back)
-	stash(map[string]string{a.ID + ".reconnect": string(b)})
+	left := map[string]string{a.ID + ".reconnect": string(b)}
+	if a.ID == "orca" {
+		left[a.ID+disconnectedKey] = "1"
+	}
+	stash(left)
 	a.forgetSetUp()
 	return nil
 }

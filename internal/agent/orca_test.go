@@ -11,6 +11,7 @@ import (
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/usage"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // Orca's Codex sessions reach magpie with the clientInfo Orca hands
@@ -291,5 +292,77 @@ func TestOrcaListed(t *testing.T) {
 	h := t.TempDir()
 	if !slices.ContainsFunc(onMachine(h, filepath.Join(h, ".config")), func(a *Agent) bool { return a.ID == "orca" && a.Name == "Orca" }) {
 		t.Error("Orca isn't an agent")
+	}
+}
+
+func delegateSDKOwnsClaude(t *testing.T) string {
+	t.Helper()
+	home, _ := homes()
+	writeDisabledOwnerBinding(t, home, "owned", sdk.AgentDescriptor{
+		ID: "delegated-claude", Name: "Delegated Claude",
+		Profile:     &sdk.AgentProfile{Target: "claude"},
+		ConfigFiles: []string{".claude/settings.json"},
+	})
+	return home
+}
+
+func TestOrcaSDKEngineRefusalKeepsBothEnginesAndOwnership(t *testing.T) {
+	a, cx, cc := orcaSandbox(t)
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	delegateSDKOwnsClaude(t)
+	before := orcaJoinedNow()
+	codexConfig, claudeConfig := readFile(cx.Path), readFile(cc.Path)
+	if err := a.Disconnect(); err == nil || !strings.Contains(err.Error(), "owned by SDK profile delegated-claude") {
+		t.Fatalf("disconnect did not refuse the owned engine: %v", err)
+	}
+	if !slices.Equal(orcaJoinedNow(), before) || !a.Wired() || a.Disconnected() ||
+		readFile(cx.Path) != codexConfig || readFile(cc.Path) != claudeConfig {
+		t.Fatal("refused Orca disconnect changed an engine or its ownership state")
+	}
+}
+
+func TestKiroCrewSDKEngineRefusesDelegatedWrites(t *testing.T) {
+	_, _, cc := orcaSandbox(t)
+	delegateSDKOwnsClaude(t)
+	before := readFile(cc.Path)
+	if ok, err := kiroCrewJoin("claude"); ok || err == nil || !strings.Contains(err.Error(), "owned by SDK profile delegated-claude") {
+		t.Fatalf("join = %t, %v", ok, err)
+	}
+	if readFile(cc.Path) != before {
+		t.Fatal("refused Kiro Crew join rewrote Claude Code")
+	}
+	if err := os.Remove(extensionBindingPath()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := kiroCrewJoin("claude"); !ok || err != nil {
+		t.Fatalf("unowned join = %t, %v", ok, err)
+	}
+	delegateSDKOwnsClaude(t)
+	before = readFile(cc.Path)
+	joined := stashShared()[kiroCrewJoinedKey]
+	if err := kiroCrewLeave(); err == nil || !strings.Contains(err.Error(), "owned by SDK profile delegated-claude") {
+		t.Fatalf("leave did not refuse the owned engine: %v", err)
+	}
+	if readFile(cc.Path) != before || stashShared()[kiroCrewJoinedKey] != joined {
+		t.Fatal("refused Kiro Crew leave changed Claude Code or its ownership state")
+	}
+}
+
+func TestDesktopClaudeSyncLeavesSDKOwnedBase(t *testing.T) {
+	_, _, cc := orcaSandbox(t)
+	const config = `{"model":"deepseek/pro","theme":"dark"}`
+	writeFile(t, cc.Path, config)
+	home, _ := homes()
+	desktopClaudeSync(home)
+	if got := readFile(cc.Path); got == config {
+		t.Fatal("fixture did not exercise the unowned Claude Code Sync write")
+	}
+	writeFile(t, cc.Path, config)
+	delegateSDKOwnsClaude(t)
+	desktopClaudeSync(home)
+	if got := readFile(cc.Path); got != config {
+		t.Fatalf("Claude Desktop Sync rewrote the SDK-owned file: %s", got)
 	}
 }

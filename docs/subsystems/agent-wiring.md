@@ -91,6 +91,10 @@ preserves the existing settings-only contract for configuration-only modules.
 OpenChamber takes the OpenCode ownership lock before updating their shared
 OpenCode config or discovery plugin. Its own model preferences can still
 select native providers while an SDK profile owns OpenCode.
+Orca and Kiro Crew acquire the base ownership guard before changing their
+delegated engines. Orca checks all affected engines before a connect or
+disconnect. Claude Desktop also guards the Claude Code configurations it
+updates during sync.
 It uses file and shell preimages, cross-process locks and captured module and
 configuration revisions. Ordinary mutations, direct
 field/native callbacks and local atomic owners are fenced during a profile
