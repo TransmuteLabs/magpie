@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestTOMLArrayTableEditsOnlyNamedEntry(t *testing.T) {
@@ -233,5 +235,96 @@ func TestTOMLArrayTablesAppendAndRefuse(t *testing.T) {
 		if err := SetTOMLArrayTables(path, "models", "provider", "magpie", []string{bad}); err == nil {
 			t.Errorf("block %q was taken", bad)
 		}
+	}
+}
+
+func TestTOMLArrayInsertPreservesChildOwnership(t *testing.T) {
+	const native = `# native provider
+[[ 'providers' ]]
+name = "native"
+
+[ui]
+theme = "dark"
+
+# native model settings
+[providers.model_overrides.native_only]
+context_window = 100
+`
+	const magpie = `[[providers]]
+name = "magpie"
+
+[providers.model_overrides.magpie_only]
+context_window = 200
+`
+	const tail = `# managed by another tool
+[[hooks]]
+name = "keep"
+
+`
+	for _, api := range []struct {
+		name string
+		edit func(string, []byte) ([]byte, error)
+	}{
+		{"single", func(path string, raw []byte) ([]byte, error) {
+			return RewriteTOMLArrayTable(path, raw, "providers", "name", "magpie", magpie)
+		}},
+		{"bulk", func(path string, raw []byte) ([]byte, error) {
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				return nil, err
+			}
+			if err := SetTOMLArrayTables(path, "providers", "name", "magpie", []string{magpie}); err != nil {
+				return nil, err
+			}
+			return os.ReadFile(path)
+		}},
+	} {
+		t.Run(api.name, func(t *testing.T) {
+			for _, test := range []struct{ name, input, ending, first string }{
+				{"same_array_child", native, native, "magpie"},
+				{"unrelated_managed_tail", native + "\n" + tail, tail, "native"},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "config.toml")
+					got, err := api.edit(path, []byte(test.input))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var config struct {
+						Providers []struct {
+							Name      string
+							Overrides map[string]struct {
+								Context int `toml:"context_window"`
+							} `toml:"model_overrides"`
+						}
+					}
+					if err := toml.Unmarshal(got, &config); err != nil {
+						t.Fatal(err)
+					}
+					if len(config.Providers) != 2 {
+						t.Fatalf("expected two providers: %s", got)
+					}
+					want := map[string]struct {
+						key     string
+						context int
+					}{
+						"native": {"native_only", 100},
+						"magpie": {"magpie_only", 200},
+					}
+					for _, provider := range config.Providers {
+						override, ok := want[provider.Name]
+						if !ok || len(provider.Overrides) != 1 || provider.Overrides[override.key].Context != override.context {
+							t.Fatalf("wrong overrides for %q: %s", provider.Name, got)
+						}
+						delete(want, provider.Name)
+					}
+					if config.Providers[0].Name != test.first {
+						t.Fatalf("unexpected provider order: %s", got)
+					}
+					if !strings.HasSuffix(string(got), test.ending) {
+						t.Fatalf("changed managed tail: %s", got)
+					}
+				})
+			}
+		})
 	}
 }

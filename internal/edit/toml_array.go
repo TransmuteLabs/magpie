@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2/unstable"
 )
@@ -76,7 +77,7 @@ func RewriteTOMLArrayTable(path string, raw []byte, name, key, value, block stri
 		if block == "" {
 			return raw, nil
 		}
-		return renderTOML(path, tomlInsert(lines, tomlTail(lines, doc, nil), replacement), raw)
+		return renderTOML(path, tomlInsert(lines, tomlArrayInsertAt(lines, doc, name), replacement), raw)
 	}
 	var out []string
 	at := 0
@@ -151,7 +152,7 @@ func SetTOMLArrayTables(path, name, key, value string, blocks []string) error {
 			return nil
 		}
 		// before another tool's block at the end, as a table goes
-		return writeTOML(path, tomlInsert(lines, tomlTail(lines, doc, nil), replacement))
+		return writeTOML(path, tomlInsert(lines, tomlArrayInsertAt(lines, doc, name), replacement))
 	}
 	var out []string
 	at := 0
@@ -175,6 +176,40 @@ func SetTOMLArrayTables(path, name, key, value string, blocks []string) error {
 		return nil
 	}
 	return writeTOML(path, out)
+}
+
+// tomlArrayInsertAt keeps the managed tail intact without rebinding a
+// descendant to the new array entry. A descendant belongs to the most recent
+// entry of that array in the current parent, even across unrelated tables.
+func tomlArrayInsertAt(lines []string, doc tomlFile, name string) int {
+	at := tomlTail(lines, doc, nil)
+	if at == len(lines) {
+		return at
+	}
+	want := tomlHeaderParts(name)
+	owner := -1
+	for i, table := range doc.tables {
+		parts := tomlHeaderParts(table.name)
+		if table.array && slices.Equal(parts, want) {
+			owner = i
+		} else if table.array && tomlDescendant(want, parts) {
+			owner = -1
+		} else if owner >= 0 && table.from >= at && doc.tables[owner].from < at && tomlDescendant(parts, want) {
+			// Keep the comments immediately above the owning header with it.
+			floor := 0
+			if owner > 0 {
+				floor = tomlContentEnd(doc.tables[owner-1])
+			} else if n := len(doc.root.keys); n > 0 {
+				floor = doc.root.keys[n-1].to
+			}
+			at = doc.tables[owner].from
+			for at > floor && strings.HasPrefix(strings.TrimSpace(lines[at-1]), "#") {
+				at--
+			}
+			return at
+		}
+	}
+	return at
 }
 
 type tomlArraySpan struct{ from, to int }
