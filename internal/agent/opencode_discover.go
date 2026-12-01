@@ -15,6 +15,7 @@ import (
 
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // OpenCode finds magpie's models itself (chawyehsu on X, after
@@ -191,6 +192,20 @@ func openCodePluginFor(block any) string {
 		"v1": openCodeModelList(block), "v2": openCodeModelList(openCodeNative(block)),
 	})
 	return strings.Replace(openCodePluginSource, "__MAGPIE__", string(data), 1)
+}
+
+// openCodeDiscoveryChange updates only a missing or Magpie-owned plugin.
+func openCodeDiscoveryChange(file sdk.ActionSettingFile, wanted bool, block func() any) (sdk.FileChange, bool) {
+	change := sdk.FileChange{Path: file.Path, BeforeHash: file.BeforeHash}
+	if file.Exists && !bytes.HasPrefix(edit.TrimBOM(file.Body), []byte(openCodePluginMark)) {
+		return change, false
+	}
+	if !wanted {
+		change.Remove = true
+		return change, file.Exists
+	}
+	change.Body = []byte(openCodePluginFor(block()))
+	return change, !bytes.Equal(change.Body, file.Body)
 }
 
 // pluginSynced brings magpie's plugin beside the file to what the file

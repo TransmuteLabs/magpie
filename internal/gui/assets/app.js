@@ -5930,6 +5930,8 @@ async function commit(value) {
     const write = value === field.value ? null : setPick(agent, field, value, opt);
     return Promise.resolve(write).then(() => roleLevelStep(agent.id, field.key, anchor));
   }
+  // Re-selecting OpenCode's protocol repairs its managed provider files.
+  if (agent.id === "opencode" && protocolField(field)) return setPick(agent, field, value, opt);
   if (value === field.value && (value || field.label !== SUB_MODEL || !codexSubSaid(agent, field).old)) return;
   if (agent.native) return setPick(agent, field, value, opt);
   // a pick that takes a connected agent off magpie (its Default, or a

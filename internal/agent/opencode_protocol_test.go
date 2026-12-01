@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -285,5 +287,120 @@ func TestOpenCodePluginAsksOnTheProtocol(t *testing.T) {
 	}
 	if e := find(gateway.OpenCodeModels(true, "nonsense"), "pr/gpt-6.1"); !strings.Contains(e, `"reasoningEffort":"high"`) {
 		t.Fatalf("an unknown api isn't Chat's: %s", e)
+	}
+}
+
+func TestOpenCodeProtocolRepairsSameChoiceAndKeepsUserPlugin(t *testing.T) {
+	oc := openCodeConfigFixture(t, "2.3.2", legacyOpenCodeConfig)
+	plugin := openCodePluginPath(oc.Path)
+	if err := oc.Apply("protocol", openCodeResponses); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(oc.Path)
+	writeFile(t, plugin, openCodePluginMark+"\n// stale\n")
+	if err := oc.Apply("protocol", openCodeResponses); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(plugin); !strings.Contains(got, `"api":"openai-responses"`) {
+		t.Fatal("same-choice retry did not repair discovery")
+	}
+	if readFile(oc.Path) != before {
+		t.Fatal("repair changed the current config")
+	}
+	const userPlugin = "// user's own plugin\n"
+	writeFile(t, plugin, userPlugin)
+	if err := oc.Apply("protocol", ""); err != nil {
+		t.Fatal(err)
+	}
+	if pkg, _ := openCodeVariantsIn(t, oc.Path); pkg != "aisdk:@ai-sdk/openai-compatible" {
+		t.Errorf("Chat package = %q", pkg)
+	}
+	if readFile(plugin) != userPlugin {
+		t.Fatal("protocol change replaced the user's plugin")
+	}
+}
+
+func TestOpenCodeProtocolRollsBackOnLinkedConflict(t *testing.T) {
+	for _, conflict := range []string{"config", "discovery"} {
+		t.Run(conflict, func(t *testing.T) {
+			oc := openCodeConfigFixture(t, "2.3.2", legacyOpenCodeConfig)
+			if err := oc.Apply("protocol", openCodeResponses); err != nil {
+				t.Fatal(err)
+			}
+			plugin := openCodePluginPath(oc.Path)
+			oldConfig, oldPlugin := readFile(oc.Path), readFile(plugin)
+			path, user := oc.Path, strings.Replace(oldConfig, `"quiet"`, `"user edit"`, 1)
+			wantConfig, wantPlugin := user, oldPlugin
+			if conflict == "discovery" {
+				path, user = plugin, "// user's replacement\n"
+				wantConfig, wantPlugin = oldConfig, user
+			}
+			target, err := edit.Target(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var edited bool
+			err = edit.Filtered(func(path string, data []byte) []byte {
+				if path == target && !edited {
+					writeFile(t, path, user)
+					edited = true
+				}
+				return data
+			}, func() error { return oc.Apply("protocol", openCodeMessages) })
+			if !edited || !errors.Is(err, extension.ErrActionChanged) {
+				t.Fatalf("injected conflict = %t, error = %v", edited, err)
+			}
+			if got := oc.Field("protocol").Get(); got != openCodeResponses {
+				t.Errorf("failed pick left preference at %q", got)
+			}
+			if readFile(oc.Path) != wantConfig || readFile(plugin) != wantPlugin {
+				t.Fatal("failed pick left a partial update or lost the concurrent edit")
+			}
+			if conflict == "discovery" {
+				writeFile(t, plugin, oldPlugin)
+			}
+			if err := oc.Apply("protocol", openCodeMessages); err != nil {
+				t.Fatal(err)
+			}
+			if pkg, _ := openCodeVariantsIn(t, oc.Path); pkg != "aisdk:@ai-sdk/anthropic" {
+				t.Errorf("retried package = %q", pkg)
+			}
+			if got := readFile(plugin); !strings.Contains(got, `"api":"anthropic-messages"`) {
+				t.Error("retry did not publish Messages discovery")
+			}
+		})
+	}
+}
+
+func TestOpenCodeProtocolStopsWhenPreferenceWriteFails(t *testing.T) {
+	oc := openCodeConfigFixture(t, "2.3.2", legacyOpenCodeConfig)
+	if err := oc.Apply("protocol", openCodeResponses); err != nil {
+		t.Fatal(err)
+	}
+	plugin := openCodePluginPath(oc.Path)
+	oldConfig, oldPlugin := readFile(oc.Path), readFile(plugin)
+	path := stashPath()
+	backup := path + ".test-backup"
+	if err := os.Rename(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Rename(backup, path); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := oc.Apply("protocol", openCodeMessages); err == nil {
+		t.Fatal("protocol pick succeeded with an unwritable preference")
+	}
+	if readFile(oc.Path) != oldConfig || readFile(plugin) != oldPlugin {
+		t.Fatal("protocol pick wrote config or discovery after preference write failed")
 	}
 }

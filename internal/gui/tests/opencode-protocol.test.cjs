@@ -37,6 +37,8 @@ function server(lang, proto, sets) {
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ ...cur, settings: { lang, theme: "light" } });
+    if (url.pathname === "/api/settings") return json({ lang, theme: "light", tray: "panel",
+      visionModels: [], imageGenModels: [], workbuddyCheckins: [], lanURLs: [], titleModels: [], redactWords: [] });
     if (url.pathname === "/api/set") {
       const body = req.postDataJSON();
       sets.push(body);
@@ -79,7 +81,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // not a control on the row
         assert.equal(await page.locator(`${row} > * .field[data-key="protocol"]:not(.ag-protocol)`).count(), 0);
         await page.locator(`${row} .ag-link`).click();
-        await page.locator(`${row} .ag-exp`).waitFor();
+        try {
+          await page.locator(`${row} .ag-exp`).waitFor();
+        } catch (err) {
+          throw new Error(`Details: ${await page.locator("#status").textContent()}\nPage errors: ${errors.join("; ")}`, { cause: err });
+        }
         const kv = page.locator(`${row} .ag-exp .ag-kv`, { has: page.locator(".ag-protocol") });
         if (proto === null) {
           assert.equal(await kv.count(), 0, "a Protocol row on OpenCode 1");
@@ -107,6 +113,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction(() => document.querySelector("#status")?.textContent);
         assert.deepEqual(sets, [{ agent: "opencode", field: "protocol", value: "anthropic-messages" }]);
         await page.locator(`${row} .ag-protocol .v`, { hasText: "Anthropic Messages" }).waitFor();
+        await page.locator(`${row} .ag-protocol`).click();
+        const repair = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/set");
+        await page.locator("#pop:not([hidden]) #list li.cur").click();
+        assert.deepEqual((await repair).postDataJSON(), { agent: "opencode", field: "protocol", value: "anthropic-messages" });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the Agents view overflows");
         assert.deepEqual(errors, []);
       });

@@ -2,8 +2,10 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/gateway"
@@ -80,6 +82,8 @@ func openCodeBlockAt(at place, id string) func() any {
 	}
 }
 
+var openCodeProtocolMu sync.Mutex
+
 // openCodeProtocolField is OpenCode's protocol row: shown for an OpenCode
 // 2, the pick rewriting magpie's provider where the file has it (write).
 func openCodeProtocolField(at place, write func() error) Field {
@@ -95,11 +99,20 @@ func openCodeProtocolField(at place, write func() error) Field {
 			if _, ok := openCodePackages[v]; !ok {
 				return fmt.Errorf("protocol is %s, %s or empty (OpenAI Chat Completions), not %q", openCodeResponses, openCodeMessages, v)
 			}
-			if v == openCodePicked(at) {
-				return nil
+			openCodeProtocolMu.Lock()
+			defer openCodeProtocolMu.Unlock()
+			key := openCodeProtocolKey(at)
+			previous := stashShared()[key]
+			if previous == v {
+				return write()
 			}
-			stash(map[string]string{openCodeProtocolKey(at): v})
-			return write()
+			if err := stash(map[string]string{key: v}); err != nil {
+				return err
+			}
+			if err := write(); err != nil {
+				return errors.Join(err, restoreOpenCodeProtocol(key, v, previous))
+			}
+			return nil
 		},
 		Options: func(map[string]string) []Option {
 			if at.cold || !openCodeTwo(openCodeVersionAt(at)) {
@@ -112,6 +125,29 @@ func openCodeProtocolField(at place, write func() error) Field {
 			}
 		},
 	}
+}
+
+// restoreOpenCodeProtocol restores only the failed pick, leaving other
+// stash changes and a newer protocol choice in place.
+func restoreOpenCodeProtocol(key, failed, previous string) error {
+	if isGenKey(key) {
+		if stashShared()[key] == failed {
+			return stash(map[string]string{key: previous})
+		}
+		return nil
+	}
+	stashMu.Lock()
+	defer stashMu.Unlock()
+	values := stashLoad()
+	if values[key] != failed {
+		return nil
+	}
+	if previous == "" {
+		delete(values, key)
+	} else {
+		values[key] = previous
+	}
+	return stashWrite(values)
 }
 
 // openCodeModelVariants are the variants of a model of magpie's on the

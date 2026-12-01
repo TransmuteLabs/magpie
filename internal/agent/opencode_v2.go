@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtinopencode "github.com/yetone/magpie/internal/extension/builtin/opencode"
@@ -185,13 +187,15 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 		Primary:         primary,
 		CleanAgents:     cleanAgents,
 	}
-	block := f.block
+	// Use the same generated provider for all parts of this plan.
+	provider := sync.OnceValue(f.block)
+	block := provider
 	if f.discover {
 		block = withoutModels(block)
 		options.DiscoverModels = func(config gjson.Result, raw string) (json.Marshaler, bool) {
 			get := openCodeSnapshotValues(config)
-			kept := openCodeNativeKept(get, keepOutputs(f.block(), get))
-			left, changed := openCodeModelsLeft(raw, kept, openCodeNative(f.block()), moved, true)
+			kept := openCodeNativeKept(get, keepOutputs(provider(), get))
+			left, changed := openCodeModelsLeft(raw, kept, openCodeNative(provider()), moved, true)
 			if len(left) == 0 {
 				return nil, changed
 			}
@@ -212,19 +216,34 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 		}
 		return native
 	}
-	configFile := f.configSnapshot()
-	var pluginReady bool
-	if primary != nil && primary.Routed {
-		configFile.BeforeWrite = func(string) error {
-			if !synced {
-				return nil
+	files := []extension.LinkedActionFile{f.configSnapshot()}
+	planner := builtinopencode.PlanV2Config
+	if primary == nil || primary.Routed {
+		path := openCodePluginPath(f.path)
+		_, err := os.Lstat(path)
+		if f.discover || !errors.Is(err, os.ErrNotExist) {
+			const pluginName = "plugins/magpie-models.js"
+			files = append(files, extension.LinkedActionFile{Name: pluginName, Path: path, UnlinkName: true})
+			planner = func(options builtinopencode.V2ConfigOptions, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+				config, plugin := settings.Files[0], settings.Files[1]
+				plan, err := builtinopencode.PlanV2Config(options, sdk.ActionSettings{Files: settings.Files[:1]})
+				if err != nil || !synced {
+					return plan, err
+				}
+				body := config.Body
+				if len(plan.Files) > 0 {
+					body = plan.Files[0].Body
+				}
+				result := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(body)))
+				hasProvider := result.Get(openCodeNativeKey).Exists() || result.Get("provider."+magpieID).Exists()
+				if change, ok := openCodeDiscoveryChange(plugin, f.discover && hasProvider, provider); ok {
+					plan.Files = append(plan.Files, change)
+				}
+				return plan, nil
 			}
-			err := f.syncPlugin(true)
-			pluginReady = err == nil
-			return err
 		}
 	}
-	if err := extension.ApplyLinkedAgentPlan(options, builtinopencode.PlanV2Config, configFile); err != nil {
+	if err := extension.ApplyLinkedAgentPlan(options, planner, files...); err != nil {
 		return err
 	}
 	if !synced {
@@ -243,10 +262,7 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 		}
 		stash(metadata)
 	}
-	if pluginReady {
-		return nil
-	}
-	return f.pluginSynced()
+	return nil
 }
 
 func openCodeSnapshotValues(config gjson.Result) func(string) (string, bool) {
