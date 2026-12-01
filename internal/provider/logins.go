@@ -1317,6 +1317,10 @@ func loginsNowContext(ctx context.Context, agent string) []Login {
 	if pp, ok := pluginOfAgentContext(ctx, agent); ok {
 		return pluginLoginList(ctx, pp)
 	}
+	return legacyBuiltinLoginsContext(ctx, agent)
+}
+
+func legacyBuiltinLoginsContext(ctx context.Context, agent string) []Login {
 	var side []Login
 	switch agent {
 	case "copilot":
@@ -1573,6 +1577,10 @@ func loginRoom(agent string) func(user string) (known, spent bool) {
 // sign-in of a Claude Code on the gateway (claudeOnGateway); a switch the
 // user makes there asks only while it keeps its own claude.ai sign-in.
 func SwitchLogin(agent, user string) error {
+	return switchLoginManually(agent, user, switchLogin)
+}
+
+func switchLoginManually(agent, user string, change func(string, string) error) error {
 	if settings.AccountDiscoveryOff() {
 		return errAccountDiscoveryOff
 	}
@@ -1581,7 +1589,7 @@ func SwitchLogin(agent, user string) error {
 	if slices.Contains(loginAgents, agent) {
 		setLoginReturn(agent, loginReturn{})
 	}
-	if err := switchLogin(agent, user); err != nil {
+	if err := change(agent, user); err != nil {
 		return err
 	}
 	servedMoved()
@@ -1603,6 +1611,10 @@ func switchLoginBy(agent, user string, byMagpie bool) error {
 	if pp, ok := pluginOfAgent(agent); ok {
 		return switchPluginLogin(pp, user)
 	}
+	return switchBuiltinLoginBy(agent, user, byMagpie)
+}
+
+func switchBuiltinLoginBy(agent, user string, byMagpie bool) error {
 	switch agent {
 	case "copilot":
 		return switchCopilotLogin(user)
@@ -1882,6 +1894,13 @@ func ForgetLogin(agent, user string) error {
 	if pp, ok := pluginOfAgent(agent); ok {
 		return forgetPluginLogin(pp, user)
 	}
+	return forgetBuiltinLogin(agent, user)
+}
+
+func forgetBuiltinLogin(agent, user string) error {
+	if settings.AccountDiscoveryOff() {
+		return errAccountDiscoveryOff
+	}
 	if agent == "claude" {
 		// nor while a run is in the account's own directory: magpie's own
 		// (a /usage, a warm-up) ends first, and another magpie process's
@@ -1910,7 +1929,9 @@ func ForgetLogin(agent, user string) error {
 		// removed beside a Plus one, and Codex was at its sign-in screen).
 		// A switch that fails removes nothing: the agent is still on user.
 		if next := nextOnForget(agent, user); next != "" {
-			if err := SwitchLogin(agent, next); err != nil {
+			if err := switchLoginManually(agent, next, func(agent, user string) error {
+				return switchBuiltinLoginBy(agent, user, false)
+			}); err != nil {
 				return fmt.Errorf("%s is signed in to %s now, and signing it in to %s first failed, so %s is kept: %w", loginAgentName(agent), user, next, user, err)
 			}
 		}
@@ -1928,7 +1949,7 @@ func ForgetLogin(agent, user string) error {
 // other saved that it can be signed in to (switchable). The first other in
 // the order that is on, else one whose sign-in still holds, else any other.
 func nextOnForget(agent, user string) string {
-	ls := Logins(agent)
+	ls := legacyBuiltinLoginsContext(context.Background(), agent)
 	if !slices.ContainsFunc(ls, func(l Login) bool { return l.Active && strings.EqualFold(l.User, user) }) {
 		return ""
 	}

@@ -90,14 +90,15 @@ func TestForgetSelectedOneFails(t *testing.T) {
 	}
 	bad, gone, keep := others[0], others[1], others[2]
 	var tried []string
-	forgetOne = func(agent, user string) error {
+	old := forgetOne
+	forgetOne = func(remove func(string) error, user string) error {
 		tried = append(tried, user)
 		if user == bad {
 			return errors.New("refused by the test")
 		}
-		return ForgetLogin(agent, user)
+		return remove(user)
 	}
-	t.Cleanup(func() { forgetOne = ForgetLogin })
+	t.Cleanup(func() { forgetOne = old })
 
 	results, err := ForgetSelectedLogins("claude", []string{active, bad, strings.ToUpper(gone), gone})
 	if err != nil {

@@ -19,13 +19,12 @@ type LoginRemoval struct {
 	Error string `json:"error,omitempty"`
 }
 
-// forgetOne is ForgetLogin, a test's own failure in its place
-var forgetOne = ForgetLogin
+// forgetOne lets tests pause between removals or inject a failure.
+var forgetOne = func(remove func(string) error, user string) error { return remove(user) }
 
 // ForgetSelectedLogins removes several of a subscription's accounts at once
 // (StringKe on X: dozens of Kiro accounts, some kept and the rest cleared),
-// each through ForgetLogin, as its own Remove would: the same records
-// cleaned and a plugin's sign-in signed out the same way. Only the users
+// using the same legacy removal as an individual Remove. Only the users
 // named are removed, each once, a user named again in another case
 // counted once. The account in use goes last, so whatever it hands over to
 // is one not ticked, and it stays when another failed, so it never hands
@@ -49,7 +48,15 @@ func ForgetSelectedLogins(agent string, users []string) ([]LoginRemoval, error) 
 			seen[key] = true
 		}
 	}
-	logins := Logins(agent)
+	ctx := context.Background()
+	owners := currentSubscriptionOwners(ctx)
+	if owners.err != nil {
+		return nil, owners.err
+	}
+	if _, owned := owners.byPublicID(agent); owned || strings.HasPrefix(agent, "extension-") {
+		return nil, errors.New("sign out requires the current SDK account selection")
+	}
+	logins, remove := selectedLegacyLogins(ctx, agent, owners)
 	primary := -1
 	failed := false
 	for i, r := range results {
@@ -64,7 +71,7 @@ func ForgetSelectedLogins(agent string, users []string) ([]LoginRemoval, error) 
 			primary = i
 			continue
 		}
-		if err := forgetOne(agent, login.User); err != nil {
+		if err := forgetOne(remove, login.User); err != nil {
 			results[i].Error = err.Error()
 			failed = true
 		}
@@ -73,11 +80,39 @@ func ForgetSelectedLogins(agent string, users []string) ([]LoginRemoval, error) 
 		r := &results[primary]
 		if failed {
 			r.Error = "remove the other selected accounts before removing the current one"
-		} else if err := forgetOne(agent, r.User); err != nil {
+		} else if err := forgetOne(remove, r.User); err != nil {
 			r.Error = err.Error()
 		}
 	}
 	return results, nil
+}
+
+// selectedLegacyLogins binds the batch to its initial source. A Community
+// removal reloads that source's accounts after each sign-out and still
+// takes the source's ownership lock inside forgetPluginLogin.
+func selectedLegacyLogins(ctx context.Context, agent string, owners extensionSubscriptionOwners) ([]Login, func(string) error) {
+	for _, pp := range plugin.Cached() {
+		if agent != pluginAgent(pp) && agent != PluginID(pp.ID) {
+			continue
+		}
+		if owners.frozen(pp.ID) {
+			return nil, nil
+		}
+		return pluginLoginList(ctx, pp), func(user string) error {
+			if settings.AccountDiscoveryOff() {
+				return errAccountDiscoveryOff
+			}
+			for _, current := range plugin.Cached() {
+				if current.ID == pp.ID && current.Spec == pp.Spec {
+					return forgetPluginLogin(current, user)
+				}
+			}
+			return fmt.Errorf("the %s sign-in source is no longer available", pp.ID)
+		}
+	}
+	return legacyBuiltinLoginsContext(ctx, agent), func(user string) error {
+		return forgetBuiltinLogin(agent, user)
+	}
 }
 
 // ForgetAccount signs a subscription's accounts out of magpie for good, the
