@@ -136,7 +136,7 @@ function renderGatewayKeep(s, keep) {
     const b = el("button", "sess-pick pref-pick");
     b.type = "button";
     b.setAttribute("aria-label", t(name));
-    menuOpener(b);
+    menuOf(b);
     b.append(el("span", "", word(now)), svg(CHEV, 11, 1.6));
     const opts = [...new Set([...list, now])].sort((a, c) => (a < 0) - (c < 0) || a - c);
     b.onclick = (e) => {
