@@ -108,13 +108,12 @@ func readZCodeCalls(f file) (*callFile, bool) {
 	if st.Session == "" {
 		st.Session = info.ID
 	}
+	// Keep one provider snapshot for the whole read, and skip reading it
+	// when the session has no assistant message that needs classification.
 	gatewayIDs := sync.OnceValue(zcodeGatewayIDs)
 	for i, b := range msgs {
 		var m ocMessage
-		if json.Unmarshal(b, &m) != nil || m.Role != "assistant" || ocGatewayProvider(m.ProviderID) || copies[i] {
-			continue
-		}
-		if m.ProviderID != "" && gatewayIDs()[m.ProviderID] {
+		if json.Unmarshal(b, &m) != nil || m.Role != "assistant" || copies[i] || zcodeGatewayIn(gatewayIDs, m.ProviderID) {
 			continue
 		}
 		if c, ok := ocCall(st, m, info.Directory); ok {
