@@ -15,9 +15,57 @@ var requestText struct {
 	policy RequestTextPolicy
 }
 
-// Order external disk observations without holding up cache operations
-// while a settings file is being read.
-var requestTextReadMu sync.Mutex
+// Only readers registered before a batch starts can share its observation.
+var requestTextReads requestTextReadQueue
+
+type requestTextReadQueue struct {
+	mu      sync.Mutex
+	active  bool
+	pending *requestTextReadBatch
+}
+
+type requestTextReadBatch struct {
+	ready  chan struct{}
+	done   chan struct{}
+	policy RequestTextPolicy
+}
+
+func (q *requestTextReadQueue) join() (batch *requestTextReadBatch, leader bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.pending != nil {
+		return q.pending, false
+	}
+	batch = &requestTextReadBatch{
+		ready: make(chan struct{}), done: make(chan struct{}),
+		policy: RequestTextPolicy{Hidden: true},
+	}
+	q.pending = batch
+	if !q.active {
+		q.active = true
+		close(batch.ready)
+	}
+	return batch, true
+}
+
+func (q *requestTextReadQueue) run(batch *requestTextReadBatch, read func() RequestTextPolicy) {
+	<-batch.ready
+	q.mu.Lock()
+	q.pending = nil
+	q.mu.Unlock()
+
+	defer func() {
+		close(batch.done)
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if q.pending == nil {
+			q.active = false
+		} else {
+			close(q.pending.ready)
+		}
+	}()
+	batch.policy = read()
+}
 
 var requestTextInvalidators []func()
 
@@ -29,8 +77,15 @@ func OnRequestTextInvalidated(clear func()) {
 
 // ReadRequestTextPolicy reads strictly, even inside a held request.
 func ReadRequestTextPolicy() RequestTextPolicy {
-	requestTextReadMu.Lock()
-	defer requestTextReadMu.Unlock()
+	batch, leader := requestTextReads.join()
+	if leader {
+		requestTextReads.run(batch, readRequestTextPolicy)
+	}
+	<-batch.done
+	return batch.policy
+}
+
+func readRequestTextPolicy() RequestTextPolicy {
 	settingsPublicationMu.RLock()
 	defer settingsPublicationMu.RUnlock()
 	current, err := readCurrentSettingsWith(readCurrentSettingsFile)

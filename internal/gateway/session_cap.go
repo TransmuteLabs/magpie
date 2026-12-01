@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -259,11 +260,14 @@ func (s *Server) keySessions(mux *routeMux, next http.Handler) http.Handler {
 			// of it would: it is one conversation, held while it lasts
 			session = c.agent + "|realtime-" + strconv.FormatUint(realtimeSessionN.Add(1), 10)
 		case sessionOf(r.Header) == "" && strings.TrimSpace(r.Header.Get("x-codex-parent-thread-id")) == "":
-			// no session named: the conversation is told by how it
-			// opens, read from the body, which goes on as it was read
-			var most int64
+			// With no named session, use the opening of the conversation.
+			most := s.bodyLimitOf()
 			if strings.HasPrefix(r.URL.Path, CodexPath+"/") {
 				most = s.codexLimitOf()
+			}
+			if plan := socketSessionCapPlan(r, most); plan != nil {
+				session = c.agent + "|" + boundedSession(plan.conversationID(r.Header))
+				break
 			}
 			b, ok := s.readRequestBody(w, r, protoOfPath(r.URL.Path), most)
 			if !ok {
@@ -274,6 +278,11 @@ func (s *Server) keySessions(mux *routeMux, next http.Handler) http.Handler {
 				socket.bufferedRequestBody = buffer
 			} else {
 				r.Body = &buffer
+			}
+			if r.ContentLength >= bodyRoomFree || len(b) >= bodyRoomFree {
+				// The route will read the same bytes, possibly under a key slot.
+				owner := r.Context()
+				r = r.WithContext(context.WithValue(owner, bodyRoomOwnerKey{}, owner))
 			}
 			r.ContentLength = int64(len(b))
 			body = b

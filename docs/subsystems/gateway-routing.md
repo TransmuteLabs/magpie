@@ -123,6 +123,10 @@ The Prompt trace counts buffer capacity against its 64 MiB budget before and
 after masking. A masked body over 32 MiB is returned to the current reader
 and released from the trace. The archive's single-body cache also admits
 only buffers within the per-body limit.
+The request-preview policy still reads the primary settings strictly.
+Requests waiting before a read starts share that observation. A later
+request waits for the following read, and the generation check still
+governs whether in-flight requests may publish previews.
 
 A Gemini client's whole `generateContent` reply that magpie renders (from another API's upstream) has thought parts only when it asked `generationConfig.thinkingConfig.includeThoughts`, as Google's own does (#7949). Otherwise they are left out, while `usageMetadata.thoughtsTokenCount` still counts them; a thought-only reply keeps its candidate and finish reason. `streamGenerateContent` still carries thought parts because the loop guard reads the streamed reply as it is sent (`Request.hideThoughts`, `render`).
 
@@ -1548,12 +1552,16 @@ at once with a 429 naming the key, its limit and when one idles out
 before any provider is asked, and recorded in usage as
 `gateway_key_sessions`. A key issued under another is held to its
 issuer's limit too (`keySessionCaps`): its conversations count on both,
-let in on both or neither. With no session named, the body is read to
-hash the opening and handed on as read. A key with a `MaxSessions` isn't
+let in on both or neither. With no session named, an ordinary request
+is read to identify its opening. The route reuses the resulting body
+memory lease after key-slot middleware. A validated Codex WebSocket plan
+provides the same conversation identity without assembling its body.
+A key with a `MaxSessions` isn't
 full for `fullCaller`, and `/v1/magpie/limit` says its `maxSessions`
 and `issuerMaxSessions`. Counts are in memory. Tests:
 `TestKeySessionsHoldConversations`, `TestKeySessionsHoldIssued`,
-`TestKeySessionsHoldEveryRoute` in
+`TestKeySessionsHoldEveryRoute`, `TestKeySessionsAndSlotsShareBodyRoom`,
+`TestKeySessionsUsesPlannedSocketConversationWithoutReadingBody` in
 `session_cap_test.go`, `TestKeySessions` in `internal/access`,
 `TestGatewayKeySessionsCLI`, `gateway-key-sessions.test.cjs`.
 

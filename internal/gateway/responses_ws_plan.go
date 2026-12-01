@@ -39,6 +39,25 @@ func socketTurnPlanOf(r *http.Request) *socketTurnPlan {
 	return plan
 }
 
+// socketSessionCapPlan is a turn the socket built and whose body still
+// represents that plan. Leave other bodies and rejected lengths to the
+// ordinary reader so admission cannot hide a body error.
+func socketSessionCapPlan(r *http.Request, limit int64) *socketTurnPlan {
+	reader, ok := r.Body.(*socketPlanReader)
+	if !ok || reader.r != nil {
+		return nil
+	}
+	plan := socketTurnPlanOf(r)
+	if plan == nil || reader.plan != plan || !plan.textClean ||
+		r.ContentLength != int64(plan.logicalLen) || r.ContentLength > limit {
+		return nil
+	}
+	if enc := strings.TrimSpace(r.Header.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "identity") {
+		return nil
+	}
+	return plan
+}
+
 type codexShapeWitnessKey struct{}
 
 // codexShapeWitness carries the canonical input digests already computed by
@@ -279,9 +298,16 @@ func (p *socketTurnPlan) eachInputItem(fn func(item []byte) bool) {
 
 func (p *socketTurnPlan) conversationID(in http.Header) string {
 	for _, h := range sessionHeaders {
-		if v := strings.TrimSpace(in.Get(h)); v != "" {
+		if v := sessionIn(in, h); v != "" {
 			return v
 		}
+	}
+	// The ordinary ID prefers Messages or Contents to Input. These
+	// fields, if present, are already complete in the small envelope.
+	var fields conversationIDFields
+	_ = decodeJSONView(p.envelope, &fields)
+	if len(elementsOf(fields.Messages)) != 0 || len(elementsOf(fields.Contents)) != 0 {
+		return conversationID(in, p.envelope)
 	}
 	items := make([]json.RawMessage, 0, p.prior.count()+p.freshCount)
 	p.eachInputItem(func(it []byte) bool {

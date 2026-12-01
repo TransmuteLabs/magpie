@@ -12296,17 +12296,19 @@ func affinityID(in http.Header, body []byte) string {
 	return conversationID(in, body)
 }
 
+type conversationIDFields struct {
+	Messages json.RawMessage `json:"messages"`
+	Input    json.RawMessage `json:"input"`
+	Contents json.RawMessage `json:"contents"`
+}
+
 func conversationID(in http.Header, body []byte) string {
 	for _, h := range sessionHeaders {
 		if v := sessionIn(in, h); v != "" {
 			return v
 		}
 	}
-	var m struct {
-		Messages json.RawMessage `json:"messages"`
-		Input    json.RawMessage `json:"input"`
-		Contents json.RawMessage `json:"contents"`
-	}
+	var m conversationIDFields
 	// An undecodable body still gets an id: the hash of the whole body.
 	_ = decodeJSONView(body, &m)
 	// The turns are the body's own bytes, not a copy of each: this runs on

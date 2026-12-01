@@ -37,6 +37,10 @@ type bodyRoomT struct {
 	queue []*bodyWaiter
 }
 
+// bodyRoomOwnerKey carries the lease owner of a body already read by
+// session admission through later request context values.
+type bodyRoomOwnerKey struct{}
+
 type bodyWaiter struct {
 	ctx context.Context
 	n   int64
@@ -96,22 +100,26 @@ func (b *bodyRoomT) take(ctx context.Context, n int64) error {
 	if n < bodyRoomFree || ctx.Done() == nil {
 		return nil
 	}
+	owner, _ := ctx.Value(bodyRoomOwnerKey{}).(context.Context)
+	if owner == nil {
+		owner = ctx
+	}
 	b.mu.Lock()
 	if !b.sized {
 		b.sized = true
 		b.room, b.why = bodyRoomSize()
 	}
-	if h, ok := b.by[ctx]; ok || b.room <= 0 {
+	if h, ok := b.by[owner]; ok || b.room <= 0 {
 		if ok && n > h {
 			// the body read is bigger than its request said, a compressed
 			// one: it holds what it is, let in already
 			b.held += n - h
-			b.by[ctx] = n
+			b.by[owner] = n
 		}
 		b.mu.Unlock()
 		return nil
 	}
-	w := &bodyWaiter{ctx: ctx, n: n, in: make(chan struct{})}
+	w := &bodyWaiter{ctx: owner, n: n, in: make(chan struct{})}
 	b.queue = append(b.queue, w)
 	b.letIn()
 	held, room, why := b.held, b.room, b.why

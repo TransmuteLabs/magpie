@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -307,5 +309,145 @@ func TestKeySessionsHoldEveryRoute(t *testing.T) {
 	}
 	if w := keysCall(h, "POST", NativePath+"ses/chat/completions", fromThere, secrets[0], body, "x-session-id", "n1"); w.Code == http.StatusTooManyRequests {
 		t.Fatalf("the native conversation's next turn: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestKeySessionsAndSlotsShareBodyRoom(t *testing.T) {
+	const path = "/v1/responses"
+	body := `{"model":"m","input":"` + strings.Repeat("x", bodyRoomFree) + `"}`
+	room := roomOf(2 * int64(len(body)))
+	original := bodyRoom
+	bodyRoom = room
+	t.Cleanup(func() { bodyRoom = original })
+
+	s := &Server{}
+	mux := &routeMux{ServeMux: http.NewServeMux()}
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(keyHoldKey{}) == nil {
+			t.Fatal("route missed key-slot middleware")
+		}
+		data, ok := s.requestBody(w, r, provider.Responses)
+		if !ok || string(data) != body {
+			t.Fatal("route did not receive the original body")
+		}
+		if got := roomHeld(room); got != int64(len(body)) {
+			t.Errorf("held %d body bytes, want one lease of %d", got, len(body))
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = access.WithIdentity(ctx, access.Identity{KeyID: "body-room-key", MaxSessions: 1, MaxConcurrency: 1})
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(ctx)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.keySessions(mux, s.keySlots(mux, mux)).ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("route returned %d: %s", w.Code, w.Body)
+	}
+	cancel()
+	// The request's cancellation returns its lease. A full-room request
+	// cannot enter until it has, including if cleanup runs asynchronously.
+	next, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	if err := room.take(next, room.room); err != nil {
+		t.Fatalf("request leaked its body room: %v", err)
+	}
+	if got := roomHeld(room); got != room.room {
+		t.Fatalf("held %d after cancellation, want %d for next request", got, room.room)
+	}
+}
+
+func TestKeySessionsUsesPlannedSocketConversationWithoutReadingBody(t *testing.T) {
+	const path = CodexPath + "/responses"
+	const opening = `{"role":"user","content":[{"type":"input_text","text":"read this image"},{"type":"input_image","image_url":"data:image/png;base64,`
+	prior := []string{
+		opening + strings.Repeat("A", bodyRoomFree) + `"}]}`,
+		`{"role":"assistant","content":[{"type":"output_text","text":"seen"}]}`,
+	}
+	const fresh = `{"role":"user","content":[{"type":"input_text","text":"continue"}]}`
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		extra   map[string]json.RawMessage
+		status  int
+	}{
+		{name: "opening", status: http.StatusNoContent},
+		{name: "mixed_case_messages_before_contents", extra: map[string]json.RawMessage{
+			"Messages": json.RawMessage(`[{"role":"user","content":"chat opening"}]`),
+			"CoNtEnTs": json.RawMessage(`[{"role":"user","parts":[{"text":"Gemini opening"}]}]`),
+		}, status: http.StatusNoContent},
+		{name: "mixed_case_contents", extra: map[string]json.RawMessage{
+			"Contents": json.RawMessage(`[{"parts":[{"text":"Gemini opening"}]}]`),
+		}, status: http.StatusNoContent},
+		{name: "parent_before_session_headers", headers: map[string]string{
+			"x-codex-parent-thread-id": " parent ", "x-session-id": "child", SessionHeader: "magpie",
+		}, status: http.StatusNoContent},
+		{name: "native_before_magpie", headers: map[string]string{
+			"x-session-id": "native", SessionHeader: "magpie",
+		}, status: http.StatusNoContent},
+		{name: "magpie_session", headers: map[string]string{SessionHeader: "magpie"}, status: http.StatusNoContent},
+		{name: "grok_summary_header_is_ignored", headers: map[string]string{
+			grokSessionHeader: "thread", "x-grok-conv-id": "turn-summary",
+		}, status: http.StatusNoContent},
+		{name: "replaced_body_uses_ordinary_id", status: http.StatusNoContent},
+		{name: "oversize", status: http.StatusRequestEntityTooLarge},
+		{name: "full_key", status: http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{}
+			plan := makeTestSocketPlan(t, "cached", prior, tc.extra, fresh)
+			// A separate plan gives the ordinary HTTP ID without materializing
+			// the body passed to the admission middleware.
+			wire := makeTestSocketPlan(t, "cached", prior, tc.extra, fresh).materialize()
+			ctx := access.WithIdentity(t.Context(), access.Identity{KeyID: "socket-key", MaxSessions: 1})
+			o := httptest.NewRequest(http.MethodGet, path, nil)
+			rs := responsesSocket{o: &socketOrigin{req: o}}
+			r, _ := rs.requestPlan(ctx, plan)
+			for k, value := range tc.headers {
+				r.Header.Set(k, value)
+			}
+			body := wire
+			const replacement = `{"model":"m","input":"ordinary body"}`
+			replaced := tc.name == "replaced_body_uses_ordinary_id"
+			if replaced {
+				body = []byte(replacement)
+				r.Body = io.NopCloser(strings.NewReader(replacement))
+				r.ContentLength = int64(len(body))
+			}
+			want := capSession(callerOf(r).agent, r.Header, body)
+			occupied := want
+			if tc.status == http.StatusTooManyRequests {
+				occupied = "another-conversation"
+			}
+			if tc.status == http.StatusRequestEntityTooLarge {
+				s.requestLimits.body = int64(len(wire) - 1)
+			}
+			leave, full, _ := s.keySessionSet.enter(keySessionCaps(access.Caller(ctx)), occupied)
+			if full != nil {
+				t.Fatal("could not seed the active conversation")
+			}
+			defer leave(false)
+			mux := &routeMux{ServeMux: http.NewServeMux()}
+			mux.HandleFunc(CodexPath+"/", func(w http.ResponseWriter, r *http.Request) {
+				if replaced {
+					got, err := io.ReadAll(r.Body)
+					if err != nil || string(got) != replacement {
+						t.Errorf("route received %q, %v, want the replacement body", got, err)
+					}
+				} else if reader, ok := r.Body.(*socketPlanReader); !ok || reader.r != nil {
+					t.Error("session cap read the socket plan reader")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			w := httptest.NewRecorder()
+			s.keySessions(mux, mux).ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Errorf("status = %d, want %d: %s", w.Code, tc.status, w.Body)
+			}
+			if got := plan.materializedCount(); got != 0 {
+				t.Errorf("session cap materialized the full socket body %d times", got)
+			}
+		})
 	}
 }
