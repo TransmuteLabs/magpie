@@ -157,6 +157,43 @@ func TestComponentConfigureStartsOnceAndFreezesContextUntilDispose(t *testing.T)
 	}
 }
 
+func TestComponentConfigureCarriesPrivateDataDirectory(t *testing.T) {
+	directory := t.TempDir()
+	module := actionModule(func(ctx context.Context, _ Call, _ *Stream) (any, error) {
+		state, _ := ModuleContextFrom(ctx)
+		return state.DataDir, nil
+	})
+	module.Start = func(_ context.Context, state ModuleContext) (ModuleReady, func(), error) {
+		if state.DataDir != directory {
+			return ModuleReady{}, nil, errors.New("missing host data directory")
+		}
+		return ModuleReady{}, nil, nil
+	}
+	peer := startPeer(t, module)
+	request := configuration(module.Manifest, "1")
+	request.DataDir = "relative"
+	peer.send(callFrame("relative", MethodComponentConfigure, request))
+	if frame := peer.read(); frame.Error == nil || frame.Error.Code != "invalid_params" {
+		t.Fatalf("relative data directory accepted: %+v", frame)
+	}
+	request.DataDir = directory
+	peer.send(callFrame("absolute", MethodComponentConfigure, request))
+	if frame := peer.read(); frame.Error != nil {
+		t.Fatalf("absolute data directory refused: %+v", frame.Error)
+	}
+	request.DataDir = t.TempDir()
+	peer.send(callFrame("changed", MethodComponentConfigure, request))
+	if frame := peer.read(); frame.Error == nil || frame.Error.Code != "conflict" {
+		t.Fatalf("live data directory was replaced: %+v", frame)
+	}
+	peer.send(callFrame("action", MethodModuleCall, ModuleCallRequest{Action: "refresh", Input: json.RawMessage(`{}`)}))
+	frame := peer.read()
+	var path string
+	if frame.Error != nil || json.Unmarshal(frame.Result, &path) != nil || path != directory {
+		t.Fatalf("action lost its private data directory: %+v", frame)
+	}
+}
+
 func TestComponentStateIsSharedWithinInstanceAndIsolatedBetweenServeLifetimes(t *testing.T) {
 	type ComponentState struct {
 		Instance string

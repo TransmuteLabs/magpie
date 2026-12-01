@@ -577,6 +577,23 @@ confirmation and delayed save behavior. Actual-source VM regressions cover
 these state transitions; they do not establish browser layout or native
 dialog behavior.
 
+## ZCode reset credits
+
+The Usage report reads the typed inventory through the exact selected module.
+When the account has a finite five-hour quota and an uncapped week, the
+cards, table and menu put both credit types in the five-hour pool. Each
+record keeps its vendor type and expiry.
+
+The serving gateway checks the enabled ZCode accounts once a minute. The
+declared read checks local opt-in, then vendor eligibility before the
+host allocates a write receipt. The write is pinned to the
+installed package, configuration, enablement, subscription owner and
+credential generation. Its admission also checks the current account
+policy and selected network. The SDK selects and spends a credit under the
+same journal used by manual spending. The host passes a private reset
+directory in the component lifecycle without changing the user's module
+configuration or an explicit SDK controller directory.
+
 ## Paid selected-account tasks (API 1.9)
 
 An authenticated executor with `module-rpc` and `usage-reporter` may declare

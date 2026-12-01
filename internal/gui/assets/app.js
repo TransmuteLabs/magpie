@@ -14320,7 +14320,7 @@ function accountQuota(data, user, capFor = () => 0, settable = null, prov) {
     // Codex's are used from here too, as on Usage (roamlog on X), and from
     // a ChatGPT API row read through its Codex twin: the same plan's
     // (samePlan, tmr11235 on X), spent with that Codex account
-    const twin = q.samePlan, words = resetsWords(q.resets), use = (prov == "codex" || twin) && !q.resets.byWindow;
+    const twin = q.samePlan, words = resetsWords(q.resets, q.resets.byWindow ? q : undefined), use = (prov == "codex" || twin) && !q.resets.byWindow;
     const resets = el("span", "aq-w aq-resets" + (use ? " aq-set" : ""));
     resets.title = tipLines(words.textContent, words.title, use && "\n" + resetUseTitle(q));
     resets.append(words.querySelector(".resets-n"));
@@ -18126,8 +18126,10 @@ function resetsWords(r, q) {
       r = { ...r, each, until: each[0]?.until, fiveHour: each.filter((c) => c.window === "fiveHour").length,
         weekly: each.filter((c) => c.window === "weekly").length };
     }
-    if (zcode || r.fiveHour) parts.push(t(r.fiveHour === 1 ? "1 five-hour reset" : "{n} five-hour resets", { n: r.fiveHour ?? 0 }));
-    if (zcode || r.weekly) parts.push(t(r.weekly === 1 ? "1 weekly reset" : "{n} weekly resets", { n: r.weekly ?? 0 }));
+    const pooled = zcode && q?.fiveHourResetPool;
+    const five = (r.fiveHour ?? 0) + (pooled ? r.weekly ?? 0 : 0);
+    if (zcode || five) parts.push(t(five === 1 ? "1 five-hour reset" : "{n} five-hour resets", { n: five }));
+    if (!pooled && (zcode || r.weekly)) parts.push(t(r.weekly === 1 ? "1 weekly reset" : "{n} weekly resets", { n: r.weekly ?? 0 }));
     w.append(el("span", "resets-n", "↺ " + parts.join(" · ")));
     // a GLM Coding plan's resets, a team's or the person's own (#1191)
     w.title = zcode ? "ZCode" : r.team ? t("The team plan's resets, used on bigmodel.cn or z.ai") : t("The plan's resets, used on bigmodel.cn or z.ai");

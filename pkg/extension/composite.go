@@ -109,6 +109,7 @@ type ComponentConfigureRequest struct {
 	Instance  string                          `json:"instance"`
 	Config    ConfigSnapshot                  `json:"config"`
 	Services  map[string]ComponentReadyResult `json:"services,omitempty"`
+	DataDir   string                          `json:"dataDir,omitempty"`
 }
 
 type ComponentReadyResult struct {
@@ -124,7 +125,9 @@ type ModuleContext struct {
 	Component string
 	Instance  string
 	Services  map[string]ComponentReadyResult
-	State     any `json:"-"`
+	// DataDir is an optional host-owned private path for durable module data.
+	DataDir string
+	State   any `json:"-"`
 }
 
 // HTTPHeaders returns fresh identity headers for this component's local HTTP

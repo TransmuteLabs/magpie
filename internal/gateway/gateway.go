@@ -1115,6 +1115,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		// and spends a Codex reset about to run out unused, for the accounts
 		// that let it
 		bg.Go("provider.KeepResetsFromRunningOut", func() { provider.KeepResetsFromRunningOut(ctx) })
+		bg.Go("provider.KeepZCodeResets", func() { provider.KeepZCodeResets(ctx) })
 		// and checks the WorkBuddy accounts in for the day's credits
 		bg.Go("provider.KeepWorkBuddyCheckedIn", func() { provider.KeepWorkBuddyCheckedIn(ctx) })
 		// and the Trae CN accounts (#694), and the MiniMax Code ones (#811)

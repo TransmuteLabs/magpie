@@ -10,6 +10,32 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+// ZCode names its ordinary paid windows "5 hours" and "Weekly". A missing
+// percentage also projects to Unknown, so only its uncapped diagnostic
+// identifies a weekly informational row as having no limit.
+func zcodeFiveHourResetPool(q SubscriptionQuota) bool {
+	if q.Error != "" || q.ReadDeferred || q.AsOf != nil {
+		return false
+	}
+	var five, week bool
+	for _, w := range q.Windows {
+		switch w.Name {
+		case "5 hours":
+			if five || w.Aside || w.Unknown || w.Error != "" || w.Text || w.Unlimited || w.AsOf != nil || w.Balance != nil {
+				return false
+			}
+			five = true
+		case "Weekly":
+			uncapped := w.Aside && w.Unknown && w.Error == "Uncapped informational window is not an authoritative routing allowance"
+			if week || !(uncapped || w.Unlimited && !w.Unknown && w.Error == "" && w.AsOf == nil) {
+				return false
+			}
+			week = true
+		}
+	}
+	return five
+}
+
 func extensionZCodeResetInventory(ctx context.Context, proof *extensionUsageProof) *ResetCredits {
 	scope := proof.stamp.Scope
 	if scope.Plugin != "zcode" || scope.Provider != "zcode" || !proof.fresh {

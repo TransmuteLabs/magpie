@@ -266,6 +266,8 @@ type SubscriptionQuota struct {
 	ReadAt *time.Time `json:"readAt,omitempty"`
 	// Resets are the banked rate-limit resets reported by the provider.
 	Resets *ResetCredits `json:"resets,omitempty"`
+	// FiveHourResetPool groups both ZCode card types for display.
+	FiveHourResetPool bool `json:"fiveHourResetPool,omitempty"`
 	// ResetsUsed are the Codex account's resets magpie spent, newest
 	// first, by itself or by hand (codex_resets_used.go): what the card
 	// says when one is gone and the user asks where
@@ -772,6 +774,7 @@ func perLogin(ctx context.Context, ls []Login, face cardFace) []func() Subscript
 			q.Name, q.Icon, q.User = face.name, face.icon, l.User
 			if q.Error == "" && q.extensionUsage != nil {
 				q.Resets = extensionZCodeResetInventory(ctx, q.extensionUsage)
+				q.FiveHourResetPool = q.Resets != nil && zcodeFiveHourResetPool(q)
 			}
 			if q.pluginUsage != nil && len(q.Actions) > 0 {
 				q.Actions = slices.Clone(q.Actions)

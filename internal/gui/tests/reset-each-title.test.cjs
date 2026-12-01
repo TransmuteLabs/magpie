@@ -31,10 +31,13 @@ const quotas = [
     resets: { count: 2, byWindow: true, fiveHour: 1, weekly: 1, until: b,
       each: [{ until: b, window: "weekly" }, { until: c, window: "fiveHour" }] } },
   { provider: "extension-zcode", name: "ZCode", user: "zcode-paid",
-    windows: [{ name: "5 hours", used: 51 }],
-    resets: { source: "zcode", count: 2, byWindow: true, fiveHour: 2, until: a,
-      each: [{ until: new Date(base - day).toISOString(), window: "fiveHour" }, { until: a, window: "fiveHour" }] } },
+    fiveHourResetPool: true,
+    windows: [{ name: "5 hours", used: 51 }, { name: "Weekly", used: 0, aside: true, unknown: true, text: true,
+      display: "Uncapped informational window is not an authoritative routing allowance" }],
+    resets: { source: "zcode", count: 3, byWindow: true, fiveHour: 2, weekly: 1, until: a,
+      each: [{ until: new Date(base - day).toISOString(), window: "fiveHour" }, { until: a, window: "fiveHour" }, { until: b, window: "weekly" }] } },
   { provider: "zcode-zero-fixture", name: "ZCode zero", user: "zcode-zero",
+    fiveHourResetPool: true,
     windows: [{ name: "5 hours", used: 40 }], resets: { source: "zcode", byWindow: true, count: 0 } },
 ];
 
@@ -127,13 +130,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(plugin, [ww.plugin], "a plugin's, not listed, keeps the one line");
         assert.equal(team[0], w.team, "a team's say they are the team plan's");
         assert.deepEqual(own, [w.own, ...ww.own], "a GLM key's own say they are the plan's, then each, soonest first");
-        assert.deepEqual(zcode, ["ZCode", ww.team[0]], "expired SDK reset is absent");
+        assert.deepEqual(zcode, ["ZCode", ...ww.team.slice(0, 2)], "pooled resets keep their original window and deadline");
         assert.deepEqual(zero, ["ZCode"]);
         // the card itself says what it did
         const shown = await page.locator(sel + " .resets-words .resets-n").allTextContents();
         const sdkCounts = await page.evaluate(() => [
-          "↺ " + t("1 five-hour reset") + " · " + t("{n} weekly resets", { n: 0 }),
-          "↺ " + t("{n} five-hour resets", { n: 0 }) + " · " + t("{n} weekly resets", { n: 0 }),
+          "↺ " + t("{n} five-hour resets", { n: 2 }),
+          "↺ " + t("{n} five-hour resets", { n: 0 }),
         ]);
         assert.deepEqual(shown.slice(4), sdkCounts);
         // nothing cut off: the resets' words stay inside their card
@@ -151,7 +154,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const tableReset = page.locator('.qt tr[data-provider="extension-zcode"] .resets-words');
         await tableReset.waitFor();
         const ww = await want(page);
-        assert.deepEqual((await tableReset.getAttribute("title")).split("\n"), ["ZCode", ww.team[0]]);
+        assert.deepEqual((await tableReset.getAttribute("title")).split("\n"), ["ZCode", ...ww.team.slice(0, 2)]);
+        assert.equal(await tableReset.locator(".resets-n").textContent(), await page.evaluate(() => "↺ " + t("{n} five-hour resets", { n: 2 })));
+        const separate = await page.evaluate(() => {
+          const q = quotas.find((q) => q.provider === "extension-zcode");
+          return {
+            label: resetsWords(q.resets, { fiveHourResetPool: false }).querySelector(".resets-n").textContent,
+            expected: "↺ " + t("1 five-hour reset") + " · " + t("1 weekly reset"),
+            account: accountQuota({ [q.user]: q }, q.user).querySelector(".resets-n").textContent,
+            pooled: "↺ " + t("{n} five-hour resets", { n: 2 }),
+            counts: [q.resets.fiveHour, q.resets.weekly, q.resets.count],
+          };
+        });
+        assert.equal(separate.label, separate.expected);
+        assert.equal(separate.account, separate.pooled);
+        assert.deepEqual(separate.counts, [2, 1, 3], "rendering preserves the original typed counts");
         assert.equal(await page.locator('.qt tr[data-provider="zcode-zero-fixture"] .resets-words').count(), 1);
       }
       const panel = await open("http://magpie.test/?mode=panel", { width: 440, height: 600 });

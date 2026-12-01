@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -317,6 +318,12 @@ func (group *componentGroup) configure(ctx context.Context, client *workerClient
 	events := func(Event) error { return errors.New("component control calls must be unary") }
 	request := sdk.ComponentConfigureRequest{
 		Component: id, Contract: contract, Instance: instance, Config: group.configSnapshot(),
+	}
+	if id == sdk.PrimaryComponent && ZCodeResetEnabled(group.entry.Manifest) {
+		request.DataDir, err = filepath.Abs(filepath.Join(group.manager.store.root, "private", "zcode-reset-controller"))
+		if err != nil {
+			return sdk.ComponentReadyResult{}, "", err
+		}
 	}
 	request.Services, err = group.configurationServices(id)
 	if err != nil {

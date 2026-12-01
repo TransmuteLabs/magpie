@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,11 @@ func (lifetime *componentLifecycle) configure(ctx context.Context, params json.R
 		return nil, &Error{Code: "invalid_params", Message: "component identity or configuration snapshot is invalid"}
 	}
 	request.Config.Values = bytes.Clone(request.Config.Values)
+	if request.DataDir != "" && (len(request.DataDir) > 4096 ||
+		!filepath.IsAbs(request.DataDir) || filepath.Clean(request.DataDir) != request.DataDir ||
+		strings.ContainsFunc(request.DataDir, unicode.IsControl)) {
+		return nil, &Error{Code: "invalid_params", Message: "component data directory is invalid"}
+	}
 	if len(request.Services) > 1024 {
 		return nil, &Error{Code: "invalid_params", Message: "too many configured component dependencies"}
 	}
@@ -85,7 +91,7 @@ func (lifetime *componentLifecycle) configure(ctx context.Context, params json.R
 	if previous := lifetime.request; previous != nil {
 		if previous.Component != request.Component || previous.Contract != request.Contract ||
 			previous.Instance != request.Instance || previous.Config.Version != request.Config.Version ||
-			!bytes.Equal(previous.Config.Values, request.Config.Values) || !sameServices(previous.Services, request.Services) {
+			previous.DataDir != request.DataDir || !bytes.Equal(previous.Config.Values, request.Config.Values) || !sameServices(previous.Services, request.Services) {
 			lifetime.mu.Unlock()
 			return nil, &Error{Code: "conflict", Message: "component configuration is immutable for this instance"}
 		}
@@ -114,7 +120,7 @@ func (lifetime *componentLifecycle) initialize(ctx, parent context.Context, stop
 	value := ModuleContext{
 		Config:    ConfigSnapshot{Version: request.Config.Version, Values: bytes.Clone(request.Config.Values)},
 		Component: request.Component, Instance: request.Instance,
-		Services: cloneServices(request.Services),
+		Services: cloneServices(request.Services), DataDir: request.DataDir,
 	}
 	ready, dispose, err := invokeStart(lifetime.start, ctx, value)
 	stopParent()
@@ -211,8 +217,8 @@ func (lifetime *componentLifecycle) callContext(ctx context.Context, cancel cont
 	value := ModuleContext{
 		Config:    ConfigSnapshot{Version: request.Config.Version, Values: bytes.Clone(request.Config.Values)},
 		Component: request.Component, Instance: request.Instance,
-		Services: cloneServices(request.Services),
-		State:    state,
+		Services: cloneServices(request.Services), DataDir: request.DataDir,
+		State: state,
 	}
 	return context.WithValue(ctx, moduleContextKey{}, value), func() { stop() }, nil
 }
