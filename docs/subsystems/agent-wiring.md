@@ -93,8 +93,10 @@ OpenCode config or discovery plugin. Its own model preferences can still
 select native providers while an SDK profile owns OpenCode.
 Orca and Kiro Crew acquire the base ownership guard before changing their
 delegated engines. Orca checks all affected engines before a connect or
-disconnect. Claude Desktop also guards the Claude Code configurations it
-updates during sync.
+disconnect. Kiro Crew retains its saved settings and harness join record
+when a delegated disconnect fails, so it can retry after the owner releases
+the harness. Claude Desktop guards the Claude Code configurations it updates
+during sync.
 It uses file and shell preimages, cross-process locks and captured module and
 configuration revisions. Ordinary mutations, direct
 field/native callbacks and local atomic owners are fenced during a profile

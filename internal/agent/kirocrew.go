@@ -206,7 +206,7 @@ var kiroCrewLeave = func() error {
 		return err
 	}
 	defer release()
-	if err := a.Disconnect(); err != nil {
+	if err := a.disconnect(true); err != nil {
 		return err
 	}
 	forget(kiroCrewJoinedKey)
@@ -506,8 +506,11 @@ func kiroCrew(home string) *Agent {
 				}
 			}
 		}
+		if err := kiroCrewLeave(); err != nil {
+			return err
+		}
 		forget(kiroCrewWasKey, kiroCrewWroteKey)
-		return kiroCrewLeave()
+		return nil
 	}
 	// pick is the harness to run: the one Kiro Crew is set to, when it is
 	// one of magpie's, connected to magpie now if it isn't yet (joined);

@@ -562,6 +562,77 @@ func TestKiroCrewConnectsItsHarness(t *testing.T) {
 	}
 }
 
+func TestKiroCrewDisconnectRetriesAfterSDKOwnerRelease(t *testing.T) {
+	for _, prior := range []string{"", "1"} {
+		t.Run("disconnected="+prior, func(t *testing.T) {
+			a, cc, original := kiroCrewOnClaude(t)
+			if _, err := a.ConnectHow(); err != nil {
+				t.Fatal(err)
+			}
+			if err := stash(map[string]string{a.ID + disconnectedKey: prior}); err != nil {
+				t.Fatal(err)
+			}
+			delegateSDKOwnsClaude(t)
+			crew, harness := readFile(a.Path), readFile(cc.Path)
+			before := stashShared()
+			if err := a.Disconnect(); err == nil || !strings.Contains(err.Error(), "owned by SDK profile delegated-claude") {
+				t.Fatalf("expected SDK owner refusal, got %v", err)
+			}
+			after := stashShared()
+			for _, key := range []string{kiroCrewWasKey, kiroCrewWroteKey, kiroCrewJoinedKey} {
+				if before[key] == "" || after[key] != before[key] {
+					t.Errorf("missing or changed restore record %s", key)
+				}
+			}
+			if after[a.ID+disconnectedKey] != prior || !a.Wired() ||
+				readFile(a.Path) != crew || readFile(cc.Path) != harness {
+				t.Error("refused disconnect changed wiring, config or prior disconnect state")
+			}
+			if err := os.Remove(extensionBindingPath()); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Disconnect(); err != nil {
+				t.Fatal(err)
+			}
+			if readFile(a.Path) != string(original) || !a.Disconnected() || a.Wired() ||
+				cc.Wired() || cc.Disconnected() || !strings.Contains(readFile(cc.Path), `"theme": "dark"`) {
+				t.Error("retry did not restore Crew and its joined harness")
+			}
+			after = stashShared()
+			if after[kiroCrewWasKey] != "" || after[kiroCrewWroteKey] != "" || after[kiroCrewJoinedKey] != "" {
+				t.Error("retry left restore records")
+			}
+		})
+	}
+}
+
+func TestKiroCrewLeavesHarnessAfterFailedUserDisconnect(t *testing.T) {
+	a, cc, _ := kiroCrewOnClaude(t)
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	if j, ok := kiroCrewJoinedNow(); !ok || j.Agent != cc.ID || j.Off {
+		t.Fatalf("expected a joined harness without a prior disconnect, got %+v", j)
+	}
+	unwire := errors.New("cannot restore harness configuration")
+	cc.Unwire = func() error { return unwire }
+	if err := cc.Disconnect(); !errors.Is(err, unwire) {
+		t.Fatalf("direct disconnect returned %v, want %v", err, unwire)
+	}
+	if _, ok := kiroCrewJoinedNow(); ok {
+		t.Error("failed direct disconnect kept Crew's claim")
+	}
+	if !cc.Wired() || !cc.Disconnected() {
+		t.Fatal("failed direct disconnect lost the user's off intent or changed its wiring")
+	}
+	if err := a.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if !cc.Wired() || !cc.Disconnected() {
+		t.Error("Crew disconnect took back the user's harness or erased its off intent")
+	}
+}
+
 // A harness the user connected before is theirs: Kiro Crew runs on it and
 // its Disconnect leaves it on. So is one the user disconnected and
 // connected again themselves after Kiro Crew's connect.

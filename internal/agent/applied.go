@@ -983,7 +983,11 @@ func connectWas(v string, opts []Option) string {
 // still on magpie goes to its default, as picking it does, and so does
 // each one magpie set that reads as magpie set it (an effort). What magpie
 // remembered setting is forgotten.
-func (a *Agent) Disconnect() (err error) {
+func (a *Agent) Disconnect() error {
+	return a.disconnect(false)
+}
+
+func (a *Agent) disconnect(fromKiroCrew bool) (err error) {
 	release, lockErr := a.lockMutation()
 	if lockErr != nil {
 		return lockErr
@@ -1013,13 +1017,16 @@ func (a *Agent) Disconnect() (err error) {
 	// the user's say, kept till they connect it again: nothing magpie does
 	// by itself (a start's Sync, Codex's account failover) puts magpie back
 	// in, this Disconnect's own writes included (paynezhuang on Discord)
-	// Orca's delegated disconnect can refuse before touching either engine.
-	// Record Orca's own disconnect only after those writes succeed.
-	if a.ID != "orca" {
+	// A delegated disconnect can fail while restoring another agent.
+	delegated := fromKiroCrew || a.ID == "orca" || a.ID == "kirocrew"
+	if !delegated {
 		stash(map[string]string{a.ID + disconnectedKey: "1"})
 	}
-	// the user's own say over a harness Kiro Crew's connect put on
-	kiroCrewUserLeft(a.ID)
+	// A direct disconnect is the user's own say over the harness.
+	// Crew's own cleanup keeps the join until the harness is restored.
+	if !fromKiroCrew {
+		kiroCrewUserLeft(a.ID)
+	}
 	// and over one Orca runs on
 	orcaUserLeft(a.ID)
 	before, rec := a.Values(), appliedOf(a.ID)
@@ -1085,7 +1092,7 @@ func (a *Agent) Disconnect() (err error) {
 	}
 	b, _ := json.Marshal(back)
 	left := map[string]string{a.ID + ".reconnect": string(b)}
-	if a.ID == "orca" {
+	if delegated {
 		left[a.ID+disconnectedKey] = "1"
 	}
 	stash(left)
