@@ -2,16 +2,20 @@ package gateway
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // reviewUp is a group member's vendor: it answers a turn with its words,
@@ -220,6 +224,100 @@ func TestReviewRedoGoesToTheReviewer(t *testing.T) {
 	}
 	if r := groupRoute(t, s); r.Tries[0].Reviewed != "approved" {
 		t.Fatalf("next turn: %+v", r.Tries)
+	}
+}
+
+func TestReviewRedoAfterSDKCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		outcome string
+		status  int
+		answer  string
+		reviews int
+	}{
+		{"budget-available", 1, "completed", 200, "original answer", 1},
+		{"no-budget", 0, "completed", 200, "original answer", 1},
+		{"accepted-refusal", 1, "accepted", 409, "", 0},
+		{"uncertain", 1, "uncertain", 409, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends atomic.Int32
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+				sends.Add(1)
+				switch tc.outcome {
+				case "uncertain":
+					io.WriteString(w, `{"status":502,"wireBody":"interrupted","outcome":"uncertain"}`)
+					return
+				case "accepted":
+					refusal := policyFixtureRefusal("quota", "account", nil)
+					refusal["accepted"] = true
+					json.NewEncoder(w).Encode(refusal)
+					return
+				}
+				stream := sse(
+					`data: {"id":"fixture","choices":[{"index":0,"delta":{"role":"assistant","content":"original answer"},"finish_reason":null}]}`,
+					`data: {"id":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":31,"completion_tokens":7,"total_tokens":38}}`,
+					`data: [DONE]`,
+				)
+				json.NewEncoder(w).Encode(map[string]string{"chatStream": stream})
+			})
+			reviewer := &reviewUp{key: "kb", verdict: "REDO: incomplete"}
+			vendor := httptest.NewServer(reviewer)
+			t.Cleanup(vendor.Close)
+			if err := provider.Save(provider.Provider{ID: "b", Name: "B", Key: "kb", Models: []string{"big"}, Chat: vendor.URL + "/v1"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := catalog.SaveLive("b", vendor.URL+"/v1", []catalog.Model{{ID: "big", Context: 64000}}); err != nil {
+				t.Fatal(err)
+			}
+			group := provider.Group{ID: "r", Name: "R", Members: []string{id + "/free", "b/big"}, Routing: provider.Ordered, Review: "b/big"}
+			if err := provider.SaveGroup(group); err != nil {
+				t.Fatal(err)
+			}
+			ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &tc.limit}})
+			body := `{"model":"group/r","messages":[{"role":"user","content":"hello"}]}`
+			if tc.outcome == "completed" {
+				body = strings.TrimSuffix(body, "}") + `,"stream":true}`
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+			req.Header.Set("X-Magpie-Session", t.Name())
+			req.RemoteAddr = "127.0.0.1:12345"
+			s := New()
+			t.Cleanup(s.idle.stop)
+			w := httptest.NewRecorder()
+			s.Front().ServeHTTP(w, req)
+			answers, reviews := reviewer.counts()
+			total, spent := requestpolicy.FromContext(ctx).Counts("b")
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.answer) || sends.Load() != 1 ||
+				answers != 0 || reviews != tc.reviews || total != 0 || spent != 0 {
+				t.Fatalf("status=%d sdk=%d reviews=%d replacements=%d budget=%d/%d body=%s", w.Code, sends.Load(), reviews, answers, total, spent, w.Body)
+			}
+			if tc.outcome != "completed" {
+				return
+			}
+			route := groupRoute(t, s)
+			if len(route.Tries) != 1 || route.Tries[0].Reviewed != "unreviewed" {
+				t.Fatalf("original answer trace: %+v", route.Tries)
+			}
+			var charges []usage.Record
+			for _, row := range usage.Load(time.Time{}) {
+				if row.RouteID == route.ID {
+					charges = append(charges, row)
+				}
+			}
+			if len(charges) != 1 || charges[0].Status != 200 || charges[0].HandedOn || charges[0].Input != 31 || charges[0].Output != 7 {
+				t.Fatalf("original answer ledger: %+v", charges)
+			}
+			q, err := parse(provider.Chat, []byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, _, _ := turnBegun(q)
+			if redone(ruleKey(group, req.Header, q), turn, time.Now()) {
+				t.Fatal("retained answer moved the turn to the reviewer")
+			}
+		})
 	}
 }
 

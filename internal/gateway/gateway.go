@@ -5626,7 +5626,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if said, ok := finalAnswer(from, hw.held.Bytes()); ok {
 				redo, why, err := s.review(ownOperation(r.Context()), reviewReq, said, reviewer)
 				switch {
-				case err != nil:
+				case err != nil || redo && extensionAttempt.CompletedFor(c.p):
+					// A durable SDK answer is final. Release it without starting a replacement.
 					reviewedAs = "unreviewed"
 				case redo:
 					reviewedAs = "redo"
