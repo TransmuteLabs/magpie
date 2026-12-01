@@ -428,6 +428,9 @@ helper results omit credentials. The manager supplies credentials through
 
 The ordinary Providers editor offers **Sign out** for each SDK account.
 Its confirmation submits the SDK account selection through `/api/login/forget`.
+A standalone or adopted SDK subscription uses individual sign-out to pass
+the selected generation and owner revision. The bulk selector is for
+legacy subscriptions.
 A stale generation is refused before invoking
 `auth.logout`. Once that hook succeeds, the store removes the selected
 credentials by generation CAS. The account list and allowance cards drop

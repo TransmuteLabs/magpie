@@ -71,7 +71,10 @@ export async function answerPluginPage(p, m, theme, titled) {
       if (!p.history || !visible() || signal?.aborted) throw new Error("Session history is unavailable");
       const visibilityVersion = p.visibilityVersion;
       const current = () => {
-        if (!visible() || signal?.aborted || p.entry !== e || p.visibilityVersion !== visibilityVersion) throw new Error("History window changed");
+        // A catalog refresh can replace metadata without replacing the frame.
+        // The SDK ref binds its package and configuration; the signal belongs to one frame.
+        if (!visible() || signal?.aborted || p.abort?.signal !== signal ||
+            p.entry.ref !== e.ref || p.visibilityVersion !== visibilityVersion) throw new Error("History window changed");
       };
       const operation = m.method.slice(8);
       const keys = {

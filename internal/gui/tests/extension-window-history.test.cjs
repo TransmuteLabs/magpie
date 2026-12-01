@@ -128,7 +128,7 @@ test("cancel, hidden frame and disposal cannot continue a trusted pending access
   await canceled.bridge.history.ready;
   assert.equal((await canceled.bridge.history.requestAccess(selected)).state, "canceled");
   assert(!canceled.calls.some(call => call.body?.operation === "request"));
-  for (const change of ["abort", "hidden", "entry"]) {
+  for (const change of ["abort", "hidden", "entry", "frame"]) {
     let release;
     const confirmed = new Promise(resolve => { release = resolve; });
     const current = await fixture({ confirm: () => confirmed });
@@ -138,10 +138,30 @@ test("cancel, hidden frame and disposal cannot continue a trusted pending access
     if (change === "abort") current.abort.abort();
     if (change === "hidden") current.owner.shown = false;
     if (change === "entry") current.owner.entry = { ref: "different" };
+    if (change === "frame") current.owner.abort = new AbortController();
     release(true);
     await assert.rejects(pending, /changed/);
     assert(!current.calls.some(call => call.body?.operation === "request"));
   }
+});
+
+test("same-generation catalog refresh preserves pending history consent and reply", async () => {
+  let confirm, prompted;
+  const prompt = new Promise(resolve => { prompted = resolve; });
+  const consent = new Promise(resolve => { confirm = resolve; });
+  const current = await fixture({
+    confirm() { prompted(); return consent; },
+    hold(body) {
+      if (body.operation === "request") current.owner.entry = { ...current.owner.entry };
+    },
+  });
+  await current.bridge.history.ready;
+  const pending = current.bridge.history.requestAccess(selected);
+  await prompt;
+  current.owner.entry = { ...current.owner.entry };
+  confirm(true);
+  assert.equal((await pending).state, "ready");
+  assert.equal(current.calls.filter(call => call.body?.operation === "request").length, 1);
 });
 
 test("two-step failure preserves actual returned gate status and cannot be relabeled ready", async () => {

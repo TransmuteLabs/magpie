@@ -11002,13 +11002,16 @@ window.addEventListener("storage", (e) => {
   renderProviderDiscovery();
 });
 
-let importApps;
+let importApps, importAppsOpen = 0;
 function openImportApps(discovered) {
+  const open = ++importAppsOpen;
   if (importApps) return importApps.openImportApps(discovered);
   return import("./importapps.js").then((module) => {
     importApps = module;
-    if (view === "providers") return module.openImportApps(discovered);
-  }).catch(statusErr);
+    if (open === importAppsOpen && view === "providers") return module.openImportApps(discovered);
+  }).catch((error) => {
+    if (open === importAppsOpen && view === "providers") statusErr(error);
+  });
 }
 
 // renderImport: what a magpie://import link would add, for the user to
@@ -13718,9 +13721,12 @@ function renderAccounts(a, p) {
   const pausable = (a.agent === "claude" || a.agent === "codex") && ls.some((l) => !unusable(l) && !l.active && l.on);
   // none read of Antigravity's (provider.UsageWithheld)
   const quota = a.noUsage ? null : loginUsageOf(a.agent);
-  // Select, its several ticked accounts removed at once, and its head (accountsbox.js)
-  if (p && window.drawLoginPicks?.(list, p, ls, (l) => unusable(l) || signedOut(l), isOn)) return list;
-  if (p && editing === p.id) window.loginPickStart?.(list, p, ls);
+  // Bulk removal sends legacy names. SDK sign-out needs the selected generation and owner revision.
+  const sdkAccounts = a.agent.startsWith("extension-") || sdkOwnedSub(a.agent) || ls.some((l) => l.extensionGeneration);
+  if (p && !sdkAccounts) {
+    if (window.drawLoginPicks?.(list, p, ls, (l) => unusable(l) || signedOut(l), isOn)) return list;
+    if (editing === p.id) window.loginPickStart?.(list, p, ls);
+  }
   // signed out while spent, back once it has room (#408)
   const back = ls.find((l) => l.returns && !l.active);
   // the setup-token Claude Code itself uses over its sign-in

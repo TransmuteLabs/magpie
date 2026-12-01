@@ -1,7 +1,7 @@
 // Providers other apps have set up, for the user to pick from. magpie only
 // reads those apps; the keys stay on the server side and the dialog sees them masked.
 export async function openImportApps(discovered) {
-  importingApps = { loading: true, sources: [], picks: {} };
+  const opening = importingApps = { loading: true, sources: [], picks: {} };
   renderProviders();
   try {
     const sources = await api("importapps");
@@ -13,11 +13,11 @@ export async function openImportApps(discovered) {
       // it, so it is picked like a new one (#1487)
       picks[s.id + "\n" + it.ref] = { on: offered && !it.off && (it.status !== "taken" || !!it.keyOf || !!it.reserved), mode: it.keyOf ? "key" : "add" };
     }
-    if (!importingApps) return;
+    if (importingApps !== opening) return;
     const tab = sources.find((s) => s.items.some((it) => picks[s.id + "\n" + it.ref]?.on))?.id;
     importingApps = { sources, picks, tab };
   } catch (e) {
-    if (!importingApps) return;
+    if (importingApps !== opening) return;
     importingApps = { error: e.message, sources: [], picks: {} };
   }
   renderProviders();

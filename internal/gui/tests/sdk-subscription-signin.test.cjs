@@ -206,6 +206,11 @@ function fixture(lang, subscription = primary) {
         { ...logins[0], active: false, lapsed: lapse },
       ];
     },
+    seedSDKLogins() {
+      logins = [selected, other, selectedName].map((user, index) => ({
+        user, active: index === 0, on: true, extensionGeneration: String(index + 4),
+      }));
+    },
     advanceGeneration() { logins[1].extensionGeneration = "5"; },
     setAccountLabel(name, alias) { accountName = name; accountAlias = alias; },
     noReauthorization() { reauthorize = false; logins[1].lapsed = lapse; },
@@ -219,6 +224,41 @@ function fixture(lang, subscription = primary) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: SDK accounts keep individual sign-out without bulk Select`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const subscription of [primary, { ...primary, id: "devin", ownerRevision: "owner-revision" }]) {
+      await t.test(subscription.id, async (t) => {
+        const ctl = fixture("en", subscription);
+        ctl.seedSDKLogins();
+        const context = await browser.newContext({ serviceWorkers: "block" });
+        t.after(() => context.close());
+        await context.route("**/*", ctl.serve);
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        await page.goto(origin + "/?view=providers");
+        await page.locator(`.row.provider[data-id="${subscription.id}"]`).click();
+        const accounts = page.locator(`.editor .accts[data-provider="${subscription.id}"]`);
+        const row = accounts.locator(`[data-account-id="${other}"]`);
+        await row.waitFor();
+        await page.waitForFunction(() => typeof window.loginPickStart === "function");
+        assert.equal(await accounts.locator(".acc[data-account-id]").count(), 3);
+        assert.equal(await accounts.locator(".login-pick-start").count(), 0);
+        assert.equal(await accounts.locator(".login-pick-bar").count(), 0);
+
+        await row.getByRole("button", { name: `Settings for ${other}` }).click();
+        await row.getByRole("button", { name: "Sign out", exact: true }).click();
+        await page.getByRole("alertdialog").getByRole("button", { name: "Sign out", exact: true }).click();
+        await row.waitFor({ state: "detached" });
+        assert.deepEqual(ctl.signouts, [{
+          agent: subscription.id,
+          ...(subscription.ownerRevision ? { ownerRevision: subscription.ownerRevision } : {}),
+          account: { id: other, expectedGeneration: "5" },
+        }]);
+      });
+    }
+  });
+
   test(`${engine}: ZCode browser sign-in keeps optional inputs folded`, async (t) => {
     const ctl = fixture("en", zcode);
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));

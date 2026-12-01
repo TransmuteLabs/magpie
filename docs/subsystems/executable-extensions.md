@@ -820,6 +820,9 @@ The window acknowledges a catalog revision after its page and panel lists
 both apply. An unavailable or superseded refresh is retried from the last
 applied revision. The observer pauses while the browser keeps the window
 in its back-forward cache and resumes from that revision on restoration.
+Refreshing metadata for the same reference and frame leaves pending
+history operations active. A reference or visibility change invalidates
+their pending replies.
 
 The browser-only `@magpie/extension-sdk/ui` entry delegates to
 `window.magpie`: readiness, service URL, theme/context/visibility and events,
