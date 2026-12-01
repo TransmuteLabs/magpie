@@ -141,6 +141,39 @@ const sideways = (page) => page.evaluate(() => {
 });
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": subgroup trash follows the current skills after an equal-count filter change", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
+    t.after(() => browser.close());
+    const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    await ctx.addInitScript(() => localStorage.setItem("magpie.libTab", "skills"));
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(5000);
+    const state = { skills: fixture() };
+    const posts = [];
+    await page.route("**/*", server("en", state, posts));
+    await page.goto("http://magpie.test/");
+    await page.locator('button[data-view="library"]').click();
+    const v = page.locator("#view-library");
+    const q = v.locator(".lib-skillq");
+    const part = v.locator(".lib-subhead").filter({ has: page.locator(".name", { hasText: /^skills\/a$/ }) });
+    const skill = (name) => v.locator(".lib-skill .who > .name").filter({ hasText: name });
+    await q.fill("alpha-1");
+    await skill("alpha-1").waitFor();
+    await part.waitFor();
+    await q.fill("alpha-2");
+    await skill("alpha-2").waitFor();
+    await skill("alpha-1").waitFor({ state: "detached" });
+
+    await press(page, part.locator(".lib-grouprm"));
+    const sheet = page.locator("#modal .lib-editor");
+    await sheet.waitFor();
+    await sheet.locator(".bar button.primary").click();
+    await sheet.waitFor({ state: "detached" });
+    assert.deepEqual(posts, [{ what: "skills/remove-all", body: { names: ["alpha-2"] } }]);
+    assert(state.skills.some((s) => s.name === "alpha-1"), "the previous match must survive");
+    assert(!state.skills.some((s) => s.name === "alpha-2"), "the current match must be removed");
+  });
+
   test(engine + ": a group's or a part's skills out of the library from its heading", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     I18N = strings().I18N;

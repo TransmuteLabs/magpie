@@ -7680,7 +7680,10 @@ magpie.plugin("library", (ctx) => {
       if (!ph.length) continue;
       const fk = g.key + "\n" + p.key;
       const folded = filtering ? unfiltered.has(fk) : folds[fk] ?? g.skills.length > MANY;
-      items.push({ key: ["p", p.key, folded, filtering, ph.length].join("\n"), h: SUB_H, make: () => partHead(g, p, ph, folded, filtering, fk, redraw, all) });
+      // The heading's actions capture the matching skills. Reuse it only
+      // when the same skills match.
+      const key = ["p", p.key, folded, filtering, ...ph.map((s) => s.name)].join("\n");
+      items.push({ key, h: SUB_H, make: () => partHead(g, p, ph, folded, filtering, fk, redraw, all) });
       if (!folded) for (const s of ph) items.push(row(s));
     }
     return items;
