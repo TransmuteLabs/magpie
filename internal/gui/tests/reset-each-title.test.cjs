@@ -13,7 +13,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const assets = path.resolve(__dirname, "../assets");
+const assets = path.resolve(process.env.ASSET_DIR || path.resolve(__dirname, "../assets"));
 const day = 864e5, base = Date.now();
 const a = new Date(base + 2 * day).toISOString(), b = new Date(base + 9 * day).toISOString(), c = new Date(base + 20 * day).toISOString();
 const quotas = [
@@ -30,10 +30,16 @@ const quotas = [
     windows: [{ name: "5 hours", used: 20 }],
     resets: { count: 2, byWindow: true, fiveHour: 1, weekly: 1, until: b,
       each: [{ until: b, window: "weekly" }, { until: c, window: "fiveHour" }] } },
+  { provider: "extension-zcode", name: "ZCode", user: "zcode-paid",
+    windows: [{ name: "5 hours", used: 51 }],
+    resets: { source: "zcode", count: 2, byWindow: true, fiveHour: 2, until: a,
+      each: [{ until: new Date(base - day).toISOString(), window: "fiveHour" }, { until: a, window: "fiveHour" }] } },
+  { provider: "zcode-zero-fixture", name: "ZCode zero", user: "zcode-zero",
+    windows: [{ name: "5 hours", used: 40 }], resets: { source: "zcode", byWindow: true, count: 0 } },
 ];
 
 function serve(lang) {
-  const settings = { theme: "light", lang, tray: "panel", quotaLeft: false, currency: "usd", trayUsages: ["codex", "zhipu", "codex-plugin", "glm"], trayUsageEvery: 3 };
+  const settings = { theme: "light", lang, tray: "panel", quotaLeft: false, currency: "usd", trayUsages: quotas.map((q) => q.provider), trayUsageEvery: 3 };
   return async (route) => {
     const url = new URL(route.request().url());
     const json = (data) => route.fulfill({ json: data });
@@ -111,9 +117,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const check = async (page, sel) => {
         await page.locator(sel).first().waitFor();
         const titles = await page.locator(sel + " .resets-words").evaluateAll((es) => es.map((e) => e.title));
-        assert.equal(titles.length, 4, "every card's resets are told");
+        assert.equal(titles.length, 6, "every reported inventory is shown, including an observed zero");
         const ww = await want(page);
-        const [codex, team, plugin, own] = titles.map((s) => s.split("\n"));
+        const [codex, team, plugin, own, zcode, zero] = titles.map((s) => s.split("\n"));
         assert.deepEqual(codex.slice(0, 3), ww.codex, "a Codex account's, numbered, soonest first, the one that never runs out last");
         assert.equal(codex.length, 4, "the Auto-use line follows them");
         assert.equal(team.length, 4, "the team plan's line, then each reset");
@@ -121,9 +127,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(plugin, [ww.plugin], "a plugin's, not listed, keeps the one line");
         assert.equal(team[0], w.team, "a team's say they are the team plan's");
         assert.deepEqual(own, [w.own, ...ww.own], "a GLM key's own say they are the plan's, then each, soonest first");
+        assert.deepEqual(zcode, ["ZCode", ww.team[0]], "expired SDK reset is absent");
+        assert.deepEqual(zero, ["ZCode"]);
         // the card itself says what it did
         const shown = await page.locator(sel + " .resets-words .resets-n").allTextContents();
-        assert.equal(shown.length, 4);
+        const sdkCounts = await page.evaluate(() => [
+          "↺ " + t("1 five-hour reset") + " · " + t("{n} weekly resets", { n: 0 }),
+          "↺ " + t("{n} five-hour resets", { n: 0 }) + " · " + t("{n} weekly resets", { n: 0 }),
+        ]);
+        assert.deepEqual(shown.slice(4), sdkCounts);
         // nothing cut off: the resets' words stay inside their card
         const fits = await page.locator(sel + " .resets-words").evaluateAll((es) => es.every((e) => {
           const card = e.closest(".pq-card, .subscription-card, .subscription-account") || document.body;
@@ -135,6 +147,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       for (const width of [900, 440]) {
         const page = await open("http://magpie.test/?view=usage", { width, height: 800 });
         await check(page, ".quota-resets");
+        await page.locator("#quotaView .opt").nth(1).click();
+        const tableReset = page.locator('.qt tr[data-provider="extension-zcode"] .resets-words');
+        await tableReset.waitFor();
+        const ww = await want(page);
+        assert.deepEqual((await tableReset.getAttribute("title")).split("\n"), ["ZCode", ww.team[0]]);
+        assert.equal(await page.locator('.qt tr[data-provider="zcode-zero-fixture"] .resets-words').count(), 1);
       }
       const panel = await open("http://magpie.test/?mode=panel", { width: 440, height: 600 });
       await panel.locator('#ptabs [data-ptab="usage"]').click();

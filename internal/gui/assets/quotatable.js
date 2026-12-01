@@ -257,6 +257,7 @@ function quotaTable(subs) {
         s.append(who);
       }
       if (sub.plan || sub.until) s.append(planSpan(sub));
+      if (sub.resets?.source === "zcode" && !sub.error) s.append(resetsWords(sub.resets, sub));
       const ci = checkin(sub);
       if (ci) s.append(ci);
       tr.append(s);

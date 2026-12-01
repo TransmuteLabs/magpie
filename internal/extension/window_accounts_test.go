@@ -102,6 +102,37 @@ func accountWindowFixture(test *testing.T) (*Manager, *windowAccountFixture, str
 	return manager, fixture, windowRevision(entry.Revision, config.Version), fixture
 }
 
+func TestModuleReadPinsGenerationAndEffect(test *testing.T) {
+	manager, fixture, _, calls := accountWindowFixture(test)
+	ctx := test.Context()
+	entries, err := manager.ListContext(ctx)
+	if err != nil || len(entries) != 1 {
+		test.Fatalf("list installed fixture: %v", err)
+	}
+	entry := entries[0]
+	config, err := manager.ModuleConfig(ctx, fixture.id)
+	if err != nil {
+		test.Fatal(err)
+	}
+	scope := sdk.Scope{Plugin: fixture.id, Provider: "vendor", Account: "account-b", Generation: 1}
+	read := sdk.ModuleCallRequest{Action: "helper.read", Input: json.RawMessage(`{}`)}
+	wrong := read
+	wrong.Action = "helper.write"
+	if _, err := manager.CallModuleRead(ctx, scope, entry.Revision, config.Version, entry.EnableGeneration, wrong); err == nil || calls.Load() != 0 {
+		test.Fatalf("a write escaped the read-only dispatch: %v, calls=%d", err, calls.Load())
+	}
+	if raw, err := manager.CallModuleRead(ctx, scope, entry.Revision, config.Version, entry.EnableGeneration, read); err != nil ||
+		!bytes.Contains(raw, []byte(`"account":"account-b"`)) || calls.Load() != 1 {
+		test.Fatalf("current scoped read failed: %s %v calls=%d", raw, err, calls.Load())
+	}
+	if _, err := manager.CompareAndSwapModuleConfig(ctx, fixture.id, config.Version, json.RawMessage(`{"trace":"replacement"}`)); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := manager.CallModuleRead(ctx, scope, entry.Revision, config.Version, entry.EnableGeneration, read); err == nil || calls.Load() != 1 {
+		test.Fatalf("stale generation was not refused: %v, calls=%d", err, calls.Load())
+	}
+}
+
 func TestWindowSelectedAccountsSafeProjectionAndAuthority(test *testing.T) {
 	manager, fixture, revision, calls := accountWindowFixture(test)
 	id := fixture.id

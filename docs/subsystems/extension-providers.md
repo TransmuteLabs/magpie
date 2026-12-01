@@ -889,6 +889,14 @@ same account. SDK accounts require their scoped reading after transfer,
 including when legacy quota snapshots used the same public ID. Catalog
 projection and the cached cards endpoint use the caller's context to
 validate quota evidence.
+
+The ZCode SDK account's quota card also reads the declared read action
+`reset.status` with the same selected account. It uses a separate four-second
+budget and publishes only the two window counts and unexpired deadlines. A
+failed reset read leaves the ordinary quota intact. The Usage cards, table and
+menu bar panel can show an observed zero. The plugin's Settings panel owns manual
+reset controls. These credits never enter routing or the Codex reset policy.
+
 Kept cards and routing look up SDK readings with one usage revision
 snapshot per Store module at each check. The card and report publication
 checks sample current authority separately, including after caller scope

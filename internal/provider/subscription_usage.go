@@ -264,8 +264,7 @@ type SubscriptionQuota struct {
 	// minute's, or a Claude account's until Claude Code tells it again)
 	// can hand back long after; nil when not known.
 	ReadAt *time.Time `json:"readAt,omitempty"`
-	// Resets are the rate-limit resets a Codex account holds, nil when it
-	// holds none (codex_resets.go).
+	// Resets are the banked rate-limit resets reported by the provider.
 	Resets *ResetCredits `json:"resets,omitempty"`
 	// ResetsUsed are the Codex account's resets magpie spent, newest
 	// first, by itself or by hand (codex_resets_used.go): what the card
@@ -771,6 +770,9 @@ func perLogin(ctx context.Context, ls []Login, face cardFace) []func() Subscript
 		out = append(out, func() SubscriptionQuota {
 			q := loginReading(ctx, l).read
 			q.Name, q.Icon, q.User = face.name, face.icon, l.User
+			if q.Error == "" && q.extensionUsage != nil {
+				q.Resets = extensionZCodeResetInventory(ctx, q.extensionUsage)
+			}
 			if q.pluginUsage != nil && len(q.Actions) > 0 {
 				q.Actions = slices.Clone(q.Actions)
 				for i := range q.Actions {

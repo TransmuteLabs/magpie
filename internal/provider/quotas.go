@@ -115,7 +115,7 @@ type Quota struct {
 	// "auto", over when "off", either when "".
 	Until *time.Time `json:"until,omitempty"`
 	Renew string     `json:"renew,omitempty"`
-	// Resets are a Codex account's rate-limit resets, when it holds any.
+	// Resets are the banked rate-limit resets reported by the provider.
 	Resets *ResetCredits `json:"resets,omitempty"`
 	// ResetsUsed are the Codex account's resets magpie spent, newest
 	// first, by itself or by hand (codex_resets_used.go)

@@ -701,6 +701,7 @@ func (expected *expectedGeneration) matches(entry Installed, config sdk.ConfigSn
 
 type providerExecuteSelectionKey struct{}
 type providerExecutePolicyKey struct{}
+type moduleReadSelectionKey struct{}
 
 func WithProviderExecutePolicy(ctx context.Context, check func(context.Context) error) context.Context {
 	return context.WithValue(ctx, providerExecutePolicyKey{}, check)
@@ -723,6 +724,25 @@ func providerExecuteSelection(ctx context.Context, method string) *expectedGener
 	}
 	selected, _ := ctx.Value(providerExecuteSelectionKey{}).(*expectedGeneration)
 	return selected
+}
+
+// CallModuleRead pins a read action to the installed generation that supplied
+// the account card. A replacement action cannot be invoked as a write.
+func (m *Manager) CallModuleRead(ctx context.Context, scope sdk.Scope, revision, config, epoch string,
+	request sdk.ModuleCallRequest,
+) (json.RawMessage, error) {
+	ctx = context.WithValue(ctx, moduleReadSelectionKey{}, &expectedGeneration{
+		packageRevision: revision, configVersion: config, enableGeneration: &epoch, exact: true,
+	})
+	return m.Call(ctx, scope.Plugin, sdk.MethodModuleCall, scope, request, nil)
+}
+
+func callGenerationSelection(ctx context.Context, method string) *expectedGeneration {
+	if method == sdk.MethodModuleCall {
+		selected, _ := ctx.Value(moduleReadSelectionKey{}).(*expectedGeneration)
+		return selected
+	}
+	return providerExecuteSelection(ctx, method)
 }
 
 func (m *Manager) acquire(ctx context.Context, id string, expected *expectedGeneration) (*managedWorker, *workerClient, error) {
@@ -1066,7 +1086,7 @@ func (m *Manager) Call(ctx context.Context, id, method string, scope sdk.Scope, 
 	if scope.Plugin == "" {
 		scope.Plugin = id
 	}
-	expected := providerExecuteSelection(ctx, method)
+	expected := callGenerationSelection(ctx, method)
 	if method == sdk.MethodProviderExecute {
 		if err := checkAccountDiscovery(ctx, scope); err != nil {
 			return nil, &OutcomeError{Outcome: "not-started", Cause: err}
@@ -1141,9 +1161,9 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 			return nil, err
 		}
 	}
-	expected := providerExecuteSelection(ctx, method)
+	expected := callGenerationSelection(ctx, method)
 	if !expected.matches(l.worker.entry, l.worker.config) {
-		return nil, &OutcomeError{Outcome: "not-started", Cause: errors.New("module generation changed before provider execution")}
+		return nil, &OutcomeError{Outcome: "not-started", Cause: errors.New("module generation changed before call")}
 	}
 	if method == sdk.MethodProviderExecute && !validated {
 		if err := checkAccountDiscovery(ctx, scope); err != nil {
@@ -1282,6 +1302,9 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		action, exists := manifest.ResolveAction(request.Action)
 		if !exists || l.group == nil {
 			return nil, errors.New("module action has no owned component group")
+		}
+		if expected != nil && action.Effect != "read" {
+			return nil, errors.New("selected module action is not a read")
 		}
 		if processParent(ctx) == nil {
 			if selected, result, err := l.callDeclaredProcess(ctx, scope, action, params, consume); selected {
