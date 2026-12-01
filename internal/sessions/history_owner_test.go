@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/extension"
-	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 func TestHistoryOwnerSurvivesUnavailableCatalog(t *testing.T) {
@@ -129,9 +128,10 @@ func TestHistoryOwnerRejectsHeldNativeReadsAfterDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := Session{Agent: "claude", ID: "held", Path: path}
-	sourceView.Store(&sessionSourceView{epoch: sourceEpoch.Load(), owners: map[string]bool{"claude": true},
-		records: []*sessionSourceRecord{{grant: sourceGrant{
-			descriptor: sdk.SessionSourceDescriptor{Agent: "claude", Transcript: true}}}}})
+	if transcript, err := TranscriptOf(held); err != nil || len(transcript.Parts) != 1 {
+		t.Fatalf("native transcript unavailable before delegation: %+v, %v", transcript, err)
+	}
+	mutationHistoryBinding(t, "claude")
 	if _, err := TranscriptOf(held); err == nil {
 		t.Fatal("held native transcript bypassed its delegated owner")
 	}
