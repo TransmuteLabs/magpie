@@ -30,6 +30,7 @@ import (
 	"github.com/yetone/magpie/internal/capre"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/fonts"
 	"github.com/yetone/magpie/internal/lastgood"
@@ -2614,6 +2615,36 @@ func SaveForm(s Settings, requestTextSent bool) error {
 	return saveOwnPolicy(s, false, false, !requestTextSent, nil)
 }
 
+// WithGatewayRetention reads the current primary policy and holds it stable
+// against settings publication while use applies a retention deletion.
+// The callback must not call back into settings.
+func WithGatewayRetention(use func(days, mb int) error) error {
+	settingsPublicationMu.RLock()
+	defer settingsPublicationMu.RUnlock()
+	unlock, err := lockGatewayRetention()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := readCurrentSettingsWith(readCurrentSettingsFile)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return use(0, 0)
+	}
+	return use(current.GatewayKeepDays, current.GatewayKeepMB)
+}
+
+// The CLI can publish settings while the gateway is pruning in another process.
+func lockGatewayRetention() (func(), error) {
+	unlock, held := filelock.Lock(Path()+".gateway-retention.lock", 5*time.Second)
+	if !held {
+		return nil, errors.New("could not lock gateway retention policy")
+	}
+	return unlock, nil
+}
+
 // SessionReads is the user's answer to which agents' session files magpie
 // reads. Before it is asked (Asked false) no agent's are read. Then an
 // agent named in Agents is read as it says, and any other as All says:
@@ -3408,6 +3439,11 @@ func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check fun
 func publishSettings(body []byte, hideRequestText bool, textGeneration string, check func() error) error {
 	settingsPublicationMu.Lock()
 	defer settingsPublicationMu.Unlock()
+	unlock, err := lockGatewayRetention()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// Restrict existing settings without changing the owner's permissions.
 	if fi, err := os.Stat(Path()); err == nil && fi.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(Path(), fi.Mode().Perm()&0o700); err != nil {

@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,5 +201,125 @@ func TestGatewayKeepLimitsOneSession(t *testing.T) {
 	gatewayKeep(t, 0, -1)
 	if err := SaveGatewayTurn(turn); err != nil {
 		t.Errorf("no limit, the turn after 1 MiB refused: %v", err)
+	}
+}
+
+func TestGatewayPruneStopsAfterRetentionRestoredDuringWalk(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		days int
+		mb   int
+	}{
+		{name: "age", days: 1, mb: -1},
+		{name: "size", days: -1, mb: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gatewayHome(t)
+			now := time.Now()
+			old := gatewayFile(t, now.Add(-3*24*time.Hour), "old", 600<<10)
+			newer := gatewayFile(t, now, "new", 600<<10)
+			gatewayKeep(t, tc.days, tc.mb)
+			policy := settings.Load()
+			walk := func(root string, visit fs.WalkDirFunc) error {
+				if err := filepath.WalkDir(root, visit); err != nil {
+					return err
+				}
+				gatewayKeep(t, -1, -1)
+				return nil
+			}
+			if err := pruneGatewayConversations(now, policy, walk); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{old, newer} {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("restored retention must preserve %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGatewayPruneStopsAtQuotaWithinSecondBatch(t *testing.T) {
+	gatewayHome(t)
+	gatewayKeep(t, -1, 1)
+	now := time.Now()
+	// Four 256 KiB files fit. One deletion in the second batch reaches
+	// the quota, leaving other candidates in that same batch.
+	const keep = 4
+	const remove = gatewayPruneBatch + 1
+	var files []string
+	for i := range remove + keep {
+		at := now.Add(time.Duration(i-remove-keep) * time.Minute)
+		files = append(files, gatewayFile(t, at, fmt.Sprintf("batch-%d", i), 256<<10))
+	}
+	if err := PruneGatewayConversations(now); err != nil {
+		t.Fatal(err)
+	}
+	for i, path := range files {
+		_, err := os.Stat(path)
+		if i < remove {
+			if !os.IsNotExist(err) {
+				t.Errorf("candidate %d should be pruned: %v", i, err)
+			}
+		} else if err != nil {
+			t.Errorf("candidate %d fits and should be kept: %v", i, err)
+		}
+	}
+}
+
+func TestGatewayPrunePreservesTrashAfterRetentionRestored(t *testing.T) {
+	gatewayHome(t)
+	if err := SetGatewayRecording(true, false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	gatewayKeep(t, -1, -1)
+	old := now.Add(-3 * 24 * time.Hour)
+	gatewaySay(t, "trashed", old, "Keep this conversation")
+	if _, err := DeleteGateway("pi", "trashed", "Keep this conversation", old); err != nil {
+		t.Fatal(err)
+	}
+	paths, _ := gatewayTrashFiles()
+	if len(paths) != 1 {
+		t.Fatalf("expected one trashed day, got %v", paths)
+	}
+	gatewayKeep(t, 1, -1)
+	policy := settings.Load()
+	gatewayKeep(t, -1, -1)
+	if err := pruneGatewayConversations(now, policy, filepath.WalkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(paths[0]); err != nil {
+		t.Fatalf("restored retention must preserve trash: %v", err)
+	}
+}
+
+func TestGatewayTitlerFiltersExactRetentionBoundaryAfterCacheWarm(t *testing.T) {
+	gatewayHome(t)
+	if err := SetGatewayRecording(true, false); err != nil {
+		t.Fatal(err)
+	}
+	gatewayKeep(t, -1, -1)
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	cutoff := now.Add(-24 * time.Hour)
+	for i := range gatewayTitleLines + 1 {
+		gatewaySay(t, "mixed", cutoff.Add(-time.Duration(gatewayTitleLines+1-i)*time.Minute), "Expired title")
+	}
+	gatewaySay(t, "mixed", cutoff, "Title at the cutoff")
+	gatewaySay(t, "expired", cutoff.Add(-time.Minute), "Expired only")
+	if got := gatewayTitlerAt(now)("pi", "mixed"); got != "Expired title" {
+		t.Fatalf("unlimited title = %q", got)
+	}
+	gatewayKeep(t, 1, -1)
+	title := gatewayTitlerAt(now)
+	if got := title("pi", "mixed"); got != "Title at the cutoff" {
+		t.Errorf("boundary title = %q, want retained prompt", got)
+	}
+	if got := title("pi", "expired"); got != "" {
+		t.Errorf("expired title = %q, want empty", got)
+	}
+	gatewayKeep(t, -1, -1)
+	if got := gatewayTitlerAt(now)("pi", "mixed"); got != "Expired title" {
+		t.Errorf("restored unlimited title = %q", got)
 	}
 }

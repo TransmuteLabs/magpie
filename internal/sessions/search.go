@@ -323,6 +323,10 @@ func GatewayTitle(agent, id string) string { return GatewayTitler()(agent, id) }
 // Stat and the folder's name for each of ~5000 gateway sessions on each
 // poll were ~80 MB of 90 s of polls (#2278).
 func GatewayTitler() func(agent, id string) string {
+	return gatewayTitlerAt(time.Now())
+}
+
+func gatewayTitlerAt(now time.Time) func(agent, id string) string {
 	root := gatewayDir()
 	if _, err := os.Stat(root); err != nil {
 		// nothing recorded at all, as for most
@@ -331,7 +335,7 @@ func GatewayTitler() func(agent, id string) string {
 	// which days each session was recorded on, read once a listing, when
 	// its first title is asked: kept for ever (wangdepan on X), there may be
 	// years of day folders, more than each session can look in
-	cutoff := gatewayCutoff(settings.Shared(), time.Now())
+	cutoff := gatewayCutoff(settings.Shared(), now)
 	var once sync.Once
 	var where map[string][]string
 	return func(agent, id string) string {
@@ -339,7 +343,7 @@ func GatewayTitler() func(agent, id string) string {
 			return ""
 		}
 		once.Do(func() { where = gatewayWhere(root, cutoff) })
-		return gatewayTitleIn(root, where[gatewayIdentity(agent, id)], agent, id)
+		return gatewayTitleIn(root, where[gatewayIdentity(agent, id)], agent, id, cutoff)
 	}
 }
 
@@ -360,13 +364,16 @@ func gatewayWhere(root string, cutoff time.Time) map[string][]string {
 }
 
 // gatewayTitleIn is the title of a session recorded on days (oldest first).
-func gatewayTitleIn(root string, days []string, agent, id string) string {
+func gatewayTitleIn(root string, days []string, agent, id string, cutoff time.Time) string {
 	if len(days) == 0 {
 		return ""
 	}
 	gatewayMu.Lock()
 	defer gatewayMu.Unlock()
+	boundaryDay := cutoff.UTC().Format(time.DateOnly)
 	for _, day := range days {
+		// A cached first title can expire while the rest of its day stays.
+		cacheable := day != boundaryDay
 		dir := filepath.Join(root, day, gatewayIdentity(agent, id))
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -387,14 +394,16 @@ func gatewayTitleIn(root string, days []string, agent, id string) string {
 		})
 		for _, name := range names {
 			path := filepath.Join(dir, name)
-			if t, ok := gatewayTitles.Load(path); ok {
-				if t != "" {
-					return t.(string)
+			if cacheable {
+				if t, ok := gatewayTitles.Load(path); ok {
+					if t != "" {
+						return t.(string)
+					}
+					continue
 				}
-				continue
 			}
-			t, whole := gatewayFileTitle(path, agent, id)
-			if t != "" || whole {
+			t, whole := gatewayFileTitle(path, agent, id, cutoff)
+			if cacheable && (t != "" || whole) {
 				gatewayTitles.Store(path, t)
 			}
 			if t != "" {
@@ -407,14 +416,14 @@ func gatewayTitleIn(root string, days []string, agent, id string) string {
 
 // gatewayFileTitle reads a recorded file's first turns for the user's first
 // words; whole says the answer won't change as the file grows.
-func gatewayFileTitle(path, agent, id string) (title string, whole bool) {
+func gatewayFileTitle(path, agent, id string, cutoff time.Time) (title string, whole bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", false
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil {
+	if err != nil || info.Size() > gatewaySessionMax {
 		return "", false
 	}
 	end, err := gatewayCompleteSize(f, info.Size())
@@ -425,13 +434,16 @@ func gatewayFileTitle(path, agent, id string) (title string, whole bool) {
 	scan.Buffer(make([]byte, 64<<10), gatewayTurnMax+1)
 	lines := 0
 	for scan.Scan() {
-		lines++
 		var turn GatewayTurn
 		if json.Unmarshal(scan.Bytes(), &turn) == nil && turn.Agent == agent && turn.Session == id {
+			if turn.Time.Before(cutoff) {
+				continue
+			}
 			if t := firstAsked(agent, turn.Input); t != "" {
 				return t, true
 			}
 		}
+		lines++
 		if lines >= gatewayTitleLines {
 			return "", true
 		}

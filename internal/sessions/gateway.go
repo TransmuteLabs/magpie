@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -274,22 +275,37 @@ func HasGatewayConversations() bool {
 	return err != nil && !errors.Is(err, os.ErrNotExist)
 }
 
+// Bound how many candidates share one settings check and lock acquisition.
+const gatewayPruneBatch = 16
+
 // PruneGatewayConversations removes expired date buckets even while recording is
 // off, and the oldest files while the store takes more than its limit, both
 // as the user set them (settings.GatewayKeepDays, GatewayKeepMB): kept for
 // ever, nothing expires, and with no limit nothing is removed for its size.
 // Reads enforce the exact cutoff too, between periodic cleanup passes.
 func PruneGatewayConversations(now time.Time) error {
-	s := settings.Shared()
-	cutoff := gatewayCutoff(s, now)
-	limit, limited := s.GatewayKeepBytes()
+	var policy settings.Settings
+	if err := settings.WithGatewayRetention(func(days, mb int) error {
+		policy.GatewayKeepDays, policy.GatewayKeepMB = days, mb
+		return nil
+	}); err != nil {
+		return err
+	}
+	return pruneGatewayConversations(now, policy, filepath.WalkDir)
+}
+
+func pruneGatewayConversations(now time.Time, policy settings.Settings, walk func(string, fs.WalkDirFunc) error) error {
+	cutoff := gatewayCutoff(policy, now)
+	limit, limited := policy.GatewayKeepBytes()
 	gatewayMu.Lock()
 	root, generation := gatewayDir(), gatewayGeneration
-	// a deleted session's text in magpie's trash expires as it would have
-	trashErr := clearGatewayTrash(func(d string) bool { return gatewayDayGone(d, cutoff) })
+	// A deleted session's text in magpie's trash expires as it would have.
+	current, err := withGatewayPrunePolicy(policy, func() error {
+		return clearGatewayTrash(func(d string) bool { return gatewayDayGone(d, cutoff) })
+	})
 	gatewayMu.Unlock()
-	if trashErr != nil {
-		return trashErr
+	if err != nil || !current {
+		return err
 	}
 	type saved struct {
 		path    string
@@ -299,7 +315,7 @@ func PruneGatewayConversations(now time.Time) error {
 	var files []saved
 	var total int64
 	// Walking and sorting never hold the lock needed by a response's save.
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	err = walk(root, func(path string, d os.DirEntry, err error) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -334,30 +350,63 @@ func PruneGatewayConversations(now time.Time) error {
 		}
 		return files[i].info.ModTime().Before(files[j].info.ModTime())
 	})
-	for _, f := range files {
-		if !f.expired && (!limited || total <= limit) {
-			continue
+	for batch := range slices.Chunk(files, gatewayPruneBatch) {
+		first := batch[0]
+		if !first.expired && (!limited || total <= limit) {
+			break
 		}
 		gatewayMu.Lock()
 		if generation != gatewayGeneration || root != gatewayDir() {
 			gatewayMu.Unlock()
 			return nil
 		}
-		current, err := os.Stat(f.path)
-		if err == nil && os.SameFile(current, f.info) && current.Size() == f.info.Size() && current.ModTime().Equal(f.info.ModTime()) {
-			err = os.Remove(f.path)
-			if err == nil {
+		current, err := withGatewayPrunePolicy(policy, func() error {
+			for _, f := range batch {
+				if !f.expired && (!limited || total <= limit) {
+					break
+				}
+				info, err := os.Stat(f.path)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if !os.SameFile(info, f.info) || info.Size() != f.info.Size() || !info.ModTime().Equal(f.info.ModTime()) {
+					continue
+				}
+				err = os.Remove(f.path)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
 				total -= f.info.Size()
 				_ = os.Remove(filepath.Dir(f.path))
 				_ = os.Remove(filepath.Dir(filepath.Dir(f.path)))
 			}
-		}
+			return nil
+		})
 		gatewayMu.Unlock()
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil || !current {
 			return err
 		}
 	}
 	return nil
+}
+
+// Called with gatewayMu held, in the same lock order as recording consent.
+func withGatewayPrunePolicy(policy settings.Settings, remove func() error) (bool, error) {
+	current := false
+	err := settings.WithGatewayRetention(func(days, mb int) error {
+		if days != policy.GatewayKeepDays || mb != policy.GatewayKeepMB {
+			return nil
+		}
+		current = true
+		return remove()
+	})
+	return current, err
 }
 
 // GatewayTranscript reads recent captured exchanges. Only a full matching
