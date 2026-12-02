@@ -24,7 +24,7 @@ var settingFields = []string{
 	// models
 	"ListOff", "Models", "NoModels", "BestInFamily", "FreeOnly", "PickedFrom", "Delisted", "DelistedAt",
 	"RefreshEvery", "AutoInclude", "Unlisted", "HiddenDrawers", "HiddenVideomakers", "Contexts", "Family",
-	"AccountModels", "AccountModelsAll", "AccountModelsSeen",
+	"AccountModels", "AccountModelsAll", "AccountModelsSeen", "KeyModelsExcluded",
 	// on or off
 	"Off",
 	// routing

@@ -89,7 +89,7 @@ func PrepareExtensionAccountTask(ctx context.Context, manager *extensionhost.Man
 			selected = accountSettings(selected, stored)
 		}
 	}
-	if !selected.On() || selected.OwnPaused() || !selected.AccountServes(user, selection.Model) {
+	if !selected.On() || selected.OwnPaused() || !selected.AccountServesContext(ctx, user, selection.Model) {
 		return fail(errors.New("paid task selected account no longer serves its model"))
 	}
 	ctx, err = extensionNetworkContext(ctx, scope)

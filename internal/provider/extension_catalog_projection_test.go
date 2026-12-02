@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/yetone/magpie/internal/catalog"
 	extensionhost "github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/proc"
@@ -542,6 +543,46 @@ func TestExtensionCatalogProjectionColdStoreHonorsDeadline(t *testing.T) {
 	if result, err := extensionCatalogProjection(t.Context(), scope, access); err == nil || len(result.Accounts) != 0 {
 		t.Fatalf("selected catalog accepted a different generation: %+v %v", result, err)
 	}
+}
+
+func TestExtensionCatalogProjectionNewAccountModelHonorsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unlock := make(chan struct{})
+		account := &Account{
+			User: "alice", models: func() []catalog.Model { return nil },
+			extensionList: func(ctx context.Context) ([]catalog.Model, bool) {
+				select {
+				case <-ctx.Done():
+					return nil, false
+				case <-unlock:
+					return []catalog.Model{{ID: "new"}}, true
+				}
+			},
+		}
+		p := Provider{
+			Account: account, AccountModels: map[string][]string{"alice": {"kept"}},
+			AccountModelsSeen: map[string][]string{"alice": {"kept"}},
+		}
+		result := make(chan []sdk.CatalogModelProjection, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			result <- projectedCatalogAccountModels(ctx, p, account, []Entry{{ID: "fixture/new", Model: "new"}})
+		}()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case got := <-result:
+			close(unlock)
+			if len(got) != 0 {
+				t.Fatalf("canceled discovery published %d models", len(got))
+			}
+		default:
+			close(unlock)
+			<-result
+			t.Error("new model discovery held the projection after its deadline")
+		}
+	})
 }
 
 func TestExtensionCatalogProjectionRefusesUnreadableProviderSource(t *testing.T) {

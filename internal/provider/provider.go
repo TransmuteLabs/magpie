@@ -619,6 +619,9 @@ type Provider struct {
 	// which the list never left out on purpose (see AccountServes). A list
 	// saved before it was kept has none, and is read by release date.
 	AccountModelsSeen map[string][]string `json:"accountModelsSeen,omitempty"`
+	// KeyModelsExcluded remembers models the user unticked on a key that
+	// listed them. Fetch keeps these exclusions if the model comes back.
+	KeyModelsExcluded map[string][]string `json:"keyModelsExcluded,omitempty"`
 	// AccountCaps is, for a subscription, the share (1–99) of its usage
 	// windows each account the user capped is used to at most, by its name
 	// in lower case: past it, routing takes the account for used up until
@@ -1306,6 +1309,13 @@ func (p Provider) clone() Provider {
 			m[k] = slices.Clone(v)
 		}
 		p.AccountModelsSeen = m
+	}
+	if p.KeyModelsExcluded != nil {
+		m := make(map[string][]string, len(p.KeyModelsExcluded))
+		for k, v := range p.KeyModelsExcluded {
+			m[k] = slices.Clone(v)
+		}
+		p.KeyModelsExcluded = m
 	}
 	p.RateWindows = slices.Clone(p.RateWindows)
 	p.Addresses = slices.Clone(p.Addresses)
@@ -2373,6 +2383,7 @@ func normalize(p Provider) Provider {
 	p.AccountModels = normalAccountModels(p.AccountModels)
 	p.AccountModelsAll = normalModelsAll(p.AccountModelsAll, p.AccountModels)
 	p.AccountModelsSeen = normalModelsSeen(p.AccountModelsSeen, p.AccountModels)
+	p.KeyModelsExcluded = normalModelsSeen(p.KeyModelsExcluded, p.AccountModels)
 	p.AccountCaps = normalAccountCaps(p.AccountCaps)
 	p.AccountWindowCaps = normalWindowCaps(p.AccountWindowCaps)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)

@@ -14951,12 +14951,15 @@ function accountModelsDraft(p) {
   if (!p || a?.id !== p.id) return null;
   const own = accountModelsOf(p, a.ref);
   if (own.length === a.chosen.length && a.chosen.every((id) => own.includes(id))) return null;
-  return a.chosen.length ? { id: p.id, account: a.ref, allow: [...a.chosen], offered: acctOffered(p) } : false;
+  return a.chosen.length ? { id: p.id, account: a.ref, allow: [...a.chosen], offered: acctOffered(p, a.ref) } : false;
 }
 // acctOffered: the models an account's picker shows, the provider's served
 // ones and its media models on; kept with a list as what it was picked
 // from, so one the vendor adds later isn't taken for one left out.
-function acctOffered(p) { return [...new Set([...p.models.filter((m) => m.on).map((m) => m.id), ...mediaOn(p, "drawIds", "hiddenDrawers"), ...mediaOn(p, "filmIds", "hiddenVideomakers")])]; }
+function acctOffered(p, ref) {
+  return [...new Set([...p.models.filter((m) => m.on).map((m) => m.id), ...mediaOn(p, "drawIds", "hiddenDrawers"),
+    ...mediaOn(p, "filmIds", "hiddenVideomakers"), ...accountModelsOf(p, ref)])];
+}
 async function saveAccountModelsDraft(body) {
   if (!body) return;
   const owner = acctModels;
@@ -14980,13 +14983,13 @@ function accountModels(p, ref, isKey, name) {
   const chips = el("div", "mchips");
   // Served models, and media models enabled in the provider editor. Media
   // models are kept apart from p.models because agents cannot chat with them.
-  const ids = acctOffered(p);
+  const ids = acctOffered(p, ref);
   const foot = el("div", "acm-foot");
   const save = el("button", "text primary", t("Save"));
   const post = async (allow, msg) => {
     const was = acctModels;
     acctModels = null;
-    if (!await accountAction("provider/accountmodels", { id: p.id, account: ref, allow, offered: allow.length ? acctOffered(p) : undefined }, msg)) { acctModels = was; renderProviders(); }
+    if (!await accountAction("provider/accountmodels", { id: p.id, account: ref, allow, offered: allow.length ? ids : undefined }, msg)) { acctModels = was; renderProviders(); }
   };
   const draw = () => {
     for (const id of acctModels.chosen) if (!ids.includes(id)) ids.push(id);

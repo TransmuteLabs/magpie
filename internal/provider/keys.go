@@ -785,6 +785,7 @@ func (p *Provider) replaceKey(keyRef, key string) (was, now string, err error) {
 	moveKeyed(p.AccountModels, keyRef, now)
 	moveKeyed(p.AccountModelsAll, keyRef, now)
 	moveKeyed(p.AccountModelsSeen, keyRef, now)
+	moveKeyed(p.KeyModelsExcluded, keyRef, now)
 	moveKeyed(p.AccountProxies, keyRef, now)
 	moveKeyed(p.AccountConcurrency, keyRef, now)
 	moveKeyed(p.KeySpendCaps, keyRef, now)

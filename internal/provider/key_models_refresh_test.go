@@ -2,18 +2,21 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // lists is a relay's models for each key, changed between fetches.
 type relayLists struct {
-	mu sync.Mutex
-	by map[string][]string
+	mu     sync.Mutex
+	by     map[string][]string
+	v1Only bool
 }
 
 func (l *relayLists) set(key string, ids ...string) {
@@ -25,6 +28,10 @@ func (l *relayLists) set(key string, ids ...string) {
 func (l *relayLists) serve(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if l.v1Only && r.URL.Path != "/v1/models" {
+			http.NotFound(rw, r)
+			return
+		}
 		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		l.mu.Lock()
 		ids, ok := l.by[key]
@@ -113,6 +120,15 @@ func TestFetchRefreshesEachKeysModels(t *testing.T) {
 		t.Error("the keys' models don't hold the gateway's requests")
 	}
 
+	// A model that was selected before its absence comes back automatically.
+	l.set("sk-a", "gpt-5.5", "glm-5", "kimi-k3", "deepseek-v4")
+	fetch()
+	if got := models("sk-a"); !slices.Equal(got, []string{"gpt-5.5", "kimi-k3", "deepseek-v4"}) {
+		t.Errorf("sk-a's previously selected model did not return: %v", got)
+	}
+	l.set("sk-a", "gpt-5.5", "glm-5", "kimi-k3")
+	fetch()
+
 	// the user un-ticks glm-5 for sk-c and ticks deepseek-v4 for sk-a,
 	// which its list hasn't; fetched again, both stay as they set them
 	if err := SetAccountModels("relay", keyID("sk-c"), []string{"deepseek-v4", "qwen3-max"}); err != nil {
@@ -130,6 +146,16 @@ func TestFetchRefreshesEachKeysModels(t *testing.T) {
 		t.Errorf("sk-a's tick undone by a fetch: %v", got)
 	}
 
+	// A vendor can temporarily drop an explicitly unticked model and list
+	// it again. That return must not turn it on for this key.
+	l.set("sk-c", "deepseek-v4", "qwen3-max")
+	fetch()
+	l.set("sk-c", "deepseek-v4", "qwen3-max", "glm-5")
+	fetch()
+	if got := models("sk-c"); !slices.Equal(got, []string{"deepseek-v4", "qwen3-max"}) {
+		t.Errorf("sk-c's exclusion was lost when its vendor relisted glm-5: %v", got)
+	}
+
 	// a key whose list can't be read now keeps its models
 	l.mu.Lock()
 	delete(l.by, "sk-c")
@@ -142,6 +168,88 @@ func TestFetchRefreshesEachKeysModels(t *testing.T) {
 	// the provider's own picks, what agents get, stay the user's
 	if p, _ := Find("relay"); len(p.Models) != 0 {
 		t.Errorf("the provider's picks were set: %v", p.Models)
+	}
+}
+
+func TestKeyModelsRefreshKeepsConcurrentProviderEdit(t *testing.T) {
+	prefillHome(t)
+	a, b := keyID("sk-a"), keyID("sk-b")
+	if err := Save(Provider{ID: "relay", Name: "Relay", Chat: "https://relay.test/v1", Key: "sk-a",
+		Keys: []KeyAccount{{Key: "sk-b"}}, AccountModels: map[string][]string{a: {"m1"}, b: {"m2"}}}); err != nil {
+		t.Fatal(err)
+	}
+	from, err := Find("relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]map[string]bool{a: {"m1": true}, b: {"m2": true}}
+	now := map[string]map[string]bool{a: {"m1": true, "m3": true, "m5": true}, b: {"m2": true, "m4": true}}
+	edited := false
+	t.Cleanup(OffClockForTest(func() time.Time {
+		if !edited {
+			edited = true
+			f, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := &f.Providers[0]
+			q.Name = "Edited"
+			q.AccountModelsSeen = map[string][]string{a: {"m1", "m3", "m5"}}
+			q.KeyModelsExcluded = map[string][]string{a: {"m3"}}
+			if err := store(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return time.Time{}
+	}))
+	if err := mergeKeyModelRefresh(*from, before, now); !errors.Is(err, errProvidersChanged) {
+		t.Fatalf("refresh was not fenced by the concurrent write: %v", err)
+	}
+	for _, previous := range []map[string]map[string]bool{before, now} {
+		if err := mergeKeyModelRefresh(*from, previous, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := f.Providers[0]
+	if q.Name != "Edited" || !slices.Equal(q.KeyModelsExcluded[a], []string{"m3"}) ||
+		!slices.Equal(q.AccountModels[a], []string{"m1", "m5"}) || !slices.Equal(q.AccountModels[b], []string{"m2", "m4"}) {
+		t.Fatalf("refresh lost the explicit exclusion or an independent gain: %q %v %v", q.Name, q.AccountModels, q.KeyModelsExcluded)
+	}
+}
+
+func TestKeyModelsRefreshUsesItsV1Correction(t *testing.T) {
+	prefillHome(t)
+	l := &relayLists{v1Only: true, by: map[string][]string{"sk-a": {"m1"}, "sk-b": {"m2"}}}
+	srv := l.serve(t)
+	p := Provider{ID: "relay", Name: "Relay", Chat: srv.URL + "/v1", Key: "sk-a", Keys: []KeyAccount{{Key: "sk-b"}}}
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Fetch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	q, err := Find(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Chat = srv.URL
+	if err := Save(*q); err != nil {
+		t.Fatal(err)
+	}
+	l.set("sk-a", "m1", "m2")
+	if _, err := q.Fetch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	q, err = Find(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Chat != srv.URL+"/v1" || !slices.Equal(q.AccountModels[keyID("sk-a")], []string{"m1", "m2"}) {
+		t.Fatalf("corrected %q with picks %v", q.Chat, q.AccountModels[keyID("sk-a")])
 	}
 }
 

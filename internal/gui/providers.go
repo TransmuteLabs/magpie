@@ -3211,6 +3211,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				// accountmodels
 				if old != nil {
 					in.AccountModels, in.AccountModelsAll, in.AccountModelsSeen = old.AccountModels, old.AccountModelsAll, old.AccountModelsSeen
+					in.KeyModelsExcluded = old.KeyModelsExcluded
 				}
 				// and their usage caps, with accountcap and windowcap, their
 				// limits on requests at once, with accountconcurrency, and

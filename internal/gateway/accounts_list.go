@@ -144,7 +144,7 @@ func (s *Server) accountsList(w http.ResponseWriter, r *http.Request) {
 				var ids []string
 				var objs []map[string]any
 				for _, m := range models[i] {
-					if !p.AccountServes(ref, m.ID) {
+					if !p.AccountServesContext(ctx, ref, m.ID) {
 						continue
 					}
 					if rows != nil {
@@ -215,7 +215,7 @@ type pinTarget struct {
 
 // pinTargets are the accounts and keys want names by id among the
 // providers of ws. Asked only for a pinned request: it reads logins.json.
-func pinTargets(want string, ws []Weighed) []pinTarget {
+func pinTargets(ctx context.Context, want string, ws []Weighed) []pinTarget {
 	pid, id, scoped := strings.Cut(want, "/")
 	if !scoped {
 		pid, id = "", want
@@ -231,11 +231,11 @@ func pinTargets(want string, ws []Weighed) []pinTarget {
 			continue
 		}
 		seen[w.Provider] = true
-		p, err := provider.Find(w.Provider)
+		p, err := provider.FindContext(ctx, w.Provider)
 		if err != nil {
 			continue
 		}
-		for _, a := range p.AccountIDs() {
+		for _, a := range p.AccountIDsContext(ctx) {
 			if !strings.EqualFold(a.ID, id) {
 				continue
 			}
@@ -290,7 +290,7 @@ func pinnedBy(ts []pinTarget, w Weighed, c *candidate) bool {
 // group's effort, fast), and nothing is written of it: routing still
 // leaves it out, and its failure rests nothing (candidate.off). Asked
 // only once no account planned is named: it reads logins.json.
-func (s *Server) pinOff(raw, want string, targets []pinTarget, cands []candidate, pl planned, from provider.Protocol) (candidate, Weighed, bool) {
+func (s *Server) pinOff(ctx context.Context, raw, want string, targets []pinTarget, cands []candidate, pl planned, from provider.Protocol) (candidate, Weighed, bool) {
 	seen := map[string]bool{}
 	for _, w := range append(slices.Clone(pl.order), pl.left...) {
 		k := strings.ToLower(w.Provider) + "/" + w.Model
@@ -298,7 +298,7 @@ func (s *Server) pinOff(raw, want string, targets []pinTarget, cands []candidate
 			continue
 		}
 		seen[k] = true
-		p, err := provider.Find(w.Provider)
+		p, err := provider.FindContext(ctx, w.Provider)
 		if err != nil {
 			continue
 		}
@@ -312,7 +312,7 @@ func (s *Server) pinOff(raw, want string, targets []pinTarget, cands []candidate
 			}
 		}
 		for _, ref := range refs {
-			o, ok := p.OffNamed(ref)
+			o, ok := p.OffNamed(ctx, ref)
 			if !ok {
 				continue
 			}
@@ -333,7 +333,7 @@ func (s *Server) pinOff(raw, want string, targets []pinTarget, cands []candidate
 			}
 			row := s.weighed(c, *p, weighing{}, w.Fallback, from)
 			row.Via = w.Via
-			row.Unlisted = !p.AccountServes(served, w.Model)
+			row.Unlisted = !p.AccountServesContext(ctx, served, w.Model)
 			return c, row, true
 		}
 	}

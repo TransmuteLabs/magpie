@@ -139,7 +139,11 @@ type testAccount struct {
 // built here for its test alone: routing reads AlsoOn, which leaves it
 // out, so it takes no request, and nothing is written of it.
 func (p Provider) testAccounts() []testAccount {
-	all := p.alsoOn(true)
+	return p.testAccountsContext(context.Background())
+}
+
+func (p Provider) testAccountsContext(ctx context.Context) []testAccount {
+	all := p.alsoOnContext(ctx, true)
 	var on []Provider
 	for i, q := range all {
 		all[i] = withPicks(q, p)
@@ -148,7 +152,7 @@ func (p Provider) testAccounts() []testAccount {
 		}
 	}
 	var out []testAccount
-	for _, a := range p.accountsOrdered(on) {
+	for _, a := range p.accountsOrderedContext(ctx, on) {
 		out = append(out, testAccount{Provider: a.Provider})
 	}
 	listed := func(user string) bool {
@@ -216,14 +220,14 @@ type OffPick struct {
 // account before turning it on, as Test on account… does. Routing still
 // leaves it out (AlsoOn, KeysOn). ok is false for one that is on, or none
 // so named.
-func (p Provider) OffNamed(ref string) (OffPick, bool) {
+func (p Provider) OffNamed(ctx context.Context, ref string) (OffPick, bool) {
 	ref = strings.TrimSpace(ref)
-	if ref == "" {
+	if ref == "" || ctx.Err() != nil {
 		return OffPick{}, false
 	}
 	if p.Account != nil {
-		for _, a := range p.testAccounts() {
-			if a.Off && strings.EqualFold(a.Account.User, ref) {
+		for _, a := range p.testAccountsContext(ctx) {
+			if ctx.Err() == nil && a.Off && strings.EqualFold(a.Account.User, ref) {
 				return OffPick{Provider: a.Provider, Own: !a.Account.off}, true
 			}
 		}

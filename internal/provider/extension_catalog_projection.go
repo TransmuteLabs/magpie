@@ -109,7 +109,7 @@ func extensionCatalogProjection(ctx context.Context, scope sdk.Scope, access sdk
 			ref := KeyID(key.Key)
 			projection := projectedCatalogAccount(scope.Plugin, configured.ID, "key", ref)
 			for _, entry := range byProvider[configured.ID] {
-				if configured.AccountServes(ref, entry.Model) && configured.Serves(key, entry.Model) {
+				if configured.AccountServesContext(ctx, ref, entry.Model) && configured.Serves(key, entry.Model) {
 					projection.Models = append(projection.Models, projectedCatalogModel(entry))
 				}
 			}
@@ -149,7 +149,7 @@ func projectedCatalogAccountModels(ctx context.Context, configured Provider, acc
 	loaded := false
 	binding := account.extension
 	for _, entry := range entries {
-		if !configured.AccountServes(account.User, entry.Model) {
+		if !configured.AccountServesContext(ctx, account.User, entry.Model) {
 			continue
 		}
 		own := configured.OwnModelID(entry.Model)

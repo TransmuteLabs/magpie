@@ -471,11 +471,19 @@ func (p Provider) refetch(ctx context.Context) ([]catalog.Model, []string, map[s
 	}
 	before := liveIDs(p.ID)
 	marks := keyMarks(p.ID)
+	fixed := map[string]string{}
+	ctx = context.WithValue(ctx, listV1FixesKey{}, fixed)
 	ms, err := p.fetch(ctx)
 	if err == nil {
 		// each key's own models follow what its list gained and lost
-		// (key_models_refresh.go)
-		refreshKeyModels(p.ID, marks, keyMarks(p.ID))
+		// (key_models_refresh.go), at the URLs this fetch kept.
+		source := p
+		for _, base := range []*string{&source.Chat, &source.Responses} {
+			if correction := fixed[*base]; correction != "" {
+				*base = correction
+			}
+		}
+		refreshKeyModels(source, marks, keyMarks(p.ID))
 	}
 	if err == nil && p.listsDecisions() {
 		// OpenRouter's decision models, listed apart from its chat ones
@@ -1703,8 +1711,14 @@ func (p Provider) fixV1(ctx context.Context, base, at string) string {
 		// (JNDliuliuM on X)
 		return base
 	}
-	return p.setV1(base)
+	fixed := p.setV1(base)
+	if fixes, ok := ctx.Value(listV1FixesKey{}).(map[string]string); ok && fixed != base {
+		fixes[base] = fixed
+	}
+	return fixed
 }
+
+type listV1FixesKey struct{}
 
 // servesAtBase reports whether p's OpenAI URL that is base has its
 // endpoint there: a POST of an empty body to base/chat/completions (or

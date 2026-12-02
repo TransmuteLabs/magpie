@@ -201,16 +201,16 @@ func TestExclusionProjectionFailsClosedWhenIdentityMissing(t *testing.T) {
 	local := provider.Provider{ID: "local"}
 	exclude := access.Identity{KeyID: "k", Accounts: []string{"codex/!reader-id", "empty/!missing-id"}}
 
-	if accountServesOn(exclude, p, "sample", nil) {
+	if accountServesOn(t.Context(), exclude, p, "sample", nil) {
 		t.Error("missing account refs passed an account exclusion on model projection")
 	}
-	if accountServesOn(exclude, p, "sample", []provider.AccountRef{{ID: "", User: "other@example.test"}}) {
+	if accountServesOn(t.Context(), exclude, p, "sample", []provider.AccountRef{{ID: "", User: "other@example.test"}}) {
 		t.Error("empty account ID passed an account exclusion on model projection")
 	}
-	if !accountServesOn(exclude, local, "tiny", nil) {
+	if !accountServesOn(t.Context(), exclude, local, "tiny", nil) {
 		t.Error("unrelated keyless provider was refused by an exclusion on another provider")
 	}
-	if !accountServesOn(exclude, p, "sample", []provider.AccountRef{{ID: "other-id", User: "other@example.test"}}) {
+	if !accountServesOn(t.Context(), exclude, p, "sample", []provider.AccountRef{{ID: "other-id", User: "other@example.test"}}) {
 		t.Error("non-excluded account was refused on model projection")
 	}
 	if accountAllowed(exclude, p, func(provider.Provider) (string, bool) { return "", true }) {

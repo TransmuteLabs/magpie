@@ -52,28 +52,40 @@ import (
 // when the list held every model it was picked from, or when no account
 // or key that's on serves it by its own list.
 func (p Provider) AccountServes(ref, model string) bool {
-	if p.ownServes(ref, model) {
-		return true
-	}
-	if isNew, _ := p.newToList(ref, model); !isNew {
+	return p.AccountServesContext(context.Background(), ref, model)
+}
+
+// AccountServesContext checks the account's model selection using the caller's deadline.
+func (p Provider) AccountServesContext(ctx context.Context, ref, model string) bool {
+	if ctx.Err() != nil {
 		return false
 	}
-	for _, r := range p.refsOn() {
-		if p.ownServes(r, model) {
+	if p.listServes(ref, model) {
+		return true
+	}
+	isNew, heldAll := p.newToList(ctx, ref, model)
+	if !isNew || ctx.Err() != nil {
+		return false
+	}
+	if heldAll {
+		return true
+	}
+	for _, r := range p.refsOn(ctx) {
+		if accountKey(r) != accountKey(ref) && p.ownServes(ctx, r, model) {
 			return false // one that's on serves it: the new model goes there
 		}
 	}
-	return true
+	return ctx.Err() == nil
 }
 
 // ownServes is AccountServes without looking at the others: the list
 // serves the model, or the model is new to a list that held every model
 // it was picked from.
-func (p Provider) ownServes(ref, model string) bool {
+func (p Provider) ownServes(ctx context.Context, ref, model string) bool {
 	if p.listServes(ref, model) {
 		return true
 	}
-	isNew, heldAll := p.newToList(ref, model)
+	isNew, heldAll := p.newToList(ctx, ref, model)
 	return isNew && heldAll
 }
 
@@ -93,7 +105,7 @@ func (p Provider) listServes(ref, model string) bool {
 // every model it was picked from. A list kept with what its picker offered
 // (AccountModelsSeen) knows; one saved before goes by models.dev's release
 // dates, and never held all as far as magpie can tell.
-func (p Provider) newToList(ref, model string) (isNew, heldAll bool) {
+func (p Provider) newToList(ctx context.Context, ref, model string) (isNew, heldAll bool) {
 	key := accountKey(ref)
 	ms := p.AccountModels[key]
 	ids := p.modelIDs(model)
@@ -101,7 +113,7 @@ func (p Provider) newToList(ref, model string) (isNew, heldAll bool) {
 		if slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(seen, id) }) {
 			return false, false
 		}
-		if !p.listsNow(ids) {
+		if !p.listsNow(ctx, ids) {
 			return false, false // not one the vendor added: one it doesn't list
 		}
 		heldAll = !slices.ContainsFunc(seen, func(id string) bool {
@@ -114,13 +126,13 @@ func (p Provider) newToList(ref, model string) (isNew, heldAll bool) {
 		newest = max(newest, releasedOf(p, m))
 	}
 	day := releasedOf(p, model)
-	return newest != "" && day != "" && day > newest && p.listsNow(ids), false
+	return newest != "" && day != "" && day > newest && p.listsNow(ctx, ids), false
 }
 
 // listsNow says whether the provider lists the model now, by any of ids.
 // Read last, when nothing cheaper has settled it: the whole list.
-func (p Provider) listsNow(ids []string) bool {
-	for _, m := range p.Available() {
+func (p Provider) listsNow(ctx context.Context, ids []string) bool {
+	for _, m := range p.AvailableContext(ctx) {
 		if slices.Contains(ids, m.ID) {
 			return true
 		}
@@ -153,7 +165,7 @@ func releasedOf(p Provider, model string) string {
 
 // refsOn are the provider's accounts, or keys, that are on, as
 // AccountModels knows them, as routing takes them (AccountsOn, KeysOn).
-func (p Provider) refsOn() []string {
+func (p Provider) refsOn(ctx context.Context) []string {
 	var out []string
 	if p.Account == nil {
 		if p.Key == "" {
@@ -169,8 +181,8 @@ func (p Provider) refsOn() []string {
 		}
 		return out
 	}
-	also := p.alsoOn(false)
-	if p.Account.User != "" && (len(also) == 0 || !p.OwnPaused()) {
+	also := p.alsoOnContext(ctx, false)
+	if p.Account.User != "" && (len(also) == 0 || !p.ownPausedContext(ctx)) {
 		out = append(out, p.Account.User)
 	}
 	for _, q := range also {
@@ -429,6 +441,7 @@ func SetAccountModels(id, ref string, models []string, offered ...string) error 
 		return fmt.Errorf("%s has no account %q", p.Name, ref)
 	}
 	ms := normalModels(models)
+	previous := p.AccountModels[accountKey(r)]
 	// what the picker offered, so a model the vendor adds later is told
 	// apart from one the user left out (AccountServes); unknown, and none
 	// kept, when the provider's list can't be read now
@@ -437,7 +450,15 @@ func SetAccountModels(id, ref string, models []string, offered ...string) error 
 		for _, m := range p.Exposed() {
 			seen = append(seen, m.ID)
 		}
-		if seen = normalModels(append(seen, offered...)); len(seen) > 0 {
+		seen = append(seen, offered...)
+		seen = append(seen, previous...)
+		// Keep omissions the user already made when a model has since vanished.
+		for _, id := range p.AccountModelsSeen[accountKey(r)] {
+			if !slices.ContainsFunc(previous, func(model string) bool { return p.OwnModelID(model) == p.OwnModelID(id) }) {
+				seen = append(seen, id)
+			}
+		}
+		if seen = normalModels(seen); len(seen) > 0 {
 			seen = normalModels(append(seen, ms...))
 		}
 	}
@@ -477,6 +498,31 @@ func SetAccountModels(id, ref string, models []string, offered ...string) error 
 		delete(ma, accountKey(r))
 	}
 	p.AccountModelsAll = ma
+	if p.Account == nil {
+		ref := accountKey(r)
+		excluded := maps.Clone(p.KeyModelsExcluded)
+		if len(ms) == 0 {
+			delete(excluded, ref)
+		} else {
+			own := keyMarks(p.ID)[ref]
+			for _, model := range previous {
+				if own == nil {
+					own = map[string]bool{}
+				}
+				own[p.OwnModelID(model)] = true
+			}
+			ids := p.keyModelExclusions(own, ms, seen, excluded[ref])
+			if len(ids) > 0 {
+				if excluded == nil {
+					excluded = map[string][]string{}
+				}
+				excluded[ref] = ids
+			} else {
+				delete(excluded, ref)
+			}
+		}
+		p.KeyModelsExcluded = excluded
+	}
 	return Save(*p)
 }
 

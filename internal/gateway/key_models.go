@@ -469,7 +469,7 @@ func (k *keyList) accountServes(p provider.Provider, model string) bool {
 		}
 		k.refs[p.ID] = refs
 	}
-	return accountServesOn(k.who, p, model, refs)
+	return accountServesOn(ctx, k.who, p, model, refs)
 }
 
 // accountServes says some account or key the key may use serves the provider's
@@ -493,11 +493,11 @@ func accountServesContext(ctx context.Context, who access.Identity, p provider.P
 	if ctx.Err() != nil {
 		return false
 	}
-	return accountServesOn(who, p, model, refs)
+	return accountServesOn(ctx, who, p, model, refs)
 }
 
 // accountServesOn is accountServes over refs, p's accounts and keys.
-func accountServesOn(who access.Identity, p provider.Provider, model string, refs []provider.AccountRef) bool {
+func accountServesOn(ctx context.Context, who access.Identity, p provider.Provider, model string, refs []provider.AccountRef) bool {
 	if len(refs) == 0 {
 		// a provider with no account and no key (a local ollama): the
 		// list holds a key to some accounts of the providers it names
@@ -521,7 +521,7 @@ func accountServesOn(who access.Identity, p provider.Provider, model string, ref
 		if r.Key {
 			ref = r.ID // a key's own list is keyed by its fingerprint
 		}
-		if p.AccountServes(ref, model) {
+		if p.AccountServesContext(ctx, ref, model) {
 			return true
 		}
 	}

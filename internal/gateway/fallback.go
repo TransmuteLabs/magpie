@@ -5546,11 +5546,14 @@ func streamStatus(msg string) int {
 // sends one a test (tmr11235 on X: a plugin testing an account before it
 // is turned on). offOK is false for a caller held to limits (keyHolds,
 // accountHolds), which is told no rather than reaching it.
-func (s *Server) pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, offOK bool) ([]candidate, planned, int, string) {
+func (s *Server) pinTo(ctx context.Context, raw string, cands []candidate, pl planned, from provider.Protocol, offOK bool) ([]candidate, planned, int, string) {
 	want := pinnedName(raw)
 	// by its stable id too, as AccountsPath lists it: "<provider>/<id>",
 	// or the id alone; a key so, whatever it is named
-	targets := pinTargets(want, append(slices.Clone(pl.order), pl.left...))
+	targets := pinTargets(ctx, want, append(slices.Clone(pl.order), pl.left...))
+	if ctx.Err() != nil {
+		return nil, pl, http.StatusRequestTimeout, "account lookup expired"
+	}
 	match := func(w Weighed, c *candidate) bool {
 		return strings.EqualFold(want, w.Who) || want == w.ID || strings.EqualFold(raw, w.Who) || raw == w.ID || pinnedBy(targets, w, c)
 	}
@@ -5586,7 +5589,11 @@ func (s *Server) pinTo(raw string, cands []candidate, pl planned, from provider.
 			return nil, pl, http.StatusBadRequest, fmt.Sprintf("%s: %s's plan doesn't list %s", AccountHeader, w.Who, w.Model)
 		}
 	}
-	if c, w, found := s.pinOff(raw, want, targets, cands, pl, from); found {
+	c, w, found := s.pinOff(ctx, raw, want, targets, cands, pl, from)
+	if ctx.Err() != nil {
+		return nil, pl, http.StatusRequestTimeout, "account lookup expired"
+	}
+	if found {
 		switch {
 		case !offOK:
 			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: %s is turned off in magpie, and a gateway key held to limits doesn't send to an account that is off", AccountHeader, w.Who)

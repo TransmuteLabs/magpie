@@ -60,8 +60,9 @@ const fresh = () => ({
   },
 });
 
-function serve(lang, posts) {
+function serve(lang, posts, configure) {
   const ps = fresh();
+  configure?.(ps);
   const providers = { providers: [ps.codex, ps.claude, ps.relay, ps.qwen], presets: [], excluded: [], gateway: { running: true, window: true } };
   const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
   return async (route) => {
@@ -102,7 +103,7 @@ const words = {
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     const w = words[lang];
-    const open = async (t, name, wait) => {
+    const open = async (t, name, wait, configure) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       t.after(async () => {
         if (process.env.ARTIFACT_DIR) {
@@ -117,7 +118,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
       const posts = [];
-      await page.route("**/*", serve(lang, posts));
+      await page.route("**/*", serve(lang, posts, configure));
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider", { hasText: name }).first().click();
       await page.locator(wait).first().waitFor();
@@ -271,6 +272,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await editorSave(page).click();
       assert.deepEqual(await settled(posts, n), [{ id: "relay", account: "bbbbbbbbbb", allow: ["cheap"], offered: ["big", "cheap"] }, { saved: "relay" }]);
       await page.locator(".editor").waitFor({ state: "detached" });
+      assert.deepEqual(errors, []);
+    });
+
+    for (const outerSave of [false, true]) test(`${engine} ${lang}: an absent selected model is recorded on ${outerSave ? "editor" : "picker"} Save`, async (t) => {
+      const account = "Spare@Example.com";
+      const { page, errors, posts } = await open(t, "Codex", ".editor .accts .acc .amodels.set", ({ codex }) => {
+        codex.accountModels[account.toLowerCase()].push("temporarily-absent");
+      });
+      await pill(page, account).click();
+      await panel(page, account).getByRole("button", { name: "temporarily-absent" }).click();
+      const n = posts.length;
+      const save = outerSave ? editorSave(page) : panel(page, account).getByRole("button", { name: w.save, exact: true });
+      await save.click();
+      const accountSave = outerSave ? (await settled(posts, n))[0] : await posted(posts, n);
+      assert.deepEqual(accountSave, { id: "codex", account, allow: ["gpt-6-mini"], offered: ["gpt-6", "gpt-6-mini", "temporarily-absent"] });
       assert.deepEqual(errors, []);
     });
 

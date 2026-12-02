@@ -82,7 +82,7 @@ func (p Provider) AccountsFor(model string, held func(AccountOn) bool) (out, lef
 
 func (p Provider) AccountsForContext(ctx context.Context, model string, held func(AccountOn) bool) (out, left, barred []AccountOn) {
 	all := slices.DeleteFunc(p.AccountsOnContext(ctx), func(a AccountOn) bool {
-		if p.AccountServes(a.Account.User, model) {
+		if p.AccountServesContext(ctx, a.Account.User, model) {
 			return false
 		}
 		barred = append(barred, a)

@@ -220,7 +220,7 @@ func cardModels(ctx context.Context, p Provider, q SubscriptionQuota) (all []str
 		}
 	}
 	return all, func(m string) bool {
-		return (exposed == nil || exposed[m]) && p.AccountServes(ref, m)
+		return (exposed == nil || exposed[m]) && p.AccountServesContext(ctx, ref, m)
 	}, true
 }
 

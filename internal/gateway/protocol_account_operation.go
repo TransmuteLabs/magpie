@@ -97,7 +97,7 @@ func (server *Server) protocolAccountOperation(writer http.ResponseWriter, reque
 	}
 	selected, nativeModel, found := provider.ResolveRoute(model)
 	if !found || !selected.IsExtension() || !selected.On() || selected.OwnPaused() ||
-		!selected.AccountServes(selected.Account.User, nativeModel) {
+		!selected.AccountServesContext(ctx, selected.Account.User, nativeModel) {
 		return errors.New("native account operation account is unavailable")
 	}
 	ctx, scope, err := selected.NativeAccountScope(ctx, lease, operation.Provider)
