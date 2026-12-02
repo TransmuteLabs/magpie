@@ -746,29 +746,46 @@ func moveLocked(ctx context.Context, id string, mv *mover) error {
 // Move puts the built-in id's accounts onto its plugin (see above). An
 // error leaves the built-in as it was.
 func Move(ctx context.Context, id string) error {
+	_, err := runMigration(ctx, id, true, moveLocked)
+	return err
+}
+
+// runMigration takes the same move lock as RemovePlugin. When installation
+// wasn't requested, discovery can have raced removal; recheck before even
+// recovering an interrupted move. A skipped target has no result to report.
+func runMigration(ctx context.Context, id string, canInstall bool, action func(context.Context, string, *mover) error) (ran bool, err error) {
 	if settings.AccountDiscoveryOff() {
-		return errAccountDiscoveryOff
+		return false, errAccountDiscoveryOff
 	}
 	mv := movers[id]
 	if mv == nil {
-		return fmt.Errorf("%s has no plugin to move to", id)
+		return false, fmt.Errorf("%s has no plugin to move to", id)
 	}
 	release, err := plugin.GuardCommunitySubscription(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
 	releaseSiblings, err := guardPackageSiblings(ctx, mv.pkg, "", id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer releaseSiblings()
 	unlock, err := lockMoves()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
-	return moveLocked(ctx, id, mv)
+	if !canInstall {
+		installed, err := plugin.LoadNow()
+		if err != nil {
+			return false, err
+		}
+		if !pluginReadyIn(mv, installed) {
+			return false, nil
+		}
+	}
+	return true, action(ctx, id, mv)
 }
 
 // Adopt puts the built-in id onto its plugin before any account of it is
@@ -776,28 +793,11 @@ func Move(ctx context.Context, id string) error {
 // it from now on, as a moved one does. One with accounts is moved instead,
 // and one whose plugin the user removed is the plugin's again.
 func Adopt(ctx context.Context, id string) error {
-	if settings.AccountDiscoveryOff() {
-		return errAccountDiscoveryOff
-	}
-	mv := movers[id]
-	if mv == nil {
-		return fmt.Errorf("%s has no plugin to move to", id)
-	}
-	release, err := plugin.GuardCommunitySubscription(ctx, id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	releaseSiblings, err := guardPackageSiblings(ctx, mv.pkg, "", id)
-	if err != nil {
-		return err
-	}
-	defer releaseSiblings()
-	unlock, err := lockMoves()
-	if err != nil {
-		return err
-	}
-	defer unlock()
+	_, err := runMigration(ctx, id, true, adoptLocked)
+	return err
+}
+
+func adoptLocked(ctx context.Context, id string, mv *mover) error {
 	if Moved(id) {
 		return nil
 	}
@@ -1232,7 +1232,9 @@ func moveRetiring(ctx context.Context, canInstall bool) map[string]error {
 		if accts, err := movers[id].out(); err != nil || len(accts) == 0 {
 			continue
 		}
-		out[id] = Move(ctx, id)
+		if ran, err := runMigration(ctx, id, canInstall, moveLocked); ran || err != nil {
+			out[id] = err
+		}
 	}
 	return out
 }
@@ -1304,12 +1306,15 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
 			continue
 		}
 		accts, err := mv.out()
-		switch {
-		case err != nil:
-		case len(accts) == 0:
-			out[id] = Adopt(ctx, id)
-		case accounts:
-			out[id] = Move(ctx, id)
+		if err != nil || (len(accts) > 0 && !accounts) {
+			continue
+		}
+		action := adoptLocked
+		if len(accts) > 0 {
+			action = moveLocked
+		}
+		if ran, err := runMigration(ctx, id, false, action); ran || err != nil {
+			out[id] = err
 		}
 	}
 	return out
@@ -1318,7 +1323,11 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
 // pluginReady is whether the mover's plugin is installed, switched on and
 // at the version its move needs.
 func pluginReady(mv *mover) bool {
-	for _, e := range plugin.Load().Plugins {
+	return pluginReadyIn(mv, plugin.Load())
+}
+
+func pluginReadyIn(mv *mover, installed plugin.List) bool {
+	for _, e := range installed.Plugins {
 		if plugin.PackageName(e.Spec) == mv.pkg {
 			return !e.Off && (mv.min == "" || !update.Newer(mv.min, plugin.Version(e.Spec)))
 		}
@@ -1394,10 +1403,7 @@ func KeepRetiringMoved(ctx context.Context) {
 			t.Reset(time.Hour)
 			continue
 		}
-		keepMovedCurrent(ctx)
-		moves := moveRetiring(ctx, false)
-		maps.Copy(moves, HandOver(ctx, true))
-		for id, err := range moves {
+		for id, err := range maintainInstalledMigrations(ctx) {
 			if err != nil {
 				log.Printf("moving %s to its plugin: %s (nothing serves it until it moves)", id, err)
 			} else {
@@ -1406,6 +1412,13 @@ func KeepRetiringMoved(ctx context.Context) {
 		}
 		t.Reset(nextRetiringRun())
 	}
+}
+
+func maintainInstalledMigrations(ctx context.Context) map[string]error {
+	keepMovedCurrent(ctx)
+	moves := moveRetiring(ctx, false)
+	maps.Copy(moves, HandOver(ctx, true))
+	return moves
 }
 
 // nextRetiringRun is how long KeepRetiringMoved waits before it runs

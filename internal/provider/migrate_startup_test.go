@@ -151,3 +151,75 @@ func TestStartupMaintainsOnlyInstalledMigrationTargets(t *testing.T) {
 		}
 	})
 }
+
+func TestMaintenanceSkipsPluginRemovedAfterDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		retired    bool
+		hasAccount bool
+		afterAdd   bool
+	}{
+		{name: "retirement_move", retired: true, hasAccount: true},
+		{name: "handover_move", hasAccount: true},
+		{name: "handover_adopt"},
+		{name: "post_add_handover", afterAdd: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, spec, installs := fakePlugin(t)
+			if _, err := plugin.Add(ctx, spec); err != nil {
+				t.Fatal(err)
+			}
+			if tc.hasAccount {
+				setFakeLogins(t, fakeLogin("saved@example.test", "preserved-token", true, true))
+			}
+			priorRetiring := retiring
+			retiring = func() []string {
+				if tc.retired {
+					return []string{"fakeco"}
+				}
+				return nil
+			}
+			t.Cleanup(func() { retiring = priorRetiring })
+
+			// Account discovery runs after the installed-package check and
+			// before the migration lock. Complete an ordinary removal there.
+			mv := movers["fakeco"]
+			readAccounts := mv.out
+			removed := false
+			mv.out = func() ([]Moving, error) {
+				mv.out = readAccounts
+				accounts, err := readAccounts()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := RemovePlugin(ctx, spec); err != nil {
+					t.Fatal(err)
+				}
+				removed = true
+				return accounts, nil
+			}
+			imports := 0
+			importAuth = func(context.Context, string, map[string]any) (string, error) {
+				imports++
+				return "", errors.New("unexpected account transfer")
+			}
+
+			var results map[string]error
+			if tc.afterAdd {
+				results = HandOver(ctx, false)
+			} else {
+				results = maintainInstalledMigrations(ctx)
+			}
+			listed := isListed(t, spec)
+			if !removed || len(results) != 0 || *installs != 0 || imports != 0 || listed {
+				t.Fatalf("removed=%t, results=%v, installs=%d, imports=%d, listed=%t", removed, results, *installs, imports, listed)
+			}
+			if migration, ok := MigrationOf("fakeco"); ok {
+				t.Fatalf("recorded a migration for a removed target: %+v", migration)
+			}
+			if tc.hasAccount && fakeToken(fakeSaved(t)["saved@example.test"]) != "preserved-token" {
+				t.Fatal("removal lost the built-in account")
+			}
+		})
+	}
+}
