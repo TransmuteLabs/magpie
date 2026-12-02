@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yetone/magpie/internal/catalog"
@@ -26,6 +27,7 @@ const (
 	SelectModel Action = iota
 	SetEffort
 	SyncCatalog
+	Through
 )
 
 type Catalog struct {
@@ -41,6 +43,10 @@ type Options struct {
 	GatewayModel      string
 	Windows, Percents string
 	Catalog           func() Catalog
+	// Through changes existing model URLs to Prefix + GatewayURL.
+	Prefix, GatewayURL string
+	// RecoverPrefix recognizes a local proxy on a saved model URL during catalog rewrites.
+	RecoverPrefix func(existingURL, gatewayURL string) string
 }
 
 type Recovery struct {
@@ -67,6 +73,10 @@ func Plan(options Options, settings sdk.ActionSettings) (sdk.AgentPlan, Recovery
 }
 
 func rewrite(options Options, path string, raw []byte) ([]byte, Recovery, error) {
+	if options.Action == Through {
+		body, err := rewriteURLs(options, path, raw)
+		return body, Recovery{}, err
+	}
 	if options.Action == SetEffort {
 		value := options.Value
 		if value != "" && !slices.Contains(efforts, value) {
@@ -114,6 +124,30 @@ func rewrite(options Options, path string, raw []byte) ([]byte, Recovery, error)
 	}
 	body, err = edit.RewriteTOMLKey(path, body, "models", "default", selection)
 	return body, recovery, err
+}
+
+func rewriteURLs(options Options, path string, raw []byte) ([]byte, error) {
+	had, err := ReadModelSettings(raw)
+	if err != nil {
+		return nil, edit.AtFile(path, err)
+	}
+	if len(had.urls) == 0 {
+		return nil, fmt.Errorf("connect %s to magpie first: pick one of magpie's models for it on the Agents page", options.Name)
+	}
+	if options.GatewayURL == "" {
+		return nil, errors.New("Grok settings plan needs the gateway URL")
+	}
+	target := options.Prefix + options.GatewayURL
+	for _, id := range slices.Sorted(maps.Keys(had.urls)) {
+		if had.urls[id] == target {
+			continue
+		}
+		raw, err = edit.RewriteTOMLKey(path, raw, "model."+strconv.Quote("magpie/"+id), "base_url", target)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
 }
 
 func syncCatalog(options Options, path string, raw []byte) ([]byte, Recovery, error) {
@@ -172,6 +206,14 @@ func rewriteCatalog(options Options, path string, raw []byte, effort string) ([]
 	_ = json.Unmarshal([]byte(options.Windows), &previousWindows)
 	_ = json.Unmarshal([]byte(options.Percents), &previousPercents)
 	visible := options.Catalog()
+	if options.RecoverPrefix != nil {
+		for _, id := range slices.Sorted(maps.Keys(had.urls)) {
+			if prefix := options.RecoverPrefix(had.urls[id], visible.URL); prefix != "" {
+				visible.URL = prefix + visible.URL
+				break
+			}
+		}
+	}
 	tables, windows, percents := modelTables(visible, had, previousWindows, previousPercents)
 	body, err := edit.RewriteTOMLTablesMatching(path, raw, nil, []string{ModelTablePrefix}, tables)
 	if err != nil {

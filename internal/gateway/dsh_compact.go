@@ -17,6 +17,8 @@ const movedDshCompact = "dsh-compact"
 // limit (dshCompactElsewhere).
 const movedDshCompactRested = "dsh-compact-rested"
 
+func isDshAgent(agent string) bool { return agent == "dsh" || agent == "ds-bot" }
+
 // dshCompactTo is the model a DeepSeek Harness compaction (kind, as
 // serve recorded it: DSH's mark, or its compaction ask on a route that
 // sends no mark) goes on: the one set for DSH's compactions, "" to leave
@@ -27,7 +29,7 @@ const movedDshCompactRested = "dsh-compact-rested"
 // why. The cheap checks come first, so an unset model costs a held
 // settings read.
 func dshCompactTo(r *http.Request, agent, kind, asked string) string {
-	if agent != "dsh" || kind != KindCompact {
+	if !isDshAgent(agent) || kind != KindCompact {
 		return ""
 	}
 	to := provider.DshCompactModel()
@@ -77,7 +79,7 @@ func compactRefused(r *http.Request, to string) string {
 // already goes past a resting member. The cheap checks come first: only
 // a DSH compaction on a resting model reads the served list.
 func (s *Server) dshCompactElsewhere(r *http.Request, agent, kind, asked string, from provider.Protocol) string {
-	if agent != "dsh" || kind != KindCompact {
+	if !isDshAgent(agent) || kind != KindCompact {
 		return ""
 	}
 	if _, _, isGroup := provider.FindGroup(asked); isGroup {

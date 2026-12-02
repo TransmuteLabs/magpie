@@ -165,7 +165,7 @@ func piDesktop(home string) *Agent {
 			}
 			if current, owned := piDesktopOwnedURL(d); owned {
 				want := gateway.URL() + "/v1"
-				if strings.TrimSuffix(strings.TrimSpace(current), "/") != piDesktopPrefix(current, want)+want {
+				if strings.TrimSuffix(strings.TrimSpace(current), "/") != localGatewayPrefix(current, want)+want {
 					return "PI-Desktop's provider doesn't point to magpie's current gateway"
 				}
 			}
@@ -259,19 +259,6 @@ func piDesktopOwnedURL(dir string) (string, bool) {
 	return base.String, true
 }
 
-// piDesktopPrefix is the prefix the address v reaches base, the gateway's
-// /v1, behind: a local proxy's route on loopback before it
-// (PIDesktopThrough), or billion-context's lane before the gateway where
-// it was before its port moved; "" when v is the gateway itself or
-// anywhere else.
-func piDesktopPrefix(v, base string) string {
-	v = strings.TrimSuffix(strings.TrimSpace(v), "/")
-	if p, ok := strings.CutSuffix(v, base); ok && p != "" && loopbackWithPath(strings.TrimSuffix(p, "/")) {
-		return p
-	}
-	return biliToMagpie(v)
-}
-
 // piDesktopModel is a model of a provider row's config_json.models, as
 // PI-Desktop's ModelBinding serializes one.
 type piDesktopModel struct {
@@ -291,7 +278,7 @@ type piDesktopRow struct {
 	Key     string
 	Models  []piDesktopModel
 	// KeepPrefix keeps a prefix the row's address has before the
-	// gateway's (piDesktopPrefix) in front of BaseURL: a sync's
+	// gateway's (localGatewayPrefix) in front of BaseURL: a sync's
 	KeepPrefix bool
 }
 
@@ -501,7 +488,7 @@ func piDesktopWire(want piDesktopRow) func(e *piDesktopTx, cur *piDesktopCur, ow
 		}
 		config := []byte(`{"models":` + string(models) + `}`)
 		if cur != nil && want.KeepPrefix {
-			want.BaseURL = piDesktopPrefix(cur.BaseURL.String, want.BaseURL) + want.BaseURL
+			want.BaseURL = localGatewayPrefix(cur.BaseURL.String, want.BaseURL) + want.BaseURL
 		}
 		if cur != nil {
 			raw := []byte(cur.Config)

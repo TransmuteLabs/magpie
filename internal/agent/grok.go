@@ -16,6 +16,7 @@ package agent
 // gives them back.
 
 import (
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -83,7 +84,10 @@ func grokLikeIn(k grokKind, at place) *Agent {
 	keyWindows, keyPercents := k.id+":"+path+":windows", k.id+":"+path+":percents"
 	apply := func(action builtingrok.Action, value string) error {
 		options := builtingrok.Options{
-			Action: action, Name: k.name, Value: value,
+			Action: action, Name: k.name, Value: value, RecoverPrefix: localGatewayPrefix,
+		}
+		if action == builtingrok.Through {
+			options.Prefix, options.GatewayURL = value, at.v1()
 		}
 		if action == builtingrok.SelectModel {
 			if ref, ok := cutMagpie(value); ok {
@@ -186,8 +190,33 @@ func grokLikeIn(k grokKind, at place) *Agent {
 			},
 		},
 	}
+	agent.through = func(prefix string) error { return apply(builtingrok.Through, prefix) }
 	extensionFenceLocalAtomic(agent, []string{path})
 	return agent
+}
+
+// GrokThrough points Grok Build's existing Magpie model tables through a
+// local proxy. An empty prefix restores the direct gateway URL.
+func GrokThrough(a *Agent, prefix string) error {
+	if a == nil || a.ID != "grok" || a.through == nil {
+		return errors.New("not Grok Build")
+	}
+	return a.through(prefix)
+}
+
+// GrokURL is the saved base URL of Grok Build's first Magpie model table.
+func GrokURL(a *Agent) string {
+	if a == nil {
+		return ""
+	}
+	value, _ := filememo.ReadCurrent("Grok model URL", a.Path, func(raw []byte) (string, error) {
+		had, err := builtingrok.ReadModelSettings(raw)
+		if err != nil {
+			return "", err
+		}
+		return had.FirstURL(), nil
+	})
+	return value
 }
 
 // grokOwnOptions are the models Grok Build offers its signed-in account: as

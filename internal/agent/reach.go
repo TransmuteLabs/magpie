@@ -237,6 +237,19 @@ func biliToMagpie(v string) string {
 	return p
 }
 
+// localGatewayPrefix is the prefix the address v reaches base, the gateway's
+// /v1, behind: a local proxy's route on loopback before it
+// (PIDesktopThrough), or billion-context's lane before the gateway where
+// it was before its port moved; "" when v is the gateway itself or
+// anywhere else.
+func localGatewayPrefix(v, base string) string {
+	v = strings.TrimSuffix(strings.TrimSpace(v), "/")
+	if p, ok := strings.CutSuffix(v, base); ok && p != "" && loopbackWithPath(strings.TrimSuffix(p, "/")) {
+		return p
+	}
+	return biliToMagpie(v)
+}
+
 // magpieAsked is magpieAt waited for, for a write: base, not asked yet, is
 // asked now (probedNow), so what the write
 // reads after is magpie's answer there. Unasked, surelyMagpie is no, and

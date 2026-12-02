@@ -1,6 +1,7 @@
 package grok
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,15 @@ import (
 type ModelSettings struct {
 	Windows, Percents map[string]int
 	SessionPercent    bool
+	urls              map[string]string
+}
+
+// FirstURL returns the base URL of the first magpie model with a URL, ordered by model ID.
+func (had ModelSettings) FirstURL() string {
+	for _, id := range slices.Sorted(maps.Keys(had.urls)) {
+		return had.urls[id]
+	}
+	return ""
 }
 
 func ReadModelSettings(raw []byte) (ModelSettings, error) {
@@ -25,11 +35,14 @@ func ReadModelSettings(raw []byte) (ModelSettings, error) {
 		return ModelSettings{}, err
 	}
 	_, sessionPercent := doc.Session["auto_compact_threshold_percent"]
-	had := ModelSettings{Windows: map[string]int{}, Percents: map[string]int{}, SessionPercent: sessionPercent}
+	had := ModelSettings{Windows: map[string]int{}, Percents: map[string]int{}, SessionPercent: sessionPercent, urls: map[string]string{}}
 	for name, table := range doc.Model {
 		id, own := strings.CutPrefix(name, "magpie/")
 		if !own {
 			continue
+		}
+		if value, ok := table["base_url"].(string); ok {
+			had.urls[id] = value
 		}
 		if value, ok := table["context_window"].(int64); ok {
 			had.Windows[id] = int(value)
