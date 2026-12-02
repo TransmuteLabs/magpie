@@ -450,7 +450,9 @@ func foldSet(ps []Provider, set []int) (Provider, []string) {
 				continue
 			}
 			have[k.Key] = true
-			k.Off = k.Off || off
+			if off {
+				k.Off, k.OffUntil = true, ""
+			}
 			p.Keys = append(p.Keys, k)
 		}
 	}

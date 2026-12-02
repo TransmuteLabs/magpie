@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -2086,6 +2087,16 @@ const sponsorMail = "mailto:yetoneful@gmail.com?subject=Sponsoring%20magpie"
 // (agent.OpenAppLink); tests stand in for the system's answer.
 var appLink = agent.OpenAppLink
 
+// stopDuration converts the duration shared by the account and key menus.
+// Zero is indefinite. Timed stops are stored at one-second precision.
+func stopDuration(hours float64) (time.Duration, error) {
+	ns := hours * float64(time.Hour)
+	if ns != 0 && (ns < float64(time.Second) || ns >= float64(math.MaxInt64)) {
+		return 0, errors.New("pause duration must be zero or a representable duration of at least one second")
+	}
+	return time.Duration(ns), nil
+}
+
 func providerRoutes(mux *http.ServeMux, w Windows) {
 	extensionProviderOptionRoutes(mux)
 	extensionProviderSignInRoute(mux)
@@ -4119,10 +4130,17 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "on", "off":
 			change = func() error {
-				if r.PathValue("action") == "off" && in.Hours > 0 {
-					return provider.SetLoginOffFor(in.Agent, in.User, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+				on := r.PathValue("action") == "on"
+				if !on {
+					delay, err := stopDuration(in.Hours)
+					if err != nil {
+						return err
+					}
+					if delay > 0 {
+						return provider.SetLoginOffFor(in.Agent, in.User, time.Now().Add(delay))
+					}
 				}
-				return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on")
+				return provider.SetLoginOn(in.Agent, in.User, on)
 			}
 		case "access-only", "renewed":
 			// kept access token only, never renewed (EastonXvii on X), or
@@ -4286,11 +4304,20 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// account's (key_access_key.go)
 			err = provider.SetKeyAccessKey(in.ID, in.Ref, in.AccessKeyID, in.Secret, in.Clear)
 		case "on", "off":
-			moved, err = agent.Reseat(func() error {
-				if r.PathValue("action") == "off" && in.Hours > 0 {
-					return provider.SetKeyOffFor(in.ID, in.Ref, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+			on := r.PathValue("action") == "on"
+			var delay time.Duration
+			if !on {
+				delay, err = stopDuration(in.Hours)
+				if err != nil {
+					fail(rw, err)
+					return
 				}
-				return provider.SetKeyOn(in.ID, in.Ref, r.PathValue("action") == "on")
+			}
+			moved, err = agent.Reseat(func() error {
+				if delay > 0 {
+					return provider.SetKeyOffFor(in.ID, in.Ref, time.Now().Add(delay))
+				}
+				return provider.SetKeyOn(in.ID, in.Ref, on)
 			})
 		default:
 			http.NotFound(rw, r)

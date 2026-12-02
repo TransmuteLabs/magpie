@@ -31,14 +31,28 @@ func TestKeyOffForHours(t *testing.T) {
 	if code, body := post("/api/provider/save", `{"id":"relay","name":"Relay","chat":"http://127.0.0.1:1/v1","key":"sk-a, sk-b, sk-c","new":true}`); code != 200 {
 		t.Fatalf("save: %d %s", code, body)
 	}
+	ref := provider.KeyID("sk-b")
+	for _, hours := range []string{"-1", "1e20", "0.00001"} {
+		if code, body := post("/api/keys/off", `{"id":"relay","ref":"`+ref+`","hours":`+hours+`}`); code != http.StatusBadRequest {
+			t.Fatalf("accepted invalid key pause %s: %d %s", hours, code, body)
+		}
+		if code, body := post("/api/login/off", `{"agent":"codex","user":"fixture","hours":`+hours+`}`); code != http.StatusBadRequest ||
+			!strings.Contains(body, "pause duration must be") {
+			t.Fatalf("invalid account pause %s: %d %s", hours, code, body)
+		}
+	}
+	p, err := provider.Find("relay")
+	if err != nil || len(p.KeysOn()) != 3 {
+		t.Fatalf("invalid pause changed the active key count: %v", err)
+	}
 	before := time.Now()
-	if code, body := post("/api/keys/off", `{"id":"relay","ref":"`+provider.KeyID("sk-b")+`","hours":24}`); code != 200 {
+	if code, body := post("/api/keys/off", `{"id":"relay","ref":"`+ref+`","hours":24}`); code != 200 {
 		t.Fatalf("off for a day: %d %s", code, body)
 	}
 	if code, body := post("/api/keys/off", `{"id":"relay","ref":"`+provider.KeyID("sk-c")+`"}`); code != 200 {
 		t.Fatalf("off: %d %s", code, body)
 	}
-	p, err := provider.Find("relay")
+	p, err = provider.Find("relay")
 	if err != nil {
 		t.Fatal(err)
 	}

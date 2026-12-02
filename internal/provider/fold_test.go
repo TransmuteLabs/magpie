@@ -129,14 +129,20 @@ func TestFoldCopies(t *testing.T) {
 // is off, and the provider stays on.
 func TestFoldCopiesIntoOneOn(t *testing.T) {
 	foldHome(t)
+	now := time.Date(2026, 12, 3, 1, 52, 0, 0, time.UTC)
+	holdOffClock(t, &now)
+	until := now.Add(time.Hour)
 	one := nvidiaCopy("nvidia", "NVIDIA #001", "nvapi-1")
 	one.Off = true
+	one.Keys = []KeyAccount{{Key: "nvapi-extra", Off: true, OffUntil: until.Format(time.RFC3339)}}
 	saveAll(t, one, nvidiaCopy("nvidia-2", "NVIDIA #002", "nvapi-2"))
 	if n, err := FoldCopies(); n != 1 || err != nil {
 		t.Fatalf("%d %v", n, err)
 	}
+	now = until.Add(time.Minute)
 	p, err := Find("nvidia-2")
-	if err != nil || p.Off || p.Name != "NVIDIA" || !slices.Equal(p.Keys, []KeyAccount{{Name: "NVIDIA #001", Key: "nvapi-1", Off: true}}) {
+	want := []KeyAccount{{Name: "NVIDIA #001", Key: "nvapi-1", Off: true}, {Key: "nvapi-extra", Off: true}}
+	if err != nil || p.Off || p.Name != "NVIDIA" || !slices.Equal(p.Keys, want) || len(p.KeysOn()) != 1 {
 		t.Fatalf("%+v %v", p, err)
 	}
 	if q, _ := Find("nvidia"); q.ID != "nvidia-2" {
