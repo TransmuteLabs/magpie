@@ -532,7 +532,11 @@ func TestRunServerOfStatelessVersion(t *testing.T) {
 	asked := filepath.Join(t.TempDir(), "asked")
 	fake := fakeStdio(t, "ok", map[string]string{"MAGPIE_FAKE_MCP_STATELESS": "1", "MAGPIE_FAKE_MCP_ASKED": asked})
 	resetRuns(t)
-	runGiven(map[string]runSpec{"fake": {Command: fake.Command, Args: fake.Args, Env: fake.Env}})
+	fake.Agents = []string{"codex"}
+	if err := (&Library{MCP: []*Server{fake}}).save(); err != nil {
+		t.Fatal(err)
+	}
+	runGiven(map[string]runSpec{"fake": {Command: fake.Command, Args: fake.Args, Env: fake.Env, agents: fake.Agents}})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ServeRun(w, r, strings.TrimPrefix(r.URL.Path, RunPath))
 	}))
