@@ -328,6 +328,10 @@ func TestSearchSaidChecksThePhraseInConversation(t *testing.T) {
 	if err != nil || !ok || hit.Kind != "tool_result" {
 		t.Fatalf("direct search for tool output: %+v, found %t, error %v", hit, ok, err)
 	}
+	fromCaller, err := index.searchSince(t.Context(), needle, "", time.Time{}, 10, false, Caller{session.s.Agent, session.s.ID})
+	if err != nil || len(fromCaller.Hits) != 0 || len(fromCaller.LeftOut) != 0 {
+		t.Fatalf("caller search reported a tool-only phrase: %+v, error: %v", fromCaller, err)
+	}
 }
 
 // cryingLiu on X: what was said in any agent's session is found from one

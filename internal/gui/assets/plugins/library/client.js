@@ -3338,6 +3338,7 @@ magpie.plugin("library", (ctx) => {
   function sseBlocked(s) {
     return (a) => {
       if (a.remote && !inHub(s)) return t("{agent} is on another computer: it reaches only the servers that go through the router", { agent: a.name });
+      if (remote(s) && a.commandsOnly) return t("{agent} runs only a server it starts as a command: it keeps remote ones in its own database, which magpie doesn't write", { agent: a.name });
       if (remote(s) && a.noRemote) return t("{agent} takes a remote server only while it is on magpie's gateway", { agent: a.name });
       // through the router the agent's own file holds nothing of the
       // server: magpie dials it and expands the variable itself
@@ -3394,7 +3395,7 @@ magpie.plugin("library", (ctx) => {
       fold.type = "button";
       fold.setAttribute("aria-controls", offList.id);
       const offCount = el("span", "note");
-      fold.append(svg(CHEV_R, 11, 1.6), el("span", "label", t("Servers turned off")), offCount);
+      fold.append(el("span", "label", t("Servers turned off")), offCount, svg(CHEV_R, 11, 1.6));
       offHead.append(fold);
       const syncFold = () => {
         const offs = offList.childElementCount, open = !!picking || !serversOffFolded;
@@ -3559,6 +3560,7 @@ magpie.plugin("library", (ctx) => {
     const names = (why) => hubAgents().filter((a) => a.hub === why).map((a) => a.name).join(", ");
     const why = [
       ["no-remote", "{agents} keeps each server's own entry, so its servers stay when it leaves magpie's gateway."],
+      ["commands", "{agents} runs only servers it starts as a command, so it keeps each server's own entry."],
       ["taken", "A server in the library is called magpie, so {agents} keeps each server's own entry: give that server another name for the router to be used."],
       ["own", "{agents} has an MCP server called magpie of its own, which magpie leaves as it is, so it keeps each server's own entry."],
     ];
@@ -4190,13 +4192,13 @@ magpie.plugin("library", (ctx) => {
 
     // an agent's row: a switch, or, kept, why in a word and in full
     const agentRow = (a) => {
-      const st = a.hub || (a.noRemote ? "no-remote" : "");
+      const st = a.hub || (a.noRemote ? (a.commandsOnly ? "commands" : "no-remote") : "");
       const row = el("div", "row lib-row lib-hubagent");
       row.dataset.agent = a.id;
       row.dataset.state = st || "none";
       const who = el("div", "who");
       who.append(el("div", "name", a.name));
-      if (a.aside && st !== "no-remote") who.append(el("div", "sub", a.aside));
+      if (a.aside && st !== "no-remote" && st !== "commands") who.append(el("div", "sub", a.aside));
       row.append(agentIcon(a.icon), who);
       if (st === "on" || !st) {
         const sw = toggle(st === "on", t("{agent} through magpie", { agent: a.name }), (on) => give([a.id], on, sw));
@@ -4205,7 +4207,7 @@ magpie.plugin("library", (ctx) => {
         return [row];
       }
       row.classList.add("lib-hubkept");
-      row.append(el("span", "lib-hubtag", { "no-remote": t("Own entries"), own: t("Has its own magpie"), taken: t("Name taken"), unreadable: t("The MCP config could not be read") }[st]));
+      row.append(el("span", "lib-hubtag", { "no-remote": t("Own entries"), commands: t("Own entries"), own: t("Has its own magpie"), taken: t("Name taken"), unreadable: t("The MCP config could not be read") }[st]));
       const open = why.has(a.id);
       const i = el("button", "lib-hubinfo");
       i.type = "button";
@@ -4218,6 +4220,7 @@ magpie.plugin("library", (ctx) => {
       if (!open) return [row];
       const p = el("p", "lib-hubwhy", {
         "no-remote": t("It keeps each server's own entry, so its servers stay when it leaves magpie's gateway"),
+        commands: t("It runs only servers it starts as a command, so it keeps each server's own entry"),
         own: t("It has a server called magpie of its own, which magpie leaves as it is"),
         taken: t("A server in the library is called magpie: give it another name to connect"),
         unreadable: t("The MCP config could not be read"),
@@ -4259,7 +4262,7 @@ magpie.plugin("library", (ctx) => {
 
     const drawAgents = () => {
       const all = hubAgents();
-      const st = (a) => a.hub || (a.noRemote ? "no-remote" : "");
+      const st = (a) => a.hub || (a.noRemote ? (a.commandsOnly ? "commands" : "no-remote") : "");
       const can = all.filter((a) => st(a) === "on" || !st(a));
       const on = can.filter((a) => st(a) === "on");
       const kept = all.filter((a) => !can.includes(a));
@@ -7152,7 +7155,7 @@ magpie.plugin("library", (ctx) => {
     const commands = (p.commands || []).map((c) => "/" + c.name);
     const rows = [[t("Skills"), p.skills], [t("MCP servers"), p.mcp], [t("Hooks"), p.hooks], [t("Subagents"), p.subagents], [t("Slash commands"), commands], [t("Pi extensions"), p.extensions]].filter(([, v]) => v?.length);
     for (const [label, names] of rows) {
-      const d = el("details", "lib-plgroup");
+      const d = el("details", "lib-plgroup adv-fold");
       d.append(el("summary", "", label + " " + names.length), el("div", "mono lib-plnames", names.join(", ")));
       ed.append(d);
     }

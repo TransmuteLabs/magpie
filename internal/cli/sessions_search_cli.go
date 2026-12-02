@@ -193,7 +193,9 @@ func sessionsSearchTo(w io.Writer, args []string) error {
 		y, m, d := time.Now().In(loc).Date()
 		since = time.Date(y, m, d-(o.days-1), 0, 0, 0, 0, loc)
 	}
-	found, err := sessions.SearchSaidOnce(ctx, needle, o.agent, since, o.limit, o.wait, progress)
+	// the session an agent runs this from is left out: it holds what the
+	// agent was just told, not an earlier session (plugins#1878)
+	found, err := sessions.SearchSaidOnce(ctx, needle, o.agent, since, o.limit, o.wait, progress, sessions.CallersOf(os.Getenv)...)
 	if errors.Is(err, sessions.ErrNoWords) {
 		return fmt.Errorf("nothing to search for: the words need a letter or digit\n%s", sessionsSearchUsage)
 	}

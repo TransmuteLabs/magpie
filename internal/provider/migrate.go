@@ -569,6 +569,16 @@ func lockMoves() (func(), error) {
 	return nil, errors.New("another magpie is moving subscriptions to plugins")
 }
 
+// errPluginOff is installPlugin's answer for a plugin the user turned
+// off in Plugins, and a heldPlugin its answer for one they hold below the
+// version asked for, run from a folder or pinned: each theirs to change,
+// not magpie's.
+var errPluginOff = errors.New("turned off in Plugins")
+
+type heldPlugin string
+
+func (h heldPlugin) Error() string { return string(h) }
+
 // Hooks the tests stand in for.
 var (
 	installPlugin = func(ctx context.Context, pkg, min string) error {
@@ -587,17 +597,17 @@ var (
 				continue
 			}
 			if e.Off {
-				return fmt.Errorf("%s is turned off in Plugins", pkg)
+				return fmt.Errorf("%s is %w", pkg, errPluginOff)
 			}
 			v := plugin.Version(e.Spec)
 			if min == "" || !update.Newer(min, v) {
 				return nil
 			}
 			if plugin.IsPath(e.Spec) {
-				return fmt.Errorf("%s at %s is %s; moving needs %s or newer", pkg, e.Spec, v, min)
+				return heldPlugin(fmt.Sprintf("%s at %s is %s; moving needs %s or newer", pkg, e.Spec, v, min))
 			}
 			if plugin.Pinned(e.Spec) {
-				return fmt.Errorf("%s is pinned at %s; moving needs %s or newer", pkg, e.Spec, min)
+				return heldPlugin(fmt.Sprintf("%s is pinned at %s; moving needs %s or newer", pkg, e.Spec, min))
 			}
 			found, older = e.Spec, !plugin.IsGit(e.Spec)
 			// automatic updates the user switched off hold it where it
@@ -1337,8 +1347,10 @@ func pluginReadyIn(mv *mover, installed plugin.List) bool {
 
 // keepMovedCurrent updates the plugin of each built-in moved onto one to
 // the version its move needs, when older: a built-in came up to date with
-// magpie, and its plugin does too. One turned off or run from a folder is
-// left as it is.
+// magpie, and its plugin does too. One turned off, run from a folder or
+// pinned is left as it is. Turned off, nothing is said: the user chose
+// it, and it was said every hour (plugins#1886). Held below the version
+// its subscription needs, it is said once, until what is said changes.
 func keepMovedCurrent(ctx context.Context) {
 	installed, err := plugin.LoadNow()
 	if err != nil {
@@ -1373,7 +1385,15 @@ func keepMovedCurrent(ctx context.Context) {
 			continue
 		}
 		if listed, err := pluginListed(mv.pkg); err == nil && listed && Moved(id) {
-			if err := installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min); err != nil {
+			err = installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min)
+			switch {
+			case err == nil, errors.Is(err, errPluginOff):
+				heldSaid.Delete(id)
+			case errors.As(err, new(heldPlugin)):
+				if was, ok := heldSaid.Swap(id, err.Error()); !ok || was != err.Error() {
+					log.Printf("updating %s's plugin: %s", id, err)
+				}
+			default:
 				log.Printf("updating %s's plugin: %s", id, err)
 			}
 		}
@@ -1382,6 +1402,10 @@ func keepMovedCurrent(ctx context.Context) {
 		release()
 	}
 }
+
+// heldSaid is what keepMovedCurrent last said of each moved built-in
+// whose plugin the user holds below its move's version.
+var heldSaid sync.Map
 
 // KeepRetiringMoved maintains migrations onto installed plugins, and hands over
 // those whose plugin the user installed (HandOver), run by the magpie

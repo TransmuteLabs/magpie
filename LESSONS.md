@@ -243,6 +243,19 @@ the http(s) names it expects.**
   without a key.
 - Seen 2× (2026-10-10, 2026-10-14).
 
+**A sign-in step answers alike for an address with an account and one
+without, until the code is right.**
+- 7f937d4fc (12-02) added email sign-in to shared pages. Its verify
+  answered "a visitor needs a name" for an unknown address before it
+  judged the code, and "that isn't the code" for a known one. Anyone can
+  ask a code for any address, so with no code at all the two answers told
+  who has a usemagpie.ai sign-in. 72e2e694e (record in 25136e869) asks
+  for the name only after the code is right. The feature was still off in
+  production.
+- Test each step, wrong code and no code included, with a known and an
+  unknown address, and assert the answers are the same.
+- Seen 1× (2026-12-02).
+
 **A file another process rewrites is read as possibly half-written.**
 - #1928's host.js `mdev()` read models.json while catalog.Sync rewrote it
   in place, and could drop the catalog on a half-written read (194b2fd3c).
@@ -1475,19 +1488,9 @@ own change and what was run at the reviewed head.
   short line; the rest goes in the body.
 - Seen 2× (2026-10-13, 2026-10-14).
 
-**A commit message file is made fresh for this commit, and its subject
-is read back before the push.**
-- plugins bc9f611e (11-12) went out as "qoder 0.2.60: the business record
-  names the model", another session's stale message file. Its content was
-  qoder 0.2.67, a different change; 7b42e404 had to note it after the
-  push, since main isn't rewritten.
-- 10-15: ce1251cc9, the Windows dsh fix, shipped under a lessons subject
-  for the same reason: zsh's noclobber made `cat >` onto the existing
-  file fail, and the commit took the old text.
-- Name the file for this change in your own scratch folder, write it with
-  `>|`, and check `git log -1 --format=%s` against the diff before
-  pushing.
-- Seen 2× (2026-10-15, 2026-11-12).
+**A commit's message is written fresh and read back before the push**
+is in the code standards since 12-03. See
+[Moved to the code standards](#moved-to-the-code-standards).
 
 **A commit's `--stat` names only the files its change touched** is in
 the code standards since 11-13. See
@@ -1542,6 +1545,12 @@ standards since 10-18, widened to a worktree and its logs. See
   500f39886. #4345 had the same red on mote on 11-12, filed as "passes
   on rerun" with its output lost. A probe that searched for a key whose
   made-up name spells "ops" (key 2207: dopsubnz) made it red every run.
+- **A commit's message is written fresh and read back against its diff
+  before the push** (10-15, 11-12, 12-02). On 12-02 72e2e694e (site
+  email sign-in) shipped under 292f599e9's gateway message, and its
+  correction 456e96082 lost its body to a failed shell step; 25136e869
+  holds the record. Three commits for one change, and `git log` on the
+  gateway names a commit that never touched it.
 - **A commit's `--stat` names only the files its change touched; any
   other file is a stale tree** (11-11, 11-12, 11-13). On 11-13 8c7328f3a
   (remote quotas) wrote 21 files back to 35aaaa4b9^ and took out three

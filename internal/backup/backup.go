@@ -367,6 +367,7 @@ func CollectWithMemory(keys bool, app string, includeMemory bool) (Bundle, error
 			// machine's token would be half a channel
 			s.TelegramToken, s.TelegramChat, s.DiscordWebhook = "", "", ""
 			s.PushoverToken, s.PushoverUser = "", ""
+			s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = "", "", ""
 		}
 		b.Settings = &s
 	}
@@ -648,6 +649,7 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 			s.BarkServer, s.BarkKey = cur.BarkServer, cur.BarkKey
 			s.TelegramToken, s.TelegramChat, s.TelegramAPI, s.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.TelegramAPI, cur.DiscordWebhook
 			s.PushoverToken, s.PushoverUser = cur.PushoverToken, cur.PushoverUser
+			s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = cur.DingTalkWebhook, cur.DingTalkSecret, cur.ServerChanKey
 			s.OTel.Headers = nil
 			if strings.TrimRight(strings.TrimSpace(s.OTel.Endpoint), "/") == cur.OTel.Endpoint {
 				s.OTel.Headers = cur.OTel.Headers

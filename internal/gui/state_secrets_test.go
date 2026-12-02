@@ -10,10 +10,9 @@ import (
 
 // /api/state's settings, polled after nearly every click, carry none of
 // the credentials /api/settings keeps on disk: a saved proxy's password,
-// inline proxy credentials, the old LAN key, the Bark key, the GitHub
-// token, a Telegram bot's token, a Discord webhook and Pushover credentials.
-// Neither does the last state served at start (?last=1), which has
-// today's settings.
+// inline proxy credentials, the old LAN key, notification credentials,
+// the GitHub token, and observability and update hook credentials.
+// The same applies to the last state served at start (?last=1).
 func TestStateSendsNoCredentials(t *testing.T) {
 	sandboxHome(t)
 	const pass, lan, bark, gh = "hunter2-proxy-pass", "sk-magpie-statelanstatelanstatelan0123", "bark-state-key-0123", "ghp_statetokenstatetoken0123"
@@ -21,6 +20,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	const poToken, poUser = "aStatePushoverTokenForTests001", "uStatePushoverUserKeyForTest01"
 	const otelToken = "state-otlp-header-token"
 	const hookURL, hookToken = "http://watchtower/state-webhook-secret", "state-webhook-token"
+	const ding, dingSec, sck = "https://oapi.dingtalk.com/robot/send?access_token=stateDingTalkToken0123", "SECstateDingTalkSecret0123", "SCT1TstateServerChanKey0123"
 	h := Handler(nil, nil)
 	call := func(method, path, body string) string {
 		t.Helper()
@@ -43,6 +43,7 @@ func TestStateSendsNoCredentials(t *testing.T) {
 	s.UpdateProxy = "https://inline-update:fixture-update@127.0.0.1:18803"
 	s.TelegramToken, s.TelegramChat, s.DiscordWebhook = tg, "12345", dc
 	s.PushoverToken, s.PushoverUser = poToken, poUser
+	s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = ding, dingSec, sck
 	s.OTel.Headers = map[string]string{"Authorization": "Bearer " + otelToken}
 	s.UpdateHook, s.UpdateHookToken = hookURL, hookToken
 	if err := settings.Save(s); err != nil {
@@ -54,14 +55,15 @@ func TestStateSendsNoCredentials(t *testing.T) {
 		if path == "/api/state?last=1" && body == "null\n" {
 			t.Fatal("no state was kept for the next start")
 		}
-		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser, otelToken, "state-webhook-secret", hookToken} {
+		for _, secret := range []string{pass, lan, bark, gh, tg, dc, "state-discord-hook", "fixture-primary", "fixture-plugin", "fixture-update", poToken, poUser, otelToken, "state-webhook-secret", hookToken, "stateDingTalkToken0123", dingSec, sck} {
 			if strings.Contains(body, secret) {
 				t.Errorf("%s carries %q", path, secret)
 			}
 		}
 	}
 	after := settings.Load()
-	if len(after.Proxies) != 1 || after.Proxies[0].Pass != pass || after.LANKey != lan || after.BarkKey != bark || after.GitHubToken != gh || after.TelegramToken != tg || after.DiscordWebhook != dc || after.PushoverToken != poToken || after.PushoverUser != poUser {
+	if len(after.Proxies) != 1 || after.Proxies[0].Pass != pass || after.LANKey != lan || after.BarkKey != bark || after.GitHubToken != gh || after.TelegramToken != tg || after.DiscordWebhook != dc || after.PushoverToken != poToken || after.PushoverUser != poUser ||
+		after.DingTalkWebhook != ding || after.DingTalkSecret != dingSec || after.ServerChanKey != sck {
 		t.Fatal("the credentials on disk were changed")
 	}
 	if after.Proxy != saved.Proxy || after.ProxyCustom != saved.ProxyCustom ||

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"slices"
 	"strings"
 )
@@ -21,6 +22,11 @@ import (
 // it sent them; qs and its windows, which the caches share, are left as
 // they were.
 func WithModelsOff(qs []SubscriptionQuota) []SubscriptionQuota {
+	return WithModelsOffContext(context.Background(), qs)
+}
+
+// WithModelsOffContext uses the display request's provider inventory.
+func WithModelsOffContext(ctx context.Context, qs []SubscriptionQuota) []SubscriptionQuota {
 	var ps []Provider
 	out, copied := qs, false
 	for i, q := range qs {
@@ -28,7 +34,7 @@ func WithModelsOff(qs []SubscriptionQuota) []SubscriptionQuota {
 			continue
 		}
 		if ps == nil {
-			ps = sharedAll()
+			ps = sharedAllContext(ctx)
 		}
 		p, ok := find(ps, q.Provider)
 		if !ok {
@@ -121,10 +127,21 @@ func modelScoped(w QuotaWindow) bool {
 // window's own binding (CountsIn, as routing reads it) decides, never its
 // name, and by either id of a model the user lists by an id of their own
 // (ids, SetModelID): a plugin's window names the vendor's id, a quota
-// group's the one the model is listed by (countsAs).
+// group's the one the model is listed by (countsAs). A pool's own window
+// goes only with every member: one that stays, its models served or not
+// known, keeps it (plugins#1891: Orchestrator, which agy-cli made a window
+// of and the provider doesn't list, was left alone of its Gemini pool, and
+// the menu bar showed it in the pool's place).
 func modelsOff(ws []QuotaWindow, w QuotaWindow, all []string, serves func(string) bool, ids localIDs) bool {
 	if !modelScoped(w) {
 		return false
+	}
+	if w.PoolWindow() {
+		for _, o := range PoolMembers(ws, w) {
+			if !modelsOff(ws, o, all, serves, ids) {
+				return false
+			}
+		}
 	}
 	bound := false
 	for _, m := range all {
