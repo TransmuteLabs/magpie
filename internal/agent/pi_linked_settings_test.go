@@ -97,8 +97,8 @@ func TestPiLinkedModelResetRollsBackWhenCatalogChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	edited := false
-	err = edit.Filtered(func(path string, body []byte) []byte {
-		if path == target && !edited {
+	err = edit.Filtered(func(published string, body []byte) []byte {
+		if published == target && !edited {
 			edited = true
 			writeFile(t, path, user)
 		}

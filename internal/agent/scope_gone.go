@@ -163,9 +163,14 @@ func stepcodeScopeSynced(at place, path, modelsPath, mem string, state *stepcode
 	saved := scopeGoneLoad(mem)
 	var remembered *scopeGone
 	stateChanged := false
+	apiKey := apisWantedKey(modelsPath)
+	activeAPIs := peek(apiKey)[apiKey]
+	nextAPIs := activeAPIs
 	options := builtinstepcode.ScopeOptions{
 		Catalog: func(current string) (any, bool) {
-			next := theirsKeptValue(current, stepcodeProvider(at), "models")
+			catalog := stepcodeProvider(at)
+			nextAPIs = piCatalogAPIs(catalog, current, activeAPIs, false)
+			next := theirsKeptValue(current, catalog, "models")
 			return next, !sameJSON(current, next)
 		},
 		Update: func(cfg builtinstepcode.Settings, ids []string) ([]string, bool) {
@@ -199,6 +204,9 @@ func stepcodeScopeSynced(at place, path, modelsPath, mem string, state *stepcode
 		extension.LinkedActionFile{Name: builtinstepcode.ConfigFile, Path: path},
 		extension.LinkedActionFile{Name: builtinstepcode.CatalogFile, Path: modelsPath}); err != nil {
 		return err
+	}
+	if nextAPIs != activeAPIs {
+		stash(map[string]string{apiKey: nextAPIs})
 	}
 	if stateChanged {
 		if err := stepcodeStoreState(at, state); err != nil {
