@@ -219,6 +219,7 @@ func targetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp_config.json"), Format: fmtAntigravity}
 		t.Skills = filepath.Join(d, "skills")
 		t.Copy = skipsJunctions(a.ID)
+		t.SharedToo = since(agyVersion(a), agySharedSince[a.ID])
 	case "opencode", "deveco", "mimocode":
 		// DevEco Code is OpenCode's fork and reads as it does: AGENTS.md
 		// in its config folder, else Claude Code's CLAUDE.md, skills there
@@ -1271,6 +1272,7 @@ func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep [
 		}
 		add(a, a.Detected() || a.SharedHere())
 	}
+	agySharedBoth(out)
 	readsWith(out)
 	for _, t := range out {
 		if t.Agent.WSL != "" {
@@ -1368,6 +1370,23 @@ const (
 	ompSharedSince = "11.0.0"
 )
 
+// agy reads ~/.agents/skills from 1.5.16 (its bundled CHANGELOG: "Added
+// discovery of user-global skills in ~/.agents/skills", a skill by the
+// same name in ~/.gemini taking precedence). The Antigravity app reads it
+// through the same customizations code; 2.36.0 is the first it was seen
+// in (#8390, with agy 1.5.20), and an app or agy whose version isn't
+// known is taken for one before, given its own link as until now.
+var agySharedSince = map[string]string{"agy": "1.5.16", "antigravity": "2.36.0"}
+
+// agyVersion is agy's version, or the Antigravity app's; "" when not
+// known.
+var agyVersion = func(a *agent.Agent) string {
+	if a.ID == "antigravity" {
+		return a.AppVersion()
+	}
+	return a.InstalledVersion()
+}
+
 // ompVersion is the version of the omp on PATH, "" when not known.
 var ompVersion = func(a *agent.Agent) string { return a.InstalledVersion() }
 
@@ -1393,6 +1412,22 @@ func (t *Target) indexed() bool { return t.Desktop != nil || t.OMB != "" }
 
 func (t *Target) readsSharedDir() bool {
 	return t.SharedToo || slices.Contains(readsShared, t.Agent.ID)
+}
+
+// agySharedBoth keeps agy's and the Antigravity app's own links while
+// either one reads no ~/.agents/skills: the two read the one
+// ~/.gemini/config/skills, so a link left out for the app would be gone
+// for an older agy too.
+func agySharedBoth(ts []*Target) {
+	var pair []*Target
+	for _, t := range ts {
+		if t.Agent.ID == "agy" || t.Agent.ID == "antigravity" {
+			pair = append(pair, t)
+		}
+	}
+	if len(pair) == 2 && pair[0].SharedToo != pair[1].SharedToo {
+		pair[0].SharedToo, pair[1].SharedToo = false, false
+	}
 }
 
 // readsWith adds to each agent's SkillsAlso the agents whose folder it

@@ -24,6 +24,12 @@ synchronization. Replacing or clearing the callback is safe while a background
 plugin announces a catalog change. An invocation already holding an older
 snapshot may finish; installing another callback does not wait for it.
 
+Every model in the provider editor with a known context window includes
+its exact token count in the model button's tooltip (`modelOrder` in
+[`modelorder.js`](../../internal/gui/assets/modelorder.js), #6635). The tooltip also keeps
+the model id, default alias and routing hints. Million-token windows keep
+their compact badge, while smaller windows expose their count on hover.
+
 A custom balance field's part ending in `@` reads a date rather than an
 amount (`Reset: quota.resetsAt@`, #6420): Unix seconds or milliseconds,
 including numeric strings, RFC 3339, or a local date/time. `readBalanceTime`
