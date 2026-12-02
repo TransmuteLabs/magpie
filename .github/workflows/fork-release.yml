@@ -37,6 +37,12 @@ on:
         default: 'false'
         type: choice
         options: ['true', 'false']
+      macos_runner:
+        description: 'Runner for the ARM64 app build'
+        required: false
+        default: macos-26
+        type: choice
+        options: [macos-26, macos-26-intel]
 
 permissions:
   contents: write
@@ -127,8 +133,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.check.outputs.release == 'yes'
     env:
       BUILD_VERSION: ${{ needs.check.outputs.version || format('0.0.0-{0}', github.sha) }}
-    # arm64-раннер: GUI линкует webview платформы нативно (cgo), кросс-сборки нет
-    runs-on: macos-26
+    # Prefer a native ARM runner. The Intel option links ARM64 with Apple's SDK.
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -137,7 +143,15 @@ jobs:
           go-version-file: go.mod
 
       - name: Build the app
-        run: make app VERSION="${BUILD_VERSION:-0.0.0-${GITHUB_SHA::7}}"
+        run: |
+          version="${BUILD_VERSION:-0.0.0-${GITHUB_SHA::7}}"
+          if [ "$RUNNER_ARCH" = X64 ]; then
+            make assets-pack
+            CGO_ENABLED=1 GOARCH=arm64 make -o assets-pack app VERSION="$version"
+          else
+            make app VERSION="$version"
+          fi
+          test "$(lipo -archs magpie.app/Contents/MacOS/magpie)" = arm64
 
       - name: Sign ad-hoc
         run: |
