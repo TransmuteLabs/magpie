@@ -189,7 +189,7 @@ func (manager *Manager) beginAccountTaskForeground(ctx context.Context, lease *L
 	}
 	stamp, err := manager.store.UsageStampContext(ctx, scope)
 	if err != nil {
-		return ctx, func(bool) {}, err
+		return ctx, func(bool) {}, beforeProviderDispatch(sdk.MethodProviderExecute, err, true)
 	}
 	if stamp.Dirty {
 		usageScope := scope
@@ -198,7 +198,7 @@ func (manager *Manager) beginAccountTaskForeground(ctx context.Context, lease *L
 			return ctx, func(bool) {}, err
 		}
 		if err := manager.store.UsageReadyContext(ctx, scope); err != nil {
-			return ctx, func(bool) {}, err
+			return ctx, func(bool) {}, beforeProviderDispatch(sdk.MethodProviderExecute, err, true)
 		}
 	}
 	raw, err := json.Marshal(params)

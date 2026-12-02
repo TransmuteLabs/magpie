@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,31 @@ import (
 
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
+
+func TestAccountTaskForegroundPreservesVerifiedRevocation(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	closeRoutingManager(t, manager)
+	if _, err := manager.BeginAccountTasks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	scope := storeTestScope()
+	account := storeTestAccount(t, manager.Store(), scope)
+	scope.Generation = account.Generation + 1
+	manifest := componentFixtureManifest()
+	manifest.Contract.Version.Minor = 9
+	manifest.Providers = []sdk.ProviderDescriptor{{ID: scope.Provider,
+		AccountTasks: []sdk.AccountTaskDescriptor{{ID: "check", Action: "paid.check"}}}}
+	lease := &Lease{worker: &managedWorker{entry: Installed{Manifest: manifest}}}
+	ctx := WithAccountTaskAdmission(t.Context(), "fixture", func(context.Context, AccountTaskSelection) (AccountTaskAdmission, error) {
+		t.Fatal("revoked selection acquired account task admission")
+		return AccountTaskAdmission{}, nil
+	})
+	_, _, err := manager.beginAccountTaskForeground(ctx, lease, scope, sdk.ExecuteRequest{Model: "m1"})
+	storeTestError(t, err, "stale_generation")
+	if !ProviderSelectionRevokedBeforeDispatch(err) {
+		t.Fatal("foreground usage check lost the host's revocation evidence", err)
+	}
+}
 
 func TestAccountTaskDurableIntentCannotReplayAcrossProcessOwners(t *testing.T) {
 	store, root := storeTest(t)

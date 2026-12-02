@@ -72,6 +72,9 @@ func TestSubscriptionAdmissionDoesNotCopySelectedAuth(t *testing.T) {
 			t.Fatal("subscription admission granted a stale generation")
 		}
 		storeTestError(t, err, "stale_generation")
+		if !ProviderSelectionRevokedBeforeDispatch(err) {
+			t.Fatal("subscription admission lost the host's revocation evidence", err)
+		}
 	}
 	t.Logf("subscription admission B/check: small auth=%d, large auth=%d", allocations[0]/checks, allocations[1]/checks)
 	if allocations[1] > allocations[0]+checks*paddingSize/2 {

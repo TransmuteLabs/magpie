@@ -690,7 +690,7 @@ func (m *Manager) admitSubscriptionCall(ctx context.Context, method string, scop
 	if providerExecuteSelection(ctx, method) == nil {
 		if err := m.checkAccountScope(ctx, scope); err != nil {
 			release()
-			return nil, err
+			return nil, beforeProviderDispatch(method, err, true)
 		}
 	}
 	if err := checkWindowAdmission(ctx); err != nil {
