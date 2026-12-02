@@ -209,16 +209,42 @@ func extensionOutcome(ctx context.Context, err error) {
 	}
 }
 
+type revokedExtensionSelection struct{ refusal *sdk.Error }
+
+func (err *revokedExtensionSelection) Error() string { return err.refusal.Error() }
+func (err *revokedExtensionSelection) Unwrap() error { return err.refusal }
+
+// ExtensionSelectionRevoked identifies the host's account check before execution.
+func ExtensionSelectionRevoked(err error) bool {
+	_, ok := err.(*revokedExtensionSelection)
+	return ok
+}
+
+// ClearSelectionRevocation lets the router advance after it finds an eligible
+// alternative. Other consumers retain the fence against retrying the selection.
+func (attempt *ExtensionAttempt) ClearSelectionRevocation(err error) bool {
+	if attempt == nil || !ExtensionSelectionRevoked(err) {
+		return false
+	}
+	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
+	if attempt.err != err || attempt.accepted || attempt.completed {
+		return false
+	}
+	attempt.err = nil
+	return true
+}
+
 func extensionSelectionFailure(ctx context.Context, scope sdk.Scope, err error) {
 	var revoked *sdk.Error
-	if !errors.As(err, &revoked) || revoked.Code != "stale_generation" && revoked.Code != "not_found" {
+	if !errors.As(err, &revoked) || revoked.Outcome != "" || revoked.Code != "stale_generation" && revoked.Code != "not_found" {
 		return
 	}
 	Changed()
 	if attempt := extensionAttemptOf(ctx); attempt != nil {
 		attempt.mu.Lock()
 		if attempt.err == nil && !attempt.accepted && !attempt.completed {
-			attempt.err = &sdk.Error{Code: revoked.Code, Message: revoked.Message, Outcome: "not-started"}
+			attempt.err = &revokedExtensionSelection{refusal: &sdk.Error{Code: revoked.Code, Message: revoked.Message, Outcome: "not-started"}}
 			attempt.scope = scope
 		}
 		attempt.mu.Unlock()

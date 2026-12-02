@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ import (
 	extensionhost "github.com/yetone/magpie/internal/extension"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
+	"github.com/yetone/magpie/internal/settings"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -266,5 +269,108 @@ func TestExtensionDefaultsFrontQueuedSelectionRevoked(t *testing.T) {
 			}
 			within(t, "revoked selection releases every slot", func() bool { return len(rig.s.Lanes()) == 0 })
 		})
+	}
+}
+
+func TestExtensionRevokedSelectionHandsOffBeforeDispatch(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		noRetries, pin bool
+	}{
+		{name: "eligible sibling"},
+		{name: "retry budget exhausted", noRetries: true},
+		{name: "pinned account", pin: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			extensionRevokedSelectionThroughFront(t, test.noRetries, test.pin)
+		})
+	}
+}
+
+func extensionRevokedSelectionThroughFront(t *testing.T, noRetries, pin bool) {
+	t.Helper()
+	rig := newExtensionDefaultsRig(t, 1, 2)
+	if noRetries {
+		zero := 0
+		current := settings.Load()
+		current.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &zero}}
+		if err := settings.Save(current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := provider.SetLoginOn(rig.id, "charlie", false); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/chat/completions"
+	model := rig.id + "/m1"
+	for _, account := range []string{"alice", "bob"} {
+		rig.send(t.Context(), path, model, account, account)
+		within(t, account+" holds its lane", func() bool { return slices.Contains(rig.vendor.seen(), account) })
+	}
+	const group = "revoked-sdk-selection"
+	if err := provider.SaveGroup(provider.Group{ID: group, Name: group, Routing: "order", Members: []string{model}}); err != nil {
+		t.Fatal(err)
+	}
+	if pin {
+		rig.send(t.Context(), path, "group/"+group, "stale", "alice")
+	} else {
+		rig.send(t.Context(), path, "group/"+group, "stale")
+	}
+	within(t, "request waits on Alice's lane", func() bool {
+		return rig.s.Lanes()[rig.id+"@alice"].Waiting == 1
+	})
+	account, err := rig.manager.Store().GetAccount(rig.manifest.ID, rig.manifest.Providers[0].ID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.manager.Store().SaveAccount(account, account.Generation); err != nil {
+		t.Fatal(err)
+	}
+	close(rig.vendor.gate("stale"))
+	close(rig.vendor.gate("alice"))
+	// Keep Bob occupied until the waiting request has actually tried Alice.
+	// Otherwise the ordinary lane handoff could pick Bob before that check.
+	advance := !noRetries && !pin
+	finished := map[string]bool{}
+	check := func(reply laneReply) {
+		t.Helper()
+		finished[reply.tag] = true
+		ok := reply.status == http.StatusOK && strings.Contains(reply.body, "from "+reply.tag)
+		if reply.tag == "alice" {
+			ok = strings.Contains(reply.body, "extension operation uncertain; automatic replay stopped")
+		} else if reply.tag == "stale" && !advance {
+			ok = reply.status == http.StatusConflict && strings.Contains(reply.body, "Extension account generation changed")
+		} else if reply.tag == "stale" {
+			ok = ok && !strings.Contains(reply.body, "Extension account generation changed")
+		}
+		if reply.err != nil || !ok {
+			t.Fatalf("request %s: status=%d body=%s err=%v", reply.tag, reply.status, reply.body, reply.err)
+		}
+	}
+	within(t, "revoked selection advances or returns its refusal", func() bool {
+		select {
+		case reply := <-rig.replies:
+			check(reply)
+			if reply.tag == "stale" && advance {
+				t.Fatalf("request finished before reaching fallback: %s", reply.body)
+			}
+		default:
+		}
+		waiting := rig.s.Lanes()[rig.id+"@bob"].Waiting
+		if !advance && waiting != 0 {
+			t.Fatal("a pinned or out-of-budget request reached another account")
+		}
+		return finished["alice"] && (waiting == 1 || finished["stale"])
+	})
+	close(rig.vendor.gate("bob"))
+	for len(finished) < 3 {
+		check(rig.reply())
+	}
+	want := []string{"alice", "bob"}
+	if advance {
+		want = append(want, "bob")
+	}
+	if got := rig.seenAccounts(); !slices.Equal(got, want) {
+		t.Fatalf("the revoked selection was dispatched or its eligible sibling did not answer: %q", got)
 	}
 }

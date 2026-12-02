@@ -51,7 +51,7 @@ func slowUp(t *testing.T) (*slowVendor, string) {
 
 // send asks for model with a chat completions stream whose message is tag,
 // or with Anthropic's Messages when path says so.
-func (g *laneRig) send(ctx context.Context, path, model, tag string) {
+func (g *laneRig) send(ctx context.Context, path, model, tag string, account ...string) {
 	body := `{"model":"` + model + `","stream":true,"messages":[{"role":"user","content":"` + tag + `"}]}`
 	if path == "/v1/messages" {
 		body = `{"model":"` + model + `","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"` + tag + `"}]}`
@@ -62,6 +62,9 @@ func (g *laneRig) send(ctx context.Context, path, model, tag string) {
 		defer stop()
 		req, _ := http.NewRequestWithContext(ctx, "POST", g.gw.URL+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		if len(account) != 0 {
+			req.Header.Set(AccountHeader, account[0])
+		}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			g.replies <- laneReply{tag: tag, err: err}

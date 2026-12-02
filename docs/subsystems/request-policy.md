@@ -206,6 +206,13 @@ the rejected attempt nor create an upstream failure or cooldown. An exhausted
 budget, including `maxTotalRetries: 0`, returns a request error. Once work is
 accepted, the ordinary terminal operation fence takes precedence.
 
+Chat routing also advances when the host verifies that the selected SDK
+account binding was revoked before dispatch. It skips that account in the
+remaining candidate list and admits the next eligible candidate using the
+same dispatch budget. A pinned account, pass-through, published reply, or
+durable operation outcome retains its existing behavior. An adapter's own
+error code cannot attest to host-verified revocation.
+
 An outbound executor can also negotiate `request-handoff` alongside
 `request-policy` to report exhausted local admission with
 `HandoffExecution`/`handoffExecution`. This final `429` has phase `admission`,

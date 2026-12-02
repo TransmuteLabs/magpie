@@ -5498,13 +5498,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		hw.settle()
 		call.Usage = normalizedExtensionUsage(c.p, extensionAttempt, call.Usage)
 		if outcome := extensionAttempt.Outcome(call.Status >= 400 || hw.failure != 0 || hw.refused || hw.looped != "" || hw.relooped || hw.slow || hw.stuck != "" || hw.handedOver); outcome != nil {
-			terminalOutcome = decisionFailure(outcome, extensionAttempt)
+			next := -1
+			if pin == "" && !pass && !hw.passing && provider.ExtensionSelectionRevoked(outcome) {
+				revoked := func(entry candidate) bool { return entry.who() == c.who() }
+				remaining := slices.DeleteFunc(slices.Clone(cands[i+1:]), revoked)
+				if j := nextPolicyCandidate(r.Context(), remaining, 0); j >= 0 && extensionAttempt.ClearSelectionRevocation(outcome) {
+					cands = append(slices.Clip(cands[:i+1]), remaining...)
+					all = slices.DeleteFunc(slices.Clone(all), revoked)
+					next = i + 1 + j
+				}
+			}
 			call.UpstreamFailure = hw.upstreamFailure.snapshot()
 			fail := failOther
+			if next < 0 {
+				terminalOutcome = decisionFailure(outcome, extensionAttempt)
+			}
 			if clientCanceledExtensionTry(r.Context(), outcome, &call, hw) {
 				call.Status, call.Error = canceled(r.Context())
 				call.Usage = Usage{ErrType: usage.CanceledErrType}
 				fail = failCanceled
+			} else if next >= 0 {
+				call.Status, call.Error = http.StatusConflict, outcome.Error()
+				call.Usage.ErrType = "extension_selection_revoked"
+				fail = call.Usage.ErrType
 			} else {
 				if hw.stuck != "" && hw.passing && streams {
 					hw.separateStreamError()
@@ -5518,6 +5534,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				tt.Done, tt.Status, tt.Error, tt.Fail, tt.Millis = true, call.Status, call.Error, fail, time.Since(began).Milliseconds()
 				tt.UpstreamFailure = call.UpstreamFailure
 			})
+			if next >= 0 {
+				skipped = append(skipped, c.label()+": "+call.Error)
+				i = next - 1
+				continue
+			}
 			break
 		}
 		if hw.stuck != "" {
