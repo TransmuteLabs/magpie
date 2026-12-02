@@ -83,6 +83,7 @@ type ExecuteOptions struct {
 	CallerID             string          `json:"callerId,omitempty"`
 	RequestID            string          `json:"requestId,omitempty"`
 	Native               json.RawMessage `json:"native,omitempty"`
+	InferenceHandoff     bool            `json:"inferenceHandoff,omitempty"`
 	FreeInferenceHandoff bool            `json:"freeInferenceHandoff,omitempty"`
 }
 

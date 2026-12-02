@@ -517,17 +517,26 @@ func TestRequestDispositionLocalHandoffReplayFence(t *testing.T) {
 	}
 }
 
-func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
+func TestInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 	for _, test := range []struct {
-		name, model, event                           string
+		name, model, event, client, responsesFlags   string
 		noRetries, undeclared, streaming, namedWrite bool
+		native, legacy, alternateModel               bool
 		wantStatus                                   int
 		wantCalls                                    string
 	}{
-		{name: "ready sibling", model: "free", wantStatus: 200, wantCalls: "alice,bob"},
-		{name: "streamed sibling", model: "free", streaming: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "native sibling", model: "free", native: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "streamed paid sibling", model: "paid", streaming: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "paid Messages through Chat", model: "paid", client: "messages", wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "paid Responses through Chat", model: "paid", client: "responses", wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "no handoff for a background job", model: "paid", client: "responses", responsesFlags: `,"background":true`, wantStatus: 504, wantCalls: "alice"},
+		{name: "no handoff for a provider conversation", model: "paid", client: "responses", responsesFlags: `,"conversation":"conv_fixture"`, wantStatus: 504, wantCalls: "alice"},
 		{name: "retry budget exhausted", model: "free", noRetries: true, wantStatus: 504, wantCalls: "alice"},
-		{name: "paid model", model: "paid", wantStatus: 409, wantCalls: "alice"},
+		{name: "native paid sibling", model: "paid", native: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "ordinary alternate model", model: "free", alternateModel: true, wantStatus: 200, wantCalls: "alice,alice"},
+		{name: "native shared operation fence", model: "free", alternateModel: true, native: true, wantStatus: 504, wantCalls: "alice"},
+		{name: "legacy native free", model: "free", legacy: true, native: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "legacy native paid", model: "paid", legacy: true, native: true, wantStatus: 409, wantCalls: "alice"},
 		{name: "accepted event", model: "free", event: "accepted", wantStatus: 409, wantCalls: "alice"},
 		{name: "missing capability", model: "free", undeclared: true, wantStatus: 409, wantCalls: "alice"},
 		{name: "named write", model: "fixture-movie", namedWrite: true, wantStatus: 409, wantCalls: "alice"},
@@ -537,7 +546,7 @@ func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 			var calls []string
 			var firstOperation string
 			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
-				var input struct{ Account, Operation string }
+				var input struct{ Account, Model, Operation string }
 				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 					t.Error(err)
 					return
@@ -548,11 +557,11 @@ func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 					firstOperation = input.Operation
 				}
 				mutex.Unlock()
-				if input.Account == "alice" {
+				if input.Account == "alice" && (!test.alternateModel || input.Model == test.model) {
 					json.NewEncoder(w).Encode(map[string]bool{"inferenceTimeout": true, "accepted": test.event == "accepted"})
 					return
 				}
-				if test.streaming {
+				if test.streaming || test.client != "" {
 					json.NewEncoder(w).Encode(map[string]string{"chatStream": "data: {\"id\":\"bob\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"bob\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"bob\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"})
 					return
 				}
@@ -561,10 +570,18 @@ func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 				if test.namedWrite {
 					videoPolicyManifest(manifest)
 				}
+				if test.responsesFlags != "" {
+					manifest.Providers[0].Protocols = []protocolext.Protocol{"responses"}
+					for i := range manifest.Providers[0].Models {
+						manifest.Providers[0].Models[i].Protocols = []protocolext.Protocol{"responses"}
+					}
+				}
 				manifest.Providers[0].Models[0].Free = true
-				if !test.undeclared {
+				if test.legacy {
 					manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.InboundCodec, sdk.RequestInferenceHandoff)
 					manifest.Inbounds = []sdk.InboundDescriptor{{ID: "fixture", Path: "/fixture/infer"}}
+				} else if !test.undeclared {
+					manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.RequestInferenceTransportHandoff)
 				}
 			})
 			if test.noRetries {
@@ -575,21 +592,37 @@ func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := provider.SaveGroup(provider.Group{ID: "inference-fixture", Name: "Inference fixture", Members: []string{id + "/" + test.model}}); err != nil {
+			members := []string{id + "/" + test.model}
+			if test.alternateModel {
+				members = []string{provider.WithMemberAccount(id+"/free", "alice"), provider.WithMemberAccount(id+"/paid", "alice")}
+			}
+			if err := provider.SaveGroup(provider.Group{ID: "inference-fixture", Name: "Inference fixture", Routing: "order", Members: members}); err != nil {
 				t.Fatal(err)
 			}
 			server := New()
 			t.Cleanup(server.idle.stop)
-			ctx := extensionhost.WithRequestMetadata(t.Context(), extensionhost.RequestMetadata{
-				Plugin: "fixture.policy", RequestID: "inference-timeout-fixture", CallerID: "fixture-caller",
-				Value: json.RawMessage(`{"handle":"fixture"}`),
-			})
-			body := fmt.Sprintf(`{"model":"group/inference-fixture","stream":%t,"messages":[{"role":"user","content":"continue"}]}`, test.streaming)
+			ctx := t.Context()
+			if test.native {
+				ctx = extensionhost.WithRequestMetadata(ctx, extensionhost.RequestMetadata{
+					Plugin: "fixture.policy", RequestID: "inference-timeout-fixture", CallerID: "fixture-caller",
+					Value: json.RawMessage(`{"handle":"fixture"}`),
+				})
+			}
 			var response *httptest.ResponseRecorder
 			if test.namedWrite {
 				response = videoFixtureCall(ctx, server.Front(), "", `{"model":"group/inference-fixture","prompt":"continue"}`)
 			} else {
-				request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+				path := "/v1/chat/completions"
+				body := fmt.Sprintf(`{"model":"group/inference-fixture","stream":%t,"messages":[{"role":"user","content":"continue"}]}`, test.streaming)
+				switch test.client {
+				case "messages":
+					path = "/v1/messages"
+					body = `{"model":"group/inference-fixture","max_tokens":16,"messages":[{"role":"user","content":"continue"}]}`
+				case "responses":
+					path = "/v1/responses"
+					body = `{"model":"group/inference-fixture","input":"continue"` + test.responsesFlags + "}"
+				}
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(ctx)
 				request.RemoteAddr = "127.0.0.1:12345"
 				response = httptest.NewRecorder()
 				server.Front().ServeHTTP(response, request)
@@ -606,7 +639,15 @@ func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 			}
 			if test.wantStatus == 200 {
 				wire := response.Body.String()
-				if !strings.Contains(wire, `"content":"bob"`) || strings.Contains(wire, "timed out") || strings.Contains(wire, "uncertain") {
+				answer := "bob"
+				if test.alternateModel {
+					answer = "alice"
+				}
+				field := "content"
+				if test.client != "" {
+					field = "text"
+				}
+				if !strings.Contains(wire, `"`+field+`":"`+answer+`"`) || strings.Contains(wire, "timed out") || strings.Contains(wire, "uncertain") {
 					t.Fatalf("an internal attempt reached the client: %s", wire)
 				}
 				tries := lastRoute(server).Tries

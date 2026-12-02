@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"sync/atomic"
 )
@@ -11,12 +12,43 @@ import (
 const RequestPolicy Capability = "request-policy"
 const RequestHandoff Capability = "request-handoff"
 const RequestInferenceHandoff Capability = "request-inference-handoff"
+const RequestInferenceTransportHandoff Capability = "request-inference-transport-handoff"
 const MethodRequestRecover = "request.recover"
 
 // InferenceHandoffCode declares a transport timeout before any response to a
-// native inference call. The operation remains uncertain. A host may use its
+// selected inference call. The operation remains uncertain. A host may use its
 // existing retry budget to try a different selection without replaying it.
 const InferenceHandoffCode = "inference_unpublished_timeout"
+
+type inferenceTransportTimeout struct{ cause error }
+
+func (*inferenceTransportTimeout) Error() string {
+	return "inference transport timed out before response headers"
+}
+func (err *inferenceTransportTimeout) Unwrap() error { return err.cause }
+
+// MarkInferenceTransportTimeout takes the direct result of the selected HTTP
+// RoundTrip. Keep the original error as the cause. Callers can use this at a
+// shared transport and interpret the mark only in their inference executor.
+func MarkInferenceTransportTimeout(ctx context.Context, response *http.Response, err error) error {
+	var timeout net.Error
+	if ctx.Err() == nil && response == nil && !errors.Is(err, context.Canceled) &&
+		errors.As(err, &timeout) && timeout.Timeout() {
+		return &inferenceTransportTimeout{cause: err}
+	}
+	return err
+}
+
+// InferenceTransportHandoff reports a marked timeout to the host. An executor
+// may return this error only for inference without separately executed effects
+// and before emitting any execution event.
+func InferenceTransportHandoff(ctx context.Context, options ExecuteOptions, err error) *Error {
+	var timeout *inferenceTransportTimeout
+	if !options.InferenceHandoff || ctx.Err() != nil || !errors.As(err, &timeout) {
+		return nil
+	}
+	return &Error{Code: InferenceHandoffCode, Outcome: "uncertain", Message: timeout.Error()}
+}
 
 // RequestFailureFacts contains extracted response facts, never a raw body or
 // credentials. Complete is false after truncation or malformed envelope fields.

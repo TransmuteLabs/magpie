@@ -52,6 +52,8 @@ const capabilities = {
   "ledger-observer": ["ledger.observe"],
   "request-policy": [],
   "request-handoff": [],
+  "request-inference-handoff": [],
+  "request-inference-transport-handoff": [],
   "final-retry-settings": [],
 };
 
@@ -197,6 +199,10 @@ export function validateManifest(value) {
   const has = capability => contract.capabilities.includes(capability);
   if (has("request-policy") && contract.version.minor < 12) fail("Request policy requires SDK API 1.12");
   if (has("request-handoff") && (!has("request-policy") || !has("outbound-executor"))) fail("Request handoff requires request policy and an outbound executor");
+  if (has("request-inference-handoff") && (!has("request-policy") || !has("outbound-executor") || !has("inbound-codec")))
+    fail("Native inference handoff requires request policy, an inbound codec and an outbound executor");
+  if (has("request-inference-transport-handoff") && (!has("request-policy") || !has("outbound-executor")))
+    fail("Inference transport handoff requires request policy and an outbound executor");
   const groups = ["inbounds", "providers", "agents", "sessions", "tools"];
   const descriptorGroups = [...groups, "routingStrategies", "searchSources", "contributions"];
   if (groups.some(key => manifest[key] !== undefined && !Array.isArray(manifest[key]))

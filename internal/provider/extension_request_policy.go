@@ -55,11 +55,14 @@ func (binding *extensionAccount) permitsFreeInferenceHandoff(ctx context.Context
 	return false
 }
 
-func (binding *extensionAccount) nativeInferenceHandoff(ctx context.Context, scope sdk.Scope, model string, err error) *requestpolicy.Refusal {
+func (binding *extensionAccount) inferenceHandoff(ctx context.Context, scope sdk.Scope, model string, options sdk.ExecuteOptions, err error) *requestpolicy.Refusal {
 	var rpc *sdk.Error
 	attempt := extensionAttemptOf(ctx)
 	if attempt == nil || ctx.Err() != nil || !errors.As(err, &rpc) || rpc.Code != sdk.InferenceHandoffCode ||
-		rpc.Outcome != "uncertain" || !binding.permitsFreeInferenceHandoff(ctx, model) {
+		rpc.Outcome != "uncertain" || binding.checkSelected(ctx, true) != nil {
+		return nil
+	}
+	if options.FreeInferenceHandoff && !binding.permitsFreeInferenceHandoff(ctx, model) {
 		return nil
 	}
 	attempt.mu.Lock()
@@ -72,6 +75,7 @@ func (binding *extensionAccount) nativeInferenceHandoff(ctx context.Context, sco
 		Step:           "inference", Module: scope.Plugin, Provider: scope.Provider, Account: scope.Account,
 		Generation: scope.Generation, Operation: scope.Operation, Attempt: scope.Attempt, Model: model,
 		Status: http.StatusGatewayTimeout, InferenceHandoff: true, ObservedAt: time.Now(),
+		SharedInferenceOperation: options.RequestID != "",
 	}
 	attempt.refusal = refusal
 	return refusal

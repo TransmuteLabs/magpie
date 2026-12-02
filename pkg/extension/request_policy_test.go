@@ -29,6 +29,39 @@ func (host *policyTestHost) HostCall(_ context.Context, method string, params an
 
 type policyRoundTrip func(*http.Request) (*http.Response, error)
 
+func TestInferenceTransportHandoffRequiresSelectedUnpublishedTimeout(t *testing.T) {
+	ctx := t.Context()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	grant := ExecuteOptions{InferenceHandoff: true}
+	timeout := context.DeadlineExceeded
+	marked := MarkInferenceTransportTimeout(ctx, nil, timeout)
+	if !errors.Is(marked, timeout) {
+		t.Fatal("lost the transport cause")
+	}
+	for _, test := range []struct {
+		name    string
+		ctx     context.Context
+		options ExecuteOptions
+		err     error
+		want    bool
+	}{
+		{"selected transport timeout", ctx, grant, marked, true},
+		{"no host grant", ctx, ExecuteOptions{}, marked, false},
+		{"host callback timeout", ctx, grant, timeout, false},
+		{"response headers received", ctx, grant, MarkInferenceTransportTimeout(ctx, &http.Response{StatusCode: 200}, timeout), false},
+		{"request canceled before handoff", canceled, grant, marked, false},
+		{"non-timeout failure", ctx, grant, MarkInferenceTransportTimeout(ctx, nil, io.EOF), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := InferenceTransportHandoff(test.ctx, test.options, test.err)
+			if (err != nil) != test.want || err != nil && (err.Code != InferenceHandoffCode || err.Outcome != "uncertain") {
+				t.Fatalf("handoff=%v, want=%v", err, test.want)
+			}
+		})
+	}
+}
+
 func (transport policyRoundTrip) RoundTrip(request *http.Request) (*http.Response, error) {
 	return transport(request)
 }

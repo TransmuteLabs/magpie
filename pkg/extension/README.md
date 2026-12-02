@@ -786,13 +786,12 @@ execution event, with usage omitted. Magpie can try the next eligible candidate
 immediately within the request budget. The optional retry hint is returned when
 no candidate can serve.
 
-Executors that declare `request-inference-handoff` can return an
-`inference_unpublished_timeout` SDK error with outcome `uncertain` when
-`ExecuteOptions.FreeInferenceHandoff` is set and the network transport for
-the free native model times out before response headers or any SDK execution
-event. An adapter that resolves an alias must confirm the resolved UID is
-free. Magpie keeps the uncertain record and can use the remaining routing
-budget on an eligible distinct account.
+Executors that declare `request-inference-transport-handoff` can use
+`MarkInferenceTransportTimeout` at the selected HTTP transport boundary and
+return `InferenceTransportHandoff` in a granted inference request. Apply
+this before emitting an execution event and only to inference without
+separately executed effects. Magpie keeps the first operation uncertain and
+owns fallback across eligible selections within its routing budget.
 
 `DecideRequest` validates a granted retry before returning it: `Step` must
 match the exact valid named request, `Action` must be `wait`, and the request

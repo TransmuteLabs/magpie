@@ -342,8 +342,12 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			scope.Operation = "request-" + hex.EncodeToString(digest[:])
 		}
 	}
-	if protocol == "chat" && operation == "" && optionsValue.RequestID != "" && len(optionsValue.Native) != 0 {
-		optionsValue.FreeInferenceHandoff = binding.permitsFreeInferenceHandoff(ctx, model)
+	if operation == "" && !strings.HasSuffix(path, "/count_tokens") && !strings.HasSuffix(path, ":countTokens") {
+		if binding.manifest.Contract.Has(sdk.RequestInferenceTransportHandoff) {
+			optionsValue.InferenceHandoff = true
+		} else if protocol == "chat" && optionsValue.RequestID != "" && len(optionsValue.Native) != 0 {
+			optionsValue.FreeInferenceHandoff = binding.permitsFreeInferenceHandoff(ctx, model)
+		}
 	}
 	bindingIdentity := binding.cacheKey()
 	if refusal, blocked := extensionAvailability.Blocked(bindingIdentity, model, time.Now()); blocked {
@@ -442,8 +446,8 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			return nil
 		})
 		if err != nil {
-			if !published && optionsValue.FreeInferenceHandoff {
-				if refusal := binding.nativeInferenceHandoff(ctx, scope, model, err); refusal != nil {
+			if !published && (optionsValue.InferenceHandoff || optionsValue.FreeInferenceHandoff) {
+				if refusal := binding.inferenceHandoff(ctx, scope, model, optionsValue, err); refusal != nil {
 					respondRefusal(refusal, "")
 					return
 				}

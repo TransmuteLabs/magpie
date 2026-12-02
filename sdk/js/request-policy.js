@@ -2,6 +2,42 @@ import { SDKError } from "./bytes.js";
 
 const namedStep = value => typeof value === "string" && value.length <= 128 && /^[a-z0-9][a-z0-9._-]*$/.test(value);
 
+export const inferenceHandoffCode = "inference_unpublished_timeout";
+const inferenceTimeoutMessage = "inference transport timed out before response headers";
+class InferenceTransportTimeout extends Error {}
+const inferenceDeadlines = new WeakSet();
+
+// Only a timer created here can attest to expiry when fetch returns an opaque DOMException.
+export function inferenceTransportDeadline(timeoutMs) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  inferenceDeadlines.add(deadline);
+  return deadline;
+}
+
+// Call in the catch around the selected transport's fetch only. A fetch wrapper
+// can carry Undici's phase-specific error as its immediate cause. A portable
+// transport deadline can also prove itself by its exact rejection reason.
+export function markInferenceTransportTimeout(signal, response, error, transportDeadline) {
+  if (signal?.aborted !== false || response != null || !(error instanceof Error) || error.name === "AbortError") return error;
+  const transportError = error instanceof TypeError && error.cause instanceof Error ? error.cause : error;
+  const timedOut = transportError.name !== "AbortError" &&
+    (transportError.code === "UND_ERR_CONNECT_TIMEOUT" || transportError.code === "UND_ERR_HEADERS_TIMEOUT");
+  const expired = inferenceDeadlines.has(transportDeadline) && transportDeadline.aborted && transportDeadline.reason === error;
+  return timedOut || expired ? new InferenceTransportTimeout(inferenceTimeoutMessage, { cause: error }) : error;
+}
+
+export function inferenceTransportHandoff(signal, options, error) {
+  if (signal?.aborted !== false || options?.inferenceHandoff !== true) return null;
+  const seen = new Set();
+  while (error instanceof Error && error.name !== "AbortError" && !seen.has(error)) {
+    if (error instanceof InferenceTransportTimeout)
+      return new SDKError(inferenceHandoffCode, inferenceTimeoutMessage, "uncertain");
+    seen.add(error);
+    error = error.cause;
+  }
+  return null;
+}
+
 function validPermit(request, result) {
   const facts = request.facts;
   const counts = [result.totalRetries ?? 0, result.providerRetries ?? 0, result.attempt ?? 0];

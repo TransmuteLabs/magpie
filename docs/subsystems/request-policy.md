@@ -5,12 +5,10 @@ The host owns response classification, retry admission and bounded waiting in
 extract bounded facts and separately establish absence of effects. They do not
 own a retry timer, account selector or refresh manager.
 
-This API 1.12 implementation handles complete response facts. It does not recover
-transport errors, Connect trailers or credentials. An adapter must preserve its
-actual vendor code/type/message before a codec normalizes an error. Unknown or
-truncated facts do not prove safe replay. Authentication refresh remains with
-the existing transactional owner; reactive authentication continuity is not
-advertised here.
+The API 1.12 response classifier requires complete response facts. An adapter
+must preserve the vendor code, type and message before a codec normalizes the
+error. Authentication refresh remains with the existing transactional owner.
+Transport timeouts use the separately negotiated inference handoff below.
 
 ## Settings and existing routing
 
@@ -216,19 +214,21 @@ refusal and optional client retry hint. Local admission creates neither an
 upstream failure observation nor an account cooldown. Host versions that lack
 the capability reject modules that require it during manifest validation.
 
-Native inference codecs that negotiate `request-inference-handoff` can
-return `inference_unpublished_timeout` with outcome `uncertain` after a
-selected transport times out before delivering response headers. For unnamed
-Chat execution with host-created paired request metadata, the host sets
-`freeInferenceHandoff` when the selected account's checked catalog marks the
-model free. An adapter resolving that model in a vendor catalog must also
-verify the concrete model is free. The host rechecks eligibility on failure.
-Acceptance, headers, usage or data prevent handoff. The journal retains the
-first operation as uncertain. The current
-request can spend its ordinary dispatch budget on another eligible account
-and keeps the first failure in its routing trace. It returns a timeout if
-the route is exhausted. This disposition creates no quota window or
-same-account retry.
+Executors that negotiate `request-inference-transport-handoff` receive
+`inferenceHandoff` on unnamed inference operations. The SDK marks a selected
+HTTP transport timeout before response headers. An adapter can return
+`inference_unpublished_timeout` with outcome `uncertain` before publishing
+any execution event, for inference without separately executed effects.
+The grant excludes token counts. The host keeps pass-through error settings and
+only hands off requests with portable history and no background job or
+provider-owned conversation write.
+The routing decision is independent of model price. The journal retains the
+first execution as uncertain, and the host can spend the same request's
+dispatch budget on another eligible selection. Inbound operation identities
+fence other models on the same account. The route trace retains the first
+failure. An exhausted route returns a timeout and this disposition creates
+no quota window. Earlier paired adapters can still negotiate their existing
+`request-inference-handoff` capability.
 
 The common selector distinguishes bounded same-account waiting, moving to the
 next already eligible candidate, and terminal refusal. Request/content refusal

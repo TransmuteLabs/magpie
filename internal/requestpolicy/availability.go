@@ -55,6 +55,7 @@ type Refusal struct {
 	NoEffect                             bool
 	Handoff                              bool
 	InferenceHandoff                     bool
+	SharedInferenceOperation             bool
 	FinalRetrySettings                   *sdk.FinalRetrySettings
 	ObservedAt                           time.Time
 	NextAllowed                          time.Time

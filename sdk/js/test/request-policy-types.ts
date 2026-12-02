@@ -1,7 +1,20 @@
-import { decideRequest, requestWithPolicy, refusedExecution, handoffExecution, type Stream, type RequestRecoveryRequest,
-  type RequestRecoveryResult, type RequestPolicyHost } from "../index.js";
+import { decideRequest, requestWithPolicy, refusedExecution, handoffExecution, inferenceTransportDeadline,
+  markInferenceTransportTimeout, inferenceTransportHandoff, type SDKError, type Capability, type ExecuteOptions,
+  type ExecuteRequest, type Stream, type RequestRecoveryRequest, type RequestRecoveryResult, type RequestPolicyHost } from "../index.js";
 declare const stream: Stream;
 declare const signal: AbortSignal;
+declare const execute: ExecuteRequest;
+const capabilities: Capability[] = ["request-inference-transport-handoff", "request-inference-handoff"];
+const selected: ExecuteOptions = { method: "POST", path: "/messages", query: "", proxy: "", inferenceHandoff: true };
+const legacy: ExecuteOptions = { ...selected, inferenceHandoff: false, freeInferenceHandoff: true };
+const deadline: AbortSignal = inferenceTransportDeadline(1000);
+const marked = markInferenceTransportTimeout(signal, undefined, new Error(), deadline);
+const report: SDKError | null = inferenceTransportHandoff(signal, execute.options, marked);
+void inferenceTransportHandoff(signal, selected, marked);
+void inferenceTransportHandoff(signal, legacy, marked);
+// @ts-expect-error Handoff options on the typed caller must be boolean.
+const invalidGrant: ExecuteOptions = { ...selected, inferenceHandoff: "true" };
+void [capabilities, report, invalidGrant];
 const refusal: RequestRecoveryRequest = {
   step:"asset",facts:{status:429,code:"pace",operation:"tool.call",phase:"response",complete:true},
   evidence:"",rules:[{id:"pace",status:[429],code:"pace",class:"transient-rate",scope:"account"}],

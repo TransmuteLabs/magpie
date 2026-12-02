@@ -5508,17 +5508,26 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		if refusal := extensionAttempt.FinalRefusal(); refusal != nil {
 			observation := hw.upstreamFailure.snapshot()
+			canAdvance := true
 			if refusal.InferenceHandoff {
-				// The timed-out attempt still has an uncertain receipt. Its
-				// native operation identity is shared by every model on this
-				// account, so this request must select a different account.
+				// A published reply, an explicit pass-through setting or
+				// provider-owned state makes this request ineligible.
+				canAdvance = !hw.passing && !pass && prevLost(r) == "" &&
+					(from != provider.Responses || (!topGet(body, "background").Bool() && topGet(body, "conversation").Type == gjson.Null))
+				// Never replay the timed-out selection. Requests with an
+				// inbound operation identity also share it across models on
+				// the same account.
 				remaining := slices.DeleteFunc(cands[i+1:], func(next candidate) bool {
 					scope, ok := next.p.ExtensionScope()
-					return ok && scope.Plugin == refusal.Module && scope.Provider == refusal.Provider && scope.Account == refusal.Account
+					return ok && scope.Plugin == refusal.Module && scope.Provider == refusal.Provider &&
+						scope.Account == refusal.Account && (refusal.SharedInferenceOperation || next.p.OwnModelID(next.model) == refusal.Model)
 				})
 				cands = cands[:i+1+len(remaining)]
 			}
-			next := nextPolicyCandidate(r.Context(), cands, i+1)
+			next := -1
+			if canAdvance {
+				next = nextPolicyCandidate(r.Context(), cands, i+1)
+			}
 			decision := resolveFinalPolicy(r.Context(), c, refusal, next >= 0, func(ctx context.Context, delay time.Duration) error {
 				if pauseAlive(ctx, w, kept, streams, start, delay, nil) {
 					return nil
@@ -5557,8 +5566,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				i = next - 1
 				continue
 			}
-			policyFailureHeaders(w, decision)
-			failTo(w, kept, from, call.Status, call.Error)
+			if !refusal.InferenceHandoff || !hw.passing {
+				policyFailureHeaders(w, decision)
+				failTo(w, kept, from, call.Status, call.Error)
+			}
 			policyRejected = true
 			break
 		}

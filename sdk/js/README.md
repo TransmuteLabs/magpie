@@ -778,6 +778,42 @@ execution event, with usage omitted. Magpie can try the next eligible candidate
 immediately within the request budget. The optional retry hint is returned when
 no candidate can serve.
 
+For an inference call without separately executed effects, an outbound
+executor can declare `request-inference-transport-handoff` together with
+`request-policy`. Read `inferenceHandoff` from the host-supplied execute
+options for this call. Model price plays no part. The earlier paired
+`request-inference-handoff` capability requires an inbound codec as well
+and uses the separate `freeInferenceHandoff` option.
+
+```js
+// Inside provider.execute, before emitting any execution event.
+const signal = AbortSignal.any([ctx.signal, selectedRequest.signal]);
+let response;
+try {
+  response = await fetch(selectedRequest, { signal });
+} catch (cause) {
+  const marked = markInferenceTransportTimeout(signal, response, cause);
+  throw inferenceTransportHandoff(signal, call.params.options, marked) ?? cause;
+}
+// Handle headers, status and body outside the transport catch.
+```
+
+Mark only the rejection from the selected inference HTTP request. The helper
+recognizes Undici's connect and response-header timeout codes, directly or as
+the immediate cause of a fetch `TypeError`. For a transport with its own
+configured deadline, create a fresh `inferenceTransportDeadline(timeoutMs)`
+for that fetch, pass `AbortSignal.any([signal, deadline])` to the transport
+and pass `deadline` as the marker's fourth argument. This accepts a rejection
+identical to that timer's expiry reason while the parent call is live. The
+fetch signal also governs body reads. Exceptions during those reads, caller
+cancellation and opaque network errors follow the adapter's ordinary error
+path.
+
+Throw the returned `SDKError` before headers, data, acceptance or any other
+execution event. The host records the attempt as `uncertain` and decides
+whether its remaining routing budget permits another eligible candidate. The
+helpers perform no network I/O or retry.
+
 `decideRequest` validates granted retries: the returned `step` must match the
 exact valid named request, `action` must be `wait`, and the request must carry
 complete response facts for `provider.execute`, `tool.call` or `module.call`

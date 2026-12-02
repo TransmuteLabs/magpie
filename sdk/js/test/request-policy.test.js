@@ -1,7 +1,119 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestWithPolicy, decideRequest, refusedExecution, handoffExecution, validateManifest } from "../index.js";
+import { requestWithPolicy, decideRequest, refusedExecution, handoffExecution, validateManifest,
+  inferenceTransportDeadline, inferenceTransportHandoff, markInferenceTransportTimeout } from "../index.js";
 import { harness, manifest, moduleFor } from "./helpers.js";
+
+function inferenceManifest(capability = "request-inference-transport-handoff") {
+  const descriptor = manifest(["outbound-executor", "request-policy", capability]);
+  descriptor.contract.version.minor = 12;
+  descriptor.providers = [{ id: "vendor", name: "Vendor", protocols: ["chat"] }];
+  return descriptor;
+}
+
+test("inference transport handoff negotiates independently of the legacy paired capability", () => {
+  const descriptor = inferenceManifest();
+  assert.deepEqual(validateManifest(descriptor).contract, descriptor.contract);
+  for (const capability of ["request-policy", "outbound-executor"]) {
+    const incomplete = structuredClone(descriptor);
+    incomplete.contract.capabilities = incomplete.contract.capabilities.filter(value => value !== capability);
+    assert.throws(() => validateManifest(incomplete), /Inference transport handoff requires/);
+  }
+  descriptor.contract.version.minor = 11;
+  assert.throws(() => validateManifest(descriptor), /Request policy requires SDK API 1.12/);
+  const legacy = inferenceManifest("request-inference-handoff");
+  assert.throws(() => validateManifest(legacy), /Native inference handoff requires/);
+  legacy.contract.capabilities.push("inbound-codec");
+  legacy.inbounds = [{ id: "native", path: "/fixture/native" }];
+  assert.deepEqual(validateManifest(legacy).contract, legacy.contract);
+});
+
+test("inference transport handoff requires a live grant and a marked pre-header timeout", () => {
+  const controller = new AbortController(), { signal } = controller;
+  const grant = { inferenceHandoff: true };
+  const timeout = Object.assign(new Error("private upstream address"), { code: "UND_ERR_HEADERS_TIMEOUT" });
+  const connect = Object.assign(new Error("private connection details"), { code: "UND_ERR_CONNECT_TIMEOUT" });
+  for (const cause of [timeout, new TypeError("fetch failed", { cause: connect })]) {
+    const marked = markInferenceTransportTimeout(signal, undefined, cause);
+    assert.equal(marked.cause, cause);
+    assert.equal(inferenceTransportHandoff(signal, grant, cause), null);
+    const report = inferenceTransportHandoff(signal, grant, new Error("adapter", { cause: marked }));
+    assert.equal(report.code, "inference_unpublished_timeout");
+    assert.equal(report.outcome, "uncertain");
+    assert.equal(report.message, "inference transport timed out before response headers");
+    for (const options of [undefined, {}, { freeInferenceHandoff: true }, { inferenceHandoff: false }, { inferenceHandoff: "true" }])
+      assert.equal(inferenceTransportHandoff(signal, options, marked), null);
+  }
+  const cycle = new Error("cycle");
+  cycle.cause = cycle;
+  for (const cause of [null, "timeout", { code: timeout.code }, new DOMException("aborted", "AbortError"),
+    new DOMException("expired", "TimeoutError"), new TypeError("fetch failed"), cycle, new Error("adapter", { cause: timeout }),
+    ...["ECONNRESET", "ENOTFOUND", "ETIMEDOUT", "UND_ERR_BODY_TIMEOUT"].map(code => Object.assign(new Error(), { code }))]) {
+    assert.equal(markInferenceTransportTimeout(signal, null, cause), cause);
+    assert.equal(inferenceTransportHandoff(signal, grant, cause), null);
+  }
+  assert.equal(markInferenceTransportTimeout(signal, new Response(), timeout), timeout);
+  const marked = markInferenceTransportTimeout(signal, null, timeout);
+  controller.abort();
+  assert.equal(markInferenceTransportTimeout(signal, null, timeout), timeout);
+  assert.equal(inferenceTransportHandoff(signal, grant, marked), null);
+});
+
+test("inference transport handoff verifies the exact expiry of the selected transport deadline", async () => {
+  const parent = new AbortController(), deadline = inferenceTransportDeadline(0);
+  const lookalike = AbortSignal.abort(new DOMException("expired", "TimeoutError"));
+  const mark = (error, timer) => markInferenceTransportTimeout(parent.signal, null, error, timer);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(deadline.aborted, true);
+  assert.equal(mark(lookalike.reason, lookalike), lookalike.reason);
+  assert.equal(mark(lookalike.reason, deadline), lookalike.reason);
+  assert.equal(mark(deadline.reason), deadline.reason);
+  const marked = mark(deadline.reason, deadline);
+  assert.equal(marked.cause, deadline.reason);
+  assert.equal(inferenceTransportHandoff(parent.signal, { inferenceHandoff: true }, marked)?.outcome, "uncertain");
+  parent.abort();
+  assert.equal(mark(deadline.reason, deadline), deadline.reason);
+});
+
+test("inference transport handoff returns one uncertain worker result and fences attempted output", async () => {
+  let attempts = 0;
+  const timeout = Object.assign(new Error("private transport cause"), { code: "UND_ERR_HEADERS_TIMEOUT" });
+  const worker = harness({ manifest: inferenceManifest(), handlers: {
+    async "provider.execute"(ctx, call, stream) {
+      attempts++;
+      if (call.id === "accepted") await stream.emit("accepted", { operationId: call.scope.operation });
+      if (call.id === "pending") void stream.emit("flush");
+      const marked = markInferenceTransportTimeout(ctx.signal, undefined, timeout);
+      throw inferenceTransportHandoff(ctx.signal, call.params.options, marked) ?? timeout;
+    },
+  } });
+  try {
+    worker.send({ kind: "call", id: "configure", method: "component.configure",
+      params: { component: "primary", instance: "instance", contract: {}, config: { version: "1", values: {} } } });
+    assert.equal((await worker.received.next()).error, undefined);
+    for (const id of ["unpublished", "accepted", "pending", "legacy-only"]) {
+      worker.send({ kind: "call", id, method: "provider.execute", scope: { plugin: "fixture", provider: "vendor", operation: id },
+        params: { model: "chosen", protocol: "chat", options: id === "legacy-only" ? { freeInferenceHandoff: true } : { inferenceHandoff: true } } });
+      let reply = await worker.received.next();
+      if (id === "accepted" || id === "pending") {
+        assert.equal(reply.event, id === "accepted" ? "accepted" : "flush");
+        if (id === "accepted") worker.send({ kind: "ack", id, seq: reply.seq });
+        reply = await worker.received.next();
+      }
+      assert.equal(reply.kind, "result");
+      assert.equal(reply.id, id);
+      if (id === "unpublished") assert.deepEqual(reply.error, {
+        code: "inference_unpublished_timeout", message: "inference transport timed out before response headers", outcome: "uncertain",
+      });
+      else if (id === "legacy-only") assert.equal(reply.error.code, "internal");
+      else {
+        assert.equal(reply.error.code, "uncertain");
+        assert.equal(reply.error.outcome, "uncertain");
+      }
+    }
+    assert.equal(attempts, 4);
+  } finally { await worker.close(); }
+});
 
 test("negotiated worker callback retains immutable scope and never sends account auth",async()=>{
   const module=moduleFor(async(ctx,_call,stream)=>decideRequest(ctx.signal,stream,{step:"read",facts:{status:401,operation:"tool.call",phase:"response",complete:true},rules:[],evidence:""}));
