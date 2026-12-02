@@ -62,6 +62,11 @@ func applyBudgetPolicy(ctx context.Context, who access.Identity, method string, 
 	var limits []*access.Limit
 	appendScopes := func(owner string, key access.Identity) {
 		for _, limit := range key.Limits() {
+			// The native limiter enforces account usage percentages. SDK
+			// positions refer only to limits with a token or cost cap.
+			if limit.Tokens == 0 && limit.Cost == 0 {
+				continue
+			}
 			if method == sdk.MethodBudgetSpent && !limit.Scoped() ||
 				method == sdk.MethodBudgetReserve && !budget.PolicyScopeMatches(limit, model) {
 				continue

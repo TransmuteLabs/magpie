@@ -435,9 +435,11 @@ the reset timestamp and controls the public reason and retry headers.
 
 The [wire DTO](../../pkg/extension/budget_policy.go) contains the policy ID,
 timestamp, optional byte count, and at most ten limit positions with owner
-(`key` or `issuer`), scope type and caps. Token caps use decimal strings to
-retain 64-bit precision. The payload excludes identities,
-model strings, headers, bodies, accounts and credentials. The two unary
+(`key` or `issuer`), scope type and caps. Only limits with a token or cost cap
+receive a position. The native limiter enforces account usage percentage
+stops, including the percentage part of a limit that also caps tokens or cost.
+Token caps use decimal strings to retain 64-bit precision. The payload excludes
+identities, model strings, headers, bodies, accounts and credentials. The two unary
 methods have no host callbacks. [Admission](../../internal/extension/budget_policy.go)
 pins and rechecks package revision, configuration and enablement; dispatch
 uses a 250 ms default deadline, configurable from 10–1000 ms. Catalog and

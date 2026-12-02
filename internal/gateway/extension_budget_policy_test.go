@@ -318,6 +318,134 @@ func TestSDKBudgetPolicyOrdinaryGatewayAndRevocation(t *testing.T) {
 	}
 }
 
+func TestSDKBudgetPolicyAccountPercentageStop(t *testing.T) {
+	fresh(t)
+	budget.Forget()
+	t.Cleanup(budget.Forget)
+	plan := &fake{t: t, ctype: "application/json", reply: usedReply("from-plan")}
+	spare := &fake{t: t, ctype: "application/json", reply: usedReply("from-spare")}
+	twoProviders(t, plan, spare)
+	if err := provider.SaveGroup(provider.Group{Name: "Both", Members: []string{"plan/m1", "spare/m2"}, Routing: provider.Ordered}); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := access.Limit{Period: "account", Account: "codex/me@example.com", AccountWindow: "Weekly", UsedPct: 80}
+	reset := time.Now().Add(24 * time.Hour)
+	var used atomic.Int32
+	t.Cleanup(provider.AccountWindowVia(func(account, window string, now time.Time) (time.Time, time.Time, bool) {
+		return reset.Add(-7 * 24 * time.Hour), reset, account == stop.Account && window == stop.AccountWindow
+	}))
+	t.Cleanup(provider.AccountWindowUsedVia(func(account, window string, threshold float64, now time.Time) (float64, time.Time, bool) {
+		return float64(used.Load()), reset, account == stop.Account && window == stop.AccountWindow && threshold == 80
+	}))
+
+	var reserves, spent atomic.Int32
+	collector := budgetPolicyCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		var req sdk.BudgetPolicyRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path == "/"+sdk.MethodBudgetSpent {
+			spent.Add(1)
+			if len(req.Scopes) != 1 || req.Scopes[0] != (sdk.BudgetScope{Owner: "issuer", Scoped: true, Tokens: "0", CostUSD: 5}) {
+				t.Errorf("unexpected spent scopes: %+v", req.Scopes)
+			}
+			io.WriteString(w, `{"restrictions":[{"scope":1,"retrySeconds":37}]}`)
+			return
+		}
+		if req.Scopes == nil || len(req.Scopes) != 0 {
+			t.Errorf("unexpected reserve scopes: %+v", req.Scopes)
+		}
+		reserves.Add(1)
+		io.WriteString(w, `{"restrictions":[]}`)
+	})
+	server := New()
+	t.Cleanup(server.idle.stop)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.extensions.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	module := installBudgetPolicyFixture(t, server.extensions, collector.URL)
+	cfg := settings.Load()
+	cfg.GatewayBudgetPolicy = module + "/extra"
+	if err := settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	chat := func(secret, model string) *httptest.ResponseRecorder {
+		return keyCall(h, secret, "/v1/chat/completions", `{"model":"`+model+`","messages":[{"role":"user","content":"hi"}]}`)
+	}
+
+	t.Run("key_wide", func(t *testing.T) {
+		keys, secrets := newCaller(t, "Capped")
+		setLimit(t, keys[0].ID, &stop)
+		used.Store(42)
+		before, sent := reserves.Load(), plan.calls
+		if w := chat(secrets[0], "plan/m1"); w.Code != http.StatusOK || plan.calls != sent+1 || reserves.Load() != before+1 {
+			t.Fatalf("below stop: HTTP %d %s, plan=%d reserves=%d", w.Code, w.Body, plan.calls-sent, reserves.Load()-before)
+		}
+		used.Store(80)
+		w := chat(secrets[0], "plan/m1")
+		if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "stops at 80% used") ||
+			w.Header().Get(remoteKeyLimitHeader) != reset.Format(time.RFC3339) || plan.calls != sent+1 || reserves.Load() != before+1 {
+			t.Fatalf("at stop: HTTP %d %s, headers=%v plan=%d reserves=%d", w.Code, w.Body, w.Header(), plan.calls-sent, reserves.Load()-before)
+		}
+	})
+	t.Run("model_scoped", func(t *testing.T) {
+		keys, secrets := newCaller(t, "Scoped")
+		scoped := stop
+		scoped.Models = []string{"plan/m1"}
+		setLimit(t, keys[0].ID, &scoped)
+		used.Store(42)
+		if w := chat(secrets[0], "group/both"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "from-plan") {
+			t.Fatalf("below scoped stop: HTTP %d %s", w.Code, w.Body)
+		}
+		sent := plan.calls
+		used.Store(80)
+		if w := chat(secrets[0], "group/both"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "from-spare") || plan.calls != sent {
+			t.Fatalf("at scoped stop: HTTP %d %s, stopped model received %d calls", w.Code, w.Body, plan.calls-sent)
+		}
+	})
+	t.Run("mixed_issuer_scope_index", func(t *testing.T) {
+		keys, _ := newCaller(t, "Issuer")
+		issuer := keys[0].ID
+		scoped := stop
+		scoped.Models = []string{"spare/m2"}
+		setLimit(t, issuer, &scoped)
+		mixed := stop
+		mixed.Models, mixed.Cost = []string{"plan/m1"}, 5
+		index := 1
+		if _, err := access.Update("limit-key", access.Change{Key: issuer, Index: &index, Limit: &mixed}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := access.Update("issuer-key", access.Change{Key: issuer, Issues: true}); err != nil {
+			t.Fatal(err)
+		}
+		child, err := access.IssueKey(access.Issue{Name: "Child", TTL: time.Hour, Issuer: issuer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Both native stops allow the request. SDK position one restricts
+		// the issuer's mixed cap on plan, the second native limit.
+		used.Store(42)
+		before, sent := spent.Load(), plan.calls
+		if w := chat(child.Key, "group/both"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "from-spare") ||
+			plan.calls != sent || spent.Load() != before+1 {
+			t.Fatalf("issuer restriction: HTTP %d %s, plan=%d spent=%d", w.Code, w.Body, plan.calls-sent, spent.Load()-before)
+		}
+		used.Store(80)
+		sent = spare.calls
+		w := chat(child.Key, "spare/m2")
+		if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "which is 80% used") ||
+			w.Header().Get(remoteKeyLimitHeader) != "" || spare.calls != sent {
+			t.Fatalf("issuer percentage stop: HTTP %d %s, headers=%v spare=%d", w.Code, w.Body, w.Header(), spare.calls-sent)
+		}
+	})
+}
+
 func TestSDKBudgetPolicySpenderHoldsPaidTaskToDelegatedScope(t *testing.T) {
 	server, manager, providerID, _, vendorCalls := taskGatewayFixture(t, "")
 	budget.Forget()
