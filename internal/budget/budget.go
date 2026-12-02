@@ -520,14 +520,6 @@ func statusesOf(keys []access.Key, lists [][]*access.Limit, now time.Time) [][]S
 				if l.Scoped() {
 					x.prefix.models = scopeModels(l)
 				}
-				kept.Lock()
-				// window keys a start by its second: what was kept is
-				// another limit's when that one started in the same
-				// second (a 10-day limit made a 5-hour one at once)
-				if e, ok := kept.of[w]; ok && e.prefix.start.Equal(start) {
-					x.prefix, x.cur = e.prefix, e.cur
-				}
-				kept.Unlock()
 				seen[w] = x
 				byKey[k.ID] = append(byKey[k.ID], x)
 				all = append(all, x)
@@ -541,6 +533,17 @@ func statusesOf(keys []access.Key, lists [][]*access.Limit, now time.Time) [][]S
 	// on every poll
 	keep := max(1024, 2*len(all))
 	if len(all) > 0 {
+		prices := usage.CosterCacheKey()
+		kept.Lock()
+		for _, x := range all {
+			// A window key rounds its start to the second. Two limits
+			// can start in that second, and a price edit can revalue
+			// even the full blocks of an unchanged ledger.
+			if e, ok := kept.of[x.w]; ok && e.prices == prices && e.prefix.start.Equal(x.prefix.start) {
+				x.prefix, x.cur = e.prefix, e.cur
+			}
+		}
+		kept.Unlock()
 		cost := usage.NewCoster()
 		// the windows that stopped at the same place read together
 		for len(all) > 0 {
@@ -619,7 +622,7 @@ func statusesOf(keys []access.Key, lists [][]*access.Limit, now time.Time) [][]S
 				if len(kept.of) > keep {
 					clear(kept.of)
 				}
-				kept.of[x.w] = keptSums{prefix: x.prefix, cur: next}
+				kept.of[x.w] = keptSums{prefix: x.prefix, cur: next, prices: prices}
 				kept.Unlock()
 			}
 		}
@@ -644,6 +647,7 @@ var kept = struct {
 type keptSums struct {
 	prefix sums
 	cur    usage.Cursor
+	prices string
 }
 
 // Binding is the one of a key's statuses that holds it most: of those

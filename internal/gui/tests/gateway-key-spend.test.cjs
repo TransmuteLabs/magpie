@@ -9,6 +9,8 @@ const { fixture } = require("./fixtures/caller-keys.cjs");
 
 const day = 864e5;
 const spend = (today, month, total) => ({ today, month, total });
+// The only row so far is a handed-on attempt. The sibling is still running.
+const handedOn = { calls: 0, tokens: 1750, cost: 0.25 };
 const keys = () => [
   { id: "laptop", name: "Laptop", masked: "sk-magpie-key-…111111",
     spend: spend({ calls: 3, tokens: 1750, cost: 0.004, unpriced: 1 }, { calls: 40, tokens: 125000, cost: 1.25 }, { calls: 120, tokens: 2400000, cost: 31.5 }) },
@@ -18,6 +20,7 @@ const keys = () => [
       tokens: 250000, cost: 0.8, tokenLimit: 1000000, tokensLeft: 750000, costLeft: 0, spent: false },
     spend: spend({}, {}, { calls: 7, tokens: 9000, cost: 0.02 }) },
   { id: "work", name: "Work", masked: "sk-magpie-key-…333333", spend: spend({}, {}, {}) },
+  { id: "handoff", name: "Handoff", masked: "sk-magpie-key-…444444", spend: spend(handedOn, handedOn, handedOn) },
 ];
 const NEW = ["This month", "In all"];
 const words = {
@@ -70,6 +73,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.ok(server[2].includes("$0.020"), server[2]);
         // a key never used says nothing
         assert.equal(await row("work").locator(".key-spend").count(), 0);
+        const pending = row("handoff").locator(".key-spend > span");
+        assert.equal(await pending.count(), 3, "billed attempts show before the first completion");
+        for (const segment of await pending.all()) {
+          const text = await segment.textContent();
+          assert.ok(text.includes(w.tokens) && text.includes("$0.250"), text);
+          assert.equal(await segment.getAttribute("title"), w.calls.replace("3", "0"));
+        }
         // no coloured left border, no overflow, and each part on one line
         const box = await page.evaluate(() => {
           const line = document.querySelector('#gatewayKeys .acc[data-key="laptop"] .key-spend');

@@ -131,11 +131,22 @@ func cloneSummary(s Summary) Summary {
 
 // usagePriceCacheKey invalidates priced views when local prices or provider feeds change.
 func usagePriceCacheKey(now time.Time) string {
+	_, offset := now.Zone()
+	return fmt.Sprintf("%s|%s|%s|%d|%s", priceInputsKey(), now.Format("2006-01-02"), now.Location(), offset, clientAgentsKey())
+}
+
+// CosterCacheKey names the effective prices for an in-memory aggregate built
+// with NewCoster. Sync writes the catalog file before Reset makes new prices
+// visible, so a read in between must expire after Reset as well.
+func CosterCacheKey() string {
+	return fmt.Sprintf("%d|%s", catalog.Resets(), priceInputsKey())
+}
+
+func priceInputsKey() string {
 	// one catalog for the providers and the group names read below (#5978)
 	defer filememo.Hold()()
 	defer provider.Hold()()
-	_, offset := now.Zone()
-	meta := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d", statKey(settings.Path()), statKey(provider.Path())+provider.KeyRatesKey(), catalog.CacheKey(), liveListKey("antigravity"), now.Format("2006-01-02"), now.Location(), offset)
+	meta := fmt.Sprintf("%s|%s|%s|%s", statKey(settings.Path()), statKey(provider.Path())+provider.KeyRatesKey(), catalog.CacheKey(), liveListKey("antigravity"))
 	// Sign-ins and plugin lists can change independently of providers.json.
 	// Their identity and price feeds affect both grouping and historical costs.
 	h := sha256.New()
@@ -151,7 +162,5 @@ func usagePriceCacheKey(now time.Time) string {
 	for _, id := range ids {
 		fmt.Fprint(h, liveListKey(id))
 	}
-	meta += fmt.Sprintf("|%x", h.Sum(nil))
-	// and the clients the user counts as agents (#1958)
-	return meta + "|" + clientAgentsKey()
+	return fmt.Sprintf("%s|%x", meta, h.Sum(nil))
 }

@@ -1671,7 +1671,10 @@ counts what a limit would: the key's own calls and those of the keys
 issued under it, not a call turned away, reported by an app, a probe or
 another computer's; tokens are input, output and cache writes (no cache
 reads, as a limit by default), and the cost is `usage.NewCoster`'s, the
-Usage page's prices, a call with no known price counted apart. Day and
+Usage page's prices, a call with no known price counted apart. When those
+prices change, the next read reprices the ledger's settled blocks too.
+A billed attempt handed on to a sibling contributes its tokens and cost
+even while the key has zero completed calls. Day and
 month follow Settings' zone and day start. `withLimits` puts it on each
 row of `/api/caller-keys` and every key action's answer as `spend`, and
 the Gateway page draws it under the key's row (`gatewaySpendLine`:
@@ -1681,7 +1684,7 @@ again every 15s while a key is on and the page is in sight. The Usage
 page's breakdown by key is its own: the Gateway keys section and the
 Requests ledger's Gateway key split count a key's own calls
 (`CallerKeyID`) over the page's period. Tests:
-`TestAllWithSpendSumsEveryKeysWindows` in `internal/budget`,
+`TestAllWithSpendSumsEveryKeysWindows` and `TestAllWithSpendRepricesSettledBlock` in `internal/budget`,
 `TestCallerKeysListSpendWithoutALimit` in `internal/gui`,
 `gateway-key-spend.test.cjs`.
 

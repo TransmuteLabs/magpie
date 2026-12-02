@@ -1348,13 +1348,14 @@ function gatewayLimitLine(k, u) {
 // sub2api shows it): its tokens as a limit counts them, and their cost at
 // the Usage page's prices, in its currency. A key never used says nothing.
 const SPEND_WINDOWS = [["today", "Today"], ["month", "This month"], ["total", "In all"]];
+const hasSpend = (x) => x && (x.calls || x.tokens || x.cost || x.unpriced);
 function gatewaySpendLine(k) {
-  if (!k.spend?.total?.calls) return [];
+  if (!hasSpend(k.spend?.total)) return [];
   const line = el("div", "key-spend");
   for (const [w, name] of SPEND_WINDOWS) {
-    const x = k.spend[w] || {}, cost = x.calls ? fmtCost(x) : "";
+    const x = k.spend[w] || {}, used = hasSpend(x), cost = used ? fmtCost(x) : "";
     const seg = el("span", "", el("span", "ks-when", t(name)));
-    seg.append(" " + (x.calls ? t("{n} tokens", { n: fmtN(x.tokens) }) + (cost ? " · " + cost : "") : "—"));
+    seg.append(" " + (used ? t("{n} tokens", { n: fmtN(x.tokens) }) + (cost ? " · " + cost : "") : "—"));
     seg.title = t(x.calls === 1 ? "{n} call" : "{n} calls", { n: x.calls || 0 })
       + (x.unpriced ? "\n" + t("{n} calls without a known price aren't in the cost", { n: x.unpriced }) : "");
     line.append(seg);
