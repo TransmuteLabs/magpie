@@ -1721,7 +1721,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, map[string]any{"agents": clis, "pending": pending})
 	})
 	// the agents magpie knows that aren't here, with their vendors' install
-	// commands to copy (#727)
+	// commands to copy and the package manager found on this machine (#4122)
 	mux.HandleFunc("GET /api/agents/install", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, agent.Installs())
 	})
