@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/testenv"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -20,6 +23,17 @@ import (
 // files: one that came through the gateway alone, which in gateway mode
 // is every one, was counted in the totals and never listed.
 func TestGatewayModeStatsNameTheGatewaySessions(t *testing.T) {
+	// Usage keeps its scratch timer between requests. Give the 00:30 bubble
+	// its own process so neither clock can reset the other clock's timer.
+	const child = "MAGPIE_TEST_GATEWAY_STATS_MIDNIGHT"
+	if os.Getenv(child) != "1" {
+		cmd := proc.CommandContext(testenv.DeadlineContext(t, 0), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("gateway stats at 00:30: %v\n%s", err, out)
+		}
+		return
+	}
 	sandboxHome(t)
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().In(time.Local)
