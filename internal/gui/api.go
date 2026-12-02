@@ -325,6 +325,9 @@ type agentJSON struct {
 	// OpenApp: its row menu opens the desktop app, not only a terminal
 	// (Codex, by the setting codexOpen, Yink88564391 on X)
 	OpenApp bool `json:"openApp,omitempty"`
+	// Env: magpie can give it an environment variable from the Library
+	// (library.GivesEnv), which its row menu offers (SecSummers on X)
+	Env bool `json:"env,omitempty"`
 }
 
 // clientJSON is an agent, or another client the gateway knows, as a
@@ -4098,6 +4101,7 @@ func stateContext(ctx context.Context) stateJSON {
 		aj.Command = agentLine(a, aj.Launch, runtime.GOOS)
 		aj.Terminal = terminalHere() && aj.Command != ""
 		aj.OpenApp = a.ID == "codex" && codexOpensApp()
+		aj.Env = library.GivesEnv(a)
 		s.Agents = append(s.Agents, aj)
 	}
 	if ps, err := profile.Load(); err == nil {
