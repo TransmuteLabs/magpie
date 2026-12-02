@@ -43,6 +43,9 @@ type extensionAgentPlan struct {
 	quitScheduled bool
 	resumeOnStart bool
 	portRewire    bool
+
+	// Only catalog sync may renew a package without an explicit user action.
+	packageUpgrade bool
 }
 
 func (controller *extensionController) target() string {
@@ -339,6 +342,11 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 	}
 	if prior.Phase == "owned" {
 		if err := update.ShellFunctionsMatch(prior.Shells, true); err != nil {
+			return err
+		}
+	}
+	if plan.packageUpgrade {
+		if err := controller.checkPackageUpgrade(ctx, prior, plan); err != nil {
 			return err
 		}
 	}
@@ -922,6 +930,9 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 	}
 	a.Native.ExecuteOffline = a.Native.Execute
 	a.Sync = func() error { return run("sync", "", "") }
+	if !controller.fileOnly() {
+		a.extensionMetadata.syncCatalog = func() error { return controller.syncCatalog(a.Wired) }
+	}
 	for _, field := range desc.Fields {
 		key := field.Key
 		a.Fields = append(a.Fields, Field{Key: key, Label: field.Label,

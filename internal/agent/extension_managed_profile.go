@@ -61,6 +61,10 @@ func (controller *extensionController) applyManagedProfile(ctx context.Context, 
 	descriptor := controller.item.Agent
 	if controller.hasExternalRegistry() {
 		if connected && plan.intent != "connect" {
+			if plan.packageUpgrade {
+				_, err := access.AgentKey(controller.managedProfileOwner())
+				return nil, err
+			}
 			return nil, nil
 		}
 		if connected && !plan.before.hasOwner() {

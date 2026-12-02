@@ -597,6 +597,14 @@ reconnects, field changes, package/config replacement, drift and recovery retain
 their normal transition and fencing behavior. The regressions are in
 [`extension_controller_sync_test.go`](../../internal/agent/extension_controller_sync_test.go).
 
+After an SDK package update, catalog sync renews an owned launch or profile
+through the replacement module's checked `sync` plan. This requires the same
+descriptor, target, executable name, module configuration and selected values.
+The plan must match the recovery-safe binding's last applied inputs and shell
+blocks. External registries require their active scoped launch key. Private
+managed profiles validate their launcher and run the replacement preparer.
+A successful transition advances the binding revision and fences held launches.
+
 Failed transitions clear pending ownership only after both file and shell
 preimages are proven restored. Otherwise a recovery row retains the known
 snapshots. Disabled/redefined modules are recovered without invoking their

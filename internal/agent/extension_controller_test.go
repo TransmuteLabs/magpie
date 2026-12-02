@@ -483,6 +483,10 @@ func TestExtensionAgentControllerConfigUpdateRequiresSyncAndPinsPreparedPlans(t 
 	if start := a.Start(); start.Err == nil || start.Active {
 		t.Fatal("old binding silently launched under a replacement configuration", start)
 	}
+	replaceAgentThroughCatalog(t, host, descriptor, "1.0.1", 5)
+	if start := a.Start(); start.Err == nil || start.Active {
+		t.Fatal("package update adopted the changed module configuration")
+	}
 	if err := a.Sync(); err != nil {
 		t.Fatal("explicit sync did not renew binding under the current module configuration", err)
 	}

@@ -14,6 +14,66 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+// Install uses the same extension change notification as an SDK update.
+// Waiting for that hook exercises ordinary discovery and ListOnly eligibility.
+func replaceAgentThroughCatalog(t *testing.T, host *extension.Manager, descriptor sdk.AgentDescriptor, version string, minor int) {
+	t.Helper()
+	prior := catalog.ChangedHook()
+	catalog.SetChanged(SyncCatalogSoon)
+	defer func() {
+		SyncCatalogSettled()
+		catalog.SetChanged(prior)
+	}()
+	replaceAgentFixture(t, host, descriptor, version, minor)
+}
+
+func TestExtensionAgentCatalogSyncRenewsOwnedPackage(t *testing.T) {
+	descriptor := launchAgentDescriptor()
+	descriptor.Fields = []sdk.AgentField{{Key: "model", Label: "Model"}}
+	descriptor.Launch.Model = "--model"
+	host, home := launchAgentFixture(t, descriptor)
+	a, err := Find(descriptor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectHow(); err != nil {
+		t.Fatal(err)
+	}
+	const model = "magpie/chosen-model"
+	if err := a.Native.Apply("model", model); err != nil {
+		t.Fatal(err)
+	}
+	held, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || held == nil {
+		t.Fatal("original launch was not ready", err)
+	}
+	if err := held.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	key := extensionBindingKey(home, "fixture.agent", descriptor.ID)
+	before, err := extensionBindingRead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceAgentThroughCatalog(t, host, descriptor, "1.0.1", 5)
+	a, err = Find(descriptor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || fresh == nil || !fresh.Starting.Active || fresh.Starting.Model != model {
+		t.Fatal("package update did not preserve a usable selected model", err)
+	}
+	if err := fresh.Recheck(t.Context()); err != nil {
+		t.Fatal("replacement launch failed its last-use check", err)
+	}
+	after, err := extensionBindingRead()
+	if err != nil || after.Records[key].Revision != before.Records[key].Revision+1 ||
+		after.Records[key].PackageRevision == before.Records[key].PackageRevision || held.Recheck(t.Context()) == nil {
+		t.Fatal("package update did not advance the binding once and fence the old launch", err)
+	}
+}
+
 func TestExtensionAgentNoopSyncCosmeticCatalogKeepsAuthority(t *testing.T) {
 	descriptor := launchAgentDescriptor()
 	descriptor.Fields = []sdk.AgentField{{Key: "model", Label: "Model"}}

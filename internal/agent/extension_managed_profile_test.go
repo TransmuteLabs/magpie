@@ -65,6 +65,17 @@ func TestExternalRegistryAgentOwnsOnlyItsRegistryAndLaunchKey(t *testing.T) {
 	if a.Launch != nil || a.Typed() != "" {
 		t.Fatal("external registry exposed a terminal launcher")
 	}
+	replaceAgentThroughCatalog(t, host, descriptor, "1.0.1", sdk.AgentExternalRegistryAPIMinor)
+	fresh, err := PrepareExtensionStart(t.Context(), a)
+	if err != nil || !fresh.Starting.Active || !slices.Equal(fresh.Starting.Env, start.Starting.Env) ||
+		fresh.Recheck(t.Context()) != nil || start.Recheck(t.Context()) == nil {
+		t.Fatal("registry upgrade did not retain its scoped launch key and fence the old launch", err)
+	}
+	start = fresh
+	before, err := os.ReadFile(extensionBindingPath())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var fields map[string]string
 	if err := json.Unmarshal(body, &fields); err != nil {
 		t.Fatal(err)
@@ -79,6 +90,13 @@ func TestExternalRegistryAgentOwnsOnlyItsRegistryAndLaunchKey(t *testing.T) {
 	}
 	if a.Native.Read().Provider != "invalid" || start.Recheck(t.Context()) == nil {
 		t.Fatal("registry drift retained a usable launch")
+	}
+	replaceAgentThroughCatalog(t, host, descriptor, "1.0.2", sdk.AgentExternalRegistryAPIMinor)
+	if after, err := os.ReadFile(extensionBindingPath()); err != nil || !bytes.Equal(after, before) {
+		t.Fatal("registry upgrade adopted the edited registry", err)
+	}
+	if got, err := os.ReadFile(registry); err != nil || !bytes.Equal(got, edited) {
+		t.Fatal("registry upgrade rewrote the personal edit", err)
 	}
 	if err := a.Disconnect(); err != nil {
 		t.Fatal(err)
@@ -106,6 +124,24 @@ func TestExternalRegistryAgentOwnsOnlyItsRegistryAndLaunchKey(t *testing.T) {
 	}
 	if _, ok := access.Authenticate(key); ok {
 		t.Fatal("Connect reactivated the prior external registry key")
+	}
+	before, err = os.ReadFile(extensionBindingPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := extensionBindingKey(home, extensionBindingPath()+"\x00fixture.agent", descriptor.ID)
+	if _, err := access.Update("off-key", access.Change{Key: "agent-" + owner}); err != nil {
+		t.Fatal(err)
+	}
+	replaceAgentThroughCatalog(t, host, descriptor, "1.0.3", sdk.AgentExternalRegistryAPIMinor)
+	if after, err := os.ReadFile(extensionBindingPath()); err != nil || !bytes.Equal(after, before) {
+		t.Fatal("registry upgrade renewed a binding with a disabled key", err)
+	}
+	if _, ok := access.Authenticate(newKey); ok {
+		t.Fatal("registry upgrade enabled the disabled key")
+	}
+	if _, err := access.Update("on-key", access.Change{Key: "agent-" + owner}); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(home, ".fixture-recover-fail"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -306,9 +342,8 @@ fi
 	if _, err := access.Update("on-key", access.Change{Key: keyID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Sync(); err != nil {
-		t.Fatal("Sync did not prepare the replacement launcher", err)
-	}
+	SyncCatalogSoon()
+	SyncCatalogSettled()
 	if got, err := os.ReadFile(preparation); err != nil || string(got) != "updated\n" {
 		t.Fatal("Sync skipped package-owned profile preparation", err)
 	}

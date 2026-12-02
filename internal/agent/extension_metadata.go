@@ -45,6 +45,7 @@ type extensionAgentMetadata struct {
 	base                  *Agent
 	inheritedLaunchConfig string
 	owns                  func() bool
+	syncCatalog           func() error
 	disconnected          func() bool
 	quitPending           func() bool
 	restoreOnQuit         func() (bool, error)
