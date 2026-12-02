@@ -11,14 +11,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -1651,9 +1654,9 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			var asking, asked, wrote atomic.Int64
 			traced := httptrace.WithClientTrace(attempt, nt.hooks(&asking, &asked, &wrote))
 			// through the model's own proxy, when the user gave it one
-			ctx := provider.ViaSignedInFor(traced, "codex", modelOf(body))
+			ctx := provider.ViaSignedInFor(traced, "codex", bodyModel())
 			if on != nil {
-				ctx = on.Via(provider.WithModel(traced, on.ID, modelOf(body)))
+				ctx = on.Via(provider.WithModel(traced, on.ID, bodyModel()))
 			}
 			var reqBody io.Reader
 			if plan != nil && body == nil {
@@ -1697,7 +1700,11 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				// the model and tier the turn goes at, which magpie may
 				// have changed from Codex's (codexTiered,
 				// codexTierTakenOut), as Codex says them
-				provider.CodexRoutingHint(req.Header, body)
+				envelope := body
+				if envelope == nil && plan != nil {
+					envelope = plan.envelope
+				}
+				provider.CodexRoutingHint(req.Header, envelope)
 			}
 			// the cookies the account's replies set (codex_cookies.go)
 			cookieAcct := ""
@@ -1718,7 +1725,10 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 					return nil, err
 				}
 				sentUp(r.Context(), wire, bodyLen())
-				response, err := s.client.Do(req)
+				response, err := s.client.Do(req.WithContext(context.WithValue(req.Context(), socketPolicyKey{}, policy)))
+				if errors.Is(err, requestpolicy.ErrDenied) {
+					policyErr = err
+				}
 				if err == nil {
 					heardCodexCookies(cookieAcct, req, response)
 				}
@@ -1736,6 +1746,15 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			}
 			if err != nil {
 				msg := "OpenAI: " + err.Error()
+				if overload && tries == 0 && busyAgain == 0 && res == nil && wrote.Load() == 0 &&
+					ctx.Err() == nil && codexDialRefused(err) && s.codexFallsBack(r, materializeBody()) {
+					// Nothing was written, even on a previous redirect. Let the
+					// configured fallback spend the next dispatch permit.
+					handOn(http.StatusBadGateway, msg, 0)
+					end(http.StatusBadGateway, msg, 0, 0)
+					s.codexFallBack(w0, r, fallbackBody(), kept)
+					return
+				}
 				if overload && busyAgain < lastRetries && droppedUnanswered(r.Context(), err) {
 					// the connection closed with nothing of a reply (a
 					// proxy's or ChatGPT's front's "EOF" on a fresh
@@ -2558,6 +2577,16 @@ func codexKeyRefused(msg []byte) string {
 		"This is one of Codex's own models, which goes to OpenAI with Codex's own sign-in: " +
 		"pick one of magpie's models in Codex (provider/model, or set it in magpie's Agents view), " +
 		"or sign Codex in with ChatGPT, or with an OpenAI API key"
+}
+
+func codexDialRefused(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "dial" {
+		return false
+	}
+	// Winsock uses WSAECONNREFUSED for a TCP dial.
+	const wsaeconnrefused = syscall.Errno(10061)
+	return errors.Is(op.Err, syscall.ECONNREFUSED) || runtime.GOOS == "windows" && errors.Is(op.Err, wsaeconnrefused)
 }
 
 // droppedUnanswered says whether err, a request's that got no reply, is

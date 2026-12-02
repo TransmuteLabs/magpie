@@ -2413,7 +2413,7 @@ func retryable(status int, body []byte) bool {
 		// from Claude Code's TUI screen (such as "5-hour usage limit")
 		// must not make the fallback ask the next account
 		return false
-	case status == 401, status == 402, status == 403, status == 404, status == 408, status == 429, status >= 500:
+	case status == 401, status == 402, status == 403, status == 404, status == 408, status == http.StatusTooEarly, status == 429, status >= 500:
 		return true
 	case status == http.StatusUnavailableForLegalReasons:
 		// a 451, whatever its body says: the vendor won't serve this

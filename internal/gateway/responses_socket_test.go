@@ -146,19 +146,16 @@ func TestResponsesProviderSocketRefusedOnTriesAgain(t *testing.T) {
 	}
 }
 
-// A socket that closes before the reply's first event has the turn go
-// over HTTP, nothing of it lost.
-func TestResponsesProviderSocketClosedEarlyGoesOverHTTP(t *testing.T) {
+// Losing the connection after a complete write also fences ordinary Responses routes.
+func TestResponsesProviderSocketClosedAfterWriteStops(t *testing.T) {
 	socketOn(t)
 	f := &fakeSocketBackend{whole: true, closeWith: websocket.StatusTryAgainLater}
 	f.frames = func(socketTurn) []string { return nil }
 	relaySocket(t, f, provider.SocketAuto)
-	rec := relayPost(t, relayPing)
-	if posts, sockets := f.counts(); posts != 1 || sockets != 1 {
-		t.Fatalf("%d posts, %d socket turns; want the socket tried, then HTTP", posts, sockets)
-	}
-	if n := strings.Count(rec.Body.String(), "event: response.created\n"); n != 1 {
-		t.Errorf("%d response.created; want the HTTP reply alone: %s", n, rec.Body.String())
+	rec := httptest.NewRecorder()
+	New().Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(relayPing)))
+	if posts, turns := f.counts(); rec.Code != http.StatusConflict || posts != 0 || turns != 1 {
+		t.Fatalf("status %d, %d posts, %d turns: %s", rec.Code, posts, turns, rec.Body)
 	}
 }
 
@@ -355,9 +352,8 @@ func TestRelayRefusedSocketIsLeftToHTTPForHours(t *testing.T) {
 // A relay that takes the socket but drops previous_response_id answers
 // the new input alone as the whole conversation (DeepSeek's HTTP does,
 // with a 200). Its delta's response.created names no previous response:
-// nothing of that reply is handed on, the turn goes whole on a new
-// socket, and the relay's next turns go whole too.
-func TestRelayDeltaNotAnsweredAsOneGoesWhole(t *testing.T) {
+// the mismatched reply is withheld, and future turns go whole.
+func TestRelayDeltaWithWrongParentStops(t *testing.T) {
 	socketOn(t)
 	f := &fakeSocketBackend{keep: true, whole: true}
 	reply := keptReply(f)
@@ -368,23 +364,17 @@ func TestRelayDeltaNotAnsweredAsOneGoesWhole(t *testing.T) {
 	httpsAt(t, f, "relay", "relay.example", "")
 
 	relayPost(t, keptTurn("conv-1", "relay/m1", userPing))
-	rec := relayPost(t, keptTurn("conv-1", "relay/m1", userPing, asstPong, userAgain))
-	if posts, sockets := f.counts(); posts != 0 || sockets != 3 || f.opened() != 2 {
-		t.Fatalf("%d posts, %d turns on %d sockets; want the delta tried, then whole on a new socket", posts, sockets, f.opened())
+	rec := httptest.NewRecorder()
+	body := keptTurn("conv-1", "relay/m1", userPing, asstPong, userAgain)
+	New().Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)))
+	if posts, turns := f.counts(); posts != 0 || turns != 2 || rec.Code != http.StatusConflict {
+		t.Fatalf("%d posts, %d turns, status %d: %s", posts, turns, rec.Code, rec.Body)
 	}
-	if !gjson.GetBytes(f.turn(1).msg, "previous_response_id").Exists() {
-		t.Fatalf("the second turn wasn't tried as a delta: %s", f.turn(1).msg)
-	}
-	whole := f.turn(2)
-	if whole.socket != 2 || gjson.GetBytes(whole.msg, "previous_response_id").Exists() ||
-		len(gjson.GetBytes(whole.msg, "input").Array()) != 3 {
-		t.Errorf("the retry on socket %d: %s; want the whole turn on a new socket", whole.socket, whole.msg)
-	}
-	if n := strings.Count(rec.Body.String(), "event: response.created\n"); n != 1 || !strings.Contains(rec.Body.String(), `"id":"resp-3"`) {
-		t.Errorf("%d response.created; want the whole turn's reply alone: %s", n, rec.Body.String())
+	if !gjson.GetBytes(f.turn(1).msg, "previous_response_id").Exists() || strings.Contains(rec.Body.String(), "response.created") {
+		t.Fatalf("mismatched continuation: %s; reply %s", f.turn(1).msg, rec.Body)
 	}
 	relayPost(t, keptTurn("conv-1", "relay/m1", userPing, asstPong, userAgain, asstPong, userPing))
-	third := f.turn(3)
+	third := f.turn(2)
 	if third.socket != 2 || gjson.GetBytes(third.msg, "previous_response_id").Exists() ||
 		len(gjson.GetBytes(third.msg, "input").Array()) != 5 {
 		t.Errorf("the next turn on socket %d: %s; want it whole on the kept socket", third.socket, third.msg)

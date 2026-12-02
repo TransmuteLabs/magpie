@@ -557,7 +557,12 @@ func holdResponsesSocket(t *testing.T, path string, frameLimit int64) (*sockClie
 	}
 	c.send(create("", userHi))
 	events, err := c.until("response.output_text.delta", "error")
-	if err != nil || len(events) == 0 || events[0].Get("response.id").String() != "resp_wait" ||
+	firstReply := events
+	if len(firstReply) > 0 && firstReply[0].Get("type").String() == "codex.response.metadata" {
+		firstReply = firstReply[1:]
+	}
+	if err != nil || len(firstReply) == 0 || firstReply[0].Get("type").String() != "response.created" ||
+		firstReply[0].Get("response.id").String() != "resp_wait" ||
 		last(events).Get("delta").String() != "partial" {
 		t.Fatalf("first response: %v, %v", events, err)
 	}

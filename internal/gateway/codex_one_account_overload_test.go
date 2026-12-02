@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
 )
 
 // overloadedStatus is the ChatGPT backend's overload said as a status.
@@ -60,7 +61,7 @@ func (o *overloadedBackend) asked() int {
 // nothing else on in magpie, the ChatGPT backend o: a turn on one of
 // Codex's own models is relayed as it came (codexAccounts), nobody else
 // to ask.
-func oneCodexAccount(t *testing.T, o *overloadedBackend) *httptest.Server {
+func oneCodexAccount(t *testing.T, o http.Handler) *httptest.Server {
 	t.Helper()
 	codexSignedIn(t)
 	up := httptest.NewServer(withoutAnonymousFixtureProbe(o))
@@ -200,6 +201,54 @@ func TestCodexOneAccountOverloadFallsBack(t *testing.T) {
 				t.Fatalf("ChatGPT asked %d times, the fallback %d", o.asked(), fb.n)
 			}
 			noneResting(t)
+		})
+	}
+}
+
+func TestCodexOneAccountRefusedDialFallsBack(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		written bool
+		budget  int
+		want    int
+	}{
+		{"refused dial", false, 1, http.StatusOK},
+		{"budget exhausted", false, 0, http.StatusTooManyRequests},
+		{"EOF after write", true, 1, http.StatusBadGateway},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			up := oneCodexAccount(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				panic(http.ErrAbortHandler) // lose the reply after reading the turn
+			}))
+			fb := &scripted{replies: []reply{{200, "text/event-stream", codexAnswer}}}
+			responsesOn(t, "fb", fb)
+			if err := provider.Save(provider.Provider{ID: "codex", Fallback: []string{"fb/m"}}); err != nil {
+				t.Fatal(err)
+			}
+			if !test.written {
+				up.Close() // an actual refused loopback dial
+			}
+			zero := 0
+			ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{
+				Defaults: requestpolicy.Options{MaxRetries: &zero, MaxTotalRetries: &test.budget},
+			})
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, CodexPath+"/responses", strings.NewReader(oneAccountTurn))
+			r.Header.Set("Authorization", "Bearer chatgpt-token")
+			r.Header.Set("chatgpt-account-id", "acct-1")
+			s := New()
+			s.client = up.Client() // ordinary HTTP, including the write before EOF
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			total, fallback := requestpolicy.FromContext(ctx).Counts("fb")
+			wantSends := 0
+			if test.want == http.StatusOK {
+				wantSends = 1
+			}
+			if w.Code != test.want || total != wantSends || fallback != wantSends || fb.n != wantSends ||
+				strings.Contains(w.Body.String(), "hello") != (wantSends == 1) {
+				t.Fatalf("status=%d permits=(%d,%d) fallback sends=%d body=%s", w.Code, total, fallback, fb.n, w.Body)
+			}
 		})
 	}
 }

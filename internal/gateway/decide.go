@@ -651,7 +651,7 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 	policyRejected := err != nil
 	var d decided
 	if err == nil {
-		d, err = s.postDecideSent(requestpolicy.WithRoutePermit(ctx), p, model, body)
+		d, err = s.postDecideSent(withRoutePermit(ctx, policy), p, model, body)
 	} else {
 		err = errors.Join(requestpolicy.ErrDenied, err)
 	}

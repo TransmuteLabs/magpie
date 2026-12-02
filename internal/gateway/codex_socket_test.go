@@ -47,6 +47,8 @@ type fakeSocketBackend struct {
 	// keep reads the socket's next turn after a reply, as the backend
 	// does, until the client closes it
 	keep bool
+	// dropTurn closes the connection after reading this complete message, before any reply.
+	dropTurn int
 	// path is the Responses path it answers at, chatgpt.com's when "";
 	// whole has its HTTP reply run to response.completed
 	path  string
@@ -90,7 +92,11 @@ func (f *fakeSocketBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			turn := socketTurn{header: r.Header.Clone(), msg: msg, socket: n}
 			f.mu.Lock()
 			f.sockets = append(f.sockets, turn)
+			drop := len(f.sockets) == f.dropTurn
 			f.mu.Unlock()
+			if drop {
+				return
+			}
 			time.Sleep(f.hold)
 			for _, fr := range f.frames(turn) {
 				if c.Write(r.Context(), websocket.MessageText, []byte(fr)) != nil {
@@ -388,10 +394,8 @@ func TestCodexSocketTooBigGoesOverHTTP(t *testing.T) {
 	}
 }
 
-// Any end of the socket before a frame of the reply was handed on goes
-// over HTTP the same way: a close after the message with any status, a
-// normal close with no reply, a close after only the headers' frames.
-func TestCodexSocketEndedBeforeReplyGoesOverHTTP(t *testing.T) {
+// Only an explicit size rejection permits an HTTP dispatch after the write.
+func TestCodexSocketCloseBeforeReply(t *testing.T) {
 	limits := func(socketTurn) []string { return wholeReply(socketTurn{})[:2] }
 	none := func(socketTurn) []string { return nil }
 	for _, tc := range []struct {
@@ -413,6 +417,12 @@ func TestCodexSocketEndedBeforeReplyGoesOverHTTP(t *testing.T) {
 			f := &fakeSocketBackend{frames: tc.frames, closeWith: tc.status}
 			chatgpt(t, f.ServeHTTP)
 			code, body := codexPost(t, `{"model":"gpt-5.5","stream":true,"input":"ping"}`)
+			if tc.status != websocket.StatusMessageTooBig {
+				if posts, turns := f.counts(); code != http.StatusConflict || posts != 0 || turns != 1 {
+					t.Fatalf("status %d, %d POSTs, %d socket turns: %s", code, posts, turns, body)
+				}
+				return
+			}
 			if code != 200 || !strings.Contains(body, `"delta":"po"`) {
 				t.Fatalf("%d %s; want the HTTP reply", code, body)
 			}

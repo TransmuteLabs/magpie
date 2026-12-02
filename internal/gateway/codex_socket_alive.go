@@ -29,12 +29,9 @@ import (
 // frame (#6163 saw 66 to 155 s) is waited for as before. A write that moves
 // no bytes for codexSocketStall is dead too: a slow upload still moves.
 //
-// A dead socket is closed. Kept, it is let go; one a turn has just taken
-// is pinged once the turn is written, and a dead one sends the turn whole
-// on a new socket (errCodexSocketAgain), as any kept socket that fails
-// before the reply is handed on; a new socket's turn goes over HTTP; and a
-// reply under way ends cut, as a dropped connection's does. A socket the
-// backend closes while kept is let go then, not at codexKeepIdle.
+// A socket that dies while pooled is discarded. Once a turn has written to
+// the socket, loss of its reply leaves the outcome uncertain. Loss during
+// an already published reply ends that stream as cut.
 
 var (
 	// codexSocketQuiet is how long a socket waiting on the backend hears

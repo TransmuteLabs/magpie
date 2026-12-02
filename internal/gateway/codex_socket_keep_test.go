@@ -17,6 +17,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -522,6 +523,66 @@ func BenchmarkCodexKeptSocketHistory(b *testing.B) {
 	}
 }
 
+func TestCodexKeptSocketInferenceDispatchBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		budget int
+		drop   bool
+		status int
+		writes int
+	}{
+		{"lost_reply_zero_budget", 0, true, http.StatusConflict, 1},
+		{"lost_reply_with_budget", 2, true, http.StatusConflict, 1},
+		{"rejected_delta_zero_budget", 0, false, http.StatusTooManyRequests, 1},
+		{"rejected_delta_one_retry", 1, false, http.StatusOK, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socketOn(t)
+			f := &fakeSocketBackend{keep: true}
+			reply := keptReply(f)
+			f.frames = func(turn socketTurn) []string {
+				if gjson.GetBytes(turn.msg, "previous_response_id").Exists() {
+					return []string{`{"type":"error","status":400,"error":{"code":"previous_response_not_found"}}`}
+				}
+				return reply(turn)
+			}
+			if tc.drop {
+				f.dropTurn = 2
+			}
+			chatgpt(t, f.ServeHTTP)
+			first := keptTurn("conv", "gpt-5.5", userPing)
+			if code, body := codexPost(t, first); code != http.StatusOK || !strings.Contains(body, "response.completed") {
+				t.Fatalf("warmup: %d %s", code, body)
+			}
+
+			next := keptTurn("conv", "gpt-5.5", userPing, asstPong, userAgain)
+			if tc.drop {
+				next = strings.Replace(next, "be brief", "be precise", 1)
+			}
+			ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{
+				Defaults: requestpolicy.Options{MaxTotalRetries: &tc.budget},
+			})
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, CodexPath+"/responses", strings.NewReader(next))
+			req.Header.Set("Authorization", "Bearer chatgpt-token")
+			req.Header.Set("chatgpt-account-id", "acct-1")
+			rec := httptest.NewRecorder()
+			New().Handler().ServeHTTP(rec, req)
+			if posts, turns := f.counts(); rec.Code != tc.status || posts != 0 || turns-1 != tc.writes {
+				t.Fatalf("status %d, POSTs %d, inference writes after warmup %d: %s", rec.Code, posts, turns-1, rec.Body)
+			}
+			turn := f.turn(1)
+			frame := gjson.ParseBytes(turn.msg)
+			if turn.socket != 1 || frame.Get("type").String() != "response.create" ||
+				frame.Get("previous_response_id").Exists() == tc.drop {
+				t.Fatalf("unexpected frame on socket %d: %s", turn.socket, turn.msg)
+			}
+			if total, _ := requestpolicy.FromContext(ctx).Counts("codex"); total != tc.writes-1 {
+				t.Fatalf("charged %d retries for %d inference writes", total, tc.writes)
+			}
+		})
+	}
+}
+
 // A backend that lost the response (previous_response_not_found) is
 // asked again whole, on a new socket, and the turn ends as it should.
 func TestCodexKeptSocketLostResponseGoesWhole(t *testing.T) {
@@ -557,6 +618,12 @@ func TestCodexKeptSocketClosedMeanwhileGoesWhole(t *testing.T) {
 	chatgpt(t, f.ServeHTTP)
 
 	keptPost(t, "acct-1", keptTurn("conv-1", "gpt-5.5", userPing))
+	for deadline := time.Now().Add(5 * time.Second); codexKeptCount() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("closed socket stayed in the pool")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	keptPost(t, "acct-1", keptTurn("conv-1", "gpt-5.5", userPing, asstPong, userAgain))
 	if posts, sockets := f.counts(); posts != 0 || sockets != 2 || f.opened() != 2 {
 		t.Fatalf("%d posts, %d turns on %d sockets", posts, sockets, f.opened())

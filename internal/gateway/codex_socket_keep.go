@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/yetone/magpie/internal/netproxy"
 )
 
 // A conversation's socket to the ChatGPT backend is kept between its
@@ -23,7 +25,7 @@ import (
 //
 // A socket is kept for a turn whose request names its conversation
 // (session-id or thread-id, or else prompt_cache_key) and answered
-// response.completed with an id; under a key of the host, the sign-in
+// response.completed with an id; under a key of the host, the proxy, the sign-in
 // (a digest of Authorization and chatgpt-account-id), the conversation's
 // ids and the subagent headers, so another account's turn never finds it.
 // The next turn of that key takes it out of codexKeepPool, so a second
@@ -40,13 +42,9 @@ import (
 // What is compared is the body as it goes, after masking and every
 // translation, so a turn masked otherwise than the last goes whole.
 //
-// A kept socket that fails before the reply is handed on (it was closed
-// while kept, the write fails, an error frame comes first, such as
-// previous_response_not_found or the connection limit, or it is found
-// dead: codex_socket_alive.go) is closed, and the turn goes whole on a new
-// socket, and from there over HTTP, as a turn with no kept socket does. A
-// kept socket the backend ends, or that is found dead, while it waits is
-// let go then.
+// A closed idle socket is discarded. After a write, a fresh socket can
+// replace it for an explicit rejection such as previous_response_not_found
+// when the shared request budget admits another dispatch.
 
 var (
 	// codexKeepIdle is how long a kept socket waits for its next turn
@@ -150,6 +148,14 @@ func codexKeepKeyOf(req *http.Request, sid, tid string) string {
 	if sid == "" && tid == "" {
 		return ""
 	}
+	proxy, _, err := netproxy.ForRequest(req)
+	if err != nil {
+		return "" // let the transport report the invalid egress on a fresh dial
+	}
+	var egress string
+	if proxy != nil {
+		egress = proxy.String()
+	}
 	h := sha256.New()
 	for _, v := range []string{
 		req.URL.Scheme, req.URL.Host, req.URL.Path, req.Header.Get("Authorization"), req.Header.Get("Chatgpt-Account-Id"),
@@ -157,7 +163,7 @@ func codexKeepKeyOf(req *http.Request, sid, tid string) string {
 		req.Header.Get("X-Api-Key"), req.Header.Get("Api-Key"),
 		sid, tid, req.Header.Get("X-Openai-Subagent"), req.Header.Get("X-Codex-Parent-Thread-Id"),
 		// Copilot Auto's session, which the handshake carries
-		req.Header.Get("Copilot-Session-Token"),
+		req.Header.Get("Copilot-Session-Token"), egress,
 	} {
 		h.Write([]byte(v))
 		h.Write([]byte{0})

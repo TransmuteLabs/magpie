@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +19,9 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/claudeseal"
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -82,6 +85,90 @@ func TestCodexBackendSocketContinuationNormalizesTier(t *testing.T) {
 				t.Fatalf("continuation did not reuse the socket with one fresh item: %s", wire.Raw)
 			}
 		})
+	}
+}
+
+func TestResponsesSocketPlanModelProxyAndRoutingHint(t *testing.T) {
+	fresh(t)
+	socketOn(t)
+	f := &fakeSocketBackend{keep: true}
+	f.frames = keptReply(f)
+	proxy := func(name string) *httptest.Server {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("X-Fixture-Proxy", name)
+			f.ServeHTTP(w, r)
+		}))
+		t.Cleanup(ts.Close)
+		return ts
+	}
+	a, b := proxy("a"), proxy("b")
+	was := provider.CodexBase
+	provider.CodexBase = "http://codex-route.invalid/backend-api/codex"
+	t.Cleanup(func() { provider.CodexBase = was })
+
+	server := New()
+	transport := &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
+		switch netproxy.Choice(r.Context()) {
+		case a.URL, b.URL:
+			return netproxy.Func(r)
+		}
+		return nil, fmt.Errorf("missing fixture model proxy")
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	server.client = &http.Client{Transport: codexSocket{next: transport}}
+	front := serveSock(t, server)
+	client, _, err := dialSock(t, front, CodexPath+"/responses", http.Header{
+		"Authorization":      {"Bearer chatgpt-token"},
+		"Chatgpt-Account-Id": {"acct-proxy"},
+		"OpenAI-Beta":        {codexSocketBeta},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var plans []*socketTurnPlan
+	wasObserver := socketTurnPlanObserver
+	socketTurnPlanObserver = func(plan *socketTurnPlan) {
+		mu.Lock()
+		defer mu.Unlock()
+		plans = append(plans, plan)
+	}
+	t.Cleanup(func() { socketTurnPlanObserver = wasObserver })
+
+	turn := func(item string) []byte {
+		return withServiceTier([]byte(keptTurn("conv-proxy", "gpt-5.5", item)), "priority")
+	}
+	warm := withField(turn(userPing), "generate", []byte("false"))
+	end := last(client.turn(string(codexCreate(warm))))
+	for _, addr := range []string{a.URL, a.URL, b.URL} {
+		if end.Get("type").String() != "response.completed" || end.Get("response.id").String() == "" {
+			t.Fatalf("could not continue %s", end.Raw)
+		}
+		cfg := settings.Load()
+		cfg.ModelProxies = map[string]string{"codex/gpt-5.5": addr}
+		if err := settings.Save(cfg); err != nil {
+			t.Fatal(err)
+		}
+		next := withField(turn(userAgain), "previous_response_id", []byte(end.Get("response.id").Raw))
+		end = last(client.turn(string(codexCreate(next))))
+	}
+	if posts, turns := f.counts(); posts != 0 || turns != 3 || f.opened() != 2 || end.Get("type").String() != "response.completed" {
+		t.Fatalf("POSTs %d, turns %d, handshakes %d, last event %s", posts, turns, f.opened(), end.Raw)
+	}
+	for i, want := range []string{"a", "a", "b"} {
+		sent := f.turn(i)
+		if sent.header.Get("X-Fixture-Proxy") != want || sent.header.Get(provider.CodexRoutingHintHeader) != "model=gpt-5.5;tier=priority" {
+			t.Fatalf("turn %d proxy %q, hint %q", i, sent.header.Get("X-Fixture-Proxy"), sent.header.Get(provider.CodexRoutingHintHeader))
+		}
+		prev := gjson.GetBytes(sent.msg, "previous_response_id")
+		if i == 1 && prev.String() != "resp-1" || i != 1 && prev.Exists() {
+			t.Fatalf("turn %d used previous response %s", i, prev.Raw)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(plans) != 3 || plans[0].materializedCount() != 1 || plans[1].materializedCount() != 0 || plans[2].materializedCount() != 1 {
+		t.Fatal("expected full history only on the two fresh dials")
 	}
 }
 

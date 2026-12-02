@@ -20,6 +20,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
 )
 
 // A streamed turn to the ChatGPT backend (CodexBase/responses) goes over
@@ -41,11 +42,10 @@ import (
 // codex.rate_limits and codex.response.metadata, which the HTTP route says
 // in headers, are told in headers too (x-codex-*, x-codex-turn-state).
 //
-// Anything the socket can't do falls back to the HTTP request as it was:
-// a refused handshake (and that host is spoken HTTP for codexSocketShun),
-// a connection limit, a body that isn't a streamed turn, and a socket
-// that ends, or won't take the message, before any of the reply was
-// handed on. That last one is Lamrfu's (Discord): chatgpt.com closed the
+// A failed handshake can use HTTP on the original dispatch. An explicit
+// message rejection can be retried within the request budget. If a write
+// may have reached inference and the reply is lost, its outcome is uncertain.
+// For example, on Lamrfu's long conversation (Discord) chatgpt.com closed the
 // socket 1009 (message too big) on a long conversation's turn, and the
 // turn was a 502. Codex's own client sends a turn on a kept socket as a
 // delta after previous_response_id, so its messages stay small; magpie
@@ -204,6 +204,14 @@ func (t codexSocket) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.roundTripHTTP(req)
 	}
 	res, err := t.overSocket(req, shun, shun && provider.SocketRelay(req))
+	if errors.Is(err, errCodexSocketUncertain) {
+		// An ordinary transport error becomes a retryable 502 further up.
+		h := http.Header{"X-Should-Retry": {"false"}, "Content-Type": {"application/json"}}
+		b := `{"error":{"code":"inference_outcome_uncertain","message":"` + errCodexSocketUncertain.Error() + `"}}`
+		res = &http.Response{StatusCode: http.StatusConflict, Status: "409 Conflict", Header: h,
+			Body: io.NopCloser(strings.NewReader(b)), ContentLength: int64(len(b)), Request: req}
+		err = nil
+	}
 	if wire := codexWireOf(req); wire != nil && !wire.http {
 		if req.Body != nil {
 			req.Body.Close()
@@ -376,9 +384,9 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 var (
 	// errCodexSocketFallBack says the turn goes over HTTP after all.
 	errCodexSocketFallBack = errors.New("codex: over HTTP")
-	// errCodexSocketAgain says a kept socket failed before the reply was
-	// handed on, and the turn goes whole on a new one.
-	errCodexSocketAgain = errors.New("codex: on a new socket")
+	// errCodexSocketAgain permits a whole turn on a fresh socket.
+	errCodexSocketAgain     = errors.New("codex: on a new socket")
+	errCodexSocketUncertain = errors.New("the inference may have been processed on the WebSocket")
 	// errCodexSocketRelayError says a relay's new socket answered with
 	// an error frame ahead of the reply: the turn goes over HTTP.
 	errCodexSocketRelayError = errors.New("codex: a relay's error over HTTP")
@@ -687,35 +695,72 @@ func codexSocketIOContext(parent context.Context) (context.Context, func()) {
 	}
 }
 
-// turn sends msg on k and reads the frames ahead of the reply proper. On
-// a kept socket (reused), whatever fails before the reply is handed on
-// is errCodexSocketAgain. after is the response a relay's delta was sent
-// after: its reply is handed on only once response.created names it
-// (provider.SocketRelay); one that doesn't is sent again whole.
-func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *codexTurnShape, reused bool, after string) (*http.Response, error) {
-	ended := func(err error) error {
-		if req.Context().Err() != nil {
-			return req.Context().Err()
-		}
-		err = codexSocketEnded(k.host, len(msg), err)
-		if reused {
-			return errCodexSocketAgain
-		}
+type socketPolicyKey struct{}
+
+func withRoutePermit(ctx context.Context, policy requestpolicy.Policy) context.Context {
+	return requestpolicy.WithRoutePermit(context.WithValue(ctx, socketPolicyKey{}, policy))
+}
+
+// A protocol refusal can prove the turn had no effect, but a second inference
+// dispatch still belongs to the same selected route and logical request.
+func codexSocketRepeat(ctx context.Context, next error) error {
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if budget := requestpolicy.FromContext(ctx); budget != nil {
+		policy, ok := ctx.Value(socketPolicyKey{}).(requestpolicy.Policy)
+		if !ok || policy.MaxRetries != nil && budget.Attempts(ctx, policy.Provider) >= *policy.MaxRetries {
+			return requestpolicy.ErrDenied
+		}
+		if err := budget.Dispatch(ctx, policy); err != nil {
+			return err
+		}
+	}
+	return next
+}
+
+// turn reads the prelude after writing one inference. A lost reply does not
+// establish whether the backend processed the message.
+func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *codexTurnShape, reused bool, after string) (*http.Response, error) {
+	rejected := func(next error) error {
+		if reused {
+			next = errCodexSocketAgain
+		}
+		return codexSocketRepeat(req.Context(), next)
+	}
+	ended := func(err error, unwritten bool) (*http.Response, error) {
+		if req.Context().Err() != nil {
+			return nil, req.Context().Err()
+		}
+		if websocket.CloseStatus(err) == websocket.StatusMessageTooBig {
+			refusedTooBig(k.host, len(msg))
+			return nil, rejected(errCodexSocketFallBack)
+		}
+		if unwritten {
+			if reused {
+				return nil, errCodexSocketAgain
+			}
+			return nil, errCodexSocketFallBack
+		}
+		return nil, errCodexSocketUncertain
 	}
 	ioCtx, releaseIO := codexSocketIOContext(req.Context())
 	trace := socketTrace(req, reused)
+	var before int64
+	counted := k.wire != nil && k.wire.rwc != nil
+	if counted {
+		before = k.wire.written.Load()
+	}
 	k.writing.Store(true)
 	err := k.c.Write(ioCtx, websocket.MessageText, msg)
 	k.writing.Store(false)
 	if err != nil {
 		releaseIO()
 		k.close()
-		return nil, ended(err)
+		return ended(err, counted && before == k.wire.written.Load())
 	}
 	if reused {
-		// it waited since its last turn: a dead one is found now, while
-		// the turn can still go on a new one
+		// Probe the path now so an unanswered write does not wait indefinitely.
 		k.probed()
 	}
 	wroteSocket(req.Context(), len(msg))
@@ -738,7 +783,7 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		if err != nil {
 			body.Close()
 			// nothing of the reply has been handed on yet
-			return nil, ended(err)
+			return ended(err, false)
 		}
 		if frame == nil { // dropped
 			continue
@@ -755,21 +800,20 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 				return true
 			})
 		case "error":
-			if reused {
-				// previous_response_not_found, the connection limit, or
-				// any other fault: a new socket answers for itself
+			code := gjson.GetBytes(frame, "error.code").String()
+			if reused && code == "previous_response_not_found" {
 				body.Close()
-				return nil, errCodexSocketAgain
+				return nil, rejected(errCodexSocketAgain)
 			}
-			if k.relay {
+			if k.relay && topGet(frame, "status").Int() == http.StatusBadRequest &&
+				gjson.GetBytes(frame, "error.type").String() == "invalid_request_error" {
 				body.Close()
-				return nil, errCodexSocketRelayError
+				return nil, rejected(errCodexSocketRelayError)
 			}
-			// ahead of the reply: it stands for the HTTP route's status
 			if res, fall := codexSocketError(req, header, frame, k.copilot); fall || res != nil {
 				body.Close()
 				if fall {
-					return nil, errCodexSocketFallBack
+					return nil, rejected(errCodexSocketFallBack)
 				}
 				return res, nil
 			}
@@ -777,11 +821,10 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		if after != "" && kind != "codex.rate_limits" && kind != "codex.response.metadata" &&
 			(kind != "response.created" || gjson.GetBytes(frame, "response.previous_response_id").String() != after) {
 			// a relay that answers the new input alone as a whole
-			// conversation: nothing has been handed on, and the turn goes
-			// whole on a new socket
+			// conversation has already started inference. Future turns go whole.
 			body.Close()
 			codexDeltaIgnored(k.host)
-			return nil, errCodexSocketAgain
+			return nil, errCodexSocketUncertain
 		}
 		body.pending = append(body.pending, sseEvent(kind, frame)...)
 		if kind != "codex.rate_limits" && kind != "codex.response.metadata" {
@@ -828,20 +871,6 @@ func socketTrace(req *http.Request, reused bool) *httptrace.ClientTrace {
 	return trace
 }
 
-// codexSocketEnded is the turn going over HTTP after the socket ended,
-// or failed to take the message, before any of the reply was handed on:
-// whatever the close (1009 message too big, 1011, 1012, 1013, a dropped
-// connection, a normal close with no reply), nothing has reached the
-// caller and the backend has begun no reply, so the same body is asked
-// over HTTP, which answers as the route does. A 1009 is remembered for
-// that host (refusedTooBig).
-func codexSocketEnded(host string, size int, err error) error {
-	if websocket.CloseStatus(err) == websocket.StatusMessageTooBig {
-		refusedTooBig(host, size)
-	}
-	return errCodexSocketFallBack
-}
-
 // codexSocketError is the HTTP reply an error frame that comes ahead of
 // the reply stands for, and true when the turn is to go over HTTP
 // instead; neither for one the stream carries on with.
@@ -859,7 +888,7 @@ func codexSocketError(req *http.Request, header http.Header, frame []byte, copil
 		// ({"type":"error","error":{"code":"bad_request",...}}): the
 		// turn is asked over HTTP, whose reply has the status the
 		// account's resting and retries read
-		return nil, copilot
+		return nil, copilot && code == "bad_request"
 	}
 	h := header.Clone()
 	for _, path := range []string{"headers", "error.headers"} {

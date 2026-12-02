@@ -4,8 +4,8 @@ The gateway is magpie's local LLM endpoint (`127.0.0.1:3425` by default). It
 serves Chat Completions, Responses, Anthropic Messages and Gemini. It finds
 the provider, key or account and model for each request. When the upstream
 doesn't speak the agent's API, the gateway translates. When an upstream
-fails before any of the reply is sent, the gateway moves to the next
-candidate.
+fails before publishing a reply, the gateway can move to the next eligible
+candidate under the [shared request policy](request-policy.md).
 
 For a request with an explicit session ID, Antigravity and `agy-cli`
 keep the session on its first selected Antigravity account. The binding
@@ -4362,9 +4362,12 @@ serves it on `/v1/responses`, `/responses` and the Codex backend's
   the canonical held history and new items separately
   ([`responses_ws_plan.go`](../../internal/gateway/responses_ws_plan.go)).
   When the selected upstream socket's turn shape matches, the gateway
-  sends the delta without constructing the full POST. A changed request,
-  an unavailable kept socket or an HTTP fallback uses the full body. The
-  public `/v1/responses` route keeps its existing reconstruction path.
+  sends the delta without constructing the full POST. The plan's validated
+  model selects its proxy, and its envelope supplies the model and tier for
+  the handshake routing hint. A proxy change requires a fresh socket.
+  A changed request, an unavailable kept socket or an HTTP fallback uses
+  the full body. The public `/v1/responses` route keeps its existing
+  reconstruction path.
 - `generate: false` (Codex's warmup) is answered locally with a
   `response.created` and `response.completed` of its own id; nothing is
   sent upstream. The socket refuses a warmup with `413 request_too_large`
@@ -4429,7 +4432,12 @@ serves it on `/v1/responses`, `/responses` and the Codex backend's
   are at most 256 such fields and their decoded names and wire values total
   at most 256 KiB. An over-budget turn goes whole and supplies no base for
   the next delta. The next eligible whole turn establishes a base again.
-  The usual WebSocket message-size fallback applies to these whole turns.
+  A failed write with no transmitted bytes can use a fresh connection. An
+  explicit protocol rejection such as `previous_response_not_found` or
+  WebSocket close 1009 can dispatch again within the shared retry budget.
+  A partial write or a lost reply after the write returns an uncertain
+  outcome. See [`codex_socket.go`](../../internal/gateway/codex_socket.go)
+  and [`codex_socket_keep.go`](../../internal/gateway/codex_socket_keep.go).
   Once dialed, a kept vendor socket drops its handshake context and timer
   reference and runs per-turn WebSocket reads and writes under a value-free
   context that mirrors the request's deadline and cancellation

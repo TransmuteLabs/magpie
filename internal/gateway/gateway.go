@@ -5483,7 +5483,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 						return
 					}
 					attempted = true
-					call.Status, call.Error = s.attempt(hw, r.WithContext(requestpolicy.WithRoutePermit(ctx)), from, c.p, c.model, attemptBody, &call)
+					call.Status, call.Error = s.attempt(hw, r.WithContext(withRoutePermit(ctx, policy)), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
 			stop()
@@ -8096,7 +8096,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 			if err := budget.Dispatch(retryContext, policy); err != nil {
 				return nil, err
 			}
-			r = r.WithContext(requestpolicy.WithRoutePermit(retryContext))
+			r = r.WithContext(withRoutePermit(retryContext, policy))
 		}
 		n := sent
 		if r.ContentLength > 0 {

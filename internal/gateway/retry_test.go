@@ -22,7 +22,7 @@ type scripted struct {
 	n       int
 	hang    chan struct{} // when set, the first request waits on it
 	hanging chan struct{} // when set, closed as the first request begins to wait on hang
-	limited http.Header   // headers each 429 goes with
+	limited http.Header   // headers each 429 or 425 goes with
 }
 
 type reply struct {
@@ -46,7 +46,7 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		x.ctype = "application/json"
 	}
 	w.Header().Set("Content-Type", x.ctype)
-	if x.code == http.StatusTooManyRequests {
+	if x.code == http.StatusTooManyRequests || x.code == http.StatusTooEarly {
 		for k, vs := range s.limited {
 			w.Header()[k] = vs
 		}
@@ -78,6 +78,35 @@ func scriptedOn(t *testing.T, id string, proto provider.Protocol, s *scripted) *
 		t.Fatal(err)
 	}
 	return up
+}
+
+func TestGroupHandsOnTooEarly(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		last reply
+		want string
+		wait string
+	}{
+		{"ready sibling", reply{200, "", chatOK}, "hello", ""},
+		{"terminal refusal", reply{425, "", `{"error":{"message":"second marker"}}`}, "second marker", "12"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fresh(t)
+			a := &scripted{replies: []reply{{425, "", `{"error":{"message":"first marker"}}`}}}
+			b := &scripted{replies: []reply{test.last}, limited: http.Header{"Retry-After": {"12"}}}
+			scriptedOn(t, "a", provider.Chat, a)
+			scriptedOn(t, "b", provider.Chat, b)
+			refusalGroup(t, "a/m", "b/m")
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"group/g","messages":[{"role":"user","content":"hi"}]}`))
+			w := httptest.NewRecorder()
+			New().Handler().ServeHTTP(w, req)
+			body := w.Body.String()
+			if a.n != 1 || b.n != 1 || w.Code != test.last.code || !strings.Contains(body, test.want) ||
+				strings.Contains(body, "first marker") || w.Header().Get("Retry-After") != test.wait {
+				t.Fatalf("sends=(%d,%d) status=%d Retry-After=%q body=%s", a.n, b.n, w.Code, w.Header().Get("Retry-After"), body)
+			}
+		})
+	}
 }
 
 // A provider that can't serve the model — turned away, not the request at

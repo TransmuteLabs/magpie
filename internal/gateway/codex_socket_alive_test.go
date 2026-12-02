@@ -303,9 +303,8 @@ func wholeTurn(t *testing.T, code int, body string) {
 }
 
 // A kept socket whose path died while it waited is found dead by the
-// ping after the next turn is written, and the turn goes whole on a new
-// socket instead of waiting for ever.
-func TestCodexKeptSocketGoneSilentIsAskedAgain(t *testing.T) {
+// ping after the next turn is written. Its outcome is uncertain.
+func TestCodexKeptSocketGoneSilentAfterWriteStops(t *testing.T) {
 	socketOn(t)
 	aliveKnobs(t, time.Minute, 300*time.Millisecond, time.Minute)
 	f := &thinkingBackend{}
@@ -318,9 +317,11 @@ func TestCodexKeptSocketGoneSilentIsAskedAgain(t *testing.T) {
 	}
 	h.cut()
 	code, body, took := alivePost(t, "acct-1", keptTurn("conv-1", "gpt-5.5", userPing, asstPong, userAgain), 15*time.Second)
-	wholeTurn(t, code, body)
-	if hs, turns, posts := f.counts(); hs != 2 || turns != 2 || posts != 0 {
-		t.Errorf("%d handshakes, %d turns over the socket, %d over HTTP; want the second turn whole on a new socket", hs, turns, posts)
+	if code != http.StatusConflict {
+		t.Errorf("got %d %s, want an uncertain turn", code, body)
+	}
+	if hs, turns, posts := f.counts(); hs != 1 || turns != 1 || posts != 0 {
+		t.Errorf("%d handshakes, %d complete turns, %d POSTs; want only the warmup received", hs, turns, posts)
 	}
 	if took > 5*time.Second {
 		t.Errorf("the dead socket was found after %s", took)
@@ -329,8 +330,8 @@ func TestCodexKeptSocketGoneSilentIsAskedAgain(t *testing.T) {
 
 // A kept socket whose writes stopped going anywhere (#7448: the turn
 // waited 10 minutes in the reused socket's Write) is found stuck, and
-// the turn goes on a new socket.
-func TestCodexKeptSocketStuckWriteIsAskedAgain(t *testing.T) {
+// its partial write leaves the outcome uncertain.
+func TestCodexKeptSocketStuckPartialWriteStops(t *testing.T) {
 	socketOn(t)
 	aliveKnobs(t, time.Minute, time.Minute, 500*time.Millisecond)
 	f := &thinkingBackend{}
@@ -342,9 +343,11 @@ func TestCodexKeptSocketStuckWriteIsAskedAgain(t *testing.T) {
 	// more than the loopback's buffers take, so the write waits
 	big := `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + strings.Repeat("a", 24<<20) + `"}]}`
 	code, body, took := alivePost(t, "acct-1", keptTurn("conv-1", "gpt-5.5", userPing, asstPong, big), 60*time.Second)
-	wholeTurn(t, code, body)
-	if hs, turns, posts := f.counts(); hs != 2 || turns != 2 || posts != 0 {
-		t.Errorf("%d handshakes, %d turns over the socket, %d over HTTP; want the second turn whole on a new socket", hs, turns, posts)
+	if code != http.StatusConflict {
+		t.Errorf("got %d %s, want an uncertain turn", code, body)
+	}
+	if hs, turns, posts := f.counts(); hs != 1 || turns != 1 || posts != 0 {
+		t.Errorf("%d handshakes, %d complete turns, %d POSTs; want only the warmup received", hs, turns, posts)
 	}
 	if took > 30*time.Second {
 		t.Errorf("the stuck write was found after %s", took)

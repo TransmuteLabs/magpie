@@ -352,7 +352,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 			writeError(w, provider.Chat, call.Status, call.Error)
 			return
 		}
-		d, err := s.postDecideSent(requestpolicy.WithRoutePermit(ctx), c.p, c.model, withModel(body, c.model))
+		d, err := s.postDecideSent(withRoutePermit(ctx, policy), c.p, c.model, withModel(body, c.model))
 		if d.sent != nil {
 			ctx = d.sent.Context()
 		}
