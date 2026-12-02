@@ -1279,6 +1279,9 @@ member. It is off unless picked, because a reviewed answer can't stream.
   first (`redoneTurns`, kept `redoneLife`, 2h, after its last request), as
   a turn moved up stays on the strong member. The next turn begins on the
   group's order again.
+- After an SDK provider durably completes the operation, a REDO releases
+  the held answer as `unreviewed`. It records that provider's successful
+  usage once and leaves the group's order in place.
 - The review fails open: a reviewer that can't be asked, times out, or
   answers neither verdict lets the answer go as it came. A reviewer that
   fails after a REDO leaves the turn to the members after it, unreviewed:
@@ -1291,7 +1294,8 @@ member. It is off unless picked, because a reviewed answer can't stream.
   has one.
 
 `TestGroupReviewIsAMember`, `TestReviewApprovedGoesOn`,
-`TestReviewRedoGoesToTheReviewer`, `TestReviewLetsToolCallsGo`,
+`TestReviewRedoGoesToTheReviewer`, `TestReviewRedoAfterSDKCompletion`,
+`TestReviewLetsToolCallsGo`,
 `TestReviewFailsOpen`, `TestReviewOnlyOthersAnswers`, `TestReviewVerdict`,
 `TestCallBegins`, `TestGroupReviewField`, `group-review.test.cjs`.
 

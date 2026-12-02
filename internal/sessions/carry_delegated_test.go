@@ -19,8 +19,7 @@ import (
 
 func TestCarryUsesDelegatedSourceRoutes(t *testing.T) {
 	carrySetup(t)
-	// Only Codex is installed in this fixture. The delegated route to OMP
-	// below is provided by the extension.
+	// The native case has only Codex available.
 	agentThere = func(agent string) bool { return agent == "codex" }
 	if err := SetReads(nil, map[string]bool{"claude": true, "pi": true}); err != nil {
 		t.Fatal(err)
@@ -138,6 +137,8 @@ func TestCarryUsesDelegatedSourceRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	// The delegated cases exercise both targets, even on machines without OMP.
+	agentThere = func(agent string) bool { return agent == "codex" || agent == "omp" }
 	for _, pair := range pairs {
 		if err := BindSessionSourceNative(t.Context(), manifest.ID, pair.from, installed.Revision); err != nil {
 			t.Fatal(err)

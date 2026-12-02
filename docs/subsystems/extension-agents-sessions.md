@@ -901,6 +901,13 @@ Listing routes does not invoke the converter. Dispatch refuses a route that
 has disappeared instead of falling through to an unrelated native converter.
 The ordinary conversion context is bounded at 30 seconds.
 
+Native OpenCode carry asks its CLI which persistent database it will use,
+then pins the standalone import to that path. A retry of the same source
+revision derives the same session IDs and reads the target row before
+importing. A committed row returns its resume command even if OpenCode's
+acknowledgement was lost. If a database already exists, carry requires
+it to be readable and to retain its identity during that check.
+
 The linked Claude Code and Codex modules declare their routes with the same
 `SessionDescriptor`. On Carry Over the host opens the selected native
 history, decompresses packed rollouts, and calls
