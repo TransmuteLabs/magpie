@@ -365,15 +365,26 @@ let loaderGen = 0
 // account's sign-in (forgetAccount), and all with the options the user set
 // (setProviderOptions) or a new models.dev catalog; a listing (providers)
 // puts its own in.
-const infos = new Map() // account → {gen, md, saved, info}
-let infoGen = 0
+const infos = new Map() // account → {gen, md, saved, values, info}
+const infoBuilds = new Map() // account → a build that compatible requests may share
+let infoGen = 0 // the options' turn: every account's info goes with it
+const signInGens = new Map() // account → its sign-in's turn: that account's info goes with it
+
+// genOf is the turn an info built for the account now is of: another
+// account's sign-in saved again leaves it be (#8734: every account's info
+// went with any one's, and zen-free's models hook, which downloads its
+// 2.6 MB catalog, was asked again for the next request).
+function genOf(key) {
+  return `${infoGen}.${signInGens.get(key) ?? 0}`
+}
 
 // forgetAccount drops what was made of the sign-in at key: its loader's
 // options and its info, which the next request makes again.
 function forgetAccount(key) {
   loaders.delete(key)
   infos.delete(key)
-  infoGen++
+  infoBuilds.delete(key)
+  signInGens.set(key, (signInGens.get(key) ?? 0) + 1)
 }
 const sessions = new Map() // oauth sign-in in progress → its authorize result
 const inflight = new Map() // fetch id → its lifecycle and owned resources
@@ -2414,21 +2425,34 @@ async function infoOf(id, key, saved = savedAuth(key)) {
   const local = scope.getStore()
   const values = local?.providerOptions ?? chosen
   const md = mdev()
+  const gen = genOf(key)
+  const matches = (other) => other && other.gen === gen && other.md === md && saved.known &&
+    sameProviderOptions(other.values, values) && isDeepStrictEqual(other.saved, saved)
   const had = infos.get(key)
-  if (had && had.gen === infoGen && had.md === md && sameProviderOptions(had.values, values) &&
-      saved.known && isDeepStrictEqual(had.saved, saved)) return had.info
-  const gen = infoGen
-  const p = await info(id, key)
-  // a sign-in changed while it was built: the next request builds it again
-  if (local?.providerOptions) local.keepInfo = () => keepInfo(key, p, gen, saved, md, values)
-  else keepInfo(key, p, gen, saved, md, values)
-  return p
+  if (matches(had)) return had.info
+
+  // A diagnostic's reach record belongs to that diagnostic. Ordinary
+  // requests can share a read only with the same auth, options and proxy.
+  const share = saved.known && !reach.getStore()
+  const proxy = via.getStore() ?? ""
+  const under = share ? infoBuilds.get(key) : undefined
+  const joins = matches(under) && under.proxy === proxy
+  const build = joins ? under : { gen, md, saved, values, proxy, p: info(id, key) }
+  if (share && !joins) infoBuilds.set(key, build)
+  try {
+    const p = await build.p
+    // Joining the read does not admit this request or publish its info.
+    if (local?.providerOptions) local.keepInfo = () => keepInfo(key, p, gen, saved, md, values)
+    else keepInfo(key, p, gen, saved, md, values)
+    return p
+  } finally {
+    if (!joins && infoBuilds.get(key) === build) infoBuilds.delete(key)
+  }
 }
 
-// keepInfo keeps p, info(id, key) just built by a listing, for the
-// account's requests.
-function keepInfo(key, p, gen, saved, md = mdev(), values = scope.getStore()?.providerOptions ?? chosen) {
-  if (gen === infoGen && saved.known && !p.failed && !p.late) infos.set(key, { gen, md, saved, info: p, values })
+// Keep the result only while the account's sign-in and options still match.
+function keepInfo(key, p, gen, saved, md, values) {
+  if (gen === genOf(key) && saved.known && !p.failed && !p.late) infos.set(key, { gen, md, saved, info: p, values })
 }
 
 // shown is a plugin's string as magpie shows it: trimmed and at most n
@@ -2751,9 +2775,16 @@ async function providers({ proxies, off } = {}, signal) {
   // listWait: one whose vendor is stuck holds up no other's row
   const row = async ([id, a]) => {
     const keys = accountsOf(stored, id)
-    const gen = infoGen
-    const keep = (key, p) => (keepInfo(key, p, gen, { known, record: stored[key], ...(recovered ? { recovered: true } : {}) }), p)
-    const through = (k) => proxies?.[id]?.[k ?? keys[0] ?? ""] ?? proxies?.[id]?.[""] ?? ""
+    const first = keys[0] ?? id
+    const through = (k) => proxies?.[id]?.[k] ?? proxies?.[id]?.[""] ?? ""
+    const gens = new Map((keys.length ? keys : [id]).map((key) => [key, genOf(key)]))
+    const md = mdev()
+    const values = chosen
+    const keep = (key, p) => {
+      const saved = { known, record: stored[key], ...(recovered ? { recovered: true } : {}) }
+      keepInfo(key, p, gens.get(key), saved, md, values)
+      return p
+    }
     if (quiet.has(id)) {
       const p = await info(id, undefined, false, listWait, true, signal)
       return rowOf(id, a, keys, stored, p, [])
@@ -2763,7 +2794,7 @@ async function providers({ proxies, off } = {}, signal) {
     // listWaits back to back took one provider past refreshDeadline twice
     // over (#4065)
     const [p, own] = await Promise.all([
-      via.run(through(), () => info(id, undefined, false, listWait, false, signal)).then((q) => keep(keys[0] ?? id, q)),
+      via.run(through(keys[0] ?? ""), () => info(id, first, false, listWait, false, signal)).then((q) => keep(first, q)),
       // each account's own models, as the built-ins read each account's: a
       // plan may serve fewer, or others, than the first account's. One that
       // can't be read is taken to have them all, or the ones it was last
@@ -4125,6 +4156,7 @@ const handlers = {
     loaderGen++
     // a models hook may list by them
     infos.clear()
+    infoBuilds.clear()
     infoGen++
     return null
   },
