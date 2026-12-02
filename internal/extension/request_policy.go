@@ -3,8 +3,6 @@ package extension
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -135,32 +133,39 @@ func DecodeFinalExecutionRefusal(manifest sdk.Manifest, result sdk.ExecuteResult
 	return &final, nil
 }
 
-func (m *Manager) checkRequestPolicy(ctx context.Context, invocation *requestPolicyInvocation) error {
+func (m *Manager) checkRequestPolicy(ctx context.Context, invocation *requestPolicyInvocation) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
 	if err := netproxy.Held(ctx); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkWindowAdmission(ctx); err != nil {
-		return err
+		return "", err
 	}
 	lease := invocation.lease
 	if lease.closed.Load() || lease.ctx.Err() != nil {
-		return errors.New("request policy lease was revoked")
+		return "", errors.New("request policy lease was revoked")
 	}
-	if _, err := m.authForContext(ctx, invocation.scope); err != nil {
-		return err
+	if err := m.checkAccountScope(ctx, invocation.scope); err != nil {
+		return "", err
 	}
 	if err := m.checkActiveConfig(ctx, lease.worker.entry, lease.worker.config); err != nil {
-		return err
+		return "", err
+	}
+	owners, err := m.store.SubscriptionOwners(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := checkSubscriptionOwner(ctx, invocation.scope, owners); err != nil {
+		return "", err
 	}
 	invocation.mu.Lock()
 	defer invocation.mu.Unlock()
 	if invocation.output {
-		return errRequestPolicyOutput
+		return "", errRequestPolicyOutput
 	}
-	return nil
+	return ResolveSubscriptionLogin(owners, invocation.scope).Provider, nil
 }
 
 func requestPolicyFailureReason(ctx context.Context, err error) string {
@@ -215,10 +220,7 @@ func (m *Manager) recoverRequest(ctx context.Context, scope sdk.Scope, raw json.
 		return nil, errors.New("invalid bounded request recovery evidence")
 	}
 	budget := requestpolicy.FromContext(ctx)
-	// This is the same stable identity as provider.ExtensionProviderID. Keeping
-	// the digest here avoids importing the provider owner into its runtime.
-	digest := sha256.Sum256([]byte(scope.Plugin + "\x00" + scope.Provider))
-	providerID := "extension-" + hex.EncodeToString(digest[:12])
+	providerID := ResolveSubscriptionLogin(nil, scope).Provider
 	result := sdk.RequestRecoveryResult{Step: request.Step, Action: requestpolicy.ActionTerminal, Reason: "revoked", Class: string(requestpolicy.Unknown), Scope: "unknown"}
 	finishResult := func() sdk.RequestRecoveryResult {
 		if budget != nil {
@@ -227,10 +229,12 @@ func (m *Manager) recoverRequest(ctx context.Context, scope sdk.Scope, raw json.
 		return result
 	}
 	defer func() { m.recordRequestPolicy(scope, finishResult()) }()
-	if err := m.checkRequestPolicy(ctx, invocation); err != nil {
+	publicID, err := m.checkRequestPolicy(ctx, invocation)
+	if err != nil {
 		result.Reason = requestPolicyFailureReason(ctx, err)
 		return nil, err
 	}
+	providerID = publicID
 	if budget == nil {
 		result.Reason = "budget-unavailable"
 		return nil, errors.New("request policy budget is unavailable")
@@ -281,7 +285,7 @@ func (m *Manager) recoverRequest(ctx context.Context, scope sdk.Scope, raw json.
 		result.Action = requestpolicy.ActionTerminal
 		return finishResult(), nil
 	}
-	if err := m.checkRequestPolicy(ctx, invocation); err != nil {
+	if _, err := m.checkRequestPolicy(ctx, invocation); err != nil {
 		result.Action = requestpolicy.ActionTerminal
 		result.Reason = requestPolicyFailureReason(ctx, err)
 		return nil, err

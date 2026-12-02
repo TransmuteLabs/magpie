@@ -91,7 +91,7 @@ func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope 
 	if handoff {
 		classification = requestpolicy.Classification{Class: requestpolicy.Rate, Scope: "request", Rule: "local-admission"}
 	} else {
-		selectedPolicy, err := requestpolicy.FromContext(ctx).PolicyFor(ExtensionProviderID(scope.Plugin, scope.Provider), model, "", requestpolicy.Defaults())
+		selectedPolicy, err := requestpolicy.FromContext(ctx).PolicyFor(binding.identity().provider, model, "", requestpolicy.Defaults())
 		if err != nil {
 			return nil, err
 		}

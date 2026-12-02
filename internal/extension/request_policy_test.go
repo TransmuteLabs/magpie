@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +112,28 @@ func TestRequestPolicyWorkerSharesOuterBudgetAndJournal(t *testing.T) {
 	receipt, err := manager.Store().Operation(scope.Plugin, scope.Operation)
 	if err != nil || receipt.State != "completed" || receipt.Scope != scope {
 		t.Fatalf("journal changed: %+v %v", receipt, err)
+	}
+}
+
+func TestRequestPolicyCallbackUsesPublicSubscription(t *testing.T) {
+	manager, scope := requestPolicyManager(t)
+	owner := subscriptionRecord{
+		SubscriptionOwner: SubscriptionOwner{Module: scope.Plugin, Provider: scope.Provider, PublicID: "public-provider",
+			Revision: "owner-one", Active: true, Accounts: []SubscriptionAccount{{Key: "vendor", ID: scope.Account, User: "public-account", LoginID: "account"}}},
+		GrantRevision: strings.Repeat("a", 64), Digests: map[string]string{"vendor": strings.Repeat("b", 64)}, Tickets: []string{"ticket"},
+	}
+	if err := withTestSavedSignIns(manager.store, t.Context(), func(dir *os.Root) error {
+		return storeWrite(dir, subscriptionOwnersFile, []subscriptionRecord{owner}, storeFileLimit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithSubscriptionOwnerRevision(t.Context(), owner.Revision)
+	ctx = requestpolicy.WithConfig(ctx, &requestpolicy.Config{Providers: map[string]requestpolicy.Options{
+		owner.PublicID: {Rules: []requestpolicy.Rule{{ID: "operator-no-retry", Status: []int{429}, Code: "pace", Class: "request-refusal", Scope: "request"}}},
+	}})
+	result, err := callRequestPolicy(ctx, manager, scope, []sdk.RequestRecoveryRequest{rateRecovery()}, false, nil)
+	if err != nil || len(result) != 1 || result[0].Retry || result[0].Rule != "operator-no-retry" {
+		t.Fatalf("public subscription policy was bypassed: %+v %v", result, err)
 	}
 }
 

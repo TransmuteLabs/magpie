@@ -31,6 +31,35 @@ func finalRefusalWallStep(t *testing.T, observed time.Time, elapsed, wallStep ti
 	return stepped
 }
 
+func TestFinalRequestRefusalUsesPublicSubscription(t *testing.T) {
+	host := fixtureExtensionProvider(t, true)
+	host.manifest.Contract.Version.Minor = 12
+	host.manifest.Contract.Capabilities = append(host.manifest.Contract.Capabilities, sdk.RequestPolicy)
+	const providerID = "transferred-subscription"
+	usageTestSubscriptionOwner(t, host, providerID)
+	bindings, err := ExtensionProviders()
+	if err != nil || len(bindings) != 2 || bindings[0].ID != providerID {
+		t.Fatalf("fixture public subscription is unavailable: %v", err)
+	}
+	binding := bindings[0].Account.extension
+	result := sdk.RefusedExecution(sdk.RequestRecoveryRequest{
+		Step: "inference", Evidence: "rejected-before-effect",
+		Facts: sdk.RequestFailureFacts{Status: http.StatusTooManyRequests, Code: "invalid", Operation: sdk.MethodProviderExecute, Phase: "response", Complete: true},
+		Rules: []sdk.RequestFailureRule{{ID: "adapter-quota", Code: "invalid", Class: "quota", Scope: "account"}},
+	}, nil)
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Providers: map[string]requestpolicy.Options{
+		providerID: {Rules: []requestpolicy.Rule{{ID: "operator-invalid", Code: "invalid", Class: requestpolicy.Request, Scope: "request"}}},
+	}})
+	refusal, err := binding.finalRequestRefusal(ctx, binding.scope, "m1", result, raw, false, sdk.ConfigSnapshot{})
+	if err != nil || refusal == nil || refusal.Class != requestpolicy.Request || refusal.Rule != "operator-invalid" {
+		t.Fatalf("public subscription policy was bypassed: %+v %v", refusal, err)
+	}
+}
+
 func TestFinalRequestRefusalClockDomains(t *testing.T) {
 	for _, scenario := range []string{
 		"typed-response", "delta-header", "fractional-header", "duration-header",

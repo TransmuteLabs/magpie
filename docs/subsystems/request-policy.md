@@ -49,7 +49,9 @@ Image routing resolves a final SDK refusal once across both account and
 group candidates. Vision and web search retain the gateway's terminal SDK
 outcome when they decide whether another provider may be asked.
 
-`providers` maps canonical provider IDs to the same options. `models` and
+`providers` maps canonical provider IDs to the same options. When an SDK module
+owns a transferred subscription, its public provider ID keys both callback
+policy and final refusal classification, as it does gateway routing. `models` and
 `windows` within defaults/provider options override limits for exact model and
 adapter window IDs. No new routing mode is introduced. Smart, order and other
 existing modes retain candidate selection and order; the policy only excludes
