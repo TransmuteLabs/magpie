@@ -101,18 +101,30 @@ var unroutedAfter = time.AfterFunc
 // stoodStill is how long magpie stood still before a timer due at due
 // fired at now: how late it fired, when that is past unroutedLate, and
 // only up to since when a wait that already leaves its time out began
-// then (in).
-func stoodStill(now, due time.Time, in bool, since time.Time) time.Duration {
+// then (in). Exclude any portion already counted when a wait ended.
+func stoodStill(now, due time.Time, in bool, since time.Time, covered time.Duration) time.Duration {
 	if due.IsZero() {
 		return 0
 	}
 	if in && since.Before(now) {
 		now = since
 	}
-	if late := now.Sub(due); late > unroutedLate {
+	if late := now.Sub(due) - covered; late > unroutedLate {
 		return late
 	}
 	return 0
+}
+
+// waitPastDue is the part of a finished wait already excluded from the
+// request's time while a timer was overdue but had not accounted for it.
+func waitPastDue(due, since, now time.Time) time.Duration {
+	if due.IsZero() || !now.After(due) {
+		return 0
+	}
+	if due.After(since) {
+		since = due
+	}
+	return now.Sub(since)
 }
 
 // unroutedWatched is whether a request to path is an agent's turn, which
@@ -307,8 +319,9 @@ type unroutedHold struct {
 	unknown *time.Timer
 	// when unknown's timer is due, and the time magpie stood still that
 	// its firings found outside a known wait (stoodStill)
-	udue   time.Time
-	ustood time.Duration
+	udue      time.Time
+	ustood    time.Duration
+	ulateWait time.Duration
 	// each kind of known wait it was in, in the order first met, for the
 	// report of where it was held (heldReport)
 	kinds []*waitKind
@@ -322,8 +335,9 @@ type unroutedHold struct {
 	mdue     bool
 	most     *time.Timer
 	// the same for most's timer, outside a masking
-	mdueAt time.Time
-	mstood time.Duration
+	mdueAt    time.Time
+	mstood    time.Duration
+	mlateMask time.Duration
 	// gid is its handler's goroutine, whose own stack the report puts
 	// first (heldOwn): a report cut short, or pasted in part, still says
 	// where the request itself stood (wilsonxuuuu on X: 30s in no wait
@@ -402,6 +416,7 @@ func (u *unroutedHold) masked() {
 	}
 	now := time.Now()
 	u.mexcused += now.Sub(u.msince)
+	u.mlateMask += waitPastDue(u.mdueAt, u.msince, now)
 	if u.mdue {
 		u.mdue = false
 		u.armMost(now, max(unroutedMost-u.unmaskedLocked(now), 0))
@@ -442,8 +457,9 @@ func (u *unroutedHold) unmaskedLocked(now time.Time) time.Duration {
 func (u *unroutedHold) checkMost() {
 	u.wmu.Lock()
 	now := time.Now()
-	u.mstood += stoodStill(now, u.mdueAt, u.mwaits > 0, u.msince)
+	u.mstood += stoodStill(now, u.mdueAt, u.mwaits > 0, u.msince, u.mlateMask)
 	u.mdueAt = time.Time{}
+	u.mlateMask = 0
 	if u.mwaits > 0 {
 		u.mdue = true
 		u.wmu.Unlock()
@@ -559,6 +575,7 @@ func (u *unroutedHold) waited() {
 	}
 	now := time.Now()
 	u.excused += now.Sub(u.since)
+	u.ulateWait += waitPastDue(u.udue, u.since, now)
 	if u.due {
 		u.due = false
 		u.armUnknown(now, max(unroutedUnknown-u.unknownLocked(now), 0))
@@ -592,8 +609,9 @@ func (u *unroutedHold) excusedFor() time.Duration {
 func (u *unroutedHold) checkUnknown() {
 	u.wmu.Lock()
 	now := time.Now()
-	u.ustood += stoodStill(now, u.udue, u.waits > 0, u.since)
+	u.ustood += stoodStill(now, u.udue, u.waits > 0, u.since, u.ulateWait)
 	u.udue = time.Time{}
+	u.ulateWait = 0
 	if u.waits > 0 {
 		u.due = true
 		u.wmu.Unlock()

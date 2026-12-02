@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -38,6 +39,33 @@ func stoodStillFor(t *testing.T, stall time.Duration) <-chan struct{} {
 // stoodStillStall is longer than unroutedLate and than the limits these
 // tests set (notCutOffLimit), so a hold that counted it is past them.
 const stoodStillStall = 3 * time.Second
+
+func TestUnroutedStoodStillDoesNotDoubleCountFinishedMasking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		due := start.Add(5 * time.Second)
+		u := &unroutedHold{
+			f:     &inflight{start: start},
+			waits: 1, since: start, udue: due,
+			mwaits: 1, msince: start, mdueAt: due,
+			unknown: time.AfterFunc(time.Hour, func() {}),
+			most:    time.AfterFunc(time.Hour, func() {}),
+		}
+		defer u.unknown.Stop()
+		defer u.most.Stop()
+		time.Sleep(65 * time.Second)
+		u.waited()
+		u.masked()
+
+		// The overdue callbacks run only after masking reports its wait.
+		u.checkUnknown()
+		u.checkMost()
+		now := time.Now()
+		if unknown, most := u.unknownLocked(now), u.unmaskedLocked(now); unknown != 0 || most != 0 || u.stood() != 0 {
+			t.Fatalf("masking was already excluded: unknown=%v most=%v stood=%v", unknown, most, u.stood())
+		}
+	})
+}
 
 // connor_yang on Discord (Windows): held 1m12s before routing, 0.3s of
 // it in known waits, its 30s timer fired 42s late: magpie stood still,

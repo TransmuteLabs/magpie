@@ -959,7 +959,9 @@ first configured API remains eligible on the next request.
   `unroutedStep` (5s) at a time (`armUnknown`, `armMost`), and a firing
   more than `unroutedLate` (1s) past its time adds that lateness, less any
   part inside a wait that already doesn't count, to `ustood` or `mstood`
-  (`stoodStill`), which `unknownLocked` and `unmaskedLocked` leave out. At
+  (`stoodStill`), which `unknownLocked` and `unmaskedLocked` leave out.
+  A wait that ends before an overdue callback still contributes its
+  overlap with the overdue interval (`waitPastDue`). At
   most a step of a stall is still counted; a hold on magpie's own work
   fires its timers on time and is answered as before.
   `TestUnroutedStoodStillNotCountedUnknown`,
@@ -967,6 +969,8 @@ first configured API remains eligible on the next request.
   `TestUnroutedReportSaysStoodStill` fire the first timer late through
   `unroutedAfter`
   ([`unrouted_stood_test.go`](../../internal/gateway/unrouted_stood_test.go)).
+  `TestUnroutedStoodStillDoesNotDoubleCountFinishedMasking` also checks
+  the ordering where masking finishes before either timer callback runs.
   With no route and nothing written, the error is sent in its client's
   protocol, whole (`Content-Length`, `Connection: close`) so the client
   has it while the handler may still be held; its context ends with
