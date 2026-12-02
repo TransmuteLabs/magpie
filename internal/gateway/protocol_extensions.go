@@ -171,7 +171,9 @@ func (server *Server) protocolEntry(next http.Handler) http.Handler {
 			refuse(status, "could not read bounded protocol request")
 			return
 		}
-		decoded, err := inbound.Decode(request.Context(), request.Header.Clone(), body)
+		codecHeaders := request.Header.Clone()
+		codecHeaders.Del(AccountHeader)
+		decoded, err := inbound.Decode(request.Context(), codecHeaders, body)
 		if err != nil {
 			status, message := http.StatusBadRequest, "invalid protocol request"
 			var public *sdk.Error
@@ -302,7 +304,7 @@ func (server *Server) protocolEntry(next http.Handler) http.Handler {
 		normalized.TransferEncoding = nil
 		normalized.Trailer = nil
 		normalized.Header = make(http.Header)
-		keptHeaders := append([]string{"User-Agent", "Authorization", "X-Api-Key", "X-Goog-Api-Key", PagePortHeader}, forwardHeaders...)
+		keptHeaders := append([]string{"User-Agent", "Authorization", "X-Api-Key", "X-Goog-Api-Key", PagePortHeader, AccountHeader}, forwardHeaders...)
 		keptHeaders = append(keptHeaders, sessionHeaders...)
 		for _, name := range keptHeaders {
 			if values := request.Header.Values(name); len(values) > 0 {

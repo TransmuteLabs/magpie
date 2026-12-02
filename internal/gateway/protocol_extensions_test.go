@@ -214,6 +214,36 @@ func TestProtocolBridgeKeepsCallerRestrictions(t *testing.T) {
 	}
 }
 
+func TestProtocolBridgeKeepsAccountPin(t *testing.T) {
+	fresh(t)
+	calls := limitedUpstream(t, 0)
+	exposedPin := false
+	adapter := fixtureInbound{decode: func(_ context.Context, headers http.Header, _ []byte) (sdk.Request, error) {
+		exposedPin = exposedPin || headers.Get(AccountHeader) != ""
+		return sdk.Request{Protocol: sdk.Chat, Body: []byte(`{"model":"plan/m1","messages":[{"role":"user","content":"hello"}]}`)}, nil
+	}}
+	handler := protocolServer(t, adapter).Front()
+	post := func(pin string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, adapter.Path(), strings.NewReader("native"))
+		request.RemoteAddr = "127.0.0.1:12345"
+		if pin != "" {
+			request.Header.Set(AccountHeader, pin)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if response := post("missing-fixture-account"); response.Code != http.StatusNotFound || calls.Load() != 0 {
+		t.Fatalf("missing pinned account: status=%d upstream calls=%d, want 404 and no request", response.Code, calls.Load())
+	}
+	if response := post(""); response.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("unpinned request: status=%d upstream calls=%d, want 200 and one request", response.Code, calls.Load())
+	}
+	if exposedPin {
+		t.Fatal("the bridge exposed the account pin to its codec")
+	}
+}
+
 func TestProtocolBridgeKeepsKeySurfaces(t *testing.T) {
 	fresh(t)
 	calls := limitedUpstream(t, 0)

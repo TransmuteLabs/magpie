@@ -32,6 +32,8 @@ The gateway rejects its existing API namespaces, `/api`, `/_magpie`,
 agent-wrapper and WSL paths. Caller guards precede decode; normalized requests
 then pass through the normal canonical policy/accounting path. The codec
 cannot choose an administrative destination or caller identity.
+An explicit `X-Magpie-Account` stays with the host for canonical account
+selection. The codec and provider receive no account pin header.
 
 Ordinary built-in Chat directly uses the public `protocolext.Request` DTO
 and the Decode-compatible method in
