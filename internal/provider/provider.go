@@ -1343,6 +1343,11 @@ func allProvidersContext(ctx context.Context) providerInventory {
 	// the kept list is every build's: a list of this build's own, which
 	// the accounts are added to and ordered
 	out, picks := slices.Clone(own.own), own.picks
+	if own.timed {
+		// a key whose timed stop is over is on again for every reader at
+		// once, before the next write keeps it so (key_off_until.go)
+		wakeKeysDue(out, offClock())
+	}
 	accounts, complete := accountsContext(ctx)
 	for _, a := range accounts {
 		if _, taken := find(out, a.ID); taken || picks[a.ID].Hidden {
@@ -1366,6 +1371,9 @@ type ownFile struct {
 	own   []Provider
 	picks map[string]Provider
 	order []string
+	// timed: a key of own is off for a while (keysTimed), so a build
+	// looks for one whose time is up
+	timed bool
 }
 
 // ownStored is ownOf the file, parsed and normalized once until the file
@@ -1380,7 +1388,7 @@ func ownStored() (ownFile, error) {
 	if err != nil {
 		f, err := read()
 		own, picks := ownOf(f)
-		return ownFile{own, picks, f.Order}, err
+		return ownFile{own: own, picks: picks, order: f.Order, timed: keysTimed(own)}, err
 	}
 	return f, nil
 }
@@ -1391,7 +1399,7 @@ func parseOwn(b []byte) (ownFile, error) {
 		return ownFile{}, err
 	}
 	own, picks := ownOf(f)
-	return ownFile{own, picks, f.Order}, nil
+	return ownFile{own: own, picks: picks, order: f.Order, timed: keysTimed(own)}, nil
 }
 
 // ownOf is f's providers of the user's own, and the model picks it keeps
