@@ -7,7 +7,8 @@
 // in the provider editor's list moves or changes size when one is picked,
 // unpicked, or picked first out of none picked (#681's path, which flips
 // every served chip at once). Chromium and WebKit, wide and narrow, in
-// every language; the API is faked here.
+// every language; the API is faked here. With some picked, the chips are
+// measured once "Show the other n" has drawn them all (#4388).
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");

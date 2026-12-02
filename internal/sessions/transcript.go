@@ -62,7 +62,7 @@ func HasTranscript(agent string) bool {
 		return false
 	}
 	switch agent {
-	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "omp", "cursor", "opencode", "zcode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes":
+	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "stepcode", "omp", "cursor", "opencode", "zcode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes":
 		return true
 	}
 	return false

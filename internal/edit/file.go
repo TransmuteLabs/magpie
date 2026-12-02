@@ -128,6 +128,29 @@ func WriteAtomic(path string, data []byte) error {
 	return WriteAtomicChecked(path, data, nil, nil)
 }
 
+// Batch writes many files as WriteAtomic does and reaps the temp files
+// earlier writes left beside them once, in Reap, rather than after each
+// file: reaping lists the file's folder, so files written one by one into
+// a folder of thousands read it thousands of times (an import of 18,000
+// memories spent three quarters of its minutes listing their folder).
+type Batch struct{ written []string }
+
+// WriteAtomic writes path as WriteAtomic does, leaving the reaping to Reap.
+func (b *Batch) WriteAtomic(path string, data []byte) error {
+	return writeAtomicChecked(path, data, nil, nil, false, nil, func(target string) {
+		b.written = append(b.written, target)
+	})
+}
+
+// Reap removes the stale temp files beside every file b wrote, listing
+// each folder once.
+func (b *Batch) Reap() {
+	steady.RemoveStaleTemps(b.written...)
+	b.written = nil
+}
+
+func reapWritten(path string) { steady.RemoveStaleTemps(path) }
+
 type AtomicPublication struct {
 	Info         fs.FileInfo
 	Body         []byte
@@ -135,18 +158,18 @@ type AtomicPublication struct {
 }
 
 func WriteAtomicChecked(path string, data []byte, check func() error, published *AtomicPublication) error {
-	return writeAtomicChecked(path, data, check, published, false, nil)
+	return writeAtomicChecked(path, data, check, published, false, nil, reapWritten)
 }
 
 func WritePrivateAtomicChecked(path string, data []byte, check func() error, published *AtomicPublication) error {
-	return writeAtomicChecked(path, data, check, published, true, nil)
+	return writeAtomicChecked(path, data, check, published, true, nil, reapWritten)
 }
 
 func RestoreAtomicChecked(path string, data []byte, check func() error, original fs.FileInfo) error {
-	return writeAtomicChecked(path, data, check, nil, false, original)
+	return writeAtomicChecked(path, data, check, nil, false, original, reapWritten)
 }
 
-func writeAtomicChecked(path string, data []byte, check func() error, published *AtomicPublication, private bool, original fs.FileInfo) error {
+func writeAtomicChecked(path string, data []byte, check func() error, published *AtomicPublication, private bool, original fs.FileInfo, onWrite func(string)) error {
 	path, err := Target(path)
 	if err != nil {
 		return err
@@ -192,7 +215,7 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 			if err != nil {
 				return err
 			}
-			steady.RemoveStaleTemps(path)
+			onWrite(path)
 			return nil
 		}
 		// A file that can't be opened for writing (mode 0444, or read-only
@@ -271,7 +294,7 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 	if published != nil {
 		*published = AtomicPublication{Info: publishedInfo, Body: data}
 	}
-	steady.RemoveStaleTemps(path)
+	onWrite(path)
 	return nil
 }
 

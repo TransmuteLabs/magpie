@@ -35,7 +35,8 @@ type Entry struct {
 }
 
 type Generation struct {
-	ContextWindowSize int `json:"contextWindowSize,omitempty"`
+	ContextWindowSize int             `json:"contextWindowSize,omitempty"`
+	Modalities        json.RawMessage `json:"modalities,omitempty"`
 }
 
 type Custom struct {

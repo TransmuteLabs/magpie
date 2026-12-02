@@ -106,6 +106,9 @@ type Quota struct {
 	AsOf          *time.Time `json:"asOf,omitempty"` // the cached reading's time, nil for a new one
 	// ReadDeferred says no request was made this time, rather than one failed.
 	ReadDeferred bool `json:"readDeferred,omitempty"`
+	// ReadWhenAsked: AsOf is the reading the user last asked for
+	// (SubscriptionQuota's)
+	ReadWhenAsked bool `json:"readWhenAsked,omitempty"`
 	// ReadError is why the reading AsOf stands in for failed.
 	ReadError string `json:"readError,omitempty"`
 	// ReadAt is when the windows or balance shown were read, nil when not
@@ -284,7 +287,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 			q.Actions = nil
 		}
 		last := readings[index].LastServedAt
-		r := Quota{Provider: q.Provider, Name: q.Name, Kind: q.Kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadError: q.ReadError,
+		r := Quota{Provider: q.Provider, Name: q.Name, Kind: q.Kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadWhenAsked: q.ReadWhenAsked, ReadError: q.ReadError,
 			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat,
 			LastServedAt: last, Last: last != nil && last.Equal(latest)}
 		// a pool's own windows stand in for the models' drawing on it,

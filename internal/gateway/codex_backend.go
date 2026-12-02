@@ -1454,6 +1454,11 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		// page's row tells a /fast turn (priority) apart (Anotiaww on X)
 		tier := bodyServiceTier()
 		seat := Weighed{ID: "codex", Provider: "openai", Name: "OpenAI", Icon: "openai", Who: who, Kind: "account", Agent: "codex", Model: model}
+		// whose sign-in it is, for the Routing page to find the account's
+		// card on the Usage page by: what is left of it
+		if p, ok := codexRelayedAccount(base, r.Header, on); ok {
+			seat.User = p.Account.User
+		}
 		var link *TitleLink
 		if plan != nil && body == nil {
 			link = s.titlePrompts.observePlan(r, plan, metadata, kind, start)
@@ -1645,9 +1650,10 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			// dropped one, an item taken out) is its Before
 			var asking, asked, wrote atomic.Int64
 			traced := httptrace.WithClientTrace(attempt, nt.hooks(&asking, &asked, &wrote))
-			ctx := provider.ViaSignedIn(traced, "codex")
+			// through the model's own proxy, when the user gave it one
+			ctx := provider.ViaSignedInFor(traced, "codex", modelOf(body))
 			if on != nil {
-				ctx = on.Via(traced)
+				ctx = on.Via(provider.WithModel(traced, on.ID, modelOf(body)))
 			}
 			var reqBody io.Reader
 			if plan != nil && body == nil {
@@ -1687,6 +1693,18 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 					req.Header.Add("Accept", v)
 				}
 			}
+			if rest == "/responses" && base == provider.CodexBase {
+				// the model and tier the turn goes at, which magpie may
+				// have changed from Codex's (codexTiered,
+				// codexTierTakenOut), as Codex says them
+				provider.CodexRoutingHint(req.Header, body)
+			}
+			// the cookies the account's replies set (codex_cookies.go)
+			cookieAcct := ""
+			if acct, ok := codexRelayedAccount(base, r.Header, on); ok {
+				cookieAcct = codexTurnAccount(acct, req.Header)
+			}
+			sendCodexCookies(req, cookieAcct)
 			// left to the transport, the reply comes back plain for the usage in it
 			req.Header.Del("Accept-Encoding")
 			var policyErr error
@@ -1701,6 +1719,9 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				}
 				sentUp(r.Context(), wire, bodyLen())
 				response, err := s.client.Do(req)
+				if err == nil {
+					heardCodexCookies(cookieAcct, req, response)
+				}
 				return gotDown(r.Context(), response), err
 			}
 			if plan != nil && body == nil {

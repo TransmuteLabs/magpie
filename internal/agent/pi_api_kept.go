@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+
+	"github.com/yetone/magpie/internal/edit"
 )
 
 // The API Pi asks magpie's models on, set by hand in Pi's models.json,
@@ -120,4 +122,14 @@ func piCatalogAPIs(block map[string]any, raw, saved string, pick bool) string {
 
 	body, _ := json.Marshal(next)
 	return string(body)
+}
+
+// piAPIsKept applies the Pi-style API fields in another agent's catalog.
+func piAPIsKept(path string, block map[string]any) {
+	raw, _ := edit.GetJSON(path, "providers."+magpieID)
+	key := apisWantedKey(path)
+	saved := peek(key)[key]
+	if next := piCatalogAPIs(block, raw, saved, false); next != saved {
+		stash(map[string]string{key: next})
+	}
 }

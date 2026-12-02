@@ -2302,6 +2302,9 @@ async function buildInfo(id, key, strict, limit, quiet, signal) {
       ...(typeof m.decides === "boolean" ? { decides: m.decides } : was?.decides !== undefined ? { decides: was.decides } : {}),
       // and one that searches the web by itself, asked in plain words
       ...(typeof m.searches === "boolean" ? { searches: m.searches } : was?.searches !== undefined ? { searches: was.searches } : {}),
+      // and one its upstream runs a web search tool for, offered on its
+      // Anthropic or Responses API (#1836)
+      ...(typeof m.searchTool === "boolean" ? { searchTool: m.searchTool } : was?.searchTool !== undefined ? { searchTool: was.searchTool } : {}),
       // and its own few words (tagOf), as the models hook's are
       ...(typeof m.tag === "string" ? { tag: m.tag } : was?.tag !== undefined ? { tag: was.tag } : {}),
       // and the other APIs its vendor serves it on, by their AI SDK packages
@@ -2881,6 +2884,11 @@ function rowOf(id, a, keys, stored, p, own) {
         // a model that searches the web by itself, asked in plain
         // words, which magpie may search with for other models
         searches: m.searches === true,
+        // a model its upstream runs the web search tool a client offers
+        // for, on its Anthropic or Responses API, where the provider's
+        // other models don't (Command Code's, #1836): searches below
+        // the provider, model by model
+        searchTool: m.searchTool === true,
         // its own few words, drawn by its load badge ("" for none)
         tag: tagOf(m.tag),
         // the other APIs its vendor serves it on besides npm's, by their AI
@@ -3567,12 +3575,22 @@ async function load({ provider, account, proxy, providerOptions = scope.getStore
 //   }
 // Run in the account's scope, a token it renews is saved to that account.
 // A caller that gave up (signal) is what the hook is handed as its own
-// options, so a vendor read that supports stopping stops (#4678).
-async function usage({ provider, account, proxy }, signal) {
-  return via.run(proxy ?? "", () => usageOf(provider, account, signal))
+// options, so a vendor read that supports stopping stops (#4678). printOnly
+// goes to the hook in the same options: magpie asks so for the one reading
+// of agy's usage the user asked for, which agy-cli then makes with
+// `agy -p /usage` alone (plugins#1824).
+async function usage({ provider, account, proxy, printOnly }, signal) {
+  return via.run(proxy ?? "", () => usageOf(provider, account, signal, printOnly === true))
 }
 
-async function usageOf(provider, account, signal) {
+// usageOptions are the options a usage hook is handed: none when there
+// is nothing to say, as before either was
+function usageOptions(signal, printOnly) {
+  if (signal === undefined && !printOnly) return undefined
+  return printOnly ? { ...(signal === undefined ? {} : { signal }), printOnly: true } : { signal }
+}
+
+async function usageOf(provider, account, signal, printOnly = false) {
   const a = auths().get(provider)?.auth
   if (typeof a?.usage !== "function") throw new Error(`${provider}'s plugin doesn't tell its usage`)
   const key = accountKey(provider, account)
@@ -3580,7 +3598,7 @@ async function usageOf(provider, account, signal) {
   await fresh(provider, key)
   const p = await infoOf(provider, key)
   const saved = savedAuth(key)
-  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), signal === undefined ? undefined : { signal }), saved)) ?? {}
+  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), usageOptions(signal, printOnly)), saved)) ?? {}
   const when = (v) => {
     if (v === undefined || v === null || v === "") return ""
     const d = new Date(typeof v === "number" && v < 1e11 ? v * 1000 : v)
@@ -3750,12 +3768,18 @@ async function checkinOf(provider, account) {
 // calls are the account's calls made outside magpie (the vendor's own
 // editor or CLI) from since on, for magpie's Usage page, as the plugin's
 // auth.calls gives them (magpie's own hook, which OpenCode ignores):
-//   auth.calls(getAuth, provider, {since, signal}) → {calls: [{
+//   auth.calls(getAuth, provider, {since, own, signal}) → {calls: [{
 //     rid (the vendor's id of the call: magpie counts each once),
 //     t (epoch ms), model, in (input tokens, cache apart), out,
 //     cache_read, cache_write, cost? (USD, as the vendor priced it),
-//     session? (the conversation it was part of)
+//     session? (the conversation it was part of),
+//     own? (true: a call this plugin made for magpie's gateway, which
+//     counted it already)
 //   }]}
+// own is always true from this host: a plugin may then list its own calls
+// too, marked own, so magpie can tell the other computers sharing its
+// usage that the account's listing of them is counted here (plugins#1835).
+// A plugin given no own (an older magpie) leaves them out.
 // A call without an rid or a time is dropped. A hook that throws fails
 // the reading: magpie asks again from the same time.
 // Run in the account's scope, a token it renews is saved to that account.
@@ -3770,7 +3794,7 @@ async function callsOf(provider, account, since, signal) {
   if (!readAuth()[key]) throw new Error("not signed in")
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  const r = (await inScope(provider, key, () => a.calls(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { since: Number(since) || 0, ...(signal === undefined ? {} : { signal }) }))) ?? {}
+  const r = (await inScope(provider, key, () => a.calls(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { since: Number(since) || 0, own: true, ...(signal === undefined ? {} : { signal }) }))) ?? {}
   const num = (v) => (typeof v === "number" && isFinite(v) ? Math.max(0, v) : 0)
   const text = (v) => (typeof v === "string" ? v : "")
   return {
@@ -3786,6 +3810,7 @@ async function callsOf(provider, account, since, signal) {
         cache_write: Math.round(num(c.cache_write)),
         cost: typeof c.cost === "number" && isFinite(c.cost) && c.cost >= 0 ? c.cost : null,
         session: text(c.session),
+        own: c.own === true,
       })),
   }
 }

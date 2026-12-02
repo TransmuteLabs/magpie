@@ -237,6 +237,8 @@ var others = []*Agent{
 	// Sessions lists those as Raft's (internal/sessions/raft.go), while
 	// their requests say "pi (…)" and are Pi's
 	{ID: "raft", Name: "Raft", Icon: "generic"},
+	// The Amp usage plugin reports its calls under this client ID (#6158)
+	{ID: "amp", Name: "Amp", Icon: "amp-color"},
 	// CatPaw (Meituan's CatPaw IDE) runs its agent on its own models;
 	// Sessions lists its conversations (internal/sessions/catpaw.go). Its
 	// icon is the app's own, CatPawAI.icns of catpawai.dmg, cut to its tile
@@ -252,10 +254,26 @@ var others = []*Agent{
 	// <gateway>/agent/infinitary/v1, as memory is by its token. Its icon is
 	// the app's own packaging/build/icon.png at 64px, inside an SVG (#8465).
 	{ID: "infinitary", Name: "Infinitary", Icon: "infinitary-color"},
+	// Proval (seoes/proval) is a code-review server the user points at a
+	// model provider in its own web dashboard, kept in its database, so
+	// there is no config magpie can write. Its model calls go out with the
+	// User-Agent "Proval" and nothing after it (apps/api/src/agent/llm/
+	// sender.ts, createLLMFetch), which is its id, matched whole as a name,
+	// so it needs no UA prefix that a longer name could start with. Its
+	// model list goes out as the OpenAI SDK's own ("OpenAI/JS 4.x"), which
+	// only the key magpie-proval names. The icon is Proval's own mark,
+	// packages/asset/mark.svg, its corners rounded as its dashboard draws it
+	// (Norcleeh on Discord).
+	{ID: "proval", Name: "Proval", Icon: "proval-color"},
 	// Magpie Memory reading conversations into memories: its requests are
 	// made as memdistill.Agent, by its token and never a User-Agent, and
 	// drawn with the brain the Library's Memory tab has (the owner, 11-12)
 	{ID: "memory", Name: "Memory", Icon: "memory"},
+	// Hindsight (vectorize-io/hindsight) is an OpenAI-compatible memory
+	// backend called by its own app and agent. It isn't an agent magpie
+	// configures, but its requests are a first-class Usage and Routing client
+	// drawn with Hindsight's own mark (#6177)
+	{ID: "hindsight", Name: "Hindsight", Icon: "hindsight", Aliases: []string{"hindsight-agent"}, UA: []string{"hindsight"}},
 }
 
 // Clients is everyone whose requests the gateway knows by name: every
@@ -436,6 +454,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		obsidian(home, cfg),
 		tuanjieCowork(home),
 		newMax(home),
+		popAgent(home),
 		piDesktop(home),
 		liveAgent(home),
 		raycast(home),
@@ -825,6 +844,7 @@ func magpieProviderJSONOn(shape, catalog, gw, api string) any {
 		if ms == nil {
 			ms = []map[string]any{}
 		}
+		// a type the user set in place of openai stays (protocolKept)
 		return map[string]any{"type": "openai", "name": "magpie", "base_url": gw + "/v1", "api_key": keyAt(gw), "models": ms}
 	case "pi":
 		return piProviderOn(catalog, models, gw, "")
@@ -1874,6 +1894,17 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		Telemetry: telemetry,
 		ID:        id, Name: name, Icon: id, Bin: id, Dir: dir, Path: path, Spelled: prefixed,
 		Restore: before.restore,
+		// providers.magpie outlives the model fields that brought it in, for
+		// sessions started with --model magpie/... (#8392): while it is
+		// there the agent stays connected, its catalog kept current by Sync,
+		// and Disconnect takes it out
+		Joined: func() bool {
+			_, has := edit.GetJSON(modelsPath, "providers."+magpieID)
+			return has
+		},
+		Unwire: func() error {
+			return applyPiPlan(id, dir, renderExtension, struct{}{}, builtinpi.PlanDisconnect, settingsFile, catalogFile)
+		},
 		Check: func() string {
 			if p, _ := get("defaultProvider"); p != magpieID {
 				return ""
@@ -1939,9 +1970,8 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				Set: func(v string) error {
 					if v == "" {
 						reset := func(_ string, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
-							config := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(settings.Files[0].Body)))
-							keep := id == "pi" && piOnMagpie(config.Get(piSubagentKey).String())
-							return builtinpi.PlanModelReset(keep, settings)
+							// Explicit launches and saved sessions still use the catalog.
+							return builtinpi.PlanModelReset(true, settings)
 						}
 						if err := applyPiPlan(id, dir, renderExtension, v, reset, settingsFile, catalogFile); err != nil {
 							return err
@@ -2037,8 +2067,6 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					selection.Refresh = func(current string) any {
 						return piBlockKept(modelsPath, current, block(), false, updates)
 					}
-				case wasVia:
-					selection.DropCatalog = current.Get("defaultProvider").String() != magpieID
 				}
 				plan, err := builtinpi.PlanSubagent(selection, sdk.ActionSettings{Files: snapshots.Files[:2]})
 				if err != nil {
@@ -2383,8 +2411,15 @@ func crushIn(at place) *Agent {
 // crushAt is Crush with its config at path and its data file at data,
 // reaching the gateway as at does.
 func crushAt(at place, path, data string) *Agent {
-	block := func() any { return magpieProviderJSONAt("crush", "crush", at.gw()) }
-	provider := theirsKept(path, "providers."+magpieID, block, "models")
+	const slot = "providers." + magpieID
+	block := func(current string) any {
+		value := magpieProviderJSONAt("crush", "crush", at.gw())
+		return theirsKeptValue(current, protocolKeptValue(current, "type", crushServed, value), "models")
+	}
+	provider := func() any {
+		current, _ := edit.GetJSON(path, slot)
+		return block(current)
+	}
 	get := func(k string) (string, bool) { return edit.GetJSON(path, k) }
 	set := func(kvs ...edit.KV) error { return edit.SetJSON(path, kvs...) }
 	pick := func(k string) (string, bool) {
@@ -2490,7 +2525,7 @@ func crushAt(at place, path, data string) *Agent {
 		},
 		ListOnly: true,
 		Sync: func() error {
-			return syncKeptJSON(path, "providers."+magpieID, block, "models")
+			return syncJSONFrom(path, slot, func(config gjson.Result) any { return block(config.Get(slot).String()) })
 		},
 		Fields: []Field{
 			{Key: "model", Label: "large", Get: pairGet(pick, "models.large.provider", "models.large.model"), Set: setter("models.large.provider", "models.large.model"), Options: opts("model")},

@@ -1206,6 +1206,7 @@ func Dirs() []string {
 		{WorkBuddyAIDir(), filepath.Join(WorkBuddyAIDir(), "projects")},
 		{CodeBuddyDir(), filepath.Join(CodeBuddyDir(), "projects")},
 		{OmpDir(), filepath.Join(OmpDir(), "sessions")},
+		{StepCodeDir(), filepath.Join(StepCodeDir(), "sessions")},
 		{FactoryDir(), filepath.Join(FactoryDir(), "sessions")},
 		{CursorDir(), filepath.Join(CursorDir(), "chats")},
 		{cursorDataDir(), filepath.Join(cursorDataDir(), "projects")},
@@ -2599,7 +2600,7 @@ func parserFor(agent string) sessionParser {
 		return sessionParser{whole: parseCursor}
 	case "codex":
 		return sessionParser{line: codexBody}
-	case "pi", "raft", "cindy", "omp":
+	case "pi", "raft", "cindy", "stepcode", "omp":
 		return sessionParser{line: piParse}
 	case "workbuddy", "workbuddy-ai", "codebuddy":
 		return sessionParser{line: workbuddyLine}

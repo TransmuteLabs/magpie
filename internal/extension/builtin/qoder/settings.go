@@ -198,6 +198,12 @@ func preferences(prefs, model, effort string) map[string]any {
 }
 
 func keptProvider(current string, want map[string]any) any {
+	if value := gjson.Get(current, "protocol"); value.Type == gjson.String {
+		switch value.String() {
+		case "openai", "openai-responses":
+			want["protocol"] = value.String()
+		}
+	}
 	if name := gjson.Get(current, "displayName").String(); strings.TrimSpace(name) != "" {
 		want["displayName"] = name
 	}

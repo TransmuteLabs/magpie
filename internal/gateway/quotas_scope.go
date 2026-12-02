@@ -162,7 +162,7 @@ func (s *quotaScope) cards(ctx context.Context, cs []provider.SubscriptionQuota)
 // shows the key's own limit, not that nothing was read here, which a
 // refresh wouldn't change.
 func writeCards(ctx context.Context, w http.ResponseWriter, r *http.Request, s *quotaScope) {
-	all := provider.CachedCardsContext(ctx, time.Now())
+	all := provider.PeerCardsContext(ctx, time.Now())
 	if quotaRequestDone(ctx, w, r) {
 		return
 	}

@@ -838,7 +838,7 @@ func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool
 		if refused != nil {
 			msg = refused.Why
 		}
-		log.Printf("refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, msg)
+		log.Printf("refused %s %s from %s: %s", r.Method, r.URL.Path, PeerText(r), msg)
 		writeError(w, provider.Chat, http.StatusUnauthorized, msg)
 		return r, false
 	}
@@ -886,7 +886,7 @@ func appendUsage(r *http.Request, rec usage.Record) {
 	who := access.Caller(r.Context())
 	rec.CallerKeyID, rec.CallerKeyName, rec.CallerIssuerID = who.KeyID, who.KeyName, who.IssuerID()
 	rec.Local = local(r)
-	rec.ClientIP = clientIP(r)
+	rec.ClientIP, rec.ClientFwd = clientIP(r), clientFwd(r)
 	if watch, _ := r.Context().Value(observedKey{}).(*observed); watch != nil && watch.ledgerCovered {
 		rec.Watched = true
 	}

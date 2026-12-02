@@ -647,8 +647,12 @@ func touch(ids []string, at time.Time) {
 	}
 }
 
-// putDown puts ops down, each file whole (written through a temp file).
+// putDown puts ops down, each file whole (written through a temp file),
+// and reaps the temp files earlier writes left beside them once, at the
+// end (edit.Batch): an import writes thousands into one folder.
 func putDown(ops []op) error {
+	var w edit.Batch
+	defer w.Reap()
 	for _, o := range ops {
 		id, md := strings.CutSuffix(o.Name, ".md")
 		if !(md && validID(id) || o.Name == metaName) {
@@ -666,7 +670,7 @@ func putDown(ops []op) error {
 				return err
 			}
 		}
-		if err := edit.WriteAtomic(p, []byte(o.Data)); err != nil {
+		if err := w.WriteAtomic(p, []byte(o.Data)); err != nil {
 			return err
 		}
 		if err := cut(); err != nil {

@@ -420,6 +420,8 @@ func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) 
 	in.UsageCleared = cur.UsageCleared
 	// and the clients it counts as agents, set there too (#1958)
 	in.ClientAgents = cur.ClientAgents
+	// and the providers its Overview shows inside another's card, set there
+	in.UsageBound = cur.UsageBound
 	// how agents' lists name models, set on its own for the agents to be told
 	in.PlainNames, in.PlainOwnNames = cur.PlainNames, cur.PlainOwnNames
 	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)

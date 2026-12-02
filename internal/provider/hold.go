@@ -352,11 +352,15 @@ func HeldContext[T any](ctx context.Context, key string, build func() T) T {
 
 // heldCall is a build in flight, for the callers that miss it together.
 type heldCall struct {
-	done chan struct{}
+	// building ends with the build. heldFlight is the whole process's, so
+	// its waiters can be outside a test's synctest bubble the build is in,
+	// or in one it isn't: they wait through inFlight, not on a channel the
+	// builder made (#8086).
+	building *inFlight
 	// v is what it built, and fresh says nothing was written meanwhile
 	// (Changed, a plugin's change, filememo.Forget, another environment):
 	// what a caller waiting on it would have built itself. Both are set
-	// before done is closed.
+	// before building is unlocked.
 	v     any
 	fresh bool
 }
@@ -427,7 +431,7 @@ func heldOfContext[T any](ctx context.Context, key string, build func() T) (zero
 			return build()
 		}
 	}
-	c := &heldCall{done: make(chan struct{})}
+	c := &heldCall{building: newInFlight()}
 	heldFlight[key] = c
 	gen, fgen, env := held.gen, filememo.Gen(), held.env
 	held.Unlock()
@@ -439,7 +443,7 @@ func heldOfContext[T any](ctx context.Context, key string, build func() T) (zero
 			delete(heldFlight, key)
 		}
 		held.Unlock()
-		close(c.done)
+		c.building.end()
 	}()
 	v := build()
 	held.Lock()
@@ -461,10 +465,12 @@ func heldOfContext[T any](ctx context.Context, key string, build func() T) (zero
 // wait waits for the build to end, for d at most, and says whether it
 // ended.
 func (c *heldCall) waitContext(ctx context.Context, d time.Duration) bool {
+	ended, stop := c.building.ended()
+	defer stop()
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
-	case <-c.done:
+	case <-ended:
 		return true
 	case <-ctx.Done():
 		return false
@@ -583,11 +589,15 @@ func armStaleSweep() {
 }
 
 // staleArmLocked arms the sweep d from now, unless one is armed sooner.
-// staleFor is held.
+// staleFor is held. A next already past is armed over: a sweep armed
+// inside a test's synctest bubble is on the bubble's clock (from
+// 2000-01-01) and never runs once the bubble ends, and its next, always
+// before now outside it, would keep every later arm from arming.
 func staleArmLocked(d time.Duration) {
 	d = max(d, 10*time.Millisecond)
-	at := time.Since(staleEpoch) + d
-	if staleFor.next != 0 && at >= staleFor.next {
+	now := time.Since(staleEpoch)
+	at := now + d
+	if staleFor.next != 0 && staleFor.next > now && at >= staleFor.next {
 		return
 	}
 	staleFor.next = at

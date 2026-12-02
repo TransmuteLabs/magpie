@@ -140,6 +140,11 @@ type Model struct {
 	// itself when asked in plain words (m.searches: Trae's search model),
 	// which magpie may then search with for other models.
 	Searches bool `json:"searches,omitempty"`
+	// SearchTool is set by the plugin on a model its upstream runs a web
+	// search tool for, offered on the model's Anthropic or Responses API
+	// (m.searchTool): Provider.Searches for that model alone, for a
+	// provider only some of whose models search (Command Code's, #1836).
+	SearchTool bool `json:"searchTool,omitempty"`
 	// Tag is the plugin's own few words on the model (m.tag: "1M context",
 	// "fast, cheap"), drawn beside its load badge to tell it apart (Axel
 	// Burks on Discord). The host gives it as one line of plain text of at
@@ -731,6 +736,17 @@ func WaitListed(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 	}
+}
+
+// Relisting is whether the plugins are being listed again after a change
+// of them or their sign-ins, and the answer isn't in: what Cached gives
+// meanwhile is the list from before the change. A sign-in just made had
+// its provider offer the models from before it, its defaults, until a
+// page read again once the listing was in (#8562).
+func Relisting() bool {
+	provMu.Lock()
+	defer provMu.Unlock()
+	return provDone != nil && !provGood
 }
 
 // ProxyFor is the proxy choice (netproxy.With's) of the provider's
@@ -1862,6 +1878,8 @@ func AccountCheckin(ctx context.Context, provider, account string) (Checkin, err
 // auth.calls said it: RID is the vendor's id of it, T its time (epoch ms),
 // In the input tokens with the cache apart, Cost its USD price as the
 // vendor gave it (nil when not said), Session the conversation it was in.
+// Own is a call the plugin made for magpie's gateway, listed only so magpie
+// knows the account's listing of it is counted here (plugins#1835).
 type OutsideCall struct {
 	RID        string   `json:"rid"`
 	T          int64    `json:"t"`
@@ -1872,6 +1890,7 @@ type OutsideCall struct {
 	CacheWrite int64    `json:"cache_write"`
 	Cost       *float64 `json:"cost"`
 	Session    string   `json:"session"`
+	Own        bool     `json:"own"`
 }
 
 // AccountCalls asks the plugin for account's calls of provider made
@@ -1886,7 +1905,23 @@ func AccountCalls(ctx context.Context, provider, account string, since time.Time
 
 // AccountUsage asks the plugin for account's usage of provider.
 func AccountUsage(ctx context.Context, provider, account string) (Usage, error) {
+	return accountUsage(ctx, provider, account, false)
+}
+
+// AccountUsagePrintOnly is AccountUsage with printOnly in the hook's
+// options: agy-cli reads with `agy -p /usage` alone then, never agy acp
+// or agy's TUI (plugins#1824). magpie asks so for the one reading of agy's
+// usage the user asks for; a plugin that doesn't know it reads as usual.
+func AccountUsagePrintOnly(ctx context.Context, provider, account string) (Usage, error) {
+	return accountUsage(ctx, provider, account, true)
+}
+
+func accountUsage(ctx context.Context, provider, account string, printOnly bool) (Usage, error) {
 	var u Usage
-	err := Call(ctx, "usage", map[string]any{"provider": provider, "account": account, "proxy": proxyOf(ctx)}, &u)
+	params := map[string]any{"provider": provider, "account": account, "proxy": proxyOf(ctx)}
+	if printOnly {
+		params["printOnly"] = true
+	}
+	err := Call(ctx, "usage", params, &u)
 	return u, err
 }

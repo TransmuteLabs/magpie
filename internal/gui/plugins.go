@@ -151,6 +151,9 @@ type pluginEntryJSON struct {
 	Serves []string `json:"serves,omitempty"`
 	// AutoUpdated is the update magpie made to it by itself lately
 	AutoUpdated *plugin.Updated `json:"autoUpdated,omitempty"`
+	// Looked is when npm or its repository was last asked for its newest
+	// version, and whether that ask got an answer: its page's Last checked
+	Looked *plugin.Look `json:"looked,omitempty"`
 	// Auto is whether magpie updates it by itself (plugin.AutoUpdates):
 	// the user's own choice (Entry's autoUpdate), else magpie's default
 	Auto bool `json:"auto"`
@@ -385,6 +388,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 			break
 		}
 	}
+	looks := plugin.PendingUpdates().Looked
 	for _, e := range l.Plugins {
 		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), Pinned: plugin.Pinned(e.Spec)}
 		if plugin.Gateway(plugin.Target(e.Spec)) != "" {
@@ -410,6 +414,9 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		}
 		if u, ok := plugin.LastUpdated(plugin.Name(e.Spec), time.Now().Add(-autoUpdatedFor)); ok && !plugin.IsPath(e.Spec) {
 			j.AutoUpdated = &u
+		}
+		if lk, ok := looks[e.Spec]; ok && !plugin.IsPath(e.Spec) {
+			j.Looked = &lk
 		}
 		if m, ok := mws[e.Spec]; ok {
 			j.Middleware = &m
@@ -836,15 +843,30 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, map[string]string{"dir": dir})
 	})
-	// Check each installed plugin's update source without installing anything.
+	// Check installed plugin update sources without installing anything.
 	mux.HandleFunc("POST /api/plugins/check", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Spec string }
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			fail(rw, err)
+			return
+		}
+		var only []string
+		if in.Spec != "" {
+			if !slices.ContainsFunc(plugin.Load().Plugins, func(e plugin.Entry) bool { return e.Spec == in.Spec }) {
+				fail(rw, errors.New("no plugin "+in.Spec))
+				return
+			}
+			only = []string{in.Spec}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		var checks []plugin.VersionCheck
 		var checkErr error
 		var wait sync.WaitGroup
-		wait.Go(func() { checks, checkErr = checkSDKPlugins(ctx) })
-		c := plugin.CheckNow(ctx)
+		if len(only) == 0 {
+			wait.Go(func() { checks, checkErr = checkSDKPlugins(ctx) })
+		}
+		c := plugin.CheckNow(ctx, only...)
 		wait.Wait()
 		out := map[string]any{"at": c.At, "plugins": append(c.Plugins, checks...), "state": pluginsState(ctx, w)}
 		if checkErr != nil {

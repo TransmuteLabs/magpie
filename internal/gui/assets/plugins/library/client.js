@@ -8,6 +8,37 @@
 // up, open and relang read the library again, redraw draws it again as it
 // is, and close, dirty and discard are what app.js asks of it before the
 // reader leaves it.
+// libWay: a row's way to give agents magpie's own server name in the
+// Library, or to turn it on; none in gateway mode (#2091, matrix0487).
+// Settings' rows draw it (app.js, plugins/search), at render time, once
+// app.js is up.
+function libWay(name, label, cls) {
+  if (gatewayMode) return [];
+  const libOff = featuresOff.has("library");
+  const go = el("button", "link " + cls, libOff ? t("Turn on the Library") : label);
+  go.type = "button";
+  go.onclick = async () => {
+    if (!libOff) {
+      if (await show("library") !== false) magpie.call("library", "server", name);
+      return;
+    }
+    go.disabled = true;
+    try {
+      const next = await api("plugins/builtin", { id: "library", on: true });
+      if (state.settings) state.settings.builtins = next;
+      applyFeatures(next);
+      status(t("The Library is on"), "ok", 1500);
+      renderSettings();
+    } catch (err) {
+      go.disabled = false;
+      status(t(err.message), "err");
+    }
+  };
+  const line = el("div", "sub lib-way");
+  line.append(go);
+  return [line];
+}
+
 magpie.plugin("library", (ctx) => {
   let page = null;
   let loading = null;    // the read open started, which server waits for
@@ -756,7 +787,7 @@ magpie.plugin("library", (ctx) => {
     if (changing) return false;
     changing = true;
     const ev = window.event;
-    const pressed = ev?.type === "click" && ev.target?.closest?.("button:not(.lib-switch):not(.lib-radio):not(.lib-route)");
+    const pressed = ev?.type === "click" && ev.target?.closest?.("button:not(.lib-switch):not(.lib-route)");
     const held = [...document.querySelectorAll("#view-library button, #modal.lib button")].filter((b) => !b.disabled);
     for (const b of held) b.disabled = true;
     page.setAttribute("aria-busy", "true");
@@ -1297,6 +1328,8 @@ magpie.plugin("library", (ctx) => {
   let dist = null;       // /api/memory/distill: conversations read into memory
   let distPoll = 0;
   let sem = null;        // /api/memory/semantic: search by meaning (memembed)
+  let cm = null;         // /api/memory/claudemem: claude-mem's memories not here yet (#8642)
+  let cmBusy = false;
   let semPoll = 0;
   let memRank = null;    // {q, status, ids}: the search's ranking by meaning, best first
   let rankT = 0;
@@ -1332,7 +1365,7 @@ magpie.plugin("library", (ctx) => {
     memLoading = true;
     try {
       const days = window.memStatsCard?.days?.() ?? 7;
-      [mem, dist, sem] = await Promise.all([api("memory?statsDays=" + days), api("memory/distill").catch(() => null), api("memory/semantic").catch(() => null)]);
+      [mem, dist, sem, cm] = await Promise.all([api("memory?statsDays=" + days), api("memory/distill").catch(() => null), api("memory/semantic").catch(() => null), api("memory/claudemem").catch(() => null)]);
     } catch (e) {
       status(e.message, "err");
     }
@@ -1380,10 +1413,16 @@ magpie.plugin("library", (ctx) => {
   const memTags = (s) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
   function openMemory(m) {
     memRemoving = null;
-    if (!m) { memOpen = "new"; memDraft = { text: "", why: "", tags: "", kind: "preference", scope: memScope || "global" }; return; }
+    if (!m) { memOpen = "new"; memDraft = { text: "", why: "", tags: "", kind: "preference" }; memDraft.scope = memNewScope(memDraft.kind); return; }
     memOpen = m.id;
     memDraft = { text: m.text, why: m.why || "", tags: (m.tags || []).join(", "), kind: m.kind, scope: m.scope };
   }
+  // where a new memory of kind k holds until the user picks (#8188), as
+  // memory_save and memdistill keep it (memory.DefaultScope): everywhere
+  // for the kinds /api/memory names, else the project the list is
+  // narrowed to; narrowed to none, everywhere. The filter finds memories,
+  // it doesn't put them somewhere.
+  const memNewScope = (k) => memScope.startsWith("project:") && !(mem.globalKinds || []).includes(k) ? memScope : "global";
   async function saveMemory() {
     if (!memDraft || !memDraft.text.trim()) return;
     const isNew = memOpen === "new";
@@ -1417,6 +1456,7 @@ magpie.plugin("library", (ctx) => {
     card.append(row);
     if (dist) card.append(distillRow(), dreamRow());
     if (sem) card.append(semRow());
+    if (cm?.error || cm?.new > 0) card.append(claudeMemRow());
     if (!lib.servers.some((s) => s.name === "magpie-memory")) {
       const r = el("div", "row lib-row lib-memtools");
       const w = el("div", "who");
@@ -1818,6 +1858,38 @@ magpie.plugin("library", (ctx) => {
       distWatch();
     }, 2000);
   }
+  // claude-mem's memories (#8642): offered while some aren't here yet,
+  // imported To review with their dates and projects; one that can't be
+  // read says why
+  function claudeMemRow() {
+    const r = el("div", "row lib-row lib-memclaudemem");
+    const w = el("div", "who");
+    w.append(el("div", "name", "claude-mem"));
+    w.append(el("div", "sub" + (cm.error ? " err" : ""), cm.error || (cm.new === 1 ? t("1 memory to import") : t("{n} memories to import", { n: cm.new }))));
+    r.append(glyph(GLYPH.down), w);
+    if (cm.error) return r;
+    // thousands take a minute: it says so, and a redraw meanwhile keeps it
+    const go = button(cmBusy ? t("Importing…") : t("Import"), "action lib-cmimport", async () => {
+      if (cmBusy) return;
+      cmBusy = true;
+      redrawRow(".lib-memclaudemem", claudeMemRow);
+      let n = 0;
+      try {
+        if (await memChange("memory/claudemem", {}, "")) {
+          n = mem.imported || 0;
+          status(n === 1 ? t("Imported 1 memory to review") : t("Imported {n} memories to review", { n }), "ok", 6000);
+          if (n) memStatus = "candidate";
+        }
+        cm = await api("memory/claudemem").catch(() => null);
+      } finally {
+        cmBusy = false;
+      }
+      render();
+    });
+    go.disabled = cmBusy;
+    r.append(go);
+    return r;
+  }
   // a poll's news drawn in its own row of the memory card, so the
   // memories under it, and the one open to edit, stay as they are
   function redrawRow(sel, make) {
@@ -1884,7 +1956,8 @@ magpie.plugin("library", (ctx) => {
       return b;
     };
     const line = el("div", "lib-memline");
-    line.append(pick(kindName, d.kind, MEM_KINDS, "Kind", (v) => { d.kind = v; }), pick(scopeName, d.scope, memScopes(true), "Where it applies", (v) => { d.scope = v; }));
+    // a new one's place follows its kind until the user picks one
+    line.append(pick(kindName, d.kind, MEM_KINDS, "Kind", (v) => { d.kind = v; if (!m && !d.scopePicked) d.scope = memNewScope(v); }), pick(scopeName, d.scope, memScopes(true), "Where it applies", (v) => { d.scope = v; d.scopePicked = true; }));
     const tg = input(d.tags, t("Tags, separated by commas"));
     tg.className = "lib-memtags grow";
     tg.dataset.lib = "memtags:" + (m ? m.id : "new");
@@ -2822,6 +2895,8 @@ magpie.plugin("library", (ctx) => {
   }
 
   function iv() { return lib.instructions; }
+  // the agents switched on to read the shared instructions, as chips take them
+  const readers = () => lib.instructions.agents.filter((a) => a.on && !a.unseen).map((a) => ({ id: a.agent, name: a.name, icon: a.icon, asleep: a.asleep }));
   const setOf = (id) => lib.instructions.sets.find((x) => x.id === id);
   const setName = (x) => x.name || t("Default");
   function unsavedTexts() {
@@ -2879,8 +2954,9 @@ magpie.plugin("library", (ctx) => {
     body.append(intro(agentless()
       ? t("A magpie on another computer that adds this one as a provider, with Use its skills and prompts on, takes these sets, and its agents read them.")
       : t("Write it once: every agent switched on below reads it before each conversation, in its own instructions file.")));
-    // the sets of shared instructions: one is on, the one the agents read;
-    // a set opens to be edited (#106)
+    // the sets of shared instructions, each on or off and for the agents
+    // it is given to, read in this order (FremontDango on Discord, as
+    // skills are); a set opens to be edited (#106)
     const card = el("div", "list lib-list lib-sets");
     const ttl = el("div", "lib-cardhead");
     ttl.append(glyph(GLYPH.doc), el("b", "", t("Shared instructions")), el("span", "grow"), el("span", "note", "Markdown · " + (/^Mac/.test(navigator.platform) ? "⌘S" : "Ctrl+S")));
@@ -2900,12 +2976,13 @@ magpie.plugin("library", (ctx) => {
     if (agentless()) { body.append(bar); return; }
 
     const rh = el("div", "row-head");
-    // which set the agents switched on read, said where they're switched
+    // which sets the agents switched on read, said where they're switched
     // on (Fate: a set made and written was read by none, the Default being
     // the one in use)
-    const inUse = (iv.sets || []).find((x) => x.active) || (iv.sets || [])[0];
+    const onSets = (iv.sets || []).filter((x) => x.on);
     rh.append(el("span", "label", t("Agents")));
-    if (inUse) rh.append(el("span", "note lib-reads", t("They read {name}", { name: setName(inUse) }) + ((inUse.text || "").trim() ? "" : " · " + t("Empty"))));
+    if (!onSets.length) rh.append(el("span", "note lib-reads", t("Every set is off")));
+    else rh.append(el("span", "note lib-reads", t("They read {name}", { name: onSets.map(setName).join(", ") }) + (onSets.some((x) => (x.text || "").trim()) ? "" : " · " + t("Empty"))));
     rh.append(el("span", "grow"), el("span", "note", t("magpie writes its part between two marker lines — the rest of each file stays yours")));
     body.append(rh);
     const list = el("div", "list lib-list");
@@ -2928,30 +3005,26 @@ magpie.plugin("library", (ctx) => {
   function setRow(x) {
     const isOpen = openSet === x.id;
     const text = texts[x.id] ?? x.text;
-    const row = el("div", "row lib-row click lib-set" + (isOpen ? " open" : "") + (x.active ? " on" : ""));
-    const pick = el("button", "lib-radio" + (x.active ? " on" : ""));
-    pick.setAttribute("role", "radio");
-    pick.setAttribute("aria-checked", x.active ? "true" : "false");
-    pick.title = x.active ? t("The agents switched on below read this set") : t("Switch the agents to this set");
-    pick.onclick = (e) => {
-      e.stopPropagation();
-      if (x.active) return;
-      const c = { activate: x.id };
+    const row = el("div", "row lib-row click lib-set" + (isOpen ? " open" : "") + (x.on ? " on" : ""));
+    // given to some of the agents switched on, it says which
+    const given = (x.agents || []).filter((id) => readers().some((a) => a.id === id));
+    const sw = toggle(!!x.on, t("The agents read {name}", { name: setName(x) }), (on) => {
+      const c = { setsOn: { [x.id]: on } };
       const tx = unsavedTexts();
       if (Object.keys(tx).length) c.texts = tx;
-      change("instructions/save", c, t("The agents read {name} now", { name: setName(x) })).then((ok) => { if (ok) for (const k of Object.keys(tx)) delete texts[k]; });
-    };
+      change("instructions/save", c, on ? t("{name} is on", { name: setName(x) }) : t("No agent reads {name} now", { name: setName(x) })).then((ok) => { if (ok) { for (const k of Object.keys(tx)) delete texts[k]; renderSaveBars(); } });
+    });
     const who = el("div", "who");
     who.append(el("div", "name", setName(x)));
     const first = text.split("\n").find((l) => l.trim()) || "";
     who.append(el("div", "sub", first ? first.replace(/^#+\s*/, "") : t("Empty")));
     const tags = el("div", "lib-tags");
-    if (x.active) tags.append(tag(t("In use"), "", t("The agents switched on below read this set")));
+    if (x.on && given.length) tags.append(tag(given.map(nameOf).join(", "), "lib-setfor"));
     if (x.file) tags.append(tag(t("Your file"), "", t("Kept in {path}, not in the library: edits there reach the agents, and Save writes there", { path: tilde(x.file) })));
     if (text !== x.text) tags.append(tag(t("Not saved yet"), "warn"));
     const chev = el("span", "chev");
     chev.append(svg(CHEV_R, 11, 1.7));
-    row.append(pick, who, tags, chev);
+    row.append(who, tags, sw, chev);
     row.onclick = () => { openSet = isOpen ? null : x.id; removingSet = null; render(); };
     if (!isOpen) return [row];
 
@@ -2988,8 +3061,20 @@ magpie.plugin("library", (ctx) => {
       if (twice.length) det.append(el("p", "lib-aside lib-twice", t(twice.length > 1 ? "{agents} read this file themselves too: switch them off below so they don't read it twice." : "{agents} reads this file itself too: switch it off below so it doesn't read it twice.", { agents: twice.map((a) => a.name).join(", ") })));
     }
     det.append(ta);
+    // on, it is for the agents lit here, out of those switched on below;
+    // none lit switches it off
+    if (x.on && readers().length) {
+      const all = readers();
+      const lit = given.length ? given : all.map((a) => a.id);
+      const r = el("div", "row lib-row lib-setagents");
+      r.append(el("div", "who"));
+      r.append(agentChips(all, lit, (next) => {
+        const c = next.length ? { setAgents: { [x.id]: next } } : { setsOn: { [x.id]: false } };
+        change("instructions/save", c, next.length ? t("{name} is for {agents}", { name: setName(x), agents: next.map(nameOf).join(", ") }) : t("No agent reads {name} now", { name: setName(x) }));
+      }));
+      det.append(r);
+    }
     const acts = el("div", "lib-acts");
-    if (!x.active) acts.append(button(t("Switch the agents to this set"), "action lib-use", () => pick.onclick({ stopPropagation() {} })));
     if (x.id !== "default") {
       // its text goes with it, so a second click says so and does it
       const sure = removingSet === x.id;
@@ -3000,7 +3085,6 @@ magpie.plugin("library", (ctx) => {
         openSet = null;
         change("instructions/save", { remove: x.id }, t("{name} removed", { name: setName(x) }));
       });
-      if (x.active) { rm.disabled = true; rm.title = t("Switch the agents to another set before removing this one"); }
       acts.append(rm);
       if (sure) acts.append(button(t("Cancel"), "", () => { removingSet = null; render(); }));
     }
@@ -3018,10 +3102,10 @@ magpie.plugin("library", (ctx) => {
       const name = nm.value.trim();
       if (!name) return;
       const id = "s" + Date.now().toString(36);
-      // the set in use empty, the new one is read from then on (as the
+      // no set on with text, the new one is read from then on (as the
       // library does it)
-      const inUse = (iv().sets || []).find((x) => x.active);
-      const said = !inUse || (inUse.text || "").trim() ? t("{name} added — switch the agents to it when it's ready", { name }) : t("{name} added — the agents read it", { name });
+      const read = (iv().sets || []).some((x) => x.on && (x.text || "").trim());
+      const said = read ? t("{name} added — switch it on when it's ready", { name }) : t("{name} added — the agents read it", { name });
       const create = { id, name };
       if (file && file.value.trim()) create.file = file.value.trim();
       if (await change("instructions/save", { create }, said)) {
@@ -3080,11 +3164,13 @@ magpie.plugin("library", (ctx) => {
       const agents = lib.instructions.agents.filter((x) => (x.agent === a.agent ? on : x.on)).map((x) => x.agent);
       let done = t("Taken out of {agent}'s file", { agent: a.name });
       if (on && dirty()) done = t("{agent} is on — save to write the new text into its file", { agent: a.name });
-      else if (on && !iv().shared.trim() && !(a.extra || "").trim()) {
-        const sets = iv().sets || [], inUse = sets.find((x) => x.active) || sets[0];
-        done = inUse && sets.some((x) => (x.text || "").trim())
-          ? t("{agent} is on, but it reads {name}, which is empty — switch the agents to the set they should read", { agent: a.name, name: setName(inUse) })
+      else if (on && !(a.extra || "").trim()) {
+        const sets = iv().sets || [];
+        const reads = sets.filter((x) => x.on && (!x.agents?.length || x.agents.includes(a.agent)));
+        if (!reads.some((x) => (x.text || "").trim())) done = sets.some((x) => (x.text || "").trim())
+          ? t("{agent} is on, but the sets it reads are empty — switch on the one it should read", { agent: a.name })
           : t("{agent} is on — it gets the shared instructions once there are some", { agent: a.name });
+        else done = t("{agent} reads the shared instructions now", { agent: a.name });
       }
       else if (on) done = t("{agent} reads the shared instructions now", { agent: a.name });
       if (a.asleep) done = asleepSaid;
@@ -4293,9 +4379,12 @@ magpie.plugin("library", (ctx) => {
     who.append(nm, healthEl(s.name));
     const sub = el("div", "sub mono", serverLine(s));
     sub.title = serverLine(s);
-    who.append(noteSub(s.note, sub, serverLine(s)), ...(s.bridge ? [twinsEl(s.name)] : []), toolsEl(s.name));
-    // its calls this week, where magpie sees them; a click shows them
-    row.append(mark(s.icon, s.transport === "stdio" ? GLYPH.cmd : GLYPH.web), who, ...(picking ? [] : [callsEl(s)]), ...removeAct(() => confirmRemoveServer(s)),
+    who.append(noteSub(s.note, sub, serverLine(s)), ...(s.bridge ? [twinsEl(s.name)] : []));
+    // its calls this week, where magpie sees them; a click shows them.
+    // The tools its status opens are a line of their own under the row,
+    // the row's width (KwenSiu on X: in the name's column they took about
+    // half of it, beside nothing)
+    row.append(mark(s.icon, s.transport === "stdio" ? GLYPH.cmd : GLYPH.web), who, toolsEl(s.name), ...(picking ? [] : [callsEl(s)]), ...removeAct(() => confirmRemoveServer(s)),
       // no agent to give it to: other apps reach it through the router
       ...(agentless() && !all.length ? [] : [agentChips(withGone(all, s.agents), s.agents, chipsChange("servers/agents", s.name, "servers", (x) => serverRow(x, all)), { problems: s.problems, blocked: sseBlocked(s), all: true })]),
       ...serverSwitch(s));
@@ -4528,11 +4617,7 @@ magpie.plugin("library", (ctx) => {
     // the click moves until the answer comes
     if (health.get(name) && !health.get(name).h && !box.hidden) return;
     box.hidden = !(toolsOpen.has(name) && list.length);
-    if (box.hidden) {
-      liftRow(box);
-      return box.replaceChildren();
-    }
-    toolsLift.observe(box);
+    if (box.hidden) return box.replaceChildren();
     const ul = el("ul", "lib-toollist");
     const off = toolsOffOf(name);
     for (const tl of list) {
@@ -4554,39 +4639,6 @@ magpie.plugin("library", (ctx) => {
     foot.append(el("span", "grow"), button(t("Check again"), "", () => recheck(name)));
     parts.push(foot);
     box.replaceChildren(...parts);
-  }
-  // A server's chips and switch stay where they were when its tools open
-  // (the owner): the list makes the row taller, and the row centres what
-  // it holds, so they would sit half the list lower. Those on the name's
-  // line are moved back up by what the row grew past its closed height;
-  // on a narrow window they are on a line of their own and stay there.
-  // translate moves them without changing the row, so measuring again
-  // sees the same layout.
-  const toolsLift = new ResizeObserver((entries) => entries.forEach((e) => liftRow(e.target)));
-  function liftRow(box) {
-    const who = box.parentElement, row = who?.parentElement;
-    if (!row || !box.isConnected) return toolsLift.unobserve(box);
-    const others = [...row.children].filter((c) => c !== who);
-    let up = 0, line = [];
-    if (!box.hidden) {
-      toolsLift.observe(box);
-      const cs = getComputedStyle(row), top = box.getBoundingClientRect().top, w = who.getBoundingClientRect(), wt = w.top;
-      // centred beside the name's column (the picture sits at the top
-      // already), not on a line under it
-      const centred = (c) => { const a = getComputedStyle(c).alignSelf; return a === "center" || (a === "auto" || a === "normal") && cs.alignItems === "center"; };
-      const beside = others.filter((c) => c.getBoundingClientRect().top + (c._lift || 0) < w.bottom);
-      line = beside.filter(centred);
-      const pad = cs.boxSizing === "border-box" ? parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) : 0;
-      const head = top - wt - parseFloat(getComputedStyle(box).marginTop);
-      const closed = Math.max(head, (parseFloat(cs.minHeight) || 0) - pad, ...beside.map((c) => c.offsetHeight));
-      up = Math.max(0, Math.round(who.offsetHeight - closed) / 2);
-    } else toolsLift.unobserve(box);
-    for (const c of others) {
-      const by = line.includes(c) ? up : 0;
-      if ((c._lift || 0) === by) continue;
-      c._lift = by;
-      c.style.translate = by ? `0 ${-by}px` : "";
-    }
   }
   // Each tool has a switch (nf1qaz2w on Discord): one turned off is left
   // out by the agents given the server that can leave out a single tool.
@@ -11443,7 +11495,11 @@ magpie.plugin("library", (ctx) => {
     // the whole repository, as Find skills reads it; the list's picks
     // carried over by the folder name the market installs by
     // read before: the sheet opens on it, as its card counts it
-    const adopt = (p) => {
+    // the list drawn again as read: unchanged till the reader ticks a box,
+    // so a sheet no one touched closes without asking Discard (@iXerol on
+    // X, the provider editor's late fields)
+    const settled = (f) => { const clean = !modalFormDirty(); f(); if (clean && ed.isConnected) markModalSaved(); };
+    const adopt = (p) => settled(() => {
       const byId = (id) => p.candidates.find((c) => c.name === id) || p.candidates.find((c) => c.path.split("/").pop() === id);
       const pick = new Set();
       for (const k of r.pick) {
@@ -11454,13 +11510,13 @@ magpie.plugin("library", (ctx) => {
       Object.assign(r, { found: p, pick });
       drawList();
       draw();
-    };
+    });
     const key = g.repo.toLowerCase();
     if (repoRead.has(key)) adopt(repoRead.get(key));
     api("library/skills/probe", { source: g.repo }).then((p) => {
       if (!p.candidates.length) {
         repoRead.delete(key);
-        if (ed.isConnected) { r.found = null; r.error = t("No SKILL.md found there"); draw(); }
+        if (ed.isConnected) settled(() => { r.found = null; r.error = t("No SKILL.md found there"); draw(); });
         return;
       }
       repoRead.set(key, p);
@@ -11469,8 +11525,7 @@ magpie.plugin("library", (ctx) => {
       if (ed.isConnected) adopt(p);
     }, (e) => {
       if (!ed.isConnected || r.found) return;
-      r.error = e.message;
-      draw();
+      settled(() => { r.error = e.message; draw(); });
     });
   }
 
@@ -11739,6 +11794,9 @@ magpie.plugin("library", (ctx) => {
       window.addEventListener("focus", quietLoad);
     },
     open: () => { askedTab = ""; return (loading = load("open")); },
+    // the tabs it shows, [id, name], for the phone's More before the page
+    // has drawn them (phonetabs.js)
+    tabs: () => shownTabs(),
     relang: () => load(),
     // one of the market's servers up close, from another page (Settings ›
     // Images' Magpie Image, #2091, Magpie Image Recognition, and Settings ›
@@ -11771,6 +11829,8 @@ magpie.plugin("library", (ctx) => {
     redraw: () => { if (lib) render(); },
     // the reader leaving the page: its dialog closed, and what isn't saved
     close: () => { if (modal) closeLibModal(true); else closeModal(); },
+    // whether its open dialog has changes to lose, as its own Cancel asks
+    modalDirty: () => !!(modal?.dirty?.() ?? modalFormDirty()),
     dirty: () => !!lib && (dirty() || memDirty()),
     discard: () => discard(true),
   });

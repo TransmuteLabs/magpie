@@ -100,8 +100,11 @@ func isolatedTests(m *testing.M) (int, error) {
 	// and speak HTTP: codex_socket_test's fakes speak the WebSocket
 	codexSocketOff.Store(true)
 	// Finding an inert CLI also prevents discovery from falling back to
-	// one installed at an absolute system path. Tests can prepend their
-	// own fakes, as fakeClaude does, and still use ordinary shell tools.
+	// one installed at an absolute system path. A machine's own Claude
+	// Code is passed over too: FindTools would otherwise compare its
+	// version with a test's fake by running the fake, which turns that
+	// version probe into an extra bridge run (#8274). Its PATH folder
+	// stays, so the other tools beside it remain usable.
 	// A test binary this one starts again (the cold-start redaction tests)
 	// runs the stand-ins its parent made: on macOS a newly written program
 	// waits for the system's first-run check, and under a full suite's load

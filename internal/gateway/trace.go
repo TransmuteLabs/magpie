@@ -57,8 +57,13 @@ type Route struct {
 	// address and its name when known; none for one made on this
 	// computer. The Routing page draws each computer's agent apart. The
 	// trace is told to this computer alone (gatewayTrace).
-	Client        string `json:"client,omitempty"`
-	ClientName    string `json:"clientName,omitempty"`
+	Client     string `json:"client,omitempty"`
+	ClientName string `json:"clientName,omitempty"`
+	// ClientFwd: the client the proxy at Client says it passed on (a
+	// forwarding header's address, forwardedFor), which the Routing page
+	// names the request by, as the proxy's word. Only shown: access and
+	// limits are judged by Client.
+	ClientFwd     string `json:"clientFwd,omitempty"`
 	imageTurn     string
 	imageCaller   string
 	imageProvider string
@@ -351,8 +356,9 @@ type Weighed struct {
 	Name     string  `json:"name"` // the provider's
 	Icon     string  `json:"icon,omitempty"`
 	Preset   string  `json:"preset,omitempty"`
-	Who      string  `json:"who,omitempty"` // the account, or the key's name or its masked self
-	Kind     string  `json:"kind"`          // "account", "key", or "provider" when it has one
+	Who      string  `json:"who,omitempty"`  // the account, or the key's name or its masked self
+	User     string  `json:"user,omitempty"` // whose a seat Who names by what it is ("Codex's own sign-in"): its Usage card's user
+	Kind     string  `json:"kind"`           // "account", "key", or "provider" when it has one
 	Agent    string  `json:"agent,omitempty"`
 	Plan     string  `json:"plan,omitempty"`
 	Model    string  `json:"model"`
@@ -469,11 +475,16 @@ type Weighed struct {
 	Unread string `json:"unread,omitempty"`
 	// SpendCap: held (Capped, at 100) as the key has spent the spend cap
 	// set on it, in USD: Spent of it over SpendPeriod (day, month or
-	// total, counted from SpendSince)
+	// total, counted from SpendSince). SpendAmount and SpendCur are the
+	// cap as the user typed it and its currency, a cap set in yuan told in
+	// yuan; SpendRate is the yuan a dollar counted at.
 	SpendCap    float64    `json:"spendCap,omitempty"`
 	Spent       float64    `json:"spent,omitempty"`
 	SpendPeriod string     `json:"spendPeriod,omitempty"`
 	SpendSince  *time.Time `json:"spendSince,omitempty"`
+	SpendAmount float64    `json:"spendAmount,omitempty"`
+	SpendCur    string     `json:"spendCur,omitempty"`
+	SpendRate   float64    `json:"spendRate,omitempty"`
 	// Credits: an account that goes on past its allowance on its credits
 	// (spendsCredits: a Codex account let spend them, a plugin's holding a
 	// trial's): all but used up, it still answers, and goes before those
@@ -841,7 +852,7 @@ func (t *trace) changed() {
 // told it: one begun without (begin alone) is told to no held key.
 func (t *trace) beginFor(req *http.Request, r Route) *Route {
 	r.CallerKey, r.CallerKeyName = callerKeyOf(req.Context())
-	r.Client, r.ClientName = clientOf(req)
+	r.Client, r.ClientName, r.ClientFwd = clientOf(req)
 	rt := t.begin(r)
 	noteRoute(req.Context(), rt)
 	return rt

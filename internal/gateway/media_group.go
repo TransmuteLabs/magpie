@@ -32,13 +32,7 @@ func mediaMembers(ref, kind string) (provider.Group, []provider.Member, bool) {
 		if g, ms, ok := provider.KindGroup(kind, ref, servesKind(kind)); ok {
 			return g, ms, true
 		}
-		serves := servesKind(kind)
-		return provider.FindGroupAlso(ref, func(p provider.Provider, model string) bool {
-			if p.IsExtension() {
-				return serves(p, model)
-			}
-			return offChatList(p, model)
-		})
+		return provider.FindGroupAlso(ref, keptByMediaGroup(kind))
 	}
 	if !bareRef(ref) {
 		return provider.Group{}, nil, false
@@ -47,6 +41,21 @@ func mediaMembers(ref, kind string) (provider.Group, []provider.Member, bool) {
 		return g, ms, true
 	}
 	return provider.Group{}, nil, false
+}
+
+// keptByMediaGroup is FindGroupAlso's test for a model beside its provider's
+// chat picks. Select none has no media picks either, so its member is kept
+// only when servesKind says that provider still serves the model's own API.
+// A provider with chat picks keeps a media model the chat list leaves out,
+// as before.
+func keptByMediaGroup(kind string) func(p provider.Provider, model string) bool {
+	serves := servesKind(kind)
+	return func(p provider.Provider, model string) bool {
+		if p.IsExtension() || p.ServesNone() {
+			return serves(p, model)
+		}
+		return offChatList(p, model)
+	}
 }
 
 // bareRef is whether ref names no provider: "embed-1", or a vendor's id

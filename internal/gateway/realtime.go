@@ -245,7 +245,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			up, code, err = s.dialRealtime(ctx, r, try.p, u, offered)
+			up, code, err = s.dialRealtime(provider.WithModel(ctx, try.p.ID, try.model), r, try.p, u, offered)
 		}
 		if err == nil {
 			c = try

@@ -125,6 +125,8 @@ type host struct {
 	mainMake    pendingMain
 	makingPanel bool
 	remoteMake  pendingRemote
+	// panelUsedOnce writes panelUsed once a run (usedPanel)
+	panelUsedOnce sync.Once
 	// the main window placed as it was last left (placeMain), and so shown
 	placed atomic.Pointer[application.WebviewWindow]
 
@@ -524,6 +526,10 @@ func Run(version string, showMain bool, link string) error {
 	// now, as the made-again path hasn't been run in a real window there.
 	if !panelOnFirstOpen(runtime.GOOS) {
 		h.panel = h.makePanel()
+	} else {
+		// unless it is opened here: then it is made a moment after start,
+		// so the first click finds its page drawn, not loading (panelAhead)
+		h.makePanelAhead(panelAheadAfter)
 	}
 	// So is its main window, when magpie starts without it (at login,
 	// `magpie tray`, or for the panel): it is made by openMain when first
@@ -658,9 +664,13 @@ func Run(version string, showMain bool, link string) error {
 		h.tray.SetIcon(icon)
 	}
 	if runtime.GOOS == "linux" {
+		// every size of the bird, each hinted for it, once the tray is up
+		go keepTrayBirds(h.tray)
 		go watchTrayScheme(func(light bool) {
-			icon, _ := trayIconFor("linux", light)
-			h.tray.SetIcon(icon)
+			if !setTrayBirds(h.tray, light) {
+				icon, _ := trayIconFor("linux", light)
+				h.tray.SetIcon(icon)
+			}
 		})
 	}
 	h.tray.SetMenu(menu)
@@ -1072,6 +1082,7 @@ func (h *host) togglePanelNow() {
 			hideWebview(h.panel)
 			return
 		}
+		h.usedPanel() // made ahead from the next start on (panelAhead)
 		h.placeByIcon(h.panel)
 		showWebview(h.panel).Focus()
 		h.tellPanelSide()

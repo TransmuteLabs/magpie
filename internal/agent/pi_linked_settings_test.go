@@ -92,7 +92,7 @@ func TestPiLinkedModelResetRollsBackWhenCatalogChanges(t *testing.T) {
 	path := filepath.Join(client.Dir, "models.json")
 	writeFile(t, client.Path, settings)
 	writeFile(t, path, catalog)
-	target, err := edit.Target(path)
+	target, err := edit.Target(client.Path)
 	if err != nil {
 		t.Fatal(err)
 	}

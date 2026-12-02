@@ -235,6 +235,7 @@ func qoderProviderAt(agent, model, v1 string) map[string]any {
 		}
 		ms = append(ms, e)
 	}
+	// a protocol the user set in place of openai stays (protocolKept)
 	return map[string]any{"displayName": "magpie", "protocol": "openai", "baseUrl": v1,
 		"apiKey": agentKeyAt(agent, v1), "model": model, "models": ms}
 }

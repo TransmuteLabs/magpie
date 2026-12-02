@@ -109,7 +109,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.emulateMedia({ colorScheme: scheme });
         await page.waitForTimeout(200);
         const { colors: c, elements: e } = await palette(page, { card: "#lanList", text: "#lanList .lan-address-row .name",
-          key: "#lanList .lan-url", copy: "#lanList .lan-address-row .copy" });
+          key: "#lanList .lan-address-row .lan-url", copy: "#lanList .lan-address-row .copy" });
         assert.equal(e.card.bg, c.card);
         assert.equal(e.text.color, c.fg);
         assert.equal(e.key.color, c["fg-2"]);

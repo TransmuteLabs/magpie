@@ -852,7 +852,7 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 	}
 	public := q.zenPublic()
 	var wires map[string]string
-	if public {
+	if public || p.atOpenCodeGo() {
 		wires = settings.Shared().Wires()
 	}
 	off := disabledNow() // a model the user disabled is never asked (#1867)
@@ -881,7 +881,9 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 	} {
 		for _, pool := range pools {
 			for _, m := range pool {
-				if public && !q.OpenCodeFree(UpstreamNameAsIn(wires, p.ID, m.ID, p.SentIDAt(m.ID, ""))) {
+				sent := UpstreamNameAsIn(wires, p.ID, m.ID, p.SentIDAt(m.ID, ""))
+				// A Go key's probe must ask a model served by Go itself.
+				if public && !q.OpenCodeFree(sent) || !public && p.ZenFreeOnGo(sent) {
 					continue
 				}
 				if !p.DecidesModel(m.ID) && !off(p.ID, m.ID) && !slices.Contains(skip, m.ID) && want(m.ID) && sees(m.ID) {
@@ -1125,6 +1127,9 @@ func (p Provider) v1Missable(proto Protocol) string {
 
 func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body []byte, model string, wait time.Duration) (r Result) {
 	ctx = WithModel(ctx, p.ID, model) // the model's own headers, as its requests carry
+	if ModelProxy(p.ID, model) != "" {
+		ctx = p.Via(ctx) // and its own proxy (modelproxy.go)
+	}
 	r = Result{Protocol: proto, Model: model}
 	if model == "" {
 		r.Error = "no model to try: expose one, or refresh the model list"

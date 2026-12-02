@@ -230,7 +230,13 @@ func (p Provider) ListedAPIs(model string) []Protocol {
 	// models.dev says which, in the list of the gateway its URL is at,
 	// whatever catalog the provider was saved with (#1215)
 	if p.IsOpenCode() {
-		for _, c := range p.openCodeCatalogs() {
+		cats := p.openCodeCatalogs()
+		if p.ZenFreeOnGo(model) {
+			// one of Zen's free models, asked at Zen's free tier
+			// (opencode_go_zen.go)
+			cats = []string{"opencode"}
+		}
+		for _, c := range cats {
 			if a := catalog.APIOf(c, model); a != "" {
 				return []Protocol{Protocol(a)}
 			}
@@ -959,6 +965,14 @@ func writeClaudeCredential(loc claudeCredentialLocation, c claudeCredentials) er
 // ~/.local/bin on Windows too, #839), else the one magpie downloaded
 // (claudecode.Find); a var so tests can fake it.
 var claudeExecutable = claudecode.Find
+
+// ClaudeExecutableForTest has the account-status read use find until the
+// returned restore is called.
+func ClaudeExecutableForTest(find func() string) (restore func()) {
+	old := claudeExecutable
+	claudeExecutable = find
+	return func() { claudeExecutable = old }
+}
 
 // claudeIdentity asks Claude Code itself which account is active. Its credential
 // blob intentionally contains tokens and plan metadata but no display identity;

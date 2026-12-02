@@ -99,6 +99,56 @@ async function lit(page, name) {
     return n / (p.length / 4);
   }, [a, b]);
 }
+// Which two cards pass through each other, now: for each pair of cards in
+// sight that aren't near parallel, the line their planes meet on, clipped
+// to each card; a stretch inside both over 2% of a card's width is a
+// crossing. Runs in the page, on the deck's own P, Q and S.
+const CHECK = () => {
+  const d = window.__deck, { P, Q, S, CW, CH } = d, N = P.length;
+  const rot = (q, x, y, z) => { const ix = q.w * x + q.y * z - q.z * y, iy = q.w * y + q.z * x - q.x * z, iz = q.w * z + q.x * y - q.y * x, iw = -q.x * x - q.y * y - q.z * z; return [ix * q.w + iw * -q.x + iy * -q.z - iz * -q.y, iy * q.w + iw * -q.y + iz * -q.x - ix * -q.z, iz * q.w + iw * -q.z + ix * -q.y - iy * -q.x]; };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const vis = [];
+  // the lifted card is drawn in a pass of its own over the deck: it never
+  // shows through one
+  const up = d.lifted ? d.lifted() : -1;
+  for (let i = 0; i < N; i++) if (S[i] > 0.05 && i !== up) vis.push(i);
+  const C = {};
+  for (const i of vis) C[i] = { c: [P[i].x, P[i].y, P[i].z], u: rot(Q[i], 1, 0, 0), v: rot(Q[i], 0, 1, 0), n: rot(Q[i], 0, 0, 1), hu: CW / 2 * S[i], hv: CH / 2 * S[i], r: 0.595 * S[i] };
+  vis.sort((a, b) => C[a].c[0] - C[b].c[0]);
+  const clip = (A, p, dd) => {
+    let lo = -1e9, hi = 1e9;
+    for (const [ax, h] of [[A.u, A.hu], [A.v, A.hv]]) {
+      const o = dot(sub(p, A.c), ax), k = dot(dd, ax);
+      if (Math.abs(k) < 1e-9) { if (Math.abs(o) > h) return null; continue; }
+      let t0 = (-h - o) / k, t1 = (h - o) / k; if (t0 > t1) [t0, t1] = [t1, t0];
+      lo = Math.max(lo, t0); hi = Math.min(hi, t1);
+    }
+    return lo < hi ? [lo, hi] : null;
+  };
+  const hits = [];
+  for (let a = 0; a < vis.length; a++) {
+    const A = C[vis[a]];
+    for (let b = a + 1; b < vis.length; b++) {
+      const B = C[vis[b]];
+      if (B.c[0] - A.c[0] > A.r + B.r) break;
+      const dc = sub(B.c, A.c);
+      if (dot(dc, dc) > (A.r + B.r) ** 2) continue;
+      const dd = cross(A.n, B.n), s = Math.hypot(...dd);
+      if (s < 0.07) continue; // near parallel: a pile, not a crossing
+      const dn = [dd[0] / s, dd[1] / s, dd[2] / s];
+      const h1 = dot(A.n, A.c), h2 = dot(B.n, B.c), c12 = dot(A.n, B.n), den = 1 - c12 * c12;
+      const k1 = (h1 - h2 * c12) / den, k2 = (h2 - h1 * c12) / den;
+      const p = [k1 * A.n[0] + k2 * B.n[0], k1 * A.n[1] + k2 * B.n[1], k1 * A.n[2] + k2 * B.n[2]];
+      const ia = clip(A, p, dn), ib = ia && clip(B, p, dn);
+      if (!ib) continue;
+      const len = Math.min(ia[1], ib[1]) - Math.max(ia[0], ib[0]);
+      if (len > 0.02 * Math.min(A.hu, B.hu) * 2) hits.push([vis[a], vis[b], +len.toFixed(3), +(Math.asin(Math.min(1, s)) * 57.3).toFixed(0)]);
+    }
+  }
+  return hits;
+};
 // the deck is still: wait on its own measure, not a duration
 const settle = (page, most = 0.01) => page.waitForFunction((m) => window.__deck.state.motion < m, most, { timeout: 30000, polling: 100 });
 const readOut = (page) => page.$eval(".dk-read", (r) => [r.querySelector(".dk-no").textContent, r.querySelector(".dk-name").textContent]);
@@ -190,6 +240,239 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         await ctx.close();
       }
     }
+  }
+  // No two cards ever cross, in any move of the deck, and every move comes
+  // to rest: each frame of each move is checked, and each move waits on the
+  // deck's own measure of what is left to go.
+  for (const width of [1280, 390]) {
+    const name = `${ename}-${width}-no-crossing`;
+    runs++;
+    const ctx = await browser.newContext({ viewport: { width, height: width > 600 ? 820 : 844 }, locale: "en", deviceScaleFactor: 1 });
+    await fakePictures(ctx);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    try {
+      await page.goto(`${base}/cards?lang=en`, { waitUntil: "load" });
+      await page.waitForFunction(() => window.__deck && window.__deck.big.size > 0, null, { timeout: 15000 });
+      await page.evaluate((src) => {
+        const check = eval("(" + src + ")");
+        window.__cross = { move: "deal", hits: {} };
+        const f = () => {
+          const c = window.__cross, h = check();
+          if (h.length) (c.hits[c.move] ||= []).push(h[0]);
+          requestAnimationFrame(f);
+        };
+        requestAnimationFrame(f);
+      }, CHECK.toString());
+      const box = await page.$eval("#dk-gl", (c) => { const r = c.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+      const flick = async (dx, dy) => {
+        await page.mouse.move(box[0], box[1]);
+        await page.mouse.down();
+        for (let k = 1; k <= 6; k++) { await page.mouse.move(box[0] + (dx * k) / 6, box[1] + (dy * k) / 6); await page.waitForTimeout(16); }
+        await page.mouse.up();
+      };
+      const unsettled = [];
+      const move = async (m, most, fn) => {
+        await page.evaluate((m) => { window.__cross.move = m; }, m);
+        await fn();
+        await page.waitForTimeout(150);
+        await settle(page, most).catch(() => unsettled.push(m));
+      };
+      await move("deal", 0.01, async () => {});
+      for (const m of ["book", "wheel", "spread", "sky"]) {
+        const most = m === "sky" ? 0.25 : 0.01, wh = m === "wheel";
+        if (m !== "book") await move(`to-${m}`, most, () => page.click(`.dk-modes button[data-m=${m}]`));
+        await move(`${m}-step`, most, () => page.keyboard.press("ArrowRight"));
+        await move(`${m}-keys`, most, async () => { for (let k = 0; k < 10; k++) { await page.keyboard.press("ArrowRight"); await page.waitForTimeout(40); } });
+        await move(`${m}-flick`, most, () => flick(wh ? 0 : -300, wh ? 300 : 0));
+        await move(`${m}-back`, most, () => flick(wh ? 0 : 300, wh ? -300 : 0));
+        await page.mouse.move(box[0], box[1]);
+        await move(`${m}-take`, 0.01, () => page.keyboard.press("Enter"));
+        await move(`${m}-drop`, most, () => page.keyboard.press("Escape"));
+      }
+      for (const [m, most] of [["book", 0.01], ["sky", 0.25], ["spread", 0.01], ["wheel", 0.01], ["book", 0.01]]) {
+        await move(`then-${m}`, most, () => page.click(`.dk-modes button[data-m=${m}]`));
+      }
+      const hits = await page.evaluate(() => window.__cross.hits);
+      const bad = Object.entries(hits).map(([m, h]) => `${m}: ${h.length} frames, e.g. cards ${h[0][0]} and ${h[0][1]} (${h[0][2]} long, ${h[0][3]}°)`);
+      assert.deepEqual(bad, [], `cards cross: ${bad.join("; ")}`);
+      assert.deepEqual(unsettled, [], `the deck never comes to rest after: ${unsettled.join(", ")}`);
+      assert.deepEqual(errors, []);
+      console.log(`ok ${name}`);
+    } catch (e) {
+      fails++;
+      console.log(`FAIL ${name}: ${e.message}`);
+      if (shots) await page.screenshot({ path: `${shots}/${name}-FAIL.png` }).catch(() => {});
+    }
+    await ctx.close();
+  }
+  // The card in the hand, turned far round, is never cut by the deck behind
+  // it: inside its own outline (the card drawn alone) the whole scene draws
+  // what it draws. 1920x960 is where 翻阅's pile is nearest it (a wider
+  // screen doesn't back the camera off); turned some 70 degrees, as a drag or
+  // a 翻面 on its way turns it, its far edge went into the pile.
+  for (const m of ["book", "wheel", "spread", "sky"]) {
+    const name = `${ename}-1920-${m}-turned`, most = m === "sky" ? 0.25 : 0.01;
+    runs++;
+    const ctx = await browser.newContext({ viewport: { width: 1920, height: 960 }, locale: "zh-CN", deviceScaleFactor: 1 });
+    await fakePictures(ctx);
+    const page = await ctx.newPage();
+    try {
+      await page.goto(`${base}/cards?lang=zh`, { waitUntil: "load" });
+      await page.waitForFunction(() => window.__deck && window.__deck.big.size > 0, null, { timeout: 15000 });
+      await page.click(`.dk-modes button[data-m=${m}]`);
+      await settle(page, most);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => { const d = window.__deck; return d.big.has(d.state.held) && d.big.get(d.state.held).w >= 640; }, null, { timeout: 8000 });
+      // the card itself still too (its turn as it came up), each time the
+      // same pose
+      const still = () => page.waitForFunction(() => window.__deck.state.hand < 2e-4, null, { timeout: 30000, polling: 100 });
+      await settle(page, most);
+      await still();
+      // a drag across the card turns it 0.0105 rad a pixel; held there.
+      // Until the page has taken the moves the card is still where it was,
+      // and still too, so it is waited for to have turned (most of the
+      // 1.26 rad) before it is waited for to stop: WebKit under load gave
+      // it a shot face on
+      const turn = () => { const d = window.__deck; return d.Q[d.state.held].toArray(); };
+      const q0 = await page.evaluate(turn);
+      await page.mouse.move(960, 480);
+      await page.mouse.down();
+      for (let k = 1; k <= 10; k++) await page.mouse.move(960 + k * 12, 480);
+      await page.waitForFunction((q0) => {
+        const d = window.__deck, q = d.Q[d.state.held];
+        const dot = Math.abs(q.x * q0[0] + q.y * q0[1] + q.z * q0[2] + q.w * q0[3]);
+        return 2 * Math.acos(Math.min(1, dot)) > 1;
+      }, q0, { timeout: 30000, polling: 100 });
+      await settle(page, most);
+      await still();
+      const shot = async (path) => (await page.screenshot(path ? { path } : {})).toString("base64");
+      const whole = await shot(shots && `${shots}/${name}.png`);
+      // alone, over a page of one bright colour (the canvas is see-through),
+      // so its outline is all of it, the black card's dark face too
+      await page.evaluate(() => { window.__deck.state.solo = true; document.body.style.background = "#f0f"; });
+      await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+      const alone = await shot(shots && `${shots}/${name}-alone.png`);
+      await page.evaluate(() => { window.__deck.state.solo = false; });
+      await page.$eval("#dk-gl", (c) => { c.style.visibility = "hidden"; });
+      const none = await shot();
+      await page.$eval("#dk-gl", (c) => { c.style.visibility = ""; });
+      await page.evaluate(() => { document.body.style.background = ""; });
+      await page.mouse.up();
+      const [card, off] = await page.evaluate(async (b64s) => {
+        let W = 0;
+        const [w, a, n] = await Promise.all(b64s.map(async (b64) => {
+          const im = new Image();
+          im.src = "data:image/png;base64," + b64;
+          await im.decode();
+          const cv = document.createElement("canvas");
+          cv.width = W = im.width; cv.height = im.height;
+          const x = cv.getContext("2d");
+          x.drawImage(im, 0, 0);
+          return x.getImageData(0, 0, im.width, im.height).data;
+        }));
+        const d = (p, q, i) => Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]);
+        // the card's outline, less its edge (smoothed over what is behind it)
+        const M = new Uint8Array(w.length / 4);
+        for (let j = 0; j < M.length; j++) M[j] = d(a, n, j * 4) > 24;
+        let card = 0, off = 0;
+        for (let j = 2 * W; j < M.length - 2 * W; j++) {
+          if (!(M[j] && M[j - 2] && M[j + 2] && M[j - 2 * W] && M[j + 2 * W])) continue;
+          card++;
+          if (d(w, a, j * 4) > 24) off++;
+        }
+        return [card, off];
+      }, [whole, alone, none]);
+      assert.ok(card > 20000, `the card in the hand isn't drawn: ${card} px`);
+      assert.ok(off / card < 0.01, `the deck cuts into the card in the hand: ${off} of its ${card} px`);
+      console.log(`ok ${name} (${off} of ${card} px differ)`);
+    } catch (e) {
+      fails++;
+      console.log(`FAIL ${name}: ${e.message}`);
+    }
+    await ctx.close();
+  }
+
+  // a black gold card's sides are black too, as the card page draws them:
+  // held, alone over one bright colour, and turned by a drag until it is
+  // narrowest (edge on), the ends of each of its rows are its side (the
+  // rest, in perspective, a sliver of a face), and they are dark and have
+  // no gold in them
+  {
+    const name = `${ename}-black-side`;
+    runs++;
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 1 });
+    await fakePictures(ctx);
+    const page = await ctx.newPage();
+    try {
+      await page.goto(`${base}/cards?lang=en`, { waitUntil: "load" });
+      await page.waitForFunction(() => window.__deck && window.__deck.big.size > 0, null, { timeout: 15000 });
+      const i = await page.evaluate(() => window.__deck.cards.findIndex((c) => window.magpieCard.tierOf(c) === "black"));
+      assert.ok(i >= 0, "no black gold card in the deck");
+      await page.evaluate((i) => { window.__deck.find(i); window.__deck.take(i); }, i);
+      await settle(page);
+      await page.waitForFunction(() => window.__deck.state.hand < 2e-4, null, { timeout: 30000, polling: 100 });
+      await page.evaluate(() => { window.__deck.state.solo = true; document.body.style.background = "#f0f"; });
+      await page.$eval("#dk-gl", (c) => { c.style.visibility = "hidden"; });
+      const none = (await page.screenshot()).toString("base64");
+      await page.$eval("#dk-gl", (c) => { c.style.visibility = ""; });
+      // in the page: of a shot against the one without the canvas, the
+      // card's columns, and where it covers the magenta whole (its
+      // outline's smoothing is magenta mixed in) the 6 pixels at each end
+      // of each row: how many, the gold ones among them and the brightest
+      const measure = (b64) => page.evaluate(async (b64s) => {
+        const [w, b] = await Promise.all(b64s.map(async (b64) => {
+          const im = new Image();
+          im.src = "data:image/png;base64," + b64;
+          await im.decode();
+          const cv = document.createElement("canvas");
+          cv.width = im.width; cv.height = im.height;
+          const x = cv.getContext("2d");
+          x.drawImage(im, 0, 0);
+          return x.getImageData(0, 0, im.width, im.height).data;
+        }));
+        const W = 1280, cols = new Set();
+        let n = 0, gold = 0, light = 0;
+        const on = (j) => Math.abs(w[j] - b[j]) + Math.abs(w[j + 1] - b[j + 1]) + Math.abs(w[j + 2] - b[j + 2]) >= 160;
+        for (let y = 0; y < w.length / 4 / W; y++) {
+          const row = [];
+          for (let x = 0; x < W; x++) if (on((y * W + x) * 4)) { row.push(x); cols.add(x); }
+          for (const x of new Set([...row.slice(0, 6), ...row.slice(-6)])) {
+            const j = (y * W + x) * 4;
+            n++;
+            if (w[j] - w[j + 2] > 14) gold++;
+            light = Math.max(light, w[j] + w[j + 1] + w[j + 2]);
+          }
+        }
+        return { cols: cols.size, n, gold, light };
+      }, [b64, none]);
+      const shot = async (path) => (await page.screenshot(path ? { path } : {})).toString("base64");
+      const frames = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+      // a drag across turns it; step until it is narrowest, then back to there
+      await page.mouse.move(640, 410);
+      await page.mouse.down();
+      let best = { cols: Infinity }, at = 0;
+      for (let x = 0; x <= 300; x += 5) {
+        await page.mouse.move(640 + x, 410);
+        await frames();
+        const m = await measure(await shot());
+        if (m.cols < best.cols) { best = m; at = x; }
+        else if (m.cols > best.cols + 40) break;
+      }
+      await page.mouse.move(640 + at, 410);
+      await frames();
+      const m = await measure(await shot(shots && `${shots}/${name}.png`));
+      await page.mouse.up();
+      assert.ok(m.cols < 120, `the card never turned edge on: ${m.cols} columns wide at best`);
+      assert.ok(m.n > 1500, `the card's side isn't drawn: ${m.n} px`);
+      assert.ok(m.gold / m.n < 0.03, `the black gold card's side is gold: ${m.gold} of its ${m.n} px`);
+      console.log(`ok ${name} (${m.cols} px wide, ${m.gold} of ${m.n} px gold, brightest ${m.light})`);
+    } catch (e) {
+      fails++;
+      console.log(`FAIL ${name}: ${e.message}`);
+    }
+    await ctx.close();
   }
   await browser.close();
 }

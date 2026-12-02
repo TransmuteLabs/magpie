@@ -34,7 +34,8 @@ func commandCodeIn(at place) *Agent {
 	configFile := extension.LinkedActionFile{Name: builtincommandcode.SettingsFile, Path: path}
 	catalogFile := extension.LinkedActionFile{Name: builtincommandcode.CatalogFile, Path: providers}
 	catalog := builtincommandcode.CatalogOptions{Value: func(current string) (any, bool) {
-		value := theirsKeptValue(current, ccProviderJSONAt(at.v1()), "models")
+		value := protocolKeptValue(current, "api", commandCodeServed, ccProviderJSONAt(at.v1()))
+		value = theirsKeptValue(current, value, "models")
 		return value, !sameJSON(current, value)
 	}}
 	return &Agent{
@@ -148,6 +149,7 @@ func ccProviderJSONAt(v1 string) any {
 		}
 		ms[m.ID] = e
 	}
+	// an api the user set in place of openai-completions stays (protocolKept)
 	return map[string]any{"name": "magpie", "api": "openai-completions", "baseURL": v1, "apiKey": false, "models": ms}
 }
 

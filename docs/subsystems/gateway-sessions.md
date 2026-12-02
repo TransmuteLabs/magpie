@@ -653,7 +653,10 @@ covers them), and `sessions/manage` carries the same as `reads`. OMP uses
 the same local store roots as Sessions, including configured paths and
 profile or XDG stores (`TestSessionReadsFindsOMPStores`). While
 `asked` is false the Sessions page shows the consent (`consentCard` in
-the sessions plugin): each agent found with a switch, off; Allow selected
+the sessions plugin, a card as wide as the gateway conversations card,
+which shows beside it since manage lists gateway sessions before any
+agent is read): each agent found a chip with its own switch, off, in a
+wrapping row, the buttons under it; Allow selected
 saves `all: false` with each agent picked or not, Allow all `all: true`.
 A choice with `all` false reads no agent it doesn't name. An agent off
 and found here is `new` in `found` unless it was turned off on its own:
@@ -663,8 +666,9 @@ Privacy row, `magpie sessions read off <agent>`) records it in
 agent found after the first choice, and one left off in that choice's
 list (Antigravity 2.0 beside agy CLI: baysonfox on X, whose app calls
 made without magpie were counted nowhere), are asked about once more:
-on the Sessions page (`laterCard`: Show their sessions sends each
-`true`, Keep off `false`) and above Usage › Requests' rows (`readsLater`
+on the Sessions page (`laterCard`, a card as wide as the gateway
+conversations card under it, its agents a wrapping row of chips beside
+the buttons: Show their sessions sends each `true`, Keep off `false`) and above Usage › Requests' rows (`readsLater`
 in the usage plugin's `page.js`: Count / Don't count, the same posts).
 An agent turned off in Settings before `kept` existed has no entry and
 is asked once (`TestSessionReadsUncheckedAgentAskedAgain`,
@@ -715,7 +719,16 @@ The stats' `keys` name these sessions too (`MergeExternalStats`), since
 Usage › Sessions lists only the keys it is given (linkaww on Discord: a
 Docker magpie in gateway mode listed almost none;
 `TestGatewayStatsNameTheGatewaySessions`,
-`TestGatewayModeStatsNameTheGatewaySessions`). Usage › Context's Tuned for
+`TestGatewayModeStatsNameTheGatewaySessions`). The stats are kept per
+range and read again behind once 10 s old (`statsForGen`), but the
+gateway's part follows the usage log at once: each range keeps its native
+stats, native keys and the log's version they were merged at
+(`statsBase`), and an ask after a call was written merges the gateway's
+sessions again onto them before answering (`gatewayNow`). Before, a new
+gateway session was in `/api/sessions` but not in the kept keys, so the
+page left it out until a later poll, and a Reload within seconds found
+nothing new (gakiclin1 on X: Requests kept updating, Sessions didn't;
+`TestStatsNameANewGatewaySessionAtOnce`). Usage › Context's Tuned for
 you is left out (`/api/tune` says `gateway: true`, and Use and Undo are
 refused): it replays this computer's agent files, so it said Claude Code
 made 0 requests (`TestTuneInGatewayModeIsLeftOut`,
@@ -1423,6 +1436,12 @@ out, so it never leaves this computer. CSV export, OTel and middleware
 points name their columns and don't carry it. `rowText` packs it, or the
 ledger's cache reads it back empty
 (`TestUsageRowsKeepTheClientsAddress`, `TestClientIPKeptHereNotShared`).
+Beside it, `Record.ClientFwd` keeps the client a proxy said it passed on
+(`clientFwd`, a forwarding header's address; justforlxz on X, magpie in a
+cluster behind an ingress). It is only shown, on the request's page as
+"192.168.50.5 via 10.42.0.7" with "as the proxy reported it" under the
+pointer, and is kept and left out wherever `ClientIP` is. Adding it to
+`rowText` re-keys the request cache, so every ledger rebuilds it once.
 A held key is refused (`refuseHeld`, 403 `provider.KeyHeldCode`) the
 quotas, their history, kept cards and refresh, and `/v1/magpie/concurrency`
 (#1981); `/v1/magpie/route` tells it only routes whose `callerKey` is its

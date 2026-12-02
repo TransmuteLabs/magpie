@@ -84,11 +84,27 @@ func PlanModel(model string, settings sdk.ActionSettings) (sdk.AgentPlan, error)
 }
 
 func PlanModelReset(keepCatalog bool, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+	return planModelReset(keepCatalog, false, settings)
+}
+
+// PlanDisconnect drops the gateway catalog and clears a gateway default
+// together. A default the user selected on another provider stays.
+func PlanDisconnect(_ struct{}, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+	return planModelReset(false, true, settings)
+}
+
+func planModelReset(keepCatalog, disconnect bool, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
 	if len(settings.Files) != 2 || settings.Files[0].Path != SettingsFile || settings.Files[1].Path != CatalogFile {
 		return sdk.AgentPlan{}, errors.New("Pi model reset requires settings and catalog snapshots")
 	}
-	file := settings.Files[0]
-	remove := []string{"defaultProvider", "defaultModel"}
+	file, catalog := settings.Files[0], settings.Files[1]
+	if clean := bytes.TrimSpace(jsonc.ToJSON(edit.TrimBOM(catalog.Body))); len(clean) != 0 && (!json.Valid(clean) || !gjson.ParseBytes(clean).IsObject()) {
+		return sdk.AgentPlan{}, edit.AtFile(catalog.Path, errors.New("invalid JSON/JSONC catalog object"))
+	}
+	var remove []string
+	if !disconnect || parseSettings(file.Body).Get("defaultProvider").String() == "magpie" {
+		remove = []string{"defaultProvider", "defaultModel"}
+	}
 	var set []edit.KV
 	if !keepCatalog {
 		patterns := Scope(parseSettings(file.Body).Get("enabledModels").Raw)

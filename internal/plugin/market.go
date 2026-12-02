@@ -101,7 +101,16 @@ var (
 	marketErr  error // why marketList isn't a list just fetched; nil when it is
 	npmMu      sync.Mutex
 	npmCache   map[string]npmEntry // nil until read from npmCacheFile
+	// npmFailed is why npm's last ask of each package got no answer, and
+	// when: the hourly update look's Last checked says why, as a Check
+	// does (npmSaid). In memory only; npmMu held.
+	npmFailed = map[string]npmFail{}
 )
+
+type npmFail struct {
+	err error
+	at  time.Time
+}
 
 // npmEntry is what npm said of a package, and when; kept on disk beside
 // the market's copy, so a magpie just started shows it before npm answers.
@@ -119,6 +128,11 @@ var (
 	npmEach      = 6 * time.Second
 	npmAll       = 8 * time.Second
 )
+
+// npmAsks are the asks of npm under way, for the tests to wait on: one
+// outlives the Info that started it when Info didn't wait for it, or
+// stopped waiting at npmAll.
+var npmAsks sync.WaitGroup
 
 func npmCacheFile() string { return filepath.Join(filepath.Dir(marketCache()), "plugin-npm.json") }
 
@@ -394,19 +408,27 @@ func infoWithin(ctx context.Context, names []string, age time.Duration) map[stri
 		if hold {
 			wg.Add(1)
 		}
+		npmAsks.Add(1)
 		go func(n string, hold bool) {
+			defer npmAsks.Done()
 			if hold {
 				defer wg.Done()
 			}
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			c, cancel := context.WithTimeout(bg, npmEach)
-			info, ok := npmInfo(c, n)
+			info, err := npmAsk(c, n)
 			cancel()
-			if !ok {
-				return // npm didn't answer: what it said last
+			if err != nil && !errors.Is(err, errNotFound) {
+				// npm didn't answer: what it said last, and why not
+				npmMu.Lock()
+				npmFailed[n] = npmFail{err, time.Now()}
+				npmMu.Unlock()
+				return
 			}
+			// not on npm: known, and kept, as no version
 			npmMu.Lock()
+			delete(npmFailed, n)
 			npmCached()[n] = npmEntry{info, time.Now()}
 			saveNPM()
 			npmMu.Unlock()
@@ -486,14 +508,6 @@ func repoURL(v any) string {
 		return ""
 	}
 	return s
-}
-
-func npmInfo(ctx context.Context, name string) (NPM, bool) {
-	info, err := npmAsk(ctx, name)
-	if err != nil {
-		return NPM{}, errors.Is(err, errNotFound) // not on npm: known, and kept
-	}
-	return info, true
 }
 
 // npmAsk is what npm says of the package now, or why it said nothing:
@@ -865,7 +879,11 @@ func installedOwn(spec string) (own struct {
 	Icon string `json:"icon"`
 	Name string `json:"name"`
 }) {
-	b, err := os.ReadFile(filepath.Join(Target(spec), "package.json"))
+	target := Target(spec)
+	if st, err := os.Stat(target); err == nil && !st.IsDir() {
+		target = filepath.Dir(target)
+	}
+	b, err := os.ReadFile(filepath.Join(target, "package.json"))
 	if err != nil {
 		return own
 	}

@@ -22,6 +22,9 @@ type memoryView struct {
 	// skills (memory.Suggest)
 	Suggestions []memory.Suggestion `json:"suggestions"`
 	Stats       *memory.Report      `json:"stats,omitempty"`
+	// GlobalKinds are the kinds a new memory holds everywhere by default,
+	// the others in the project the tab is narrowed to (memory.DefaultScope)
+	GlobalKinds []string `json:"globalKinds"`
 }
 
 func readMemory(statsDays int) (*memoryView, error) {
@@ -43,7 +46,7 @@ func readMemory(statsDays int) (*memoryView, error) {
 	if sg == nil {
 		sg = []memory.Suggestion{}
 	}
-	return &memoryView{Memories: ms, Projects: ps, Digest: on, DigestOmitWhy: snap.DigestOmitWhy, Agents: agents, Suggestions: sg, Stats: snap.Stats}, nil
+	return &memoryView{Memories: ms, Projects: ps, Digest: on, DigestOmitWhy: snap.DigestOmitWhy, Agents: agents, Suggestions: sg, Stats: snap.Stats, GlobalKinds: memory.GlobalKinds}, nil
 }
 
 // memoryChanged publishes the user's change to the agents' instructions
