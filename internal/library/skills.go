@@ -2385,6 +2385,9 @@ func skillsAgents(names, agents []string, on bool) (*Result, error) {
 				return fmt.Errorf("no skill called %s", name)
 			}
 		}
+		if !on {
+			agents = withTwins(agents, "skills") // twins.go
+		}
 		for _, s := range l.Skills {
 			if names != nil && !slices.Contains(names, s.Name) {
 				continue

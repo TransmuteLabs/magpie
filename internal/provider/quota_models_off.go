@@ -40,7 +40,7 @@ func WithModelsOffContext(ctx context.Context, qs []SubscriptionQuota) []Subscri
 		if !ok {
 			continue
 		}
-		all, serves, ok := cardModels(p, q)
+		all, serves, ok := cardModels(ctx, p, q)
 		if !ok {
 			continue
 		}
@@ -180,7 +180,7 @@ func (w QuotaWindow) countsAs(ws []QuotaWindow, model string, ids localIDs) bool
 // the provider, when the user picked (Models, Select none), and for the
 // account, when the user narrowed it (AccountServes). ok is false when it
 // serves every model, or the card's account can't be told.
-func cardModels(p Provider, q SubscriptionQuota) (all []string, serves func(string) bool, ok bool) {
+func cardModels(ctx context.Context, p Provider, q SubscriptionQuota) (all []string, serves func(string) bool, ok bool) {
 	ref, ok := cardAccount(p, q)
 	if !ok {
 		return nil, nil, false
@@ -190,7 +190,10 @@ func cardModels(p Provider, q SubscriptionQuota) (all []string, serves func(stri
 	if len(own) == 0 && !picked {
 		return nil, nil, false
 	}
-	l := KeptListing(p)
+	l := KeptListingContext(ctx, p)
+	if ctx.Err() != nil {
+		return nil, nil, false
+	}
 	seen := map[string]bool{}
 	add := func(id string) {
 		if id != "" && !seen[id] {

@@ -1,10 +1,15 @@
 package provider
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/yetone/magpie/internal/filelock"
 )
 
 // Axel Burks on Discord: an account's windows on the Overview and in the
@@ -50,6 +55,42 @@ func TestModelsOffRule(t *testing.T) {
 			t.Errorf("%s: off %v, want %v", c.why, got, c.off)
 		}
 	}
+}
+
+func TestQuotaCardModelsColdSDKListingHonorsDeadline(t *testing.T) {
+	host := fixtureExtensionProvider(t, true)
+	p := extensionAccounts()[0]
+	user := p.Account.User
+	p.AccountModels = map[string][]string{accountKey(user): {"m1"}}
+	q := SubscriptionQuota{Provider: p.ID, User: user, Windows: []QuotaWindow{{Name: "daily", Model: "m1"}}}
+	Changed()
+	unlock, held := filelock.Lock(filepath.Join(host.Namespace(), "private", ".lock"), time.Second)
+	if !held {
+		t.Fatal("could not hold the current SDK Store")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan bool, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, _, ok := cardModels(ctx, p, q)
+			done <- ok
+		}()
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case ok := <-done:
+			unlock()
+			if ok {
+				t.Error("a canceled listing still determined the card's models")
+			}
+		default:
+			unlock()
+			<-done
+			t.Error("quota card listing still held the request after its deadline")
+		}
+	})
 }
 
 // WithModelsOff end to end: each card judged by its own account's list

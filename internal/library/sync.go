@@ -120,6 +120,7 @@ func (l *Library) syncMCPOnly() *Result {
 		b = newBackups()
 	}
 	all, _, gone := selectTargets(false, l.hasTarget)
+	l.twinsWhole(all, true)
 	for _, t := range all {
 		func() {
 			if claudeCode(t) {
@@ -175,6 +176,7 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 	// get the moved one (skill_moved.go)
 	// an edit made in a subagent's own file too (subagent_file.go)
 	steps := []func(*Library){func(l *Library) {
+		l.twinsWhole(all, false)
 		l.followMovedSkills()
 		l.markDangling()
 		l.dropRemovedByCLI()
@@ -378,6 +380,10 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		if name == HubEntry && hub != nil {
 			continue
 		}
+		// Drop the gone agent's record while its active sharer keeps the entry.
+		if t.Gone && l.sharerWrote(t, name) {
+			continue
+		}
 		e, ok := entries[name]
 		if !ok && !t.MCP.holds(name) {
 			continue
@@ -536,9 +542,14 @@ type AgentView struct {
 	ProjectOff      bool     `json:"projectOff,omitempty"`
 	ProjectSkillOff bool     `json:"projectSkillOff,omitempty"`
 	SkillsAlso      []string `json:"skillsAlso,omitempty"`
-	Note            string   `json:"note,omitempty"`
-	NoSSE           bool     `json:"noSSE,omitempty"`
-	NoRemote        bool     `json:"noRemote,omitempty"`
+	// SameSkills and SameMCP are its twins (twins.go): the agents reading
+	// its very skills folder, or MCP file, which the page shows with it as
+	// one choice
+	SameSkills []string `json:"sameSkills,omitempty"`
+	SameMCP    []string `json:"sameMCP,omitempty"`
+	Note       string   `json:"note,omitempty"`
+	NoSSE      bool     `json:"noSSE,omitempty"`
+	NoRemote   bool     `json:"noRemote,omitempty"`
 	// CommandsOnly: it runs only a server it starts as a command, and
 	// keeps every remote one in a store of its own that magpie doesn't
 	// write (Claude Science, science.go)
@@ -901,7 +912,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	}
 	for _, t := range targets {
 		av := AgentView{ID: t.Agent.ID, Name: t.Agent.Name, Icon: t.Agent.Icon, Instructions: t.Instructions, Skills: t.Skills,
-			SkillsAlso: t.SkillsAlso, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID), ProjectSubagents: ProjectSubagentsDir(t.Agent.ID), ProjectHooks: ProjectHooksFile(t.Agent.ID),
+			SkillsAlso: t.SkillsAlso, SameSkills: t.SameSkills, SameMCP: t.SameMCP, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID), ProjectSubagents: ProjectSubagentsDir(t.Agent.ID), ProjectHooks: ProjectHooksFile(t.Agent.ID),
 			ProjectInstructions: ProjectInstrFile(t.Agent.ID),
 			ProjectOff:          slices.Contains(projectOffAgents, t.Agent.ID), ProjectSkillOff: slices.Contains(projectSkillOffAgents, t.Agent.ID),
 			ProjectNoSSE: ProjectNoSSE(t.Agent.ID)}
@@ -1226,6 +1237,8 @@ func serversAgents(names, agents []string, on bool) (*Result, error) {
 		var r reach
 		if on {
 			r = reachNow(l)
+		} else {
+			agents = withTwins(agents, "mcp") // twins.go
 		}
 		for _, s := range l.MCP {
 			if names != nil && !slices.Contains(names, s.Name) {
