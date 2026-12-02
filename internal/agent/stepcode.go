@@ -54,6 +54,19 @@ func stepcodeProvider(at place) map[string]any {
 	}
 }
 
+func stepcodeHasNewAPIs(saved, next string) bool {
+	var previous, current map[string][]string
+	if json.Unmarshal([]byte(saved), &previous) != nil || json.Unmarshal([]byte(next), &current) != nil {
+		return true
+	}
+	for id, apis := range current {
+		if !slices.Equal(previous[id], apis) {
+			return true
+		}
+	}
+	return false
+}
+
 func readStepcodeTOML(path string) (builtinstepcode.Settings, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

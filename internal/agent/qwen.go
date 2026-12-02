@@ -610,6 +610,10 @@ func planQwen1x(options qwenPlanOptions, file sdk.ActionSettingFile, raw, clean 
 			had1x = true
 			continue
 		}
+		if options.Sync && entry.id == magpieID {
+			// A legacy entry can be ours while the 1.x migration target is the user's.
+			return sdk.AgentPlan{}, builtinqwen.Recovery{}, nil
+		}
 		kept1x[entry.id] = entry.raw
 	}
 	recovery := builtinqwen.Recovery{Save: map[string]string{}}

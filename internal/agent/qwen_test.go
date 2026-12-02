@@ -740,6 +740,27 @@ func TestQwen1xLegacyWiring(t *testing.T) {
 	}
 }
 
+func TestQwen1xSyncPreservesForeignMigrationTarget(t *testing.T) {
+	home, path := qwenHome(t)
+	qwenPinVersion(t, "1.0.0-preview.1")
+	raw := fmt.Sprintf(`{
+  "env":{"MAGPIE_QWEN_API_KEY":%q,"TEAM_KEY":"team-secret"},
+  "modelProviders":{"openai":[{"id":"deepseek/pro","baseUrl":%q,"envKey":"MAGPIE_QWEN_API_KEY"}]},
+  "providers":{"magpie":{"baseUrl":"https://team.example/v1","apiKey":"team-secret","models":[{"model":"team-model","displayName":"Team model"}]}},
+  "model":{"name":"magpie/team-model"},
+  "security":{"auth":{"selectedType":"openai"}}
+}`, gateway.Token, gatewayV1())
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := qwen(home).Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(path); got != raw {
+		t.Fatalf("automatic migration changed mixed settings: %s", got)
+	}
+}
+
 // A qwen whose version magpie cannot learn (not on the PATH it looks at)
 // keeps the wiring it has: a settings.json with providers.magpie in it is
 // 1.x's, and Sync keeps that form, instead of writing 0.x's

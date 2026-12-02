@@ -205,7 +205,9 @@ func stepcodeScopeSynced(at place, path, modelsPath, mem string, state *stepcode
 		extension.LinkedActionFile{Name: builtinstepcode.CatalogFile, Path: modelsPath}); err != nil {
 		return err
 	}
-	if nextAPIs != activeAPIs {
+	// When scope processing was skipped, a catalog refresh alone needn't
+	// forget absent models. Record new APIs so later user edits stay theirs.
+	if nextAPIs != activeAPIs && (remembered != nil || stepcodeHasNewAPIs(activeAPIs, nextAPIs)) {
 		stash(map[string]string{apiKey: nextAPIs})
 	}
 	if stateChanged {

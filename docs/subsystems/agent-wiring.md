@@ -174,7 +174,8 @@ Qwen Code's [settings planner](../../internal/extension/builtin/qwen/settings.go
 publishes the model, provider list, gateway key and auth type from one
 snapshot. Catalog sync leaves the selected model in place. Native model
 choices keep native auth, and reset retires saved settings only after
-publication.
+publication. Automatic 0.x-to-1.x sync leaves mixed settings intact when
+the existing 1.x `providers.magpie` entry belongs to the user.
 
 Per-agent telemetry and the global Privacy switch use the built-in
 telemetry planner with checked JSONC, TOML and YAML snapshots. A refused

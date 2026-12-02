@@ -224,3 +224,36 @@ func TestStepCodeSyncLeavesMalformedAndExplicitEmptyScope(t *testing.T) {
 		})
 	}
 }
+
+func TestStepCodeSyncKeepsNewModelsAPIWithEmptyScope(t *testing.T) {
+	home := syncHome(t)
+	client := stepcode(home)
+	if err := client.Apply("model", "magpie/relay/glm-4.6"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, client.Path, "enabledModels = []\n")
+	wevnalSave(t, "kimi-k3", "glm-5.2")
+	if err := client.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	catalog := filepath.Join(client.Dir, "models.json")
+	const model = `providers.magpie.models.#(id=="wevnal/kimi-k3")`
+	if _, ok := edit.GetJSON(catalog, model); !ok {
+		t.Fatal("Sync did not publish wevnal/kimi-k3")
+	}
+	const base = "http://127.0.0.1:9/"
+	if err := edit.SetJSON(catalog, edit.KV{Path: model + ".api", Value: "anthropic-messages"},
+		edit.KV{Path: model + ".baseUrl", Value: base}); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(stashPath())
+	wevnalSave(t, "kimi-k3")
+	if err := client.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	api, _ := edit.GetJSON(catalog, model+".api")
+	url, _ := edit.GetJSON(catalog, model+".baseUrl")
+	if api != "anthropic-messages" || url != base || readFile(stashPath()) != before {
+		t.Fatalf("model api = %q, baseUrl = %q, stash changed = %t", api, url, readFile(stashPath()) != before)
+	}
+}
