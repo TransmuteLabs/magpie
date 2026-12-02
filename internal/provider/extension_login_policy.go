@@ -128,7 +128,7 @@ func editExtensionLoginPolicies(agent string, edit func([]Login, []savedLogin) e
 	return writeLogins(saved)
 }
 
-func setExtensionLoginOn(agent, user string, on bool) error {
+func setExtensionLoginOn(agent, user string, on bool, until string) error {
 	return editExtensionLoginPolicies(agent, func(logins []Login, saved []savedLogin) error {
 		index := slices.IndexFunc(logins, func(login Login) bool { return login.User == user })
 		if index < 0 {
@@ -136,7 +136,8 @@ func setExtensionLoginOn(agent, user string, on bool) error {
 		}
 		record := slices.IndexFunc(saved, logins[index].extension.identity().hasPolicy)
 		saved[record].On = on
-		if on {
+		saved[record].OffUntil = until
+		if on || until != "" {
 			saved[record].Paused = false
 		}
 		return nil

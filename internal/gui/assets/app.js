@@ -12356,13 +12356,15 @@ function renderModels(p) {
   return box;
 }
 
+// renderDrawers: its image models, ticked to be offered, drawn by
+// mediaChips (modelorder.js, in before an editor draws)
 function renderDrawers(p) {
-  return field(t("Image models"), mediaChips("mchips drawers", p.drawIds, "hiddenDrawers", p, p.drawNames), p.drawPicks ? t("ChatGPT's image backend picks the GPT Image version itself and doesn't say which; to choose one, use an OpenAI API key") : t("Settings › Models › Images lists the ticked ones. Agents don't chat with these, so they aren't among its models."));
+  return field(t("Image models"), self.mediaChips?.("mchips drawers", p.drawIds, "hiddenDrawers", p, p.drawNames) || el("div"), p.drawPicks ? t("ChatGPT's image backend picks the GPT Image version itself and doesn't say which; to choose one, use an OpenAI API key") : t("Settings › Models › Images lists the ticked ones. Agents don't chat with these, so they aren't among its models."));
 }
 
 // renderVideomakers: its video models, ticked to be offered (axelburks on Discord)
 function renderVideomakers(p) {
-  return field(t("Video models"), mediaChips("mchips videomakers", p.filmIds, "hiddenVideomakers", p), t("Only the ticked ones are offered when making a video. Agents don't chat with these, so they aren't among its models."));
+  return field(t("Video models"), self.mediaChips?.("mchips videomakers", p.filmIds, "hiddenVideomakers", p) || el("div"), t("Only the ticked ones are offered when making a video. Agents don't chat with these, so they aren't among its models."));
 }
 
 // retrievalRows: its embedding, rerank and audio models, which need no
@@ -12377,39 +12379,6 @@ function retrievalRows(p, inline, at = el("span")) {
   at.hidden = 1;
   import("./retrievalrows.js").then(() => at.isConnected && at.replaceWith(...retrievalField(p, inline)), () => {});
   return [at];
-}
-
-function mediaChips(cls, ids, key, p, names) {
-  const chips = el("div", cls);
-  draft[key] ||= [...(p[key] || [])];
-  for (const id of ids) {
-    const c = el("button", "mchip pick");
-    c.type = "button";
-    const n = names?.[id];
-    c.append(el("span", "", n || id));
-    if (n) c.title = id;
-    const show = () => { const on = !draft[key].includes(id); c.classList.toggle("on", on); c.setAttribute("aria-pressed", on); };
-    c.onclick = () => {
-      draft[key] = draft[key].includes(id) ? draft[key].filter((x) => x !== id) : [...draft[key], id];
-      show();
-    };
-    show();
-    // its right-click says what it makes, as a chat model's does: a
-    // video model its id doesn't name sat among the image models with
-    // no way to move it (iceloon on X)
-    if (p.marksKinds) {
-      const tag = () => kindTag(c, modelKindNow(p, id));
-      tag();
-      c.oncontextmenu = (e) => {
-        e.preventDefault();
-        const again = agentMenu?.anchor === c || protoMenu?.anchor === c;
-        closeAgentMenu(); closeProtoMenu();
-        again || openRowMenu(c, [kindAct(c, p, id, tag)], { x: e.clientX, y: e.clientY });
-      };
-    }
-    chips.append(c);
-  }
-  return chips;
 }
 
 // what a model makes, said by the user (shen-joe, #1399), staged in
@@ -13679,21 +13648,23 @@ function renderAccounts(a, p) {
     row.dataset.accountId = l.user;
     const dot = el("button", "dot tick");
     if (on) dot.append(svg(CHECK, 10, 2.2));
+    // off: for how long, from the app menu (offfor.js)
+    const offFor = (e) => (e.stopPropagation(), import("./offfor.js").then(() => offForMenu(e, dot, a, l), () => {}));
     if (unusable(l)) {
       dot.disabled = true;
       dot.title = t("Sign in again to use this account");
     } else if (l.active && (pausable || l.paused)) {
       dot.title = l.paused ? t("Resume: the gateway uses this account first again") : t("Pause: the gateway uses the other accounts, {agent} stays signed in to this one", { agent: a.agentName });
-      dot.onclick = () => accountAction("login/" + (l.paused ? "on" : "off"), { agent: a.agent, user: l.user });
+      dot.onclick = (e) => l.paused ? accountAction("login/on", { agent: a.agent, user: l.user }) : offFor(e);
     } else if (l.active && sub?.own && several) {
       dot.title = t("Stop using this account; the next ticked one is used first");
-      dot.onclick = () => accountAction("login/off", { agent: a.agent, user: l.user });
+      dot.onclick = offFor;
     } else if (l.active) {
       dot.title = sub?.own ? t("The gateway uses this account first; tick another to stop using it") : t("{agent} is signed in to this account", { agent: a.agentName });
       dot.classList.add("fixed");
     } else {
       dot.title = on ? t("Stop using this account") : t("Use this account too");
-      dot.onclick = () => accountAction("login/" + (on ? "off" : "on"), { agent: a.agent, user: l.user });
+      dot.onclick = (e) => on ? offFor(e) : accountAction("login/on", { agent: a.agent, user: l.user });
     }
     // one line, First or Make first at its right end (the owner, 10-29)
     const line = el("div", "acc-line");
@@ -13732,6 +13703,8 @@ function renderAccounts(a, p) {
     }
     const held = capHeldOf(quota?.[l.user], capFor);
     if (held) line.append(capHeldNote(held, held.cap, several, direct, !p?.capStop && p?.fallback?.length));
+    // stopped for a while: when it is used again
+    if (l.offUntil) line.append(el("span", "using", t("Back at {time}", { time: restBack(l.offUntil) })));
     line.append(el("span", "grow"));
     if (unusable(l)) {
       row.classList.add("signed-out");
@@ -14692,7 +14665,7 @@ function quotaFill(w) {
 }
 // winName is a window's name as shown: a quota group's as the user named
 // it, never taken for a word to translate ("Month" is not 本月)
-function winName(w) { return w.group ? w.name : t(w.name); }
+function winName(w) { return w.group ? w.name : winWord(w.name); }
 function quotaText(w) {
   if (w.unlimited) return t("Unlimited");
   if (w.balance != null) return t("{n} left", { n: (countFormat.format(w.balance) + " " + t(w.unit || "")).trim() });
@@ -14859,7 +14832,7 @@ let quotaView = kept("quotaView", "cards");
 const quotaTableJS = () => (quotaTableJS.p ||= import("./quotatable.js").then(() => renderQuotas(), () => {}));
 // tiersText: a family's windows, one a line, for its tooltip.
 function tiersText(w) {
-  return (w.tiers || []).map((x) => t(x.name) + " " + quotaText(x)
+  return (w.tiers || []).map((x) => winName(x) + " " + quotaText(x)
     + (x.resetsAt && x.used > 0 ? " · " + resetInText(new Date(x.resetsAt)) : "")).join("\n");
 }
 
@@ -17907,7 +17880,7 @@ function asOfText(q, short = false) {
 // shortWindow: "5 hours" as 5h, "7 days" as 7d; any other name as it is.
 function shortWindow(name) {
   const m = /^(\d+)\s*(minute|hour|day|week|month)s?$/i.exec(name || "");
-  return m ? m[1] + { minute: "m", hour: "h", day: "d", week: "w", month: "mo" }[m[2].toLowerCase()] : t(name);
+  return m ? m[1] + { minute: "m", hour: "h", day: "d", week: "w", month: "mo" }[m[2].toLowerCase()] : winWord(name);
 }
 
 // panelWho names a card's account; a name the user gave it is their own

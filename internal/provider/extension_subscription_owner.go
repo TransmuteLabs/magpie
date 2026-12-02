@@ -163,7 +163,7 @@ func (identity extensionPublicIdentity) hasPolicy(login savedLogin) bool {
 }
 
 func extensionPolicyOn(login savedLogin) bool {
-	return login.On && !login.Paused && login.Hidden == ""
+	return login.Hidden == "" && (login.On && !login.Paused || login.OffUntil != "" && offDue(login, offClock()))
 }
 
 var errSubscriptionOwnerChanged = errors.New("subscription owner changed; reopen its accounts and try again")

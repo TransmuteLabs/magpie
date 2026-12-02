@@ -911,7 +911,8 @@ func extensionLoginsFrom(providers []Provider, saved []savedLogin, agent string)
 				continue
 			}
 			login.On = extensionPolicyOn(*record)
-			login.Paused, login.Seen, login.Plan = record.Paused, record.Seen, record.Plan
+			login.Paused, login.Seen, login.Plan = record.Paused && !login.On, record.Seen, record.Plan
+			login.OffUntil = offUntilOf(*record, login.On)
 			login.Lapsed = extensionAuthLapse(binding, *record)
 		}
 		if login.On && !active[login.Agent] {

@@ -4083,6 +4083,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			Agent, User   string
 			Account       sdk.AccountSelection
 			OwnerRevision string
+			// Hours is how long an account turned off stays off, 0 for
+			// until it is turned on again (infiniter on Discord)
+			Hours float64
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -4115,7 +4118,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 			}
 		case "on", "off":
-			change = func() error { return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on") }
+			change = func() error {
+				if r.PathValue("action") == "off" && in.Hours > 0 {
+					return provider.SetLoginOffFor(in.Agent, in.User, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+				}
+				return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on")
+			}
 		case "access-only", "renewed":
 			// kept access token only, never renewed (EastonXvii on X), or
 			// renewed by magpie again

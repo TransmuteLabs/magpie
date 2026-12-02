@@ -2589,6 +2589,12 @@ const I18N = {
     "A session begun on another account may ask: Copy to … goes on in a copy; switch back to resume it.": "在其他账号上开始的会话可能会先询问：选「Copy to …」会在副本里继续；切回原账号即可恢复原会话。",
     "{agent} is signed in to this account": "{agent} 当前登录的就是这个账号",
     "Stop using this account": "停用这个账号",
+    "Until turned on again": "直到重新启用",
+    "For 1 hour": "1 小时",
+    "For 1 day": "1 天",
+    "For 7 days": "7 天",
+    "For 30 days": "30 天",
+    "Back at {time}": "{time} 恢复使用",
     "Use this account too": "同时启用这个账号",
     "No allowance reported": "暂无额度数据",
     "5-hour and weekly limits": "5 小时和每周额度",
@@ -4704,6 +4710,8 @@ const I18N = {
     "Up to date": "已是最新",
     "Up to date on Stable": "稳定版已是最新",
     "Daily": "每日版",
+    // a window's word, not the update channel's (winWord)
+    "window: Daily": "每日",
     "Up to date on Daily": "每日版已是最新",
     "Newer than {c}'s {d}; it updates once {c} passes it": "比{c}的 {d} 新，{c}超过它后才会更新",
     "{v} is out on Every version": "尝鲜版已有 {v}",
@@ -8594,6 +8602,12 @@ const I18N = {
     "A session begun on another account may ask: Copy to … goes on in a copy; switch back to resume it.": "在其他帳號上開始的會話可能會先詢問：選「Copy to …」會在副本裡繼續；切回原帳號即可恢復原會話。",
     "{agent} is signed in to this account": "{agent} 目前登入的就是這個帳號",
     "Stop using this account": "停用這個帳號",
+    "Until turned on again": "直到重新啟用",
+    "For 1 hour": "1 小時",
+    "For 1 day": "1 天",
+    "For 7 days": "7 天",
+    "For 30 days": "30 天",
+    "Back at {time}": "{time} 恢復使用",
     "Use this account too": "同時啟用這個帳號",
     "No allowance reported": "暫無額度資料",
     "5-hour and weekly limits": "5 小時與每週額度",
@@ -10691,6 +10705,8 @@ const I18N = {
     "Up to date": "已是最新",
     "Up to date on Stable": "穩定版已是最新",
     "Daily": "每日版",
+    // a window's word, not the update channel's (winWord)
+    "window: Daily": "每日",
     "Up to date on Daily": "每日版已是最新",
     "Newer than {c}'s {d}; it updates once {c} passes it": "比{c}的 {d} 新，{c}超過它後才會更新",
     "{v} is out on Every version": "搶先版已有 {v}",
@@ -14567,6 +14583,12 @@ const I18N = {
     "A session begun on another account may ask: Copy to … goes on in a copy; switch back to resume it.": "別のアカウントで始めたセッションは確認されることがあります。「Copy to …」ではコピーで続き、元のアカウントに戻せば元のセッションを再開できます。",
     "{agent} is signed in to this account": "{agent} はこのアカウントにサインインしています",
     "Stop using this account": "このアカウントの使用を停止",
+    "Until turned on again": "再びオンにするまで",
+    "For 1 hour": "1 時間",
+    "For 1 day": "1 日",
+    "For 7 days": "7 日間",
+    "For 30 days": "30 日間",
+    "Back at {time}": "{time} に再開",
     "Use this account too": "このアカウントも使用",
     "No allowance reported": "利用枠の情報なし",
     "5-hour and weekly limits": "5 時間と週間の利用枠",
@@ -16686,6 +16708,8 @@ const I18N = {
     "Up to date": "最新です",
     "Up to date on Stable": "安定版では最新です",
     "Daily": "デイリー版",
+    // a window's word, not the update channel's (winWord)
+    "window: Daily": "日次",
     "Up to date on Daily": "デイリー版では最新です",
     "Newer than {c}'s {d}; it updates once {c} passes it": "{c}の {d} より新しいため、{c}が追い越すまで更新されません",
     "{v} is out on Every version": "先行版では {v} が出ています",
@@ -20585,6 +20609,12 @@ const I18N = {
     "A session begun on another account may ask: Copy to … goes on in a copy; switch back to resume it.": "Eine mit einem anderen Konto begonnene Sitzung fragt eventuell nach: „Copy to …“ macht in einer Kopie weiter; wechseln Sie zurück, um sie fortzusetzen.",
     "{agent} is signed in to this account": "{agent} ist bei diesem Konto angemeldet",
     "Stop using this account": "Dieses Konto nicht mehr verwenden",
+    "Until turned on again": "Bis es wieder eingeschaltet wird",
+    "For 1 hour": "Für 1 Stunde",
+    "For 1 day": "Für 1 Tag",
+    "For 7 days": "Für 7 Tage",
+    "For 30 days": "Für 30 Tage",
+    "Back at {time}": "Wieder ab {time}",
     "Use this account too": "Dieses Konto ebenfalls verwenden",
     "No allowance reported": "Kein Kontingent gemeldet",
     "5-hour and weekly limits": "5-Stunden- und Wochenlimits",
@@ -22704,6 +22734,8 @@ const I18N = {
     "Up to date": "Aktuell",
     "Up to date on Stable": "Aktuell auf Stabil",
     "Daily": "Täglich",
+    // a window's word, not the update channel's (winWord)
+    "window: Daily": "Täglich",
     "Up to date on Daily": "Aktuell auf Täglich",
     "Newer than {c}'s {d}; it updates once {c} passes it": "Neuer als {d} auf {c}; Updates kommen, sobald {c} diese Version überholt",
     "{v} is out on Every version": "Unter Jede Version ist {v} erschienen",
@@ -24245,6 +24277,12 @@ function t(s, vars) {
   if (vars) for (const k in vars) out = out.split("{" + k + "}").join(vars[k]);
   return out;
 }
+
+// winWord is a window's name in the reader's language. A word with a
+// window's sense of its own is kept as "window: <word>": "Daily" is a
+// day's allowance (每日), not the update channel (每日版, Axel Burks on
+// Discord).
+function winWord(s) { return I18N[locale]?.["window: " + s] ?? t(s); }
 
 // tNotice is an agent's advice after a change (state.notice) in the
 // reader's language (#1508). magpie writes it from the templates in

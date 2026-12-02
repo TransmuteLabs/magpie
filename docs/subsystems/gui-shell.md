@@ -261,9 +261,18 @@ The tab's foot has a Minimal pill (`aria-pressed`), off by default and
 kept in `magpie.panelCompact` on this computer. On, each account is a card
 with its name, the same `quotaRefresh` right after it, and one line per
 window: the window's name and span ("Opus · 7d", a pool's "Gemini · 5h",
-each model of a family on its own line), a meter with the elapsed-time
+each model of a family on its own line; the span is read from the name
+as reported, before it is translated, so "gpt-5.6-sol · Daily", "· 1d"
+and "· 1 day" are each "gpt-5.6-sol · 1d"; every view names a window
+through `winName`, whose `winWord` (beside `t` in i18n.js) takes a word
+with a window's sense of its own from the "window: " keys, "Daily" being 每日 there and not
+the update channel's 每日版), a meter with the elapsed-time
 tick (`elapsedMark`), the share as Used or Left, and the reset
-(`resetClock` · `untilText`). The meters of a card share one grid column.
+(`resetClock` · `untilText`). A window at 0 used tells its reset too, as
+the full card's rings, Usage and the menu bar do, unless it isn't started
+(`idle`: its reset within ten minutes of a whole `period` after the
+card's `readAt`, as ChatGPT reports a window before its first request,
+the reset moving on with every read; `idle` in `codex_warmup.go`). The meters of a card share one grid column.
 Rings, the cycle spark, pace, Codex's reset and credit controls and the
 card's actions stay in the full card only. The cards are
 [`panelcompact.js`](../../internal/gui/assets/panelcompact.js)'s
