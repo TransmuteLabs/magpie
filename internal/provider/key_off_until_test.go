@@ -99,6 +99,49 @@ func TestKeyTimedOffComesBack(t *testing.T) {
 	}
 }
 
+func TestKeyTimedOffPreservesConcurrentProviderEdit(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	now := time.Date(2026, 12, 3, 1, 52, 0, 0, time.UTC)
+	holdOffClock(t, &now)
+	until := now.Add(time.Hour)
+	p := Provider{
+		ID: "relay", Name: "Relay", Chat: "https://relay.test/v1", Key: "sk-one-1111",
+		Keys: []KeyAccount{{Key: "sk-two-2222", Off: true, OffUntil: until.Format(time.RFC3339)}},
+	}
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+	edited := false
+	t.Cleanup(OffClockForTest(func() time.Time {
+		if !edited {
+			edited = true
+			f, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Providers[0].Name = "Edited"
+			if err := store(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return until
+	}))
+	if wakeTimedOffKeys() {
+		t.Fatal("wake committed against a changed provider file")
+	}
+	if !edited || !wakeTimedOffKeys() {
+		t.Fatal("the next wake did not apply to the new file generation")
+	}
+	f, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Providers[0]; got.Name != "Edited" || got.Keys[0].Off || got.Keys[0].OffUntil != "" {
+		t.Fatal("wake did not preserve the edit and clear the expired stop")
+	}
+}
+
 // turned on by hand before its time, or off again with no time, a key
 // keeps no time that would turn it on later
 func TestKeyOnByHandForgetsItsTime(t *testing.T) {

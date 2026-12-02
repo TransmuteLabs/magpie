@@ -69,23 +69,11 @@ func wakeTimedOffKeys() bool {
 	if err != nil || !own.timed {
 		return false
 	}
-	now := offClock()
-	woke := false
-	for _, q := range own.own {
-		if !slices.ContainsFunc(q.Keys, func(k KeyAccount) bool { return offDueAt(k.OffUntil, now) }) {
-			continue
-		}
-		p, err := Find(q.ID)
-		if err != nil {
-			continue
-		}
-		// Find's build has it on already; a list held from before the
-		// time came may not
-		ps := []Provider{*p}
-		wakeKeysDue(ps, now)
-		if Save(ps[0]) == nil {
-			woke = true
-		}
+	// Compute the changes on the same generation store checks. A
+	// provider returned by Find can go stale before Save reads the file.
+	f, err := read()
+	if err != nil {
+		return false
 	}
-	return woke
+	return wakeKeysDue(f.Providers, offClock()) && store(f) == nil
 }
