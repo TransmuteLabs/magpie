@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
@@ -30,10 +31,16 @@ func Untouched(m *Memory) bool { return m.Origin == FromImported && m.Edited.IsZ
 // each memory is a file written and synced (18,750 took minutes), and a
 // search or a save waits for a chunk, not for all of them.
 func KeepImports() (int, error) {
+	return KeepImportsContext(context.Background())
+}
+
+// KeepImportsContext is KeepImports for a backend whose shutdown cancels ctx.
+// It returns the number kept in committed chunks, including on cancellation.
+func KeepImportsContext(ctx context.Context) (int, error) {
 	kept, left := 0, -1
 	for {
 		n := 0
-		err := change(func(f *file) error {
+		err := changeContext(ctx, func(f *file) error {
 			var wait []*Memory
 			for _, m := range f.Memories {
 				if Waiting(m) && !f.broken[m.ID] {

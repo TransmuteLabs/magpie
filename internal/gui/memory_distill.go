@@ -224,7 +224,9 @@ func keepMemory(ctx context.Context, gw func() *gateway.Server) <-chan struct{} 
 		defer wg.Done()
 		// what an import left To review before imports were kept goes
 		// in use at start, not an hour on (ApocalypseYun on X)
-		if n, err := memory.KeepImports(); err != nil {
+		if n, err := memory.KeepImportsContext(ctx); ctx.Err() != nil {
+			return
+		} else if err != nil {
 			log.Println("memory: keeping imports:", err)
 		} else if n > 0 {
 			log.Printf("memory: %d imported memories in use", n)

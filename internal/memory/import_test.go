@@ -1,6 +1,8 @@
 package memory
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -147,6 +149,26 @@ func TestKeepImports(t *testing.T) {
 	before := Modified()
 	if n, err := KeepImports(); n != 0 || err != nil || !Modified().Equal(before) {
 		t.Fatalf("again: %d %v", n, err)
+	}
+}
+
+func TestKeepImportsCanceledBetweenChunks(t *testing.T) {
+	at := *fresh(t)
+	waiting(t, imported("m_cm1", "First", Global, at), imported("m_cm2", "Second", Global, at))
+	oldChunk, oldBetween := importChunk, between
+	t.Cleanup(func() { importChunk, between = oldChunk, oldBetween })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	importChunk = 1
+	between = func(int) { cancel() }
+	if n, err := KeepImportsContext(ctx); n != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled promotion kept %d, error %v", n, err)
+	}
+	if get(t, "m_cm1").Status != Active || !Waiting(get(t, "m_cm2")) {
+		t.Fatal("expected one committed chunk and one waiting import")
+	}
+	if n, err := KeepImports(); n != 1 || err != nil || get(t, "m_cm2").Status != Active {
+		t.Fatalf("resuming promotion kept %d, error %v", n, err)
 	}
 }
 

@@ -786,10 +786,12 @@ names (at its root, or under `env` when `env` holds its keys), else
   reaping after each file listed the folder each time, and 18,000
   memories took 3m26s on mica, 1m08s after (`TestImportReapsStaleTemps`).
 - What an import from cab9c8ae2 on left To review (`memory.Waiting`) is
-  put in use when a backend starts (`memory.KeepImports` in
+  put in use when a backend starts (`memory.KeepImportsContext` in
   `keepMemory`), 500 at a time like an import, as magpie and not the
   user, so it stays untouched for the tidy and keeps its dates
-  (`TestKeepImports`, `TestWebBackendKeepsMemory`). A computer still on
+  (`TestKeepImports`, `TestWebBackendKeepsMemory`). On shutdown the worker
+  stops between writes. The next start continues with the imports still
+  waiting (`TestKeepImportsCanceledBetweenChunks`). A computer still on
   an older magpie can sync one back To review (the same `updated`, and
   the tie goes to it); the next start puts it in use again.
 - A database that can't be read is an error, never "nothing to import";

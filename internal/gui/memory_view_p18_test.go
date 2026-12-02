@@ -52,6 +52,7 @@ func expectedMemoryTabView(t *testing.T) memoryView {
 		DigestOmitWhy: omitWhy,
 		Agents:        agents,
 		Suggestions:   sg,
+		GlobalKinds:   memory.GlobalKinds,
 	}
 }
 
