@@ -27,15 +27,16 @@ package sessions
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	rand "math/rand/v2"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
@@ -313,20 +314,43 @@ func ocV1CarryItems(oc ocStore, sid string) []carryItem {
 
 // ---- writing OpenCode
 
-// importOpenCode hands a session export to OpenCode's own importer, in
-// the folder cwd, and says the id of the session it made. A var so tests
-// can say.
-var importOpenCode = func(cwd, file string) (string, error) {
-	bin := proc.FindTool("opencode")
-	if bin == "" {
-		return "", errors.New("OpenCode isn't installed")
+// Tests can stand in for the OpenCode executable.
+var importOpenCode func(cwd, file string) (string, error)
+
+// Ask the selected executable: channel builds can use a different default
+// filename, and relative OPENCODE_DB names resolve under its data directory.
+func openCodeImportTarget(ctx context.Context, cwd string) (bin, database string, err error) {
+	if importOpenCode != nil {
+		return "", openCodeDB(), nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	bin = proc.FindTool("opencode")
+	if bin == "" {
+		return "", "", errors.New("OpenCode isn't installed")
+	}
+	cmd := proc.CommandContext(ctx, bin, "debug", "paths", "db")
+	if dirOK(cwd) {
+		cmd.Dir = cwd
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", fmt.Errorf("cannot resolve OpenCode import database: %w", err)
+	}
+	database = strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")
+	if !filepath.IsAbs(database) || strings.ContainsAny(database, "\x00\r\n") {
+		return "", "", errors.New("OpenCode did not select a persistent absolute database path")
+	}
+	return bin, filepath.Clean(database), nil
+}
+
+func runOpenCodeImport(ctx context.Context, bin, database, cwd, file string) (string, error) {
+	if importOpenCode != nil {
+		return importOpenCode(cwd, file)
+	}
 	cmd := proc.CommandContext(ctx, bin, "session", "import", "--standalone", "--directory", cwd, file)
 	if dirOK(cwd) {
 		cmd.Dir = cwd
 	}
+	cmd.Env = append(cmd.Environ(), "OPENCODE_DB="+database)
 	out, err := cmd.CombinedOutput()
 	if m := ocImported.FindSubmatch(out); m != nil {
 		return string(m[1]), nil
@@ -351,36 +375,103 @@ var (
 // turned over for a session's, so the newest sorts first), then 14
 // random base62 characters.
 type ocIDs struct {
-	mu    sync.Mutex
-	last  int64
-	count int64
+	random *rand.ChaCha8
+	last   int64
+	count  int64
 }
 
 func (g *ocIDs) next(prefix string, at time.Time, descending bool) string {
-	g.mu.Lock()
 	now := at.UnixMilli()
 	if now != g.last {
 		g.last, g.count = now, 0
 	}
 	g.count++
 	v := uint64(now)*0x1000 + uint64(g.count)
-	g.mu.Unlock()
 	if descending {
 		v = ^v
 	}
 	const b62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	rnd := make([]byte, 14)
-	rand.Read(rnd)
+	g.random.Read(rnd)
 	for i := range rnd {
 		rnd[i] = b62[int(rnd[i])%62]
 	}
 	return fmt.Sprintf("%s_%012x%s", prefix, v&0xFFFFFFFFFFFF, rnd)
 }
 
+// A new standalone store has no file until OpenCode initializes it.
+type openCodeImportStore struct {
+	path string
+	info os.FileInfo
+}
+
+func (store *openCodeImportStore) contains(ctx context.Context, id string) (bool, error) {
+	if err := checkNativeHistoryOwner(ctx, "opencode"); err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(store.path)
+	if store.info == nil && errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(store.path)
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || store.info != nil && !os.SameFile(store.info, info) {
+		return false, fmt.Errorf("OpenCode import database changed or is not a regular file: %s", store.path)
+	}
+	store.info = info
+	db, err := openSQLite(store.path, "mode=ro")
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var found bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ?)", id).Scan(&found); err != nil {
+		return false, err
+	}
+	after, err := os.Stat(store.path)
+	if err != nil || !os.SameFile(store.info, after) {
+		return false, errors.New("OpenCode import database changed during lookup")
+	}
+	return found, checkNativeHistoryOwner(ctx, "opencode")
+}
+
 // writeOpenCodeCarry makes items a new OpenCode session of the folder cwd,
 // through OpenCode's importer.
-func writeOpenCodeCarry(from, cwd, title string, items []carryItem, now time.Time) (CarryResult, error) {
-	export, id := openCodeExport(from, cwd, title, items, now)
+func writeOpenCodeCarry(ctx context.Context, key carryKey, s Session, items []carryItem, check func() error) (CarryResult, error) {
+	// The importer can commit before its acknowledgement arrives. Mint the
+	// same session and child IDs for retries of this source revision, even
+	// after a restart. Use the revision time for undated history as well.
+	if err := check(); err != nil {
+		return CarryResult{}, err
+	}
+	bin, database, err := openCodeImportTarget(ctx, s.Cwd)
+	if err != nil {
+		return CarryResult{}, err
+	}
+	key.target = database
+	identity, err := json.Marshal([]any{key.source, s.ID, key.route, key.target, key.cwd, key.size, key.mod.UnixNano()})
+	if err != nil {
+		return CarryResult{}, err
+	}
+	export, id := openCodeExport(s.Agent, s.Cwd, s.Title, items, key.mod, sha256.Sum256(identity))
+	result := CarryResult{Agent: "opencode", ID: id, Path: key.target + "#" + id}
+	result.Command = resumeCommand("", result.Agent, id, s.Cwd, result.Path)
+	if result.Command == "" {
+		return CarryResult{}, errors.New("native session conversion has no resume command")
+	}
+	store := openCodeImportStore{path: database}
+	if exists, err := store.contains(ctx, id); err != nil {
+		return CarryResult{}, fmt.Errorf("cannot verify OpenCode session %s in %s: %w", id, database, err)
+	} else if exists {
+		if err := check(); err != nil {
+			return CarryResult{}, err
+		}
+		return result, nil
+	}
 	f, err := os.CreateTemp("", "magpie-carry-*.json")
 	if err != nil {
 		return CarryResult{}, err
@@ -393,19 +484,35 @@ func writeOpenCodeCarry(from, cwd, title string, items []carryItem, now time.Tim
 	if err != nil {
 		return CarryResult{}, err
 	}
-	got, err := importOpenCode(cwd, f.Name())
-	if err != nil {
+	if err := check(); err != nil {
 		return CarryResult{}, err
+	}
+	exists, err := store.contains(ctx, id)
+	if err != nil {
+		return CarryResult{}, fmt.Errorf("cannot verify OpenCode session %s in %s: %w", id, database, err)
+	}
+	if err := check(); err != nil {
+		return CarryResult{}, err
+	}
+	if exists {
+		return result, nil
+	}
+	got, err := runOpenCodeImport(ctx, bin, database, s.Cwd, f.Name())
+	if err != nil {
+		if found, lookupErr := store.contains(ctx, id); lookupErr == nil && found {
+			return result, nil
+		}
+		return CarryResult{}, fmt.Errorf("OpenCode import %s in %s was not confirmed: %w", id, database, err)
 	}
 	if got != id {
 		return CarryResult{}, fmt.Errorf("OpenCode made session %s, not %s", got, id)
 	}
-	return CarryResult{Agent: "opencode", ID: id, Path: openCodeDB() + "#" + id}, nil
+	return result, nil
 }
 
 // openCodeExport is items as an OpenCode 2 session export, and its id.
-func openCodeExport(from, cwd, title string, items []carryItem, now time.Time) ([]byte, string) {
-	var ids ocIDs
+func openCodeExport(from, cwd, title string, items []carryItem, now time.Time, seed [32]byte) ([]byte, string) {
+	ids := ocIDs{random: rand.NewChaCha8(seed)}
 	stamp := func(at time.Time) time.Time {
 		if at.IsZero() {
 			return now
@@ -479,7 +586,9 @@ func openCodeExport(from, cwd, title string, items []carryItem, now time.Time) (
 			if it.IsError {
 				state = o("status", "error", "input", input, "error", o("type", "tool.execution", "message", out))
 			}
-			tool := o("type", "tool", "id", "call_"+randHex(12), "name", "shell", "state", state, "time", o("created", t, "completed", t))
+			var callID [12]byte
+			ids.random.Read(callID[:])
+			tool := o("type", "tool", "id", fmt.Sprintf("call_%x", callID), "name", "shell", "state", state, "time", o("created", t, "completed", t))
 			messages = append(messages, answer(t, []any{tool}, "tool-calls"))
 		}
 	}

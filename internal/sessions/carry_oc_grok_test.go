@@ -3,9 +3,11 @@ package sessions
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -455,7 +457,7 @@ func TestCarryToOpenCode(t *testing.T) {
 	// OpenCode's own ids for their time: its session ses_dcdcc590effe…
 	// and message msg_23233a74b001… were minted at …575601 and …575691
 	// (the count after the time is how many were minted in that ms)
-	a, _ := openCodeExport("grok", "/w", "", []carryItem{{Kind: "user", Text: "a", Time: time.UnixMilli(1796138575691)}}, time.UnixMilli(1796138575601))
+	a, _ := openCodeExport("grok", "/w", "", []carryItem{{Kind: "user", Text: "a", Time: time.UnixMilli(1796138575691)}}, time.UnixMilli(1796138575601), [32]byte{})
 	var ea struct {
 		Info     struct{ ID string }
 		Messages []struct{ ID string }
@@ -464,14 +466,14 @@ func TestCarryToOpenCode(t *testing.T) {
 	if len(ea.Messages) != 1 || !strings.HasPrefix(ea.Messages[0].ID, "msg_23233a74b") {
 		t.Fatalf("message id %+v isn't OpenCode's for its time", ea.Messages)
 	}
-	b, _ := openCodeExport("grok", "/w", "", nil, time.UnixMilli(1796138575601))
+	b, _ := openCodeExport("grok", "/w", "", nil, time.UnixMilli(1796138575601), [32]byte{})
 	var eb struct{ Info struct{ ID string } }
 	json.Unmarshal(b, &eb)
 	if !strings.HasPrefix(eb.Info.ID, "ses_dcdcc590effe") {
 		t.Fatalf("session id %s isn't OpenCode's for its time", eb.Info.ID)
 	}
 	// a failed shell call is OpenCode's tool error
-	x, _ := openCodeExport("claude", "/w", "", []carryItem{{Kind: "call", Shell: "false", Done: true, IsError: true, Result: "exit 1"}}, time.Now())
+	x, _ := openCodeExport("claude", "/w", "", []carryItem{{Kind: "call", Shell: "false", Done: true, IsError: true, Result: "exit 1"}}, time.Now(), [32]byte{})
 	if !strings.Contains(string(x), `"state":{"status":"error","input":{"command":"false","workdir":"/w"},"error":{"type":"tool.execution","message":"exit 1"}}`) {
 		t.Fatalf("error %s", x)
 	}
@@ -518,5 +520,133 @@ func TestCarryGrokCutAndEmpty(t *testing.T) {
 	os.Remove(chat)
 	if _, err := CarryOver(s, "claude"); err == nil {
 		t.Fatal("a session with no chat history carried")
+	}
+}
+
+// The CLI selects its channel DB independently of the native list reader.
+// Simulate a commit whose acknowledgement was lost, then a user edit before
+// retry. No second import may reach either the selected DB or the default.
+func TestOpenCodeCarryReconcilesEditedRowInCLISelectedDatabase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX command fixture")
+	}
+	carrySetup(t)
+	source, ok := Find("claude", carryClaude)
+	if !ok {
+		t.Fatal("missing source")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "channel with spaces.db")
+	t.Setenv("CARRY_DB_FIXTURE", target)
+	log := filepath.Join(dir, "dispatched")
+	t.Setenv("CARRY_EXPORT_FIXTURE", log)
+	script := `#!/bin/sh
+case "$1 $2 $3" in
+"debug paths db") printf '%s\n' "$CARRY_DB_FIXTURE";;
+"session import --standalone")
+  [ "$OPENCODE_DB" = "$CARRY_DB_FIXTURE" ] || exit 2
+  [ ! -e "$CARRY_EXPORT_FIXTURE" ] || { echo duplicate >> "$CARRY_EXPORT_FIXTURE"; exit 3; }
+  /bin/cat "$6" > "$CARRY_EXPORT_FIXTURE"
+  exit 1;;
+*) exit 4;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if _, err := CarryOver(source, "opencode"); err == nil {
+		t.Fatal("lost acknowledgement reported a commit without its row")
+	}
+	raw, err := os.ReadFile(log)
+	var export struct{ Info struct{ ID string } }
+	if err != nil || json.Unmarshal(raw, &export) != nil || export.Info.ID == "" {
+		t.Fatal("missing export from CLI-selected database", err)
+	}
+	id := export.Info.ID
+	db := ocMakeV2(t, target)
+	if _, err := db.Exec("UPDATE session_v2 SET id=?, title='user edit' WHERE id=?", id, ocMain); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CarryOver(source, "opencode")
+	if err != nil || got.ID != id || got.Path != target+"#"+id || !strings.Contains(got.Command, id) {
+		t.Fatal("retry did not reconcile selected row", got, err)
+	}
+	after, err := os.ReadFile(log)
+	var title string
+	if err != nil || string(after) != string(raw) || db.QueryRow("SELECT title FROM session_v2 WHERE id=?", id).Scan(&title) != nil || title != "user edit" {
+		t.Fatal("retry dispatched or changed the user's session")
+	}
+	for _, unavailable := range []string{":memory:", dir, log} {
+		t.Setenv("CARRY_DB_FIXTURE", unavailable)
+		if result, err := CarryOver(source, "opencode"); err == nil || result != (CarryResult{}) {
+			t.Fatal("unavailable database allowed a carry", result, err)
+		}
+	}
+	if after, err := os.ReadFile(log); err != nil || string(after) != string(raw) {
+		t.Fatal("unavailable target reached import")
+	}
+}
+
+func TestOpenCodeCarryRecognizesFirstDatabaseCreationWhenImporterLosesReply(t *testing.T) {
+	carrySetup(t)
+	target := filepath.Join(t.TempDir(), "selected.db")
+	t.Setenv("OPENCODE_DB", target)
+	source, ok := Find("claude", carryClaude)
+	if !ok {
+		t.Fatal("missing source")
+	}
+	old := importOpenCode
+	t.Cleanup(func() { importOpenCode = old })
+	attempts := 0
+	var id string
+	importOpenCode = func(cwd, file string) (string, error) {
+		attempts++
+		body, err := os.ReadFile(file)
+		var export struct{ Info struct{ ID string } }
+		if err != nil || json.Unmarshal(body, &export) != nil || export.Info.ID == "" {
+			t.Fatal("missing staged session", err)
+		}
+		id = export.Info.ID
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatalf("host created or opened an existing database before first import: %v", err)
+		}
+		db := ocMakeV2(t, target)
+		if _, err := db.Exec("UPDATE session_v2 SET id=? WHERE id=?", id, ocMain); err != nil {
+			t.Fatal(err)
+		}
+		return "", io.ErrUnexpectedEOF
+	}
+	for range 2 {
+		result, err := CarryOver(source, "opencode")
+		if err != nil || id == "" || result.ID != id || result.Path != target+"#"+id || attempts != 1 {
+			t.Fatal("lost commit or imported twice", result, err, attempts)
+		}
+	}
+}
+
+func TestOpenCodeImportPinsDatabaseAppearingBeforeDispatch(t *testing.T) {
+	carrySetup(t)
+	target := filepath.Join(t.TempDir(), "new.db")
+	store := openCodeImportStore{path: target}
+	if found, err := store.contains(t.Context(), ocMain); err != nil || found {
+		t.Fatal("missing target did not allow first creation", found, err)
+	}
+	db := ocMakeV2(t, target)
+	if found, err := store.contains(t.Context(), ocMain); err != nil || !found {
+		t.Fatal("pre-dispatch check missed the newly created row", found, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(target, target+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := store.contains(t.Context(), ocMain); err == nil || found {
+		t.Fatal("lost pinned file treated as a new store")
+	}
+	ocMakeV2(t, target)
+	if found, err := store.contains(t.Context(), ocMain); err == nil || found {
+		t.Fatal("row in a replacement database accepted")
 	}
 }

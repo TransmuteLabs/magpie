@@ -161,6 +161,7 @@ func TestCarryLinkedPublicationRejectsSameBytesReplacement(t *testing.T) {
 
 func TestCarryLinkedContractRejectsFailedDocument(t *testing.T) {
 	carrySetup(t)
+	agentThere = func(agent string) bool { return agent == "codex" }
 	source, ok := Find("claude", carryClaude)
 	if !ok {
 		t.Fatal("missing source session")
@@ -187,8 +188,8 @@ func TestCarryLinkedContractRejectsFailedDocument(t *testing.T) {
 			},
 		}, nil
 	}
-	if len(carries(source)) != 1 || calls != 0 {
-		t.Fatal("listing invoked the converter")
+	if listed := carries(source); !slices.Equal(listed, []Carry{{Agent: "codex", Convert: true}}) || calls != 0 || writes != 0 {
+		t.Fatalf("Codex listing: %+v, converter calls=%d, writes=%d", listed, calls, writes)
 	}
 	root := filepath.Join(CodexDir(), "sessions")
 	before, err := os.ReadDir(root)
@@ -462,5 +463,79 @@ func TestNativeGrokCarryRollsBackAfterSourceTakeover(t *testing.T) {
 	entries, err := os.ReadDir(folder)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("rejected Grok conversion left output: %v, %v", entries, err)
+	}
+}
+
+func TestOpenCodeCarryKeepsAcknowledgedImportAfterTakeover(t *testing.T) {
+	carrySetup(t)
+	source, ok := Find("claude", carryClaude)
+	if !ok {
+		t.Fatal("missing source session")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owner, err := selectSessionHistoryOwner(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := importOpenCode
+	t.Cleanup(func() { importOpenCode = old })
+	var expected string
+	importOpenCode = func(cwd, file string) (string, error) {
+		var export struct{ Info struct{ ID string } }
+		body, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(body, &export) != nil || export.Info.ID == "" {
+			t.Fatal("invalid staged OpenCode export", err)
+		}
+		expected = export.Info.ID
+		delegateHistoryForTest(t, "claude")
+		cancel()
+		return expected, nil
+	}
+	result, err := convertNativeSession(ctx, owner, "opencode")
+	if err != nil || expected == "" || result.ID != expected || result.Path != openCodeDB()+"#"+expected ||
+		!strings.Contains(result.Command, expected) {
+		t.Fatalf("lost acknowledged import %q: %+v, %v", expected, result, err)
+	}
+	if _, err := CarryOver(source, "opencode"); !errors.Is(err, extension.ErrActionChanged) {
+		t.Fatal("a new carry ignored the changed source owner", err)
+	}
+}
+
+func TestOpenCodeCarryRetriesUncertainImportWithIdenticalExport(t *testing.T) {
+	carrySetup(t)
+	source, ok := Find("claude", carryClaude)
+	if !ok {
+		t.Fatal("missing source session")
+	}
+	old := importOpenCode
+	t.Cleanup(func() { importOpenCode = old })
+	lost := errors.New("import acknowledgement lost")
+	var first string
+	var expected string
+	importOpenCode = func(cwd, file string) (string, error) {
+		body, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		if first == "" {
+			var export struct{ Info struct{ ID string } }
+			if err := json.Unmarshal(body, &export); err != nil || export.Info.ID == "" {
+				t.Fatal("invalid first export", err)
+			}
+			first, expected = string(body), export.Info.ID
+			return "", lost
+		}
+		if string(body) != first {
+			t.Fatal("retry minted new session, message or tool IDs")
+		}
+		return expected, nil
+	}
+	if result, err := CarryOver(source, "opencode"); !errors.Is(err, lost) || result != (CarryResult{}) {
+		t.Fatal("uncertain import reported success", result, err)
+	}
+	result, err := CarryOver(source, "opencode")
+	if err != nil || expected == "" || result.ID != expected {
+		t.Fatal("retry did not recover original import", result, err)
 	}
 }

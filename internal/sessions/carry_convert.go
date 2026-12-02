@@ -345,7 +345,7 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 	if err := check(); err != nil {
 		return CarryResult{}, err
 	}
-	if receipt, ok := carried[key]; ok {
+	if receipt, ok := carried[key]; ok && to != "opencode" {
 		if sourceBeforePublish != nil {
 			sourceBeforePublish()
 		}
@@ -353,7 +353,7 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 			return CarryResult{}, err
 		}
 		if info, err := os.Lstat(storePath(receipt.result.Path)); err == nil &&
-			(extension.SameSessionDocument(receipt.info, info) || to == "opencode" && os.SameFile(receipt.info, info)) {
+			extension.SameSessionDocument(receipt.info, info) {
 			return receipt.result, nil
 		}
 		delete(carried, key)
@@ -382,7 +382,7 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 		return CarryResult{}, err
 	}
 	// Check native files while the publisher still owns rollback. OpenCode
-	// imports through a separate process and has only the surrounding checks.
+	// imports through a separate process and checks ownership before dispatch.
 	validate := func(result *CarryResult, published bool) error {
 		if published {
 			if sourceBeforePublish != nil {
@@ -409,17 +409,7 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 		if sourceBeforePublish != nil {
 			sourceBeforePublish()
 		}
-		if err := check(); err != nil {
-			return CarryResult{}, err
-		}
-		result, err = writeOpenCodeCarry(s.Agent, s.Cwd, s.Title, items, now)
-		if err == nil {
-			result.Command = resumeCommand("", to, result.ID, s.Cwd, result.Path)
-			if result.Command == "" {
-				return CarryResult{}, errors.New("native session conversion has no resume command")
-			}
-			err = check()
-		}
+		return writeOpenCodeCarry(ctx, key, s, items, check)
 	case "grok":
 		result, err = writeGrokCarry(targetPath, s.Cwd, s.Title, items, now, validate)
 	case "pi":
