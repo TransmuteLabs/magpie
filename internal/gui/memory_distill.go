@@ -257,10 +257,10 @@ func memoryDistillRoutes(mux *http.ServeMux, service sdk.MemoryDistillationServi
 		}
 		writeJSON(rw, v)
 	})
-	// {on, model, effort?, days?}: switched or a model picked; switched
-	// on, it reads at once. effort and days, when sent, pick the
+	// {on, model, effort?, days?, keep?}: switched or a model picked;
+	// switched on, it reads at once. effort and days, when sent, pick the
 	// reasoning level and how far back it reads; a longer range reads at
-	// once too
+	// once too. keep sets whether the next read puts findings in use at once.
 	mux.HandleFunc("POST /api/memory/distill", func(rw http.ResponseWriter, r *http.Request) {
 		var in sdk.MemoryDistillationSettings
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {

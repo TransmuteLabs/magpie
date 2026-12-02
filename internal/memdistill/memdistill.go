@@ -2,7 +2,9 @@
 // model what in them is worth remembering: a preference the user stated,
 // a rule learned from a correction, a fact of the project the code
 // doesn't say. What it finds waits in memory as a candidate (To review)
-// until the user keeps it; nothing it proposes reaches an agent before.
+// until the user keeps it or a second conversation proposes it again
+// (memory.Save); nothing it proposes reaches an agent before. With Keep
+// switched on, what it finds is in use at once.
 //
 // It runs when switched on (State.On), on sessions quiet for Quiet, each
 // once for what it held when read: a session that goes on is read again
@@ -246,6 +248,9 @@ func Configure(in SettingsChange) (State, bool, error) {
 		if in.Effort != nil {
 			s.Effort = effort
 		}
+		if in.Keep != nil {
+			s.Keep = *in.Keep
+		}
 		read = in.On && (!s.On || s.Model != model || longer)
 		s.On, s.Model = in.On, model
 	}, !in.On)
@@ -292,6 +297,11 @@ func normalizedEffort(effort string) (string, error) {
 		return "", fmt.Errorf("a reasoning level of %v, not %q", efforts, effort)
 	}
 	return effort, nil
+}
+
+// SetKeep sets the default for the next read without starting a run.
+func SetKeep(on bool) (State, error) {
+	return change(func(s *State) { s.Keep = on })
 }
 
 // efforts are the levels SetEffort takes (gateway's effortRank).
@@ -407,13 +417,14 @@ func readUpTo(ctx context.Context, auto func() string, complete Complete, limit 
 		if err != nil {
 			return Result{}, err
 		}
-		res, runErr = run(ctx, ss, oldest, model, st.Effort, complete, limit)
+		res, runErr = run(ctx, ss, oldest, model, st.Effort, complete, limit, st.Keep)
 	}
 	if context.Cause(ctx) == errStopped && errors.Is(runErr, context.Canceled) {
 		runErr = nil
 	}
 	_, err = change(func(s *State) {
 		s.Last, s.LastModel, s.Read, s.Added, s.Error, s.Left = now().UTC(), model, res.Read, res.Added, "", res.left
+		s.Kept = st.Keep
 		if runErr != nil {
 			s.Error = runErr.Error()
 		}
@@ -553,7 +564,7 @@ func reread(s *State) {
 	s.Reads = reads
 }
 
-func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, effort string, complete Complete, limit int) (ran, error) {
+func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, effort string, complete Complete, limit int, active bool) (ran, error) {
 	r := ran{done: map[string]time.Time{}, oldest: oldest, left: len(ss)}
 	of.Store(int64(len(ss)))
 	for _, s := range ss {
@@ -602,7 +613,7 @@ func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, ef
 		}
 		r.Read++
 		r.done[key(s)] = s.Last
-		r.Added += keep(codec.DistillationReply(reply), s, proj, said(tr))
+		r.Added += keep(codec.DistillationReply(reply), s, proj, said(tr), active)
 	}
 	return r, nil
 }
@@ -651,7 +662,9 @@ func cut(s string, max int) string {
 func cutBytes(s string) string { return strings.ToValidUTF8(s, "") }
 
 // known are the memories the model is shown, so it proposes none of them
-// again: the active and waiting ones everyone has, and the project's.
+// again: the ones in use everyone has, and the project's. The ones waiting
+// To review aren't shown: one proposed again from another conversation is
+// what confirms it (memory.Save, #8712), and shown, it never was.
 func known(proj *memory.Project) []string {
 	ms, _, err := memory.Owner().All()
 	if err != nil {
@@ -659,7 +672,7 @@ func known(proj *memory.Project) []string {
 	}
 	var out []string
 	for _, m := range ms {
-		if m.Status != memory.Active && m.Status != memory.Candidate {
+		if m.Status != memory.Active {
 			continue
 		}
 		if m.Scope == memory.Global || proj != nil && m.Scope == "project:"+proj.Key {
@@ -694,13 +707,12 @@ func bare(s string) string {
 	}, s)
 }
 
-// keep saves what was found as candidates, each from s, and counts the
-// new ones. Each rests on words the user wrote (in their, as bare gives
-// it): one without is the assistant's own instructions or notes said back,
-// or made up, and is dropped. A kind not known is a fact; a project scope
+// keep counts the new proposals saved from s. With Keep enabled they
+// are active, otherwise candidates. Each quote must occur in the user's
+// words after normalization by bare. A kind not known is a fact; a project scope
 // without a project is everyone's, and a scope not said is the kind's
 // (memory.DefaultScope).
-func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.Project, their string) int {
+func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.Project, their string, active bool) int {
 	n := 0
 	for i, f := range fs {
 		if i >= MaxPerSession {
@@ -732,6 +744,9 @@ func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.
 			p = proj
 		}
 		why, status := cut(strings.TrimSpace(f.Why), 300), memory.Candidate
+		if active {
+			status = memory.Active
+		}
 		src := &memory.Source{Agent: s.Agent, Session: s.ID, Dir: s.Cwd, Quote: cut(strings.TrimSpace(f.Quote), 300)}
 		_, added, err := memory.Owner().Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Why: &why, Status: &status}, memory.FromInferred, src, p)
 		if err == nil && added {

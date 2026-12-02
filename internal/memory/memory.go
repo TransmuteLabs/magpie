@@ -313,6 +313,7 @@ func norm(s string) string {
 // One distilled from a conversation (FromInferred) is not added when the
 // user threw the same text away before (dismissed), or set it aside in
 // that scope: m is nil then, or the one set aside, and added false.
+// A distilled candidate is confirmed by sources from two distinct conversations.
 func Save(in Input, origin string, src *Source, proj *Project) (*Memory, bool, error) {
 	return saveRecord(context.Background(), in, origin, src, proj)
 }
@@ -366,10 +367,18 @@ func saveRecord(ctx context.Context, in Input, origin string, src *Source, proj 
 					o.Why = m.Why
 				}
 			}
-			if o.Status == Candidate && m.Status == Active {
+			if o.Status == Candidate && m.Status == Active && (origin != FromInferred || o.Origin == FromInferred) {
 				o.Status = Active
 			}
+			if origin == FromInferred && o.Origin == FromInferred {
+				// a session read again proposes what it did before: one
+				// source a session, so it confirms nothing by itself
+				m.Sources = slices.DeleteFunc(m.Sources, func(s Source) bool { return fromSession(o.Sources, s) })
+			}
 			o.Sources = keepSources(append(o.Sources, m.Sources...))
+			if origin == FromInferred && o.Origin == FromInferred && o.Status == Candidate && sessionsOf(o.Sources) >= Confirms {
+				o.Status = Active
+			}
 			o.Updated = t
 			if origin == FromUser {
 				o.Edited = t
@@ -391,6 +400,30 @@ func saveRecord(ctx context.Context, in Input, origin string, src *Source, proj 
 		return nil, false, err
 	}
 	return m, added, nil
+}
+
+// Confirms is how many conversations must propose a distilled memory for
+// it to be in use without the user keeping it: a second one saying the
+// same is what tells a fact from one remark (#8712).
+const Confirms = 2
+
+// fromSession says s is from a session one of ss is from.
+func fromSession(ss []Source, s Source) bool {
+	if s.Session == "" {
+		return false
+	}
+	return slices.ContainsFunc(ss, func(o Source) bool { return o.Agent == s.Agent && o.Session == s.Session })
+}
+
+// sessionsOf counts the sessions ss come from.
+func sessionsOf(ss []Source) int {
+	seen := map[string]bool{}
+	for _, s := range ss {
+		if s.Session != "" {
+			seen[s.Agent+"/"+s.Session] = true
+		}
+	}
+	return len(seen)
 }
 
 // errSkip ends a change without writing it.

@@ -27,6 +27,7 @@ type MemoryDistillationSettings struct {
 	Model  string  `json:"model"`
 	Effort *string `json:"effort"`
 	Days   *int    `json:"days"`
+	Keep   *bool   `json:"keep,omitempty"`
 }
 
 type MemoryDistillationStatus struct {
@@ -43,12 +44,14 @@ type MemoryDistillationState struct {
 	Model      string               `json:"model,omitempty"`
 	Days       int                  `json:"days,omitempty"`
 	Effort     string               `json:"effort,omitempty"`
+	Keep       bool                 `json:"keep,omitempty"`
 	Since      time.Time            `json:"since,omitzero"`
 	Done       map[string]time.Time `json:"done,omitempty"`
 	Last       time.Time            `json:"last,omitzero"`
 	LastModel  string               `json:"lastModel,omitempty"`
 	Read       int                  `json:"read,omitempty"`
 	Added      int                  `json:"added,omitempty"`
+	Kept       bool                 `json:"kept,omitempty"`
 	Error      string               `json:"error,omitempty"`
 	Left       int                  `json:"left,omitempty"`
 	Reads      int                  `json:"reads,omitempty"`
@@ -88,7 +91,7 @@ type MemoryModelPrompt struct {
 }
 
 // MemoryDistillationProposal is a model suggestion. Only the host can
-// verify the quote, assign the source and scope, and save it as a candidate.
+// verify the quote, assign the source and scope, and choose its saved status.
 type MemoryDistillationProposal struct {
 	Text  string `json:"text"`
 	Kind  string `json:"kind"`

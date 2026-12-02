@@ -320,3 +320,83 @@ func TestDefaultScopeByKind(t *testing.T) {
 		}
 	}
 }
+
+// A distilled memory waiting To review is in use once a second
+// conversation proposes it too, in other words' case and spacing (norm),
+// and not before: the same conversation read again confirms nothing. Two
+// conversations proposing a text the user
+// threw away, or one set aside, bring nothing back (#8712).
+func TestSecondConversationConfirms(t *testing.T) {
+	fresh(t)
+	cand := Candidate
+	propose := func(text, session string) (*Memory, bool) {
+		t.Helper()
+		k, scope := Preference, Global
+		m, added, err := Save(Input{Text: &text, Kind: &k, Scope: &scope, Status: &cand}, FromInferred, &Source{Agent: "codex", Session: session}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, added
+	}
+	a, added := propose("Uses pnpm for now.", "s1")
+	if !added || a.Status != Candidate {
+		t.Fatalf("first proposal: %+v %v", a, added)
+	}
+	// the same conversation, read again once it went on
+	if m, added := propose("uses pnpm for now", "s1"); added || m.ID != a.ID || m.Status != Candidate || len(m.Sources) != 1 {
+		t.Fatalf("one conversation read twice: %+v %v", m, added)
+	}
+	m, added := propose("Uses  PNPM for now", "s2")
+	if added || m.ID != a.ID || m.Status != Active || m.Origin != FromInferred {
+		t.Fatalf("a second conversation: %+v %v", m, added)
+	}
+	if got, _ := Get(a.ID); got.Status != Active || got.Origin != FromInferred {
+		t.Fatalf("not in use as saved: %+v", got)
+	}
+
+	// thrown away, then proposed by two conversations: never back
+	b, _ := propose("Answers in Chinese.", "s1")
+	if err := Remove(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"s2", "s3"} {
+		if m, added := propose("Answers in Chinese.", s); added || m != nil {
+			t.Fatalf("deleted, then proposed by %s: %+v", s, m)
+		}
+	}
+	// set aside, then proposed by two conversations: stays aside
+	c, _ := propose("Runs tests on mote.", "s1")
+	if _, err := Forget(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"s2", "s3"} {
+		if m, added := propose("Runs tests on mote.", s); added || m == nil || m.ID != c.ID || m.Status != Archived {
+			t.Fatalf("set aside, then proposed by %s: %+v %v", s, m, added)
+		}
+	}
+}
+
+func TestDistilledKeepRespectsCandidateOrigin(t *testing.T) {
+	for _, origin := range []string{FromUser, FromAgent, FromImported, FromInferred} {
+		t.Run(origin, func(t *testing.T) {
+			fresh(t)
+			in := Input{Text: str("Prefers short answers"), Status: str(Candidate)}
+			before, added, err := Save(in, origin, nil, nil)
+			if err != nil || !added {
+				t.Fatalf("create candidate: added=%t err=%v", added, err)
+			}
+			in.Status = str(Active)
+			got, added, err := Save(in, FromInferred, &Source{Agent: "codex", Session: "s1"}, nil)
+			if err != nil || added || got == nil || got.ID != before.ID {
+				t.Fatalf("merge proposal: record=%+v added=%t err=%v", got, added, err)
+			}
+			want := Candidate
+			if origin == FromInferred {
+				want = Active
+			}
+			if saved := get(t, before.ID); saved.Status != want || saved.Origin != origin {
+				t.Fatalf("saved status=%q origin=%q, want %q %q", saved.Status, saved.Origin, want, origin)
+			}
+		})
+	}
+}

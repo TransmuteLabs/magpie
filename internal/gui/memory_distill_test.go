@@ -209,7 +209,7 @@ func TestDistillRangeAndEffortRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		runs := reads
-		if code, _ := post(`{"on":true,"model":"relay/model","effort":"high","days":12}`); code != http.StatusBadRequest {
+		if code, _ := post(`{"on":true,"model":"relay/model","effort":"high","days":12,"keep":true}`); code != http.StatusBadRequest {
 			t.Fatalf("invalid combination returned %d", code)
 		}
 		after, err := os.ReadFile(memdistill.Path())
@@ -223,6 +223,47 @@ func TestDistillRangeAndEffortRoutes(t *testing.T) {
 			t.Errorf("rejected combination started %d runs", reads-runs)
 		}
 	})
+}
+
+// Advanced's "Keep what is learned at once" sends keep with the switch's
+// own {on, model}: it is saved and shown, reads nothing, and a body
+// without it leaves it as it was (#8712).
+func TestDistillKeepRoute(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	reads := 0
+	service := linkedDistillation
+	service.ReadNow = func(context.Context) { reads++ }
+	mux := http.NewServeMux()
+	memoryDistillRoutes(mux, service)
+	post := func(method, body string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, "/api/memory/distill", strings.NewReader(body)))
+		var v map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || rec.Code != 200 {
+			t.Fatalf("%s %s: %d %s", method, body, rec.Code, rec.Body)
+		}
+		return v
+	}
+	if v := post("POST", `{"on":true,"model":""}`); v["keep"] != nil || reads != 1 {
+		t.Fatalf("on: %+v %d", v, reads)
+	}
+	if v := post("POST", `{"on":true,"model":"","keep":true}`); v["keep"] != true || reads != 1 {
+		t.Fatalf("keep: %+v %d", v, reads)
+	}
+	if st, _ := memdistill.Load(); !st.Keep || !st.On {
+		t.Fatalf("not saved: %+v", st)
+	}
+	if v := post("GET", ``); v["keep"] != true {
+		t.Fatalf("not shown: %+v", v)
+	}
+	if v := post("POST", `{"on":true,"model":""}`); v["keep"] != true {
+		t.Fatalf("the switch's body changed it: %+v", v)
+	}
+	if v := post("POST", `{"on":true,"model":"","keep":false}`); v["keep"] != nil || reads != 1 {
+		t.Fatalf("off: %+v %d", v, reads)
+	}
 }
 
 // Stop on the row ends the run going (RealZeroP27 on X: a backlog read
