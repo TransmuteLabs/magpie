@@ -42,7 +42,7 @@ func (window Window) Validate() error {
 }
 
 // Refusal is a final host classification, not an intermediate callback result.
-// The provider bridge constructs it only after not-started publication checks.
+// The provider bridge constructs it after checking the execution boundary.
 type Refusal struct {
 	Classification
 	Step                                 string
@@ -54,6 +54,7 @@ type Refusal struct {
 	Model                                string
 	NoEffect                             bool
 	Handoff                              bool
+	InferenceHandoff                     bool
 	FinalRetrySettings                   *sdk.FinalRetrySettings
 	ObservedAt                           time.Time
 	NextAllowed                          time.Time

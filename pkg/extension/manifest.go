@@ -268,6 +268,10 @@ func (manifest Manifest) Validate() error {
 	if manifest.Contract.Has(RequestHandoff) && (!manifest.Contract.Has(RequestPolicy) || !manifest.Contract.Has(OutboundExecutor)) {
 		return fmt.Errorf("request handoff requires request policy and an outbound executor")
 	}
+	if manifest.Contract.Has(RequestInferenceHandoff) && (!manifest.Contract.Has(RequestPolicy) ||
+		!manifest.Contract.Has(OutboundExecutor) || !manifest.Contract.Has(InboundCodec)) {
+		return fmt.Errorf("native inference handoff requires request policy, an inbound codec and an outbound executor")
+	}
 	if err := ValidateSessionRelatedContract(manifest); err != nil {
 		return err
 	}

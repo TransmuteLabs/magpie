@@ -339,7 +339,10 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 	// discarded. Scheduling must not reclassify a reconstructed empty message.
 	policy.Rules = nil
 	decision := terminal
-	if refusal.Handoff {
+	if refusal.InferenceHandoff {
+		decision.Action = requestpolicy.ActionNext
+		decision.Reason = "unpublished-inference-timeout"
+	} else if refusal.Handoff {
 		if refusal.NoEffect {
 			decision.Action = requestpolicy.ActionNext
 			decision.Reason = "local-admission-exhausted"
@@ -412,6 +415,9 @@ func policyMemberCandidates(members []provider.Member) []candidate {
 	return candidates
 }
 func finalPolicyMessage(refusal *requestpolicy.Refusal) string {
+	if refusal.InferenceHandoff {
+		return "Selected route timed out waiting for inference"
+	}
 	if refusal.Handoff {
 		return "Selected route exhausted local admission capacity"
 	}

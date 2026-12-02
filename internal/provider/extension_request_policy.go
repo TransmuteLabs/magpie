@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -36,6 +37,44 @@ func (selected Provider) ExtensionAvailability(model string, now time.Time) (req
 		return requestpolicy.Refusal{}, false
 	}
 	return extensionAvailability.Blocked(selected.Account.extension.cacheKey(), selected.OwnModelID(model), now)
+}
+
+func (binding *extensionAccount) permitsFreeInferenceHandoff(ctx context.Context, model string) bool {
+	if binding.scope.Account == "" || !binding.manifest.Contract.Has(sdk.RequestInferenceHandoff) {
+		return false
+	}
+	models, known, err := binding.selectedModels(ctx)
+	if err != nil || (!known && binding.manifest.Contract.Has(sdk.ModelDiscovery)) {
+		return false
+	}
+	for _, candidate := range models {
+		if candidate.ID == model && candidate.Free {
+			return true
+		}
+	}
+	return false
+}
+
+func (binding *extensionAccount) nativeInferenceHandoff(ctx context.Context, scope sdk.Scope, model string, err error) *requestpolicy.Refusal {
+	var rpc *sdk.Error
+	attempt := extensionAttemptOf(ctx)
+	if attempt == nil || ctx.Err() != nil || !errors.As(err, &rpc) || rpc.Code != sdk.InferenceHandoffCode ||
+		rpc.Outcome != "uncertain" || !binding.permitsFreeInferenceHandoff(ctx, model) {
+		return nil
+	}
+	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
+	if attempt.scope != scope || attempt.accepted || attempt.completed || attempt.err != nil {
+		return nil
+	}
+	refusal := &requestpolicy.Refusal{
+		Classification: requestpolicy.Classification{Class: requestpolicy.Outage, Scope: "request", Rule: sdk.InferenceHandoffCode},
+		Step:           "inference", Module: scope.Plugin, Provider: scope.Provider, Account: scope.Account,
+		Generation: scope.Generation, Operation: scope.Operation, Attempt: scope.Attempt, Model: model,
+		Status: http.StatusGatewayTimeout, InferenceHandoff: true, ObservedAt: time.Now(),
+	}
+	attempt.refusal = refusal
+	return refusal
 }
 
 func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope sdk.Scope, model string, result sdk.ExecuteResult, raw json.RawMessage, published bool, config sdk.ConfigSnapshot) (*requestpolicy.Refusal, error) {
@@ -137,6 +176,9 @@ func refusalResponseBody(refusal *requestpolicy.Refusal) []byte {
 	message := "Upstream refused the selected request (" + string(refusal.Class) + ")"
 	if refusal.Handoff {
 		message = "Selected route exhausted local admission capacity"
+	}
+	if refusal.InferenceHandoff {
+		message = "Selected route timed out waiting for inference"
 	}
 	body, _ := json.Marshal(map[string]any{"error": map[string]string{"type": string(refusal.Class), "code": refusal.Rule, "message": message}})
 	return body

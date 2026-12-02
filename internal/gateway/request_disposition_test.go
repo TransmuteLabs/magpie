@@ -41,6 +41,12 @@ func main(){
   req,_:=http.NewRequestWithContext(ctx,"POST",auth.URL,bytes.NewReader(body));res,err:=http.DefaultClient.Do(req);if err!=nil{return nil,err}
   raw,err:=io.ReadAll(res.Body);res.Body.Close();if err!=nil{return nil,err}
   var reply map[string]any;if err:=json.Unmarshal(raw,&reply);err!=nil{return nil,err}
+  if reply["inferenceTimeout"]==true {
+   if reply["accepted"]==true {
+    if err:=stream.Emit(ctx,"accepted",sdk.AcceptedEvent{OperationID:call.Scope.Operation});err!=nil{return nil,err}
+   }
+   return nil,&sdk.Error{Code:"inference_unpublished_timeout",Message:"fixture inference timeout",Outcome:"uncertain"}
+  }
   if reply["waitForCancel"]==true {
    if err:=stream.Emit(ctx,"accepted",sdk.AcceptedEvent{OperationID:call.Scope.Operation});err!=nil{return nil,err}
    req,err:=http.NewRequestWithContext(ctx,"POST",auth.URL+"?accepted=1",bytes.NewReader(body));if err!=nil{return nil,err}
@@ -506,6 +512,107 @@ func TestRequestDispositionLocalHandoffReplayFence(t *testing.T) {
 			defer mutex.Unlock()
 			if len(calls) != 1 {
 				t.Errorf("contradictory handoff reached a sibling or replayed the original account: %+v", calls)
+			}
+		})
+	}
+}
+
+func TestNativeInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
+	for _, test := range []struct {
+		name, model, event                           string
+		noRetries, undeclared, streaming, namedWrite bool
+		wantStatus                                   int
+		wantCalls                                    string
+	}{
+		{name: "ready sibling", model: "free", wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "streamed sibling", model: "free", streaming: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "retry budget exhausted", model: "free", noRetries: true, wantStatus: 504, wantCalls: "alice"},
+		{name: "paid model", model: "paid", wantStatus: 409, wantCalls: "alice"},
+		{name: "accepted event", model: "free", event: "accepted", wantStatus: 409, wantCalls: "alice"},
+		{name: "missing capability", model: "free", undeclared: true, wantStatus: 409, wantCalls: "alice"},
+		{name: "named write", model: "fixture-movie", namedWrite: true, wantStatus: 409, wantCalls: "alice"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var mutex sync.Mutex
+			var calls []string
+			var firstOperation string
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				var input struct{ Account, Operation string }
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Error(err)
+					return
+				}
+				mutex.Lock()
+				calls = append(calls, input.Account)
+				if firstOperation == "" {
+					firstOperation = input.Operation
+				}
+				mutex.Unlock()
+				if input.Account == "alice" {
+					json.NewEncoder(w).Encode(map[string]bool{"inferenceTimeout": true, "accepted": test.event == "accepted"})
+					return
+				}
+				if test.streaming {
+					json.NewEncoder(w).Encode(map[string]string{"chatStream": "data: {\"id\":\"bob\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"bob\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"bob\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"})
+					return
+				}
+				io.WriteString(w, `{}`)
+			}, func(manifest *sdk.Manifest) {
+				if test.namedWrite {
+					videoPolicyManifest(manifest)
+				}
+				manifest.Providers[0].Models[0].Free = true
+				if !test.undeclared {
+					manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.InboundCodec, sdk.RequestInferenceHandoff)
+					manifest.Inbounds = []sdk.InboundDescriptor{{ID: "fixture", Path: "/fixture/infer"}}
+				}
+			})
+			if test.noRetries {
+				zero := 0
+				current := settings.Load()
+				current.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &zero}}
+				if err := settings.Save(current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := provider.SaveGroup(provider.Group{ID: "inference-fixture", Name: "Inference fixture", Members: []string{id + "/" + test.model}}); err != nil {
+				t.Fatal(err)
+			}
+			server := New()
+			t.Cleanup(server.idle.stop)
+			ctx := extensionhost.WithRequestMetadata(t.Context(), extensionhost.RequestMetadata{
+				Plugin: "fixture.policy", RequestID: "inference-timeout-fixture", CallerID: "fixture-caller",
+				Value: json.RawMessage(`{"handle":"fixture"}`),
+			})
+			body := fmt.Sprintf(`{"model":"group/inference-fixture","stream":%t,"messages":[{"role":"user","content":"continue"}]}`, test.streaming)
+			var response *httptest.ResponseRecorder
+			if test.namedWrite {
+				response = videoFixtureCall(ctx, server.Front(), "", `{"model":"group/inference-fixture","prompt":"continue"}`)
+			} else {
+				request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+				request.RemoteAddr = "127.0.0.1:12345"
+				response = httptest.NewRecorder()
+				server.Front().ServeHTTP(response, request)
+			}
+			mutex.Lock()
+			gotCalls, operation := strings.Join(calls, ","), firstOperation
+			mutex.Unlock()
+			if response.Code != test.wantStatus || gotCalls != test.wantCalls {
+				t.Fatalf("status=%d calls=%s body=%s", response.Code, gotCalls, response.Body)
+			}
+			receipt, err := extensionhost.Default().Store().Operation("fixture.policy", operation)
+			if err != nil || receipt.State != "uncertain" {
+				t.Fatalf("lost original uncertain receipt: state=%q err=%v", receipt.State, err)
+			}
+			if test.wantStatus == 200 {
+				wire := response.Body.String()
+				if !strings.Contains(wire, `"content":"bob"`) || strings.Contains(wire, "timed out") || strings.Contains(wire, "uncertain") {
+					t.Fatalf("an internal attempt reached the client: %s", wire)
+				}
+				tries := lastRoute(server).Tries
+				if len(tries) != 2 || tries[0].Status != 504 || tries[0].Rest != nil || tries[0].UpstreamFailure != (usage.UpstreamFailure{}) {
+					t.Fatalf("unexpected timeout routing: %+v", tries)
+				}
 			}
 		})
 	}

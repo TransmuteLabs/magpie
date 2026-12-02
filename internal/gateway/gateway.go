@@ -5508,6 +5508,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		if refusal := extensionAttempt.FinalRefusal(); refusal != nil {
 			observation := hw.upstreamFailure.snapshot()
+			if refusal.InferenceHandoff {
+				// The timed-out attempt still has an uncertain receipt. Its
+				// native operation identity is shared by every model on this
+				// account, so this request must select a different account.
+				remaining := slices.DeleteFunc(cands[i+1:], func(next candidate) bool {
+					scope, ok := next.p.ExtensionScope()
+					return ok && scope.Plugin == refusal.Module && scope.Provider == refusal.Provider && scope.Account == refusal.Account
+				})
+				cands = cands[:i+1+len(remaining)]
+			}
 			next := nextPolicyCandidate(r.Context(), cands, i+1)
 			decision := resolveFinalPolicy(r.Context(), c, refusal, next >= 0, func(ctx context.Context, delay time.Duration) error {
 				if pauseAlive(ctx, w, kept, streams, start, delay, nil) {

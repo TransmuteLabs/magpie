@@ -75,14 +75,15 @@ type ExecuteCaller struct {
 }
 
 type ExecuteOptions struct {
-	Method      string          `json:"method"`
-	Path        string          `json:"path"`
-	Query       string          `json:"query"`
-	Proxy       string          `json:"proxy"`
-	EscapedPath string          `json:"escapedPath,omitempty"`
-	CallerID    string          `json:"callerId,omitempty"`
-	RequestID   string          `json:"requestId,omitempty"`
-	Native      json.RawMessage `json:"native,omitempty"`
+	Method               string          `json:"method"`
+	Path                 string          `json:"path"`
+	Query                string          `json:"query"`
+	Proxy                string          `json:"proxy"`
+	EscapedPath          string          `json:"escapedPath,omitempty"`
+	CallerID             string          `json:"callerId,omitempty"`
+	RequestID            string          `json:"requestId,omitempty"`
+	Native               json.RawMessage `json:"native,omitempty"`
+	FreeInferenceHandoff bool            `json:"freeInferenceHandoff,omitempty"`
 }
 
 type ExecuteResult struct {

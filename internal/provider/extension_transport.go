@@ -342,6 +342,9 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			scope.Operation = "request-" + hex.EncodeToString(digest[:])
 		}
 	}
+	if protocol == "chat" && operation == "" && optionsValue.RequestID != "" && len(optionsValue.Native) != 0 {
+		optionsValue.FreeInferenceHandoff = binding.permitsFreeInferenceHandoff(ctx, model)
+	}
 	bindingIdentity := binding.cacheKey()
 	if refusal, blocked := extensionAvailability.Blocked(bindingIdentity, model, time.Now()); blocked {
 		return cachedRefusalResponse(ctx, request, scope, refusal), nil
@@ -388,6 +391,14 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			}
 			_ = writer.CloseWithError(err)
 		}
+		respondRefusal := func(refusal *requestpolicy.Refusal, sentModel string) {
+			seenHead = true
+			head <- extensionResponseHead{headers: sdk.HeadersEvent{
+				Status: refusalStatus(refusal), Headers: http.Header{"Content-Type": {"application/json"}}, SentModel: sentModel,
+			}, observation: &refusal.Observation}
+			_, err := writer.Write(refusalResponseBody(refusal))
+			finish(err)
+		}
 		callCtx := extensionhost.WithProviderExecutionBinding(ctx, func(actual extensionhost.ProviderExecutionBinding) {
 			if actual.Scope == scope && actual.Namespace == binding.host.Namespace() && actual.PackageRevision != "" && actual.ConfigVersion != "" {
 				responseBody.bindingIdentity = binding.executionIdentity(actual.Namespace, actual.Scope,
@@ -431,6 +442,12 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			return nil
 		})
 		if err != nil {
+			if !published && optionsValue.FreeInferenceHandoff {
+				if refusal := binding.nativeInferenceHandoff(ctx, scope, model, err); refusal != nil {
+					respondRefusal(refusal, "")
+					return
+				}
+			}
 			if !published {
 				extensionProjectRefusal(ctx, scope, err)
 			}
@@ -455,12 +472,7 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			return
 		}
 		if refusal != nil {
-			seenHead = true
-			head <- extensionResponseHead{headers: sdk.HeadersEvent{
-				Status: refusalStatus(refusal), Headers: http.Header{"Content-Type": {"application/json"}}, SentModel: result.SentModel,
-			}, observation: &refusal.Observation}
-			_, writeErr := writer.Write(refusalResponseBody(refusal))
-			finish(writeErr)
+			respondRefusal(refusal, result.SentModel)
 			return
 		}
 		responseBody.noteUsage(result.Usage)

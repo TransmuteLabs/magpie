@@ -937,7 +937,8 @@ func (c *workerClient) providerReplyOnCancel(pending *pendingCall, skippedEvent 
 			return sdk.Frame{}, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension worker exited")}
 		}
 	}
-	if reply.Error != nil && reply.Error.Outcome == "not-started" && (skipped || skippedEvent) {
+	if reply.Error != nil && (reply.Error.Outcome == "not-started" || reply.Error.Code == sdk.InferenceHandoffCode) &&
+		(skipped || skippedEvent) {
 		// An unread event may have accepted the operation already.
 		return sdk.Frame{}, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension result followed unread provider output")}
 	}

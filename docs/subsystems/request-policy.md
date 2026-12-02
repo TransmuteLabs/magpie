@@ -216,6 +216,20 @@ refusal and optional client retry hint. Local admission creates neither an
 upstream failure observation nor an account cooldown. Host versions that lack
 the capability reject modules that require it during manifest validation.
 
+Native inference codecs that negotiate `request-inference-handoff` can
+return `inference_unpublished_timeout` with outcome `uncertain` after a
+selected transport times out before delivering response headers. For unnamed
+Chat execution with host-created paired request metadata, the host sets
+`freeInferenceHandoff` when the selected account's checked catalog marks the
+model free. An adapter resolving that model in a vendor catalog must also
+verify the concrete model is free. The host rechecks eligibility on failure.
+Acceptance, headers, usage or data prevent handoff. The journal retains the
+first operation as uncertain. The current
+request can spend its ordinary dispatch budget on another eligible account
+and keeps the first failure in its routing trace. It returns a timeout if
+the route is exhausted. This disposition creates no quota window or
+same-account retry.
+
 The common selector distinguishes bounded same-account waiting, moving to the
 next already eligible candidate, and terminal refusal. Request/content refusal
 never enumerates the pool. Quota/auth/model entitlement can select an eligible

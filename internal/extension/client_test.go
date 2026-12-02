@@ -627,9 +627,13 @@ func TestWorkerInstalledAndMultiplexed(t *testing.T) {
 
 func TestProviderCancellationPreservesQueuedWorkerResult(t *testing.T) {
 	worker := &workerClient{lifetime: t.Context(), readDone: make(chan struct{})}
-	for _, outcome := range []string{"uncertain", "not-started"} {
-		t.Run(outcome, func(t *testing.T) {
-			independent := &sdk.Error{Code: "fixture", Outcome: outcome}
+	for _, test := range []struct{ name, code, outcome string }{
+		{"uncertain", "fixture", "uncertain"},
+		{"not-started", "fixture", "not-started"},
+		{"inference handoff", sdk.InferenceHandoffCode, "uncertain"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			independent := &sdk.Error{Code: test.code, Outcome: test.outcome}
 			for _, eventAlreadyRead := range []bool{false, true} {
 				pending := &pendingCall{frames: make(chan sdk.Frame, 2)}
 				if !eventAlreadyRead {
@@ -637,7 +641,7 @@ func TestProviderCancellationPreservesQueuedWorkerResult(t *testing.T) {
 				}
 				pending.frames <- sdk.Frame{Kind: "result", Error: independent}
 				reply, err := worker.providerReplyOnCancel(pending, eventAlreadyRead)
-				if outcome == "not-started" {
+				if test.outcome == "not-started" || test.code == sdk.InferenceHandoffCode {
 					var fence *OutcomeError
 					if !errors.As(err, &fence) || fence.Outcome != "uncertain" {
 						t.Fatalf("unread event allowed replay: reply=%+v error=%v", reply, err)

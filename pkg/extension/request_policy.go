@@ -10,7 +10,13 @@ import (
 
 const RequestPolicy Capability = "request-policy"
 const RequestHandoff Capability = "request-handoff"
+const RequestInferenceHandoff Capability = "request-inference-handoff"
 const MethodRequestRecover = "request.recover"
+
+// InferenceHandoffCode declares a transport timeout before any response to a
+// native inference call. The operation remains uncertain. A host may use its
+// existing retry budget to try a different selection without replaying it.
+const InferenceHandoffCode = "inference_unpublished_timeout"
 
 // RequestFailureFacts contains extracted response facts, never a raw body or
 // credentials. Complete is false after truncation or malformed envelope fields.
