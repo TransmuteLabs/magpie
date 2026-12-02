@@ -1105,7 +1105,7 @@ func (m *Manager) Call(ctx context.Context, id, method string, scope sdk.Scope, 
 			return nil, err
 		}
 	} else if err := m.checkAccountScope(ctx, scope); err != nil {
-		return nil, beforeProviderDispatch(method, err)
+		return nil, beforeProviderDispatch(method, err, true)
 	}
 	worker, client, err := m.acquireWorker(ctx, worker, false)
 	if err != nil {
@@ -1237,7 +1237,7 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		var err error
 		ctx, finish, err = m.beginAccountTaskForeground(ctx, l, scope, params)
 		if err != nil {
-			return nil, beforeProviderDispatch(method, err)
+			return nil, beforeProviderDispatch(method, err, false)
 		}
 		defer func() { finish(taskCompleted) }()
 	}
@@ -1288,7 +1288,7 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		auth, err = m.authForContext(ctx, scope)
 	}
 	if err != nil {
-		return nil, beforeProviderDispatch(method, err)
+		return nil, beforeProviderDispatch(method, err, false)
 	}
 	effect := method == sdk.MethodProviderExecute || method == sdk.MethodToolCall ||
 		method == sdk.MethodGatewayResponse || method == sdk.MethodGatewaySignIn || sdk.BusinessCancel(manifest, method)
@@ -1386,14 +1386,14 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		}
 		if method == sdk.MethodProviderExecute {
 			if _, auth, err = m.store.journalReadyDispatch(ctx, scope); err != nil {
-				return nil, beforeProviderDispatch(method, err)
+				return nil, beforeProviderDispatch(method, err, scope.Account != "")
 			}
 		} else if method == sdk.MethodToolCall {
 			if _, auth, err = m.store.journalDispatchAuth(ctx, scope); err != nil {
 				return nil, err
 			}
 		} else if _, err := m.store.journal(ctx, scope, "dispatched", accountTask); err != nil {
-			return nil, beforeProviderDispatch(method, err)
+			return nil, err
 		}
 	}
 	invocation := &invocationAuthority{scope: scope}
@@ -1604,7 +1604,7 @@ func (l *Lease) providerExecuteAdmission(scope sdk.Scope, exact bool, next worke
 			checkSelection := func() error {
 				if exact || next == nil {
 					if err := m.checkAccountScope(ctx, scope); err != nil {
-						return err
+						return beforeProviderDispatch(sdk.MethodProviderExecute, err, true)
 					}
 				}
 				if err := checkAccountDiscovery(ctx, scope); err != nil {
@@ -1664,10 +1664,25 @@ func checkAccountDiscovery(ctx context.Context, scope sdk.Scope) error {
 	return ctx.Err()
 }
 
-func beforeProviderDispatch(method string, err error) error {
+type providerSelectionRevocation struct{ error }
+
+func (revocation *providerSelectionRevocation) Unwrap() error { return revocation.error }
+
+// ProviderSelectionRevokedBeforeDispatch identifies an account revocation
+// verified by the host's pre-dispatch account check or journal admission.
+func ProviderSelectionRevokedBeforeDispatch(err error) bool {
+	var outcome *OutcomeError
+	var revocation *providerSelectionRevocation
+	return errors.As(err, &outcome) && outcome.Outcome == "not-started" && errors.As(outcome.Cause, &revocation)
+}
+
+func beforeProviderDispatch(method string, err error, checkedAccount bool) error {
 	var refusal *sdk.Error
 	if method == sdk.MethodProviderExecute && errors.As(err, &refusal) &&
 		refusal.Outcome == "" && (refusal.Code == "stale_generation" || refusal.Code == "not_found") {
+		if checkedAccount {
+			err = &providerSelectionRevocation{error: err}
+		}
 		return &OutcomeError{Outcome: "not-started", Cause: err}
 	}
 	return err

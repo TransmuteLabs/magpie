@@ -57,6 +57,14 @@ func execute(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "refuse-describe" {
+		if _, err := os.Stat(os.Args[2]); err == nil {
+			refuseDescribe()
+			return
+		} else if !os.IsNotExist(err) {
+			os.Exit(1)
+		}
+	}
 	raw, err := os.ReadFile(sdk.ManifestFile)
 	if err != nil {
 		os.Exit(1)
@@ -74,4 +82,17 @@ func main() {
 	if sdk.Serve(context.Background(), os.Stdin, os.Stdout, module) != nil {
 		os.Exit(1)
 	}
+}
+
+func refuseDescribe() {
+	var frame sdk.Frame
+	if json.NewDecoder(os.Stdin).Decode(&frame) != nil || frame.Method != sdk.MethodDescribe {
+		os.Exit(1)
+	}
+	if json.NewEncoder(os.Stdout).Encode(sdk.Frame{Kind: "result", ID: frame.ID,
+		Error: &sdk.Error{Code: "not_found", Message: "fixture failed to describe the worker"},
+	}) != nil {
+		os.Exit(1)
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }

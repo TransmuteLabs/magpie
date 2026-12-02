@@ -455,7 +455,7 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			if !published {
 				extensionProjectRefusal(ctx, scope, err)
 			}
-			if outcome, ok := errors.AsType[*extensionhost.OutcomeError](err); ok && outcome.Outcome == "not-started" {
+			if extensionhost.ProviderSelectionRevokedBeforeDispatch(err) {
 				extensionSelectionFailure(ctx, scope, err)
 			}
 			finish(err)

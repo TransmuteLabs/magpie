@@ -33,7 +33,7 @@ type extensionDefaultsRig struct {
 	directory string
 }
 
-func newExtensionDefaultsRig(t *testing.T, concurrency, accounts int) *extensionDefaultsRig {
+func newExtensionDefaultsRig(t *testing.T, concurrency, accounts int, args ...string) *extensionDefaultsRig {
 	t.Helper()
 	fresh(t)
 	t.Setenv("MAGPIE_NO_ACCOUNTS", "")
@@ -61,6 +61,7 @@ func newExtensionDefaultsRig(t *testing.T, concurrency, accounts int) *extension
 	}
 	manifest := extensionGatewayManifest()
 	manifest.ID, manifest.Entry = "fixture.defaults", entry
+	manifest.Args = args
 	manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.AccountAuth)
 	defaults, _ := json.Marshal(map[string]int{"maxConcurrency": concurrency, "maxAccounts": accounts})
 	if err := json.Unmarshal(defaults, &manifest.Providers[0]); err != nil {
@@ -372,5 +373,33 @@ func extensionRevokedSelectionThroughFront(t *testing.T, noRetries, pin bool) {
 	}
 	if got := rig.seenAccounts(); !slices.Equal(got, want) {
 		t.Fatalf("the revoked selection was dispatched or its eligible sibling did not answer: %q", got)
+	}
+}
+
+func TestExtensionColdWorkerRefusalIsNotAccountRevocation(t *testing.T) {
+	failure := filepath.Join(t.TempDir(), "describe-failure")
+	rig := newExtensionDefaultsRig(t, 1, 2, "refuse-describe", failure)
+	// Installation performs its own handshake. Refuse only the next worker
+	// launched by the actual request, after the package has been published.
+	if err := os.WriteFile(failure, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const group = "cold-sdk-worker"
+	if err := provider.SaveGroup(provider.Group{ID: group, Name: group, Routing: "order", Members: []string{rig.id + "/m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	rig.send(t.Context(), "/v1/chat/completions", "group/"+group, "not-dispatched")
+	reply := rig.reply()
+	if reply.err != nil || reply.status < 400 || len(rig.seenAccounts()) != 0 {
+		t.Fatalf("cold worker should refuse before execution: status=%d body=%s calls=%v err=%v", reply.status, reply.body, rig.seenAccounts(), reply.err)
+	}
+	route := lastRoute(rig.s)
+	for _, attempt := range route.Tries {
+		if attempt.Fail == "extension_selection_revoked" {
+			t.Fatalf("worker startup error was treated as a revoked account: %+v", attempt)
+		}
+	}
+	if len(route.Tries) == 0 || !strings.Contains(route.Tries[0].Error, "extension operation not-started") {
+		t.Fatalf("expected a cold worker refusal, got %+v", route.Tries)
 	}
 }
