@@ -10305,7 +10305,7 @@ function drawEditor(p, presetID) {
   // another editor's: no rows for it
   import("./tlscerts.js").then(editCall(certAt, () => tlsCertRows({ p, pr, draft, at: certAt, certTakes, http1Takes, onHTTPS, addressOf, asTyped, show: (f) => { const was = showTLS; showTLS = () => { was(); f(); }; showTLS(); }, save: (f) => { pinBody = f; } })), statusErr);
   // Responses over WebSocket (#5781), its row in socketrow.js
-  const socketable = () => !p?.account && (p?.preset || pr?.id) !== "google-vertex" && /^\s*https?:\/\//i.test(addressOf("responses"));
+  const socketable = () => !p?.account && !["google-vertex", "mistral"].includes(p?.preset || pr?.id) && /^\s*https?:\/\//i.test(addressOf("responses"));
   const sockAt = document.createComment("");
   advIn.append(sockAt);
   import("./socketrow.js").then(editCall(sockAt, () => socketRow({ p, draft, at: sockAt, socketable, addressOf, remote: () => remote, show: (f) => { showSocket = f; f(); } })), statusErr);
