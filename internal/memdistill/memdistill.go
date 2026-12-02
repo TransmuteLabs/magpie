@@ -613,7 +613,7 @@ func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, ef
 		}
 		r.Read++
 		r.done[key(s)] = s.Last
-		r.Added += keep(codec.DistillationReply(reply), s, proj, said(tr), active)
+		r.Added += keep(codec.DistillationReply(reply), s, proj, userTurns(tr), active)
 	}
 	return r, nil
 }
@@ -685,16 +685,15 @@ func known(proj *memory.Project) []string {
 	return out
 }
 
-// said is everything the user wrote, as letters and digits alone, for
-// telling a quote of theirs from words they never wrote.
-func said(t sessions.Transcript) string {
-	var b strings.Builder
+// userTurns normalizes each user text separately so a quote cannot span messages.
+func userTurns(t sessions.Transcript) []string {
+	var turns []string
 	for _, p := range t.Parts {
 		if p.Kind == "text" && p.Role == "user" {
-			b.WriteString(bare(p.Text))
+			turns = append(turns, bare(p.Text))
 		}
 	}
-	return b.String()
+	return turns
 }
 
 // bare is s lower-cased with everything but letters and digits taken out.
@@ -712,7 +711,7 @@ func bare(s string) string {
 // words after normalization by bare. A kind not known is a fact; a project scope
 // without a project is everyone's, and a scope not said is the kind's
 // (memory.DefaultScope).
-func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.Project, their string, active bool) int {
+func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.Project, turns []string, active bool) int {
 	n := 0
 	for i, f := range fs {
 		if i >= MaxPerSession {
@@ -722,7 +721,8 @@ func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.
 		if text == "" || utf8.RuneCountInString(text) > 400 {
 			continue
 		}
-		if q := bare(f.Quote); q == "" || !strings.Contains(their, q) {
+		quote := bare(f.Quote)
+		if quote == "" || !slices.ContainsFunc(turns, func(turn string) bool { return strings.Contains(turn, quote) }) {
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(f.Kind))

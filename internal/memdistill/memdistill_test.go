@@ -180,6 +180,40 @@ func TestReadsQuietSessionsOnce(t *testing.T) {
 	}
 }
 
+func TestDistillationQuoteStaysWithinOneUserTurn(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		keep bool
+	}{{"keep", true}, {"confirmation", false}} {
+		t.Run(mode.name, func(t *testing.T) {
+			sb := newSandbox(t)
+			on(t, "")
+			reads := 1
+			if mode.keep {
+				if _, err := SetKeep(true); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				reads = 2
+			}
+			for i := range reads {
+				sb.session(fmt.Sprint(i), time.Hour, "The guide says use", "tabs for examples.")
+			}
+			sb.reply = func(string) (string, error) {
+				return `[{"text":"Always use tabs","quote":"use tabs"},{"text":"Examples use tabs","quote":"Tabs, for examples"}]`, nil
+			}
+			res, err := Run(t.Context(), "auto/m", sb.complete)
+			if err != nil || res.Read != reads || res.Added != 1 {
+				t.Fatalf("read %+v, err=%v; want %d read and one new memory", res, err, reads)
+			}
+			ms := memories(t)
+			if len(ms) != 1 || ms[0].Text != "Examples use tabs" || ms[0].Status != memory.Active || len(ms[0].Sources) != reads {
+				t.Fatalf("expected only the within-turn quote in use, with %d sources: %+v", reads, ms)
+			}
+		})
+	}
+}
+
 // A finding that says no scope goes where memory_save would put it
 // (memory.DefaultScope, #8188): how the user wants things everywhere, a
 // fact in the conversation's project.

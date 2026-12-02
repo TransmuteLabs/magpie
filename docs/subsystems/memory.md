@@ -432,9 +432,9 @@ linked `MemoryOwner`.
   (`TestEffortPicked`, `TestDreamDefaultReasoningThroughGateway`).
 - By default each proposal is saved as an inferred candidate (To review) with its
   conversation as the source and the quote it rests on; at most 5 per
-  conversation. A proposal whose quote isn't in what the user wrote
-  (letters and digits compared, `bare`) is dropped: on real
-  conversations those were the assistant's own instructions said back. A text the user deleted or archived is never proposed
+  conversation. Its quote must occur within one user text turn after
+  normalization to lowercase letters and digits (`bare`,
+  `TestDistillationQuoteStaysWithinOneUserTurn`). A text the user deleted or archived is never proposed
   again (`memory.Dismissed`, `TestDeletedNotProposedAgain`). The
   instructions ask to keep the user's hedging ("for now", "maybe", "I
   think") instead of making a firm rule of a tentative remark.
