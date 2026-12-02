@@ -110,12 +110,8 @@ func RetryOpenCodeFreeOnZen(p Provider, proto Protocol, req *http.Request, res *
 		if u, err := again.URL.Parse(zen); err == nil {
 			again.URL = u
 			again.Host = u.Host
-			// the public key, never the user's Go key, as OpenCode asks
-			// Zen's free tier signed out
-			again.Header.Del("x-api-key")
-			again.Header.Set("Authorization", "Bearer "+OpenCodeAnonymousKey)
-			if proto == Anthropic {
-				again.Header.Set("x-api-key", OpenCodeAnonymousKey)
+			if err := p.SignOpenCodeZenFree(again, proto); err != nil {
+				return res, nil
 			}
 			got, err := do(again)
 			said := ""

@@ -41,7 +41,8 @@ func TestOpenCodeGoServesZenFreeModels(t *testing.T) {
 	// as the preset adds it: no model of the user's own (goFreeServer's
 	// would be listed whatever the list)
 	if err := provider.Save(provider.Provider{ID: "go", Name: "OpenCode Go", Preset: "opencode-go", Catalog: "opencode-go", Key: "sk-go-users-own",
-		Chat: provider.OpenCodeGoChat, Responses: provider.OpenCodeGoChat, Anthropic: provider.OpenCodeGoAnthropic}); err != nil {
+		Headers: map[string]string{"Authorization": "Bearer sk-go-users-own"},
+		Chat:    provider.OpenCodeGoChat, Responses: provider.OpenCodeGoChat, Anthropic: provider.OpenCodeGoAnthropic}); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -84,9 +85,12 @@ func TestOpenCodeGoServesZenFreeModels(t *testing.T) {
 			t.Fatalf("%s answered %d %s", m, rec.Code, rec.Body)
 		}
 		a := asked()[n:]
-		if len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" ||
+		if len(a) != 1 {
+			t.Fatalf("%s made %d upstream calls, want one", m, len(a))
+		}
+		if a[0].url != "opencode.ai/inference/openai/v1/chat/completions" ||
 			a[0].auth != "Bearer public" || strings.Contains(a[0].auth+a[0].apiKey, "sk-go") || !strings.Contains(a[0].body, `"model":"`+m+`"`) {
-			t.Fatalf("%s asked %+v", m, a)
+			t.Fatalf("%s: unexpected target or signing, URL=%s auth=%q apiKey=%q", m, a[0].url, a[0].auth, a[0].apiKey)
 		}
 	}
 	n := len(asked())

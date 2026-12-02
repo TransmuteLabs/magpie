@@ -41,31 +41,39 @@ func (p Provider) ZenFreeOnGo(model string) bool {
 	return len(p.liveByID(model)) == 0
 }
 
-// ZenFreeOnGoURL is where a request on proto that would go to Go's
-// gateway at u goes at Zen's free tier: …/inference/go/openai/v1/chat/
-// completions is …/inference/openai/v1/chat/completions. "" when u isn't
-// Go's.
-func ZenFreeOnGoURL(u string, proto Protocol) string {
+// ZenFreeOnGoTarget returns the public Zen URL for an eligible Go request.
+// An explicitly configured Zen endpoint retains its configured signer.
+func (p Provider) ZenFreeOnGoTarget(u string, proto Protocol, model string) string {
+	if proto == Gemini || !p.ZenFreeOnGo(model) {
+		return ""
+	}
 	return openCodeGoToZenFree(u, proto)
 }
 
-// ZenFreeSigner is p as it signs a request to Zen's free tier: with
-// OpenCode's public key, never the user's Go key, which Zen's free tier
-// doesn't need and OpenCode doesn't send it.
-func (p Provider) ZenFreeSigner() Provider {
-	q := p
-	q.Key, q.Keys, q.KeyName = OpenCodeAnonymousKey, nil, ""
-	return q
-}
-
-// zenFreeSigner is p as it signs req: ZenFreeSigner when p is an OpenCode
-// Go provider and req goes to Zen's free tier (one of Zen's free models it
-// lists, tiny), so the user's Go key never goes there; else p.
-func (p Provider) zenFreeSigner(req *http.Request) Provider {
-	if p.atOpenCodeGo() && zenFreeTier(req) && openCodeGateway(req.URL.String()) == "zen" {
-		return p.ZenFreeSigner()
+// SignOpenCodeZenFree signs a request that was switched from Go to public
+// Zen. Keep protocol and routing headers across the switch, with public
+// authentication independent of Go's custom headers.
+func (p Provider) SignOpenCodeZenFree(req *http.Request, proto Protocol) error {
+	if err := p.CheckExecutor(req.Context()); err != nil {
+		return err
 	}
-	return p
+	headers := make(http.Header)
+	for _, name := range []string{
+		"Accept", "Content-Type", "Anthropic-Version", "Anthropic-Beta",
+		"User-Agent", "B3", "Traceparent", "X-Opencode-Client", "X-Opencode-Project",
+		"X-Opencode-Session", "X-Opencode-Session-Id", "X-Session-Affinity", "X-Session-Id",
+	} {
+		if values := valuesFold(req.Header, name); len(values) > 0 {
+			headers[name] = values
+		}
+	}
+	headers.Set("Authorization", "Bearer "+OpenCodeAnonymousKey)
+	if proto == Anthropic {
+		headers.Set("X-Api-Key", OpenCodeAnonymousKey)
+	}
+	OpenCodeSession(headers, req.URL.String())
+	req.Header = headers
+	return nil
 }
 
 // withZenFree is ms with Zen's free models added on an OpenCode Go key

@@ -279,16 +279,6 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
 	if q.OpenCodeFree(model) && body != "" {
-		if q.ZenFreeOnGo(model) && proto != Gemini {
-			// one of Zen's free models an OpenCode Go key lists, asked at
-			// Zen's free tier as the gateway asks it (forwardOnce), and
-			// signed there with the public key (probeOnce); asked at Go
-			// it was refused "isn't included in OpenCode Go" (CorrectRoad
-			// on X, 测试模型)
-			if u := ZenFreeOnGoURL(url, proto); u != "" {
-				url = u
-			}
-		}
 		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body)
 	}
 	if q.IsCline() && body != "" {
@@ -1172,6 +1162,12 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		rctx, stop = connecting(rctx)
 		defer stop()
 	}
+	publicZen := false
+	if openCodeGateway(url) == "go" {
+		if target := p.ZenFreeOnGoTarget(url, proto, bodyModel(body)); target != "" {
+			url, publicZen = target, true
+		}
+	}
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		r.Error = err.Error()
@@ -1211,7 +1207,12 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// the test is told the error (WaitHeader, plugins#827)
 		req.Header.Set(WaitHeader, strconv.Itoa(int(wait/time.Second)))
 	}
-	if err := p.zenFreeSigner(req).Sign(ctx, req, proto, body); err != nil {
+	if publicZen {
+		err = p.SignOpenCodeZenFree(req, proto)
+	} else {
+		err = p.Sign(ctx, req, proto, body)
+	}
+	if err != nil {
 		r.Error = err.Error()
 		return r
 	}

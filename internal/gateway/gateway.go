@@ -7861,10 +7861,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// one of Zen's free models an OpenCode Go key lists is asked at Zen's
 	// free tier, signed with the public key, as OpenCode asks it, never at
 	// Go, which doesn't serve it (opencode_go_zen.go)
-	signer := p
-	if zenFree && to != provider.Gemini && p.ZenFreeOnGo(topGet(body, "model").String()) {
-		if u := provider.ZenFreeOnGoURL(target, to); u != "" {
-			target, signer = u, p.ZenFreeSigner()
+	publicZen := false
+	if zenFree {
+		if u := p.ZenFreeOnGoTarget(target, to, topGet(body, "model").String()); u != "" {
+			target, publicZen = u, true
 		}
 	}
 	body = p.VibeAttributed(ctx, target, body)
@@ -8042,7 +8042,12 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		passOnUA(req, ua)
 		markSearching(ctx, req)
 	}
-	if err := signer.Sign(ctx, req, to, body); err != nil {
+	if publicZen {
+		err = p.SignOpenCodeZenFree(req, to)
+	} else {
+		err = p.Sign(ctx, req, to, body)
+	}
+	if err != nil {
 		return nil, err
 	}
 	// Sign has already copied any configured client headers to the SDK.

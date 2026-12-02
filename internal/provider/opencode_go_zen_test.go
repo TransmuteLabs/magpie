@@ -136,7 +136,11 @@ func TestOpenCodeGoListsZenFreeModels(t *testing.T) {
 }
 
 // goModelTestAsk is a request a model test sent: where, and with which key.
-type goModelTestAsk struct{ url, auth, apiKey, model string }
+type goModelTestAsk struct {
+	url, auth, apiKey, model string
+	privateHeader            string
+	session, project         string
+}
 
 // CorrectRoad on X, the second report: on an OpenCode Go provider the
 // model test (测试模型) of deepseek-v4.1-flash-free, which the provider
@@ -156,8 +160,21 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		r.Body.Close()
 		model := gjson.GetBytes(b, "model").String()
+		ask := goModelTestAsk{
+			url: r.URL.Host + r.URL.Path, model: model, privateHeader: r.Header.Get("X-Go-Fixture-Token"),
+			session: strings.Join(valuesFold(r.Header, "X-Opencode-Session"), ","),
+			project: strings.Join(valuesFold(r.Header, "X-Opencode-Project"), ","),
+		}
+		for name, values := range r.Header {
+			switch strings.ToLower(name) {
+			case "authorization":
+				ask.auth += strings.Join(values, ",")
+			case "x-api-key":
+				ask.apiKey += strings.Join(values, ",")
+			}
+		}
 		mu.Lock()
-		asked = append(asked, goModelTestAsk{r.URL.Host + r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("x-api-key"), model})
+		asked = append(asked, ask)
 		mu.Unlock()
 		h := http.Header{"Content-Type": {"application/json"}}
 		reply, status := `{"id":"c","object":"chat.completion","model":"`+model+`","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`, 200
@@ -225,5 +242,54 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 	if !r.OK || len(a) != 2 || a[0].url != "opencode.ai/inference/go/openai/v1/chat/completions" || a[0].auth != "Bearer sk-go-users-own" ||
 		a[1].url != "opencode.ai/inference/openai/v1/chat/completions" || a[1].auth != "Bearer "+OpenCodeAnonymousKey {
 		t.Errorf("hy4-flash-free on a stale list: %+v asked %+v", r, a)
+	}
+
+	t.Run("paid model at the configured Zen endpoint", func(t *testing.T) {
+		mixed := *p
+		mixed.Chat = "https://opencode.ai/inference/openai/v1"
+		r := mixed.TestModels(context.Background(), []string{"glm-5.3"})[0]
+		if a := take(); !r.OK || len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" ||
+			a[0].auth != "Bearer sk-go-users-own" {
+			t.Errorf("configured paid route: %+v asked %+v", r, a)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		provider Provider
+		model    string
+		attempts int
+	}{
+		{"direct public route", *p, "deepseek-v4.1-flash-free", 1},
+		{"public route after Go refusal", *q, "hy4-flash-free", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.provider
+			p.Headers = map[string]string{
+				"authorization":      "Bearer fixture-go-auth",
+				"x-api-key":          "fixture-go-key",
+				"X-Go-Fixture-Token": "fixture-private",
+			}
+			if tc.attempts == 2 {
+				p.Headers["x-opencode-session"] = "fixture-session"
+				p.Headers["x-opencode-project"] = "fixture-project"
+			}
+			r := p.TestModels(context.Background(), []string{tc.model})[0]
+			a := take()
+			if !r.OK || len(a) != tc.attempts {
+				t.Fatalf("test result: %+v asked %+v", r, a)
+			}
+			if tc.attempts == 2 && (a[0].auth != "Bearer fixture-go-auth" || a[0].apiKey != "fixture-go-key" || a[0].privateHeader != "fixture-private") {
+				t.Errorf("Go route changed its own headers: %+v", a[0])
+			}
+			last := a[len(a)-1]
+			if last.auth != "Bearer "+OpenCodeAnonymousKey || last.apiKey != "" || last.privateHeader != "" {
+				t.Errorf("public route carried Go headers: %+v", last)
+			}
+			if tc.attempts == 2 && (a[0].session != "fixture-session" || a[0].project != "fixture-project" ||
+				last.session != a[0].session || last.project != a[0].project) {
+				t.Errorf("public retry changed routing headers: Go=%+v Zen=%+v", a[0], last)
+			}
+		})
 	}
 }
