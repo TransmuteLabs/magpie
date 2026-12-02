@@ -124,6 +124,7 @@ type conversation struct {
 	proto  provider.Protocol
 	stream bool
 	turns  []string
+	pin    string
 }
 
 func (c *conversation) next(say string) (int, string) {
@@ -142,6 +143,9 @@ func (c *conversation) next(say string) (int, string) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", path, strings.NewReader(body))
 	req.Header.Set("x-session-id", "s1")
+	if c.pin != "" {
+		req.Header.Set(AccountHeader, c.pin)
+	}
 	c.s.Handler().ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
 }
@@ -211,6 +215,25 @@ func TestStrictConversationRefusedGoesToTheOthers(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestAccountPinnedStrictRefusalStaysOnSelection(t *testing.T) {
+	fresh(t)
+	members := refusedGroup(t, provider.Chat, provider.Ordered, provider.AffinityStrict)
+	server := New()
+	conversation := &conversation{s: server, proto: provider.Chat}
+	if status, body := conversation.next("hi"); status != http.StatusOK {
+		t.Fatalf("first turn: %d %s", status, body)
+	}
+	selected := answerer(t, members)
+	members[selected].set(say451)
+	conversation.pin = selected
+
+	status, body := conversation.next("the words it refuses")
+	route := lastRoute(server)
+	if status != refusedStatus || len(route.Tries) != 1 || route.Tries[0].ID != selected {
+		t.Fatalf("pinned refusal: status=%d body=%s tries=%+v", status, body, route.Tries)
 	}
 }
 

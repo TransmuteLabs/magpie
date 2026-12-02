@@ -4219,6 +4219,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.record(call)
 			return
 		}
+		// Strict saved these candidates before applying the explicit pin.
+		strictLeft = nil
 	}
 	// a member whose model is known to take less than the request isn't
 	// asked: it would only refuse it. Those left out are the last resort,
