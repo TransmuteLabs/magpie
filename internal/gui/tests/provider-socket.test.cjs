@@ -29,6 +29,7 @@ const oai = { ...base, id: "oai", name: "OpenAI Key", responses: "https://api.op
 const chat = { ...base, id: "chat", name: "Chat Hub", chat: "https://chat.example/v1", takesSocket: false };
 // Mistral's Responses API has no socket (provider.TakesSocket)
 const mistral = { ...base, id: "mistral", name: "Mistral", preset: "mistral", chat: "https://api.mistral.ai/v1", responses: "https://api.mistral.ai/v1", takesSocket: false, socket: "" };
+const mixed = { ...base, id: "mixed", name: "Mixed Hub", chat: "https://api.openai.com/v1", responses: "https://api.mistral.ai/v1", baseAPI: "responses", takesSocket: false };
 const codex = {
   id: "codex", name: "Codex", icon: "codex-color", chat: "", responses: "", anthropic: "", catalog: "",
   models: [{ id: "gpt-6", name: "GPT-6", on: true }], agents: [], fallback: [], headers: {}, keyList: [],
@@ -36,8 +37,8 @@ const codex = {
   proxy: "", takesSocket: false,
 };
 
-function serve(lang, posts) {
-  const providers = { providers: [relay, secure, remote, kept, oai, chat, mistral, codex], presets: [], excluded: [], gateway: { running: true, window: true } };
+function serve(lang, posts, socketImport) {
+  const providers = { providers: [relay, secure, remote, kept, oai, chat, mistral, mixed, codex], presets: [], excluded: [], gateway: { running: true, window: true } };
   const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
   return async (route) => {
     const url = new URL(route.request().url());
@@ -52,6 +53,10 @@ function serve(lang, posts) {
       return json(providers);
     }
     if (url.pathname.startsWith("/api/")) return json({});
+    if (url.pathname === "/socketrow.js" && socketImport) {
+      socketImport.entered.resolve();
+      await socketImport.release.promise;
+    }
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
     await route.fulfill({ body: await fs.readFile(file), contentType });
@@ -63,7 +68,7 @@ const strings = ["WebSocket", "Send Responses turns over WebSocket"];
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     for (const width of [1100, 420]) {
-      const open = async (t, name) => {
+      const open = async (t, name, socketImport) => {
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
         let page;
         t.after(async () => {
@@ -79,7 +84,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
         const posts = [];
-        await page.route("**/*", serve(lang, posts));
+        await page.route("**/*", serve(lang, posts, socketImport));
         await page.goto("http://magpie.test/?view=providers");
         const w = await page.evaluate(([lang, ks]) => Object.fromEntries(ks.map((k) => [k, (I18N[lang] || {})[k] || k])), [lang, [...strings, "Save"]]);
         await page.locator(".row.provider", { hasText: name }).click();
@@ -176,6 +181,43 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(saved.body.socket, "");
         assert.deepEqual(errors, []);
       });
+
+      if (lang === "en" && width === 1100) {
+        test(`${engine}: custom Mistral Responses URL controls the WebSocket row`, async (t) => {
+          const { page, errors, posts, w } = await open(t, mixed.name);
+          await unfold(page);
+          await row(page, w).waitFor({ state: "attached" });
+          assert.equal(await row(page, w).isVisible(), false);
+          const url = page.locator(".editor .base-url");
+          assert.equal(await url.inputValue(), mixed.responses);
+          const relayURL = "https://api.mistral.ai.example/v1";
+          await url.fill(relayURL);
+          await box(page, w).uncheck();
+          const saved = await save(page, posts, w);
+          assert.equal(saved.body.chat, mixed.chat);
+          assert.equal(saved.body.responses, relayURL);
+          assert.equal(saved.body.socket, "off");
+          assert.deepEqual(errors, []);
+        });
+
+        test(`${engine}: custom Mistral Responses URL omits WebSocket while its row import is pending`, { timeout: 30000 }, async (t) => {
+          const entered = Promise.withResolvers(), release = Promise.withResolvers();
+          try {
+            const { page, errors, posts, w } = await open(t, kept.name, { entered, release });
+            await entered.promise;
+            const url = page.locator(".editor .base-url");
+            assert.equal(await url.inputValue(), kept.responses);
+            await url.fill(mixed.responses);
+            assert.equal(await row(page, w).count(), 0);
+            const saved = await save(page, posts, w);
+            assert.equal(saved.body.responses, mixed.responses);
+            assert.equal("socket" in saved.body, false);
+            assert.deepEqual(errors, []);
+          } finally {
+            release.resolve();
+          }
+        });
+      }
 
       test(`${engine} ${lang} ${width}: a provider without a Responses URL, Mistral's and a sign-in have no row, nor send one`, async (t) => {
         {

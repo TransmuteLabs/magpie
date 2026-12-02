@@ -447,8 +447,10 @@ as a Studio key's (`api`): a Vibe key's, whose Chat requests carry
 Responses API serves, and one not placed yet ask Chat for every request,
 probe and list, as before (`mistralResponsesHeld` in
 [`mistral_responses.go`](../../internal/provider/mistral_responses.go)).
-Mistral's has no Responses WebSocket (`TakesSocket`, so its editor has no row) and carries no
-Codex compaction (`CarriesCompaction`). `TestMistralResponsesFilled`,
+Mistral's Responses API has no WebSocket and carries no Codex compaction
+(`TakesSocket`, `CarriesCompaction`). The editor hides the WebSocket row and
+omits the setting on Save for the Mistral preset and for a custom Responses
+URL at `api.mistral.ai`, including one just typed. `TestMistralResponsesFilled`,
 `TestMistralResponsesBase`.
 
 Vercel AI Gateway's `vercel` preset serves decisions on the chat key at

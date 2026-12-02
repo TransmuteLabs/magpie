@@ -1,8 +1,9 @@
 package gateway
 
 import (
-	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -205,16 +206,42 @@ func TestMistralResponsesCacheKey(t *testing.T) {
 // naming the one before is sent whole, never as a delta after its id.
 func TestMistralResponsesNoDelta(t *testing.T) {
 	defer provider.MistralKeyKindForTest("studio-key", "api")()
-	up := newPrevUp(t, func(n int, body []byte) (int, string, string) {
-		return 200, "application/json", keptReplyAfter(n, body)
-	})
-	s := prevSandbox(t, provider.Provider{ID: "mis", Name: "Mistral", Key: "studio-key", Models: []string{"m1"},
-		Preset: "mistral", Chat: up.srv.URL + "/v1", Responses: up.srv.URL + "/v1"})
-	responseID(t, askResponses(t, s, "", `{"model":"mis/m1","input":"first turn"}`))
-	responseID(t, askResponses(t, s, "", `{"model":"mis/m1","previous_response_id":"resp_up1","input":"second turn"}`))
-	q := up.last()
-	in, _ := json.Marshal(q["input"])
-	if up.calls() != 2 || q["previous_response_id"] != nil || !strings.Contains(string(in), "first turn") || !strings.Contains(string(in), "second turn") {
-		t.Fatalf("%d calls, prev %v, input %s: want the second turn whole", up.calls(), q["previous_response_id"], in)
+	for _, c := range []struct{ name, preset, chat, responses string }{
+		{"preset", "mistral", "https://preset.example/v1", "https://preset.example/v1"},
+		{"mixed_endpoints", "", "https://api.openai.com/v1", "https://api.mistral.ai/v1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := prevSandbox(t, provider.Provider{ID: "mis", Name: "Mistral", Key: "studio-key", Models: []string{"m1"},
+				Preset: c.preset, Chat: c.chat, Responses: c.responses})
+			var sent [][]byte
+			s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				if r.Method != http.MethodPost || r.URL.String() != c.responses+"/responses" {
+					t.Errorf("unexpected upstream request %s %s", r.Method, r.URL)
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				sent = append(sent, body)
+				reply := keptReplyAfter(len(sent), body)
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
+			})
+			id := responseID(t, askResponses(t, s, "", `{"model":"mis/m1","input":"first turn"}`))
+			if n := len(sent); n != 1 {
+				t.Fatalf("first turn made %d upstream calls, want 1", n)
+			}
+			responseID(t, askResponses(t, s, "", `{"model":"mis/m1","previous_response_id":"`+id+`","input":"second turn"}`))
+			if n := len(sent); n != 2 {
+				t.Fatalf("two turns made %d upstream calls, want 2", n)
+			}
+			second := gjson.ParseBytes(sent[1])
+			input := second.Get("input").Raw
+			if second.Get("previous_response_id").Exists() || !strings.Contains(input, "first turn") ||
+				!strings.Contains(input, "answer 1") || !strings.Contains(input, "second turn") {
+				t.Fatalf("want the whole conversation on the second turn, sent %s", sent[1])
+			}
+		})
 	}
 }

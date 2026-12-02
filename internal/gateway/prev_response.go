@@ -286,7 +286,7 @@ func prevRoute(p provider.Provider) string {
 var prevKeptBy = prevKeeps
 
 func prevKeeps(p provider.Provider) bool {
-	if p.Account != nil || p.PluginProvider() != "" {
+	if p.Account != nil || p.PluginProvider() != "" || p.MistralResponses() {
 		return false
 	}
 	return prevVendorKeeps(p) || prevRelay(p) && !prevDeltaLapsed(prevRoute(p))
