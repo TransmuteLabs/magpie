@@ -125,7 +125,7 @@ func TestDevinSearch(t *testing.T) {
 			t.Errorf("%q found in %v, want %v", w.needle, found, w.has)
 		}
 
-		x := saidTestIndex(t, saidSessions)
+		x := saidTestIndexContext(t, saidSessions)
 		f, err := x.search(ctx, NeedleOf(w.needle), "", 10)
 		if err != nil {
 			t.Fatal(err)

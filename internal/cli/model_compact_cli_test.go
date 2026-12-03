@@ -138,7 +138,9 @@ func TestModelCompactPctCmd(t *testing.T) {
 // again and again, and nothing said so (zjy040525 on X).
 func TestModelCompactNamesAgentsOwn(t *testing.T) {
 	groupsHome(t)
-	catalog.Changed = nil
+	was := catalog.ChangedHook()
+	catalog.SetChanged(nil)
+	t.Cleanup(func() { catalog.SetChanged(was) })
 	if err := modelCmd([]string{"compact", "claude", "272k"}); err != nil {
 		t.Fatal(err)
 	}

@@ -6853,7 +6853,7 @@ function depLine(kind, head, why, ...acts) {
 function renderExcluded() {
   const box = $("#excluded");
   box.replaceChildren();
-  for (const x of providers.excluded) {
+  for (const x of providers.excluded || []) {
     if (x.quiet) continue; // dismissed: the Add sheet offers it back (#116)
     const r = el("div", "excluded");
     r.append(icon(x.agentIcon), el("span", "", ""));
@@ -9277,10 +9277,14 @@ function openModal(content, quiet) {
   const namesAt = names && { provider: names.dataset.provider, top: names.scrollTop };
   m.classList.remove("out");
   d.classList.remove("swap");
-  if (!fresh && !quiet) { void d.offsetWidth; d.classList.add("swap"); } // content changed: a soft refresh, not a re-entrance
+  if (!fresh && !quiet && !content.querySelector(".msheet")) {
+    void d.offsetWidth;
+    d.classList.add("swap"); // content changed: a soft refresh, not a re-entrance
+  }
   frame(content);
   // a prompt's editor is wider, a provider's grows with the window
   for (const c of ["wide", "roomy"]) d.classList.toggle(c, content.classList.contains(c));
+  d.classList.toggle("skillfile-dialog", content.classList.contains("lib-skillfile"));
   // Keep focus through a redraw of an open editor.
   const active = d.contains(document.activeElement) ? document.activeElement : null;
   const focusID = active?.id;

@@ -314,8 +314,8 @@ func TestReviewRedoAfterSDKCompletion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			turn, _, _ := turnBegun(q)
-			if redone(ruleKey(group, req.Header, q), turn, time.Now()) {
+			turn, _, at := turnBegun(q)
+			if reviewedOf(ruleKey(group, req.Header, q), turn, turnOpening(q, at), time.Now()).redo {
 				t.Fatal("retained answer moved the turn to the reviewer")
 			}
 		})

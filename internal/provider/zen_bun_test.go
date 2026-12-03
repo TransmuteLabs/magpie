@@ -101,8 +101,8 @@ func TestZenPaidAndOthersStayInGo(t *testing.T) {
 	// Zen's free tier beside Go's, where a Go key's free models are
 	// asked (openCodeGoToZenFree), still goes through Bun
 	for _, u := range []string{
-		ZenFreeOnGoURL(OpenCodeGoChat+"/chat/completions", Chat),
-		ZenFreeOnGoURL(OpenCodeGoAnthropic+"/v1/messages", Anthropic),
+		openCodeGoToZenFree(OpenCodeGoChat+"/chat/completions", Chat),
+		openCodeGoToZenFree(OpenCodeGoAnthropic+"/v1/messages", Anthropic),
 	} {
 		req, _ := http.NewRequest("POST", u, strings.NewReader("{}"))
 		if _, err := c.Do(req); err != nil || !strings.HasPrefix(u, "https://opencode.ai/inference/") {

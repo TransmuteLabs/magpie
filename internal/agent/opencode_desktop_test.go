@@ -109,8 +109,8 @@ func TestOpenCodeRuneHoldsTheConfig(t *testing.T) {
 	}
 	res := filepath.Join(apps, "OpenCode (Rune).app", "Contents", "Resources")
 	writeT(t, filepath.Join(res, "opencode-cli.version"), "2.4.4\n")
-	if v := openCodeVersion(); v != "2.4.4" || !openCodeTwo(here(home)) {
-		t.Fatalf("the bundled CLI's version: %q, two %v", v, openCodeTwo(here(home)))
+	if v := openCodeVersion(); v != "2.4.4" || !openCodeTwo(v) {
+		t.Fatalf("the bundled CLI's version: %q, two %v", v, openCodeTwo(v))
 	}
 
 	// another app of that name is not OpenCode's

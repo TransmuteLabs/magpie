@@ -64,8 +64,12 @@ func TestTOMLAgentsAcceptUTF8BOM(t *testing.T) {
 	t.Run("siblings", func(t *testing.T) {
 		dir := t.TempDir()
 
-		if st := codexStatusParse([]byte(bom + "[features]\nstatus_line = true\n")); !st.readable {
-			t.Errorf("codexStatusParse failed on a BOM")
+		cpath := filepath.Join(dir, "codex.toml")
+		if err := os.WriteFile(cpath, []byte(bom+"[features]\nstatus_line = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if st := codexStatusRead(cpath); !st.Free() {
+			t.Errorf("codexStatusRead failed on a BOM: %+v", st)
 		}
 
 		jpath := filepath.Join(dir, "jcode.toml")

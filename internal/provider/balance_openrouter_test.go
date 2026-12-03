@@ -81,7 +81,7 @@ func TestOpenRouterBalanceSaysGrantsLeftOut(t *testing.T) {
 	}
 	// /v1/magpie/quotas and `magpie quota` carry it too
 	var found bool
-	for _, x := range quotaReport(nil, nil, []SubscriptionQuota{q}, time.Now()) {
+	for _, x := range quotaReport(t.Context(), nil, nil, []SubscriptionQuota{q}, time.Now()) {
 		found = found || SplitWords(x.BalanceSplit) == "grants not included"
 	}
 	if !found {

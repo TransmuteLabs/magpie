@@ -276,16 +276,13 @@ func TestManualMemoryRunsRequireGateway(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	previous := served.Swap(nil)
-	read, tidy := distillNow, dreamNow
-	t.Cleanup(func() {
-		served.Store(previous)
-		distillNow, dreamNow = read, tidy
-	})
+	t.Cleanup(func() { served.Store(previous) })
 	reads, tidies := 0, 0
-	distillNow = func() { reads++ }
-	dreamNow = func() { tidies++ }
+	service := linkedDistillation
+	service.ReadNow = func(context.Context) { reads++ }
+	service.DreamNow = func(context.Context) { tidies++ }
 	mux := http.NewServeMux()
-	memoryDistillRoutes(mux)
+	memoryDistillRoutes(mux, service)
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -352,6 +349,8 @@ func TestDistillStopRoute(t *testing.T) {
 func TestDistillationManualRoutesUseTheLinkedService(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	previous := served.Swap(gateway.New())
+	t.Cleanup(func() { served.Store(previous) })
 	service := linkedDistillation
 	reads, dreams := 0, 0
 	service.ReadNow = func(context.Context) { reads++ }
@@ -380,6 +379,8 @@ func TestMemoryManualRoutesRespectOwner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		previous := served.Swap(gateway.New())
+		t.Cleanup(func() { served.Store(previous) })
 		mux := http.NewServeMux()
 		memoryDistillRoutes(mux, linkedDistillation)
 		check := func(path, body string, running, dreaming bool) {

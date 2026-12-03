@@ -634,7 +634,7 @@ func TestAgentAccountsDoNotHoldGatewayKey(t *testing.T) {
 	budgeted := access.Identity{KeyID: keys[0].ID, KeyName: keys[0].Name, Limit: &access.Limit{Period: "day", Tokens: 1_000_000}, Quotas: true}
 	r := httptest.NewRequest("GET", "/v1/magpie/quotas", nil)
 	r = r.WithContext(access.WithIdentity(r.Context(), budgeted.HeldToAgent("claude", set)))
-	scope, ok := scopeQuotas(httptest.NewRecorder(), r)
+	scope, ok := scopeQuotas(r.Context(), httptest.NewRecorder(), r)
 	if !ok || scope == nil {
 		t.Fatalf("the budget key's scope: %v %v", scope, ok)
 	}
@@ -643,7 +643,7 @@ func TestAgentAccountsDoNotHoldGatewayKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range p.AccountIDs() {
-		if !scope.card("relay", a.User) {
+		if !scope.card(r.Context(), "relay", a.User) {
 			t.Errorf("the budget key isn't told the card of %s (%s)", a.User, a.ID)
 		}
 	}

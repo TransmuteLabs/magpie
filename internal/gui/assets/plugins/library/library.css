@@ -575,7 +575,11 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 /* a skill's files take the window's height, its width as a roomy dialog's,
    and the file alone scrolls between the fixed note and bar (ZeeJune1112,
    #8550) */
-.modal.lib .dialog:has(> .lib-skillfile) { width: min(max(600px, 56vw), 880px, 100%); height: min(90dvh, 100%); }
+.modal.lib .dialog.skillfile-dialog {
+  width: min(max(600px, 56vw), 880px, 100%);
+  height: min(90vh, 100%);
+  height: min(90dvh, 100%);
+}
 .modal.lib .dialog > .lib-skillfile { flex: 1; }
 .modal.lib .lib-skillfile.framed > .ebody { display: flex; flex-direction: column; align-items: stretch; overflow: hidden; }
 .lib-skillbody { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; overscroll-behavior: contain; }

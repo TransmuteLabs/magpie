@@ -251,10 +251,10 @@ func TestUnreachedIsAnAccounts(t *testing.T) {
 	}
 	s := New()
 	s.network.heardNet()
-	if r := s.restAfterMarked(acct, 502, http.Header{}, eof, false); r.By != "off" || r.Until.After(time.Now()) || r.Why != failUnreached {
+	if r := s.restAfterMarked(acct, 502, http.Header{}, eof, openRouterUnknownLimit); r.By != "off" || r.Until.After(time.Now()) || r.Why != failUnreached {
 		t.Fatalf("an account rests for no reply: %+v", r)
 	}
-	if r := s.restAfterMarked(key, 502, http.Header{}, relay, false); r.Why == failUnreached || !r.Until.After(time.Now()) {
+	if r := s.restAfterMarked(key, 502, http.Header{}, relay, openRouterUnknownLimit); r.Why == failUnreached || !r.Until.After(time.Now()) {
 		t.Fatalf("a key's provider doesn't rest for its host taking no connection: %+v", r)
 	}
 }
