@@ -227,10 +227,10 @@ func slowProbeWindow(t *testing.T) (*Server, string, *atomic.Int32) {
 	return s, model, &sends
 }
 
-func slowProbeStream(t *testing.T, ctx context.Context, s *Server, model string) (*httptest.ResponseRecorder, <-chan struct{}) {
+func slowProbeStream(t *testing.T, ctx context.Context, s *Server, body string) (*httptest.ResponseRecorder, <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(streamReq(model)))
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
@@ -247,21 +247,51 @@ func TestSlowProbeStillAsksLastEligibleBeforeSDKWindow(t *testing.T) {
 	for _, scenario := range []struct {
 		name       string
 		probeTaken bool
+		tokenFloor bool
 	}{
 		{name: "takes_probe"},
 		{name: "probe_already_held", probeTaken: true},
+		{name: "retries_with_same_probe", tokenFloor: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			testSlowProbeLastEligible(t, scenario.probeTaken)
+			testSlowProbeLastEligible(t, scenario.probeTaken, scenario.tokenFloor)
 		})
 	}
 }
 
-func testSlowProbeLastEligible(t *testing.T, probeTaken bool) {
+func testSlowProbeLastEligible(t *testing.T, probeTaken, tokenFloor bool) {
 	t.Helper()
 	s, blocked, sends := slowProbeWindow(t)
 	a := newHeldModel()
-	serveOn(t, "a", "ka", []string{"m"}, a)
+	var refused atomic.Int32
+	var relay http.Handler = a
+	body := streamReq("group/fallback")
+	if tokenFloor {
+		body = `{"model":"group/fallback","stream":true,"max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
+		relay = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var input struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+			switch input.MaxTokens {
+			case 1:
+				refused.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `{"error":{"message":"Invalid 'max_tokens': must be greater than or equal to 16, got 1","type":"invalid_request_error"}}`)
+			case 16:
+				a.ServeHTTP(w, r)
+			default:
+				t.Errorf("unexpected max_tokens: %d", input.MaxTokens)
+				http.Error(w, "invalid max_tokens", http.StatusBadRequest)
+			}
+		})
+	}
+	serveOn(t, "a", "ka", []string{"m"}, relay)
 	if err := provider.SaveGroup(provider.Group{Name: "Fallback", Members: []string{"a/m", blocked}, Routing: provider.Ordered, FirstToken: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -269,11 +299,11 @@ func testSlowProbeLastEligible(t *testing.T, probeTaken bool) {
 	expectedAsks := int32(1)
 	var first <-chan struct{}
 	if probeTaken {
-		_, first = slowProbeStream(t, t.Context(), s, "a/m")
+		_, first = slowProbeStream(t, t.Context(), s, streamReq("a/m"))
 		arrives(t, a, "the first probe")
 		expectedAsks++
 	}
-	rec, group := slowProbeStream(t, t.Context(), s, "group/fallback")
+	rec, group := slowProbeStream(t, t.Context(), s, body)
 	select {
 	case <-a.arrived:
 	case <-group:
@@ -294,6 +324,9 @@ func testSlowProbeLastEligible(t *testing.T, probeTaken bool) {
 	<-group
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "from b") || a.asks.Load() != expectedAsks || sends.Load() != 2 {
 		t.Fatalf("status=%d a=%d SDK=%d body=%s", rec.Code, a.asks.Load(), sends.Load(), rec.Body)
+	}
+	if tokenFloor && refused.Load() != 1 {
+		t.Fatalf("got %d token-floor refusals, want one", refused.Load())
 	}
 }
 
@@ -331,7 +364,7 @@ export function onAccount(account, ctx) {
 	}
 	limit := 90_000
 	ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{ShortWaitMS: &limit, MaxDelayMS: &limit}})
-	rec, waiter := slowProbeStream(t, ctx, s, "group/waiter")
+	rec, waiter := slowProbeStream(t, ctx, s, streamReq("group/waiter"))
 	// A's middleware skip costs no permit. B reserves one before its wait.
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
@@ -355,7 +388,7 @@ export function onAccount(account, ctx) {
 		}
 		letSlowAsk(held)
 	}
-	observer, done := slowProbeStream(t, t.Context(), s, "group/observer")
+	observer, done := slowProbeStream(t, t.Context(), s, streamReq("group/observer"))
 	<-done
 	if observer.Code != 200 || spare.asks.Load() != 0 || sends.Load() != 3 {
 		t.Fatalf("status=%d spare=%d SDK=%d", observer.Code, spare.asks.Load(), sends.Load())

@@ -4710,7 +4710,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// others go on to their next candidate (takeSlowAsk)
 			if held, ok := takeSlowAsk(c); ok {
 				slowAsk = held
-				waitForSlow = held != "" && nextPolicyCandidate(r.Context(), cands, i+1) < 0
 			} else if next := nextPolicyCandidate(r.Context(), cands, i+1); next >= 0 {
 				skipped = append(skipped, c.label()+": "+slowAskedSaid)
 				i = next - 1
@@ -4720,6 +4719,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// model answer even past the group's first-token time.
 				waitForSlow = true
 			}
+		}
+		if slowAsk != "" {
+			// Recheck on retries too: the same model keeps the probe.
+			waitForSlow = nextPolicyCandidate(r.Context(), cands, i+1) < 0
 		}
 		if len(restLeft) > 0 {
 			// asked while it rests, as the one back soonest is, it isn't
