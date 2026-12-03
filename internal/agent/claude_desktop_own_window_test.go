@@ -315,3 +315,29 @@ func TestClaudeOrphanedCompactReclaimedInWSL(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeDesktopOnlyReclaimsOrphanCompactWindow(t *testing.T) {
+	home, path := relayWindowSandbox(t)
+	if err := claudeDesktop(home).Field("provider").Set("magpie"); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetAgentContexts("claude-desktop", map[string]int{"*": 1000000}); err != nil {
+		t.Fatal(err)
+	}
+	code := claude(home)
+	for _, tc := range []struct{ value, want string }{{"272000", ""}, {"300000", "300000"}} {
+		forget("claude.compact_window", "claude.compact_long")
+		if err := edit.SetJSON(path, edit.KV{Path: "env." + claudeCompactEnv, Value: tc.value}); err != nil {
+			t.Fatal(err)
+		}
+		if err := code.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := edit.GetJSON(path, "env."+claudeCompactEnv); got != tc.want {
+			t.Fatalf("Desktop only, compact %s: got %q in %s", tc.value, got, readFile(path))
+		}
+		if claim := stashShared()["claude.compact_window"]; claim != "" {
+			t.Fatalf("Desktop still claims compact %q", claim)
+		}
+	}
+}

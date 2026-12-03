@@ -214,17 +214,25 @@ func ask(ctx context.Context, model, effort string, tidied map[string]time.Time,
 	}
 	// the memories alone the longest unseen first
 	slices.SortStableFunc(alone, func(a, b group) int { return a.since.Compare(b.since) })
-	var reqs [][]group
-	n := 0
+	type batch struct {
+		groups []group
+		size   int
+	}
+	var reqs []*batch
+	byScope := map[string]*batch{}
 	for _, g := range append(many, alone...) {
-		if len(reqs) == 0 || n > 0 && n+len(g.ms) > perAsk {
+		scope := g.ms[0].Scope
+		req := byScope[scope]
+		if req == nil || req.size+len(g.ms) > perAsk {
 			if len(reqs) == asks {
-				break
+				continue
 			}
-			reqs, n = append(reqs, nil), 0
+			req = &batch{}
+			byScope[scope] = req
+			reqs = append(reqs, req)
 		}
-		reqs[len(reqs)-1] = append(reqs[len(reqs)-1], g)
-		n += len(g.ms)
+		req.groups = append(req.groups, g)
+		req.size += len(g.ms)
 	}
 	for _, req := range reqs {
 		if model == "" {
@@ -234,7 +242,7 @@ func ask(ctx context.Context, model, effort string, tidied map[string]time.Time,
 			return p, tidied, ctx.Err()
 		}
 		var gs [][]*memory.Memory
-		for _, g := range req {
+		for _, g := range req.groups {
 			gs = append(gs, g.ms)
 		}
 		prompt := codec.DreamPrompt(sdk.MemoryDreamRequest{Today: now(), Notes: dreamNotes(gs)})
@@ -249,7 +257,7 @@ func ask(ctx context.Context, model, effort string, tidied map[string]time.Time,
 		mg, st := plan(suggestions, slices.Concat(gs...))
 		p.Merges, p.Stale = append(p.Merges, mg...), append(p.Stale, st...)
 		if suggestions.Answered || len(mg) > 0 || len(st) > 0 {
-			for _, g := range req {
+			for _, g := range req.groups {
 				next[g.key] = t.UTC()
 			}
 		}

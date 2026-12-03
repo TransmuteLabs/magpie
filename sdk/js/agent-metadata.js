@@ -7,7 +7,7 @@ const id = value => typeof value === "string" && value.length <= 128 && /^[a-z0-
 const flag = value => typeof value === "string" && value.length >= 2 && value.length <= 128 && /^-[a-zA-Z0-9_-]+$/.test(value) && value !== "--";
 const text = value => typeof value === "string" && Buffer.byteLength(value) <= 8192 && !/[\p{Cc}]/u.test(value);
 const invalid = message => { throw new SDKError("invalid_params", message); };
-const mcpFormats = new Set(["alma", "antigravity", "claude", "cline", "codex", "commandcode", "copilot", "crush", "cursor", "devin", "gemini", "goose", "grok", "hermes", "kimi", "omp", "opencode", "zed"]);
+const mcpFormats = new Set(["alma", "antigravity", "claude", "cline", "codex", "commandcode", "copilot", "crush", "cursor", "devin", "freehand", "gemini", "goose", "grok", "hermes", "kimi", "omp", "opencode", "zed"]);
 
 export function validateAgentMetadata(manifest, agent, fail, homePath) {
   if (["aliases", "ua", "launch", "profile", "library"].some(key => agent[key] != null)

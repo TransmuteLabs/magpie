@@ -185,7 +185,7 @@ func agentMetadata(manifest Manifest, agent AgentDescriptor) error {
 func agentMCPFormat(value string) bool {
 	switch value {
 	case "alma", "antigravity", "claude", "cline", "codex", "commandcode", "copilot", "crush", "cursor",
-		"devin", "gemini", "goose", "grok", "hermes", "kimi", "omp", "opencode", "zed":
+		"devin", "freehand", "gemini", "goose", "grok", "hermes", "kimi", "omp", "opencode", "zed":
 		return true
 	}
 	return false

@@ -4642,6 +4642,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			break
 		}
 		c := cands[i]
+		if slowAsk != "" && slowAsk != c.restID() {
+			letSlowAsk(slowAsk)
+			slowAsk = ""
+		}
 		if handed.claim != nil && handed.who != c.who() {
 			returnHanded()
 		}
@@ -4699,19 +4703,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			skipped = append(skipped, c.label()+": "+unreachableSaid)
 			continue
 		}
-		if slowAsk != "" && slowAsk != c.restID() {
-			letSlowAsk(slowAsk)
-			slowAsk = ""
-		}
+		waitForSlow := false
 		if slowAsk == "" {
 			// a model slow to start again and again, shared by groups, is
 			// asked whether it is back by one request at a time; the
 			// others go on to their next candidate (takeSlowAsk)
 			if held, ok := takeSlowAsk(c); ok {
 				slowAsk = held
-			} else if i < len(cands)-1 {
+			} else if next := nextPolicyCandidate(r.Context(), cands, i+1); next >= 0 {
 				skipped = append(skipped, c.label()+": "+slowAskedSaid)
+				i = next - 1
 				continue
+			} else {
+				// No other candidate can take this request now. Let this
+				// model answer even past the group's first-token time.
+				waitForSlow = true
 			}
 		}
 		if len(restLeft) > 0 {
@@ -5083,7 +5089,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// account, or the next member, is asked (GoForceX on X)
 			firstToken = c.p.FirstToken
 		}
-		if firstToken > 0 && !last && streams && !pass {
+		if firstToken > 0 && !last && !waitForSlow && streams && !pass {
 			// slow to start, the next member is asked (Group.FirstToken)
 			hw.firstWait = time.Duration(firstToken) * time.Second
 			if left := groupBudget - time.Since(walkBegan); isGroup && left < hw.firstWait {

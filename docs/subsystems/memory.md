@@ -553,8 +553,8 @@ happens in the background.
   `groupKey`, is its ids with when each last changed) or was last shown
   30 days ago (`again`); a memory alone, only for stale, once it was
   written or last shown 30 days ago, the longest unseen first. Groups go
-  up to 120 (`perAsk`) memories a request, never split, groups first, and
-  at most 20 requests a night (`nightAsks`, or `sweepChunks` in
+  into requests of up to 120 (`perAsk`) memories from one scope, never
+  split, groups first. All scopes share the limit of 20 requests a night (`nightAsks`, or `sweepChunks` in
   `distill.json`); what is left is due the next night
   (`TestDreamCapsANightAndGoesOn`). When each group was last shown is in
   `distill.json`'s `tidied`, written only when the tidy went through, and

@@ -417,3 +417,36 @@ func fillers(t *testing.T, n int, at time.Time) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestDreamKeepsEachRequestInOneProject(t *testing.T) {
+	newSandbox(t)
+	if _, err := change(func(s *State) { s.SweepChunks = 1 }); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"alpha", "bravo"} {
+		scope := "project:github.com/example/" + project
+		note(t, project+" ships on Tuesday", scope, memory.FromAgent)
+		note(t, project+" signs the release", scope, memory.FromAgent)
+	}
+	seen := map[string]bool{}
+	for night := 1; night <= 2; night++ {
+		calls := 0
+		changes, err := Dream(t.Context(), "a/m", func(_ context.Context, _, _, _, prompt string) (string, error) {
+			calls++
+			alpha, bravo := strings.Count(prompt, "alpha "), strings.Count(prompt, "bravo ")
+			if !(alpha == 2 && bravo == 0 || bravo == 2 && alpha == 0) {
+				t.Fatalf("mixed or partial project in tidy request: %s", prompt)
+			}
+			project := "alpha"
+			if bravo > 0 {
+				project = "bravo"
+			}
+			seen[project] = true
+			// n3 could name another project's memory in a mixed batch.
+			return `{"merge":[],"stale":[{"id":"n3","why":"obsolete"}]}`, nil
+		})
+		if err != nil || len(changes) != 0 || calls != 1 || len(seen) != night {
+			t.Fatalf("night %d: calls=%d projects=%v changes=%v err=%v", night, calls, seen, changes, err)
+		}
+	}
+}

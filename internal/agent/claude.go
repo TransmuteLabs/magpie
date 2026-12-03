@@ -1274,7 +1274,7 @@ func claudeIn(at place) *Agent {
 	// all. One the user set is theirs.
 	windowOptions := func(main string, tiers map[string]string, desktop bool, mode claudeWindowMode) builtinclaude.WindowOptions {
 		reclaim()
-		options := claudeWindowOptions(at, main, mode)
+		options := claudeWindowOptions(at, main, mode != claudeDesktopWindows || desktop)
 		options.Choose = func(current builtinclaude.WindowState) builtinclaude.WindowChoice {
 			var choice builtinclaude.WindowChoice
 			if !current.UserContext && (desktop || mode == claudeRouteWindows) {

@@ -26,6 +26,22 @@ func agentMetadataFixture() Manifest {
 	}
 }
 
+func TestAgentMetadataFreeHandMCPFormat(t *testing.T) {
+	manifest := agentMetadataFixture()
+	library := manifest.Agents[0].Library
+	library.MCP, library.MCPFormat = ".freehand/config.json", "freehand"
+	if err := manifest.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := library.Resolve(t.TempDir()).MCPFormat; got != "freehand" {
+		t.Fatalf("resolved MCP format %q", got)
+	}
+	library.MCPFormat = "unknown-format"
+	if err := manifest.Validate(); err == nil {
+		t.Fatal("accepted unknown MCP format")
+	}
+}
+
 func TestAgentMetadataRequiresFiveAndPreservesLegacy(t *testing.T) {
 	manifest := agentMetadataFixture()
 	if err := manifest.Validate(); err != nil {

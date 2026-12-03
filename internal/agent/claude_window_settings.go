@@ -23,7 +23,7 @@ const (
 	claudeCapsKey   = "claude.capabilities"
 )
 
-func claudeWindowOptions(at place, main string, mode claudeWindowMode) builtinclaude.WindowOptions {
+func claudeWindowOptions(at place, main string, manageCompact bool) builtinclaude.WindowOptions {
 	saved := stashShared()
 	previous := builtinclaude.WindowClaims{
 		Context: saved[at.key("claude.context_tokens")],
@@ -34,7 +34,7 @@ func claudeWindowOptions(at place, main string, mode claudeWindowMode) builtincl
 	_ = json.Unmarshal([]byte(saved[at.key("claude.model_budgets")]), &previous.Budgets)
 	model := provider.ClaudeDashed(strings.TrimSuffix(strings.TrimPrefix(main, "magpie/"), "[1m]"))
 	return builtinclaude.WindowOptions{
-		Previous: previous, ManageCompact: mode != claudeDesktopWindows,
+		Previous: previous, ManageCompact: manageCompact,
 		MatchesModel: func(id string) bool {
 			return strings.EqualFold(provider.ClaudeDashed(strings.TrimSuffix(id, "[1m]")), model)
 		},

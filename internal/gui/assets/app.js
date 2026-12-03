@@ -12288,7 +12288,7 @@ function renderModels(p) {
   // in a sheet of its own (jwaitq on Discord), a chip's right-click opens
   // it on that model (modelActs), a Save held by a half price on the one
   // it holds (priceTypedError)
-  editorModels.open = (b, id) => import("./modelsheet.js").then(() => sheetOpen(b, drawNames, p.id, id));
+  editorModels.open = (b, id) => import("./modelsheet.js").then(editCall(rename, () => sheetOpen(b, drawNames, p.id, id)));
   rename.onclick = () => editorModels.open(rename).catch(statusErr);
   foot.append(add, addOne, refresh);
   if (noTest) { testAll.disabled = true; testAll.title = testAll.dataset.tip = noTest; }

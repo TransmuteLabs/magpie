@@ -53,6 +53,47 @@ function serve(lang, posts) {
 const EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: canceling the editor while Model settings loads`, { timeout: 30000 }, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const posts = [], errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.route("**/*", serve("en", posts));
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    await page.route("**/modelsheet.js", async route => {
+      entered.resolve();
+      await release.promise;
+      await route.fallback();
+    });
+    try {
+      await page.goto("http://magpie.test/?view=providers");
+      const relay = page.locator('.row.provider[data-id="relay"]');
+      await relay.click();
+      const button = page.locator(".mfoot button", { hasText: "Model settings" });
+      // Keep the actual click's promise so the assertion follows the callback.
+      await button.evaluate(b => {
+        const open = b.onclick;
+        b.onclick = () => { window.pendingSheet = open(); };
+      });
+      await button.click();
+      await entered.promise;
+      await page.locator("#modal .ed-cancel").click();
+      await page.waitForFunction(() => document.querySelector("#modal").hidden);
+      release.resolve();
+      await page.evaluate(() => window.pendingSheet);
+      assert.equal(await page.evaluate(() => naming), null);
+      await relay.click();
+      assert.equal(await page.locator("#modal .msheet").count(), 0);
+      await button.click();
+      await page.locator("#modal .msheet").waitFor();
+      assert.deepEqual(posts, []);
+      assert.deepEqual(errors, []);
+    } finally {
+      release.resolve();
+    }
+  });
+
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     for (const width of [900, 420]) {
       test(`${engine} ${lang} ${width}: Model settings opens in its own sheet, a chip's right-click on its model`, async (t) => {

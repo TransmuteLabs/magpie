@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
 )
 
 // heldModel answers only once let go (or its request is given up on),
@@ -191,5 +193,118 @@ func TestSlowModelAskGivenBackOnCancel(t *testing.T) {
 	close(a.let)
 	if code := <-next; code != 200 || b.asks.Load() != 0 {
 		t.Fatalf("%d, b asked %d times", code, b.asks.Load())
+	}
+}
+
+// Record a model-scoped window through both SDK accounts' actual refusals.
+func slowProbeWindow(t *testing.T) (*Server, string, *atomic.Int32) {
+	t.Helper()
+	var sends atomic.Int32
+	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		window := map[string]any{"id": "free", "models": []string{"free"}, "resetAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}
+		json.NewEncoder(w).Encode(policyFixtureRefusal("quota", "model", []any{window}, http.StatusTooManyRequests))
+	})
+	s := New()
+	t.Cleanup(s.idle.stop)
+	model := id + "/free"
+	response := mediaFixtureCall(s.Front(), "POST", "/v1/chat/completions", `{"model":"`+model+`","messages":[{"role":"user","content":"prime"}]}`)
+	if response.Code != 429 || response.Header().Get("Retry-After") == "" || sends.Load() != 2 {
+		t.Fatalf("prime: %d, %d sends: %s", response.Code, sends.Load(), response.Body)
+	}
+	return s, model, &sends
+}
+
+func slowProbeStream(t *testing.T, ctx context.Context, s *Server, model string) (*httptest.ResponseRecorder, <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(streamReq(model)))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Front().ServeHTTP(rec, req)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return rec, done
+}
+
+func TestSlowProbeStillAsksLastEligibleBeforeSDKWindow(t *testing.T) {
+	s, blocked, sends := slowProbeWindow(t)
+	a := newHeldModel()
+	serveOn(t, "a", "ka", []string{"m"}, a)
+	if err := provider.SaveGroup(provider.Group{Name: "Fallback", Members: []string{"a/m", blocked}, Routing: provider.Ordered, FirstToken: 1}); err != nil {
+		t.Fatal(err)
+	}
+	slowRested(time.Now().Add(-time.Second))
+	_, first := slowProbeStream(t, t.Context(), s, "a/m")
+	arrives(t, a, "the first probe")
+	rec, second := slowProbeStream(t, t.Context(), s, "group/fallback")
+	select {
+	case <-a.arrived:
+	case <-second:
+		t.Fatalf("skipped the last eligible model: %d %s", rec.Code, rec.Body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second request did not reach a/m")
+	}
+	// A is also the last eligible model for first-token timing.
+	select {
+	case <-second:
+		t.Fatalf("cut off a/m before it answered: %d %s", rec.Code, rec.Body)
+	case <-time.After(1250 * time.Millisecond):
+	}
+	close(a.let)
+	<-first
+	<-second
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "from b") || a.asks.Load() != 2 || sends.Load() != 2 {
+		t.Fatalf("status=%d a=%d SDK=%d body=%s", rec.Code, a.asks.Load(), sends.Load(), rec.Body)
+	}
+}
+
+func TestSlowProbeReleasedBeforeSDKWindowWait(t *testing.T) {
+	s, blocked, sends := slowProbeWindow(t)
+	a, spare := &countedOK{}, &countedOK{}
+	serveOn(t, "a", "ka", []string{"m"}, a)
+	serveOn(t, "spare", "ks", []string{"m"}, spare)
+	for name, next := range map[string]string{"waiter": blocked, "observer": "spare/m"} {
+		if err := provider.SaveGroup(provider.Group{Name: name, Members: []string{"a/m", next}, Routing: provider.Ordered}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onMiddleware(t, `
+export function onRequest(body, ctx) { ctx.state.waiter = body.model === "group/waiter"; return body; }
+export function onAccount(account, ctx) { if (ctx.state.waiter) return {skip:true}; }
+`)
+	slowRested(time.Now().Add(-time.Second))
+	limit := 90_000
+	ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{ShortWaitMS: &limit, MaxDelayMS: &limit}})
+	rec, waiter := slowProbeStream(t, ctx, s, "group/waiter")
+	// A's middleware skip costs no permit. B reserves one before its wait.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.After(10 * time.Second)
+	for {
+		if total, _ := requestpolicy.FromContext(ctx).Counts(""); total > 0 {
+			break
+		}
+		select {
+		case <-waiter:
+			t.Fatalf("ended before B's wait: %d %s", rec.Code, rec.Body)
+		case <-ticker.C:
+		case <-timeout:
+			t.Fatal("B did not reserve its wait")
+		}
+	}
+	observer, done := slowProbeStream(t, t.Context(), s, "group/observer")
+	<-done
+	if observer.Code != 200 || a.asks.Load() != 1 || spare.asks.Load() != 0 || sends.Load() != 2 {
+		t.Fatalf("status=%d a=%d spare=%d SDK=%d", observer.Code, a.asks.Load(), spare.asks.Load(), sends.Load())
+	}
+	select {
+	case <-waiter:
+		t.Fatal("B's wait ended before the observer finished")
+	default:
 	}
 }

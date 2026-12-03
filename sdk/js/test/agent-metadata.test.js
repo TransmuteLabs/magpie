@@ -33,6 +33,16 @@ test("agent metadata requires API 1.5 and snapshots nested declarations", () => 
   assert.doesNotThrow(() => validateManifest(legacy));
 });
 
+test("agent metadata accepts the FreeHand MCP format", () => {
+  const manifest = fixture();
+  const library = manifest.agents[0].library;
+  library.mcp = ".freehand/config.json";
+  library.mcpFormat = "freehand";
+  assert.equal(validateManifest(manifest).agents[0].library.mcpFormat, "freehand");
+  library.mcpFormat = "unknown-format";
+  assert.throws(() => validateManifest(manifest));
+});
+
 test("agent binding snapshots retain uint64 string precision and deny scope/value overrides", () => {
   const manifest = fixture(), descriptor = manifest.agents[0];
   const before = { target: descriptor.profile.target, revision: "18446744073709551615", connected: true, values: { model: "magpie/model" } };
