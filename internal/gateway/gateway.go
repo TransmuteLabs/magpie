@@ -4710,6 +4710,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// others go on to their next candidate (takeSlowAsk)
 			if held, ok := takeSlowAsk(c); ok {
 				slowAsk = held
+				waitForSlow = held != "" && nextPolicyCandidate(r.Context(), cands, i+1) < 0
 			} else if next := nextPolicyCandidate(r.Context(), cands, i+1); next >= 0 {
 				skipped = append(skipped, c.label()+": "+slowAskedSaid)
 				i = next - 1

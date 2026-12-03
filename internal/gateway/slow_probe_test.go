@@ -53,10 +53,13 @@ func (c *countedOK) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // slowRested puts a/m where restSlow leaves a model slow to start again
 // and again: resting for it, its rest ending at until.
 func slowRested(until time.Time) {
-	id := "a/m" // provider a's one key, model m (restID)
+	slowRestedModel("a/m", "m", until)
+}
+
+func slowRestedModel(id, model string, until time.Time) {
 	restingUntil.Lock()
 	restingUntil.m[id] = until
-	restingUntil.note[id] = Rest{Why: failSlow, Status: http.StatusGatewayTimeout, By: "cooldown", Failures: slowRests, Key: id, Model: "m", Until: until}
+	restingUntil.note[id] = Rest{Why: failSlow, Status: http.StatusGatewayTimeout, By: "cooldown", Failures: slowRests, Key: id, Model: model, Until: until}
 	restingUntil.Unlock()
 }
 
@@ -202,6 +205,15 @@ func slowProbeWindow(t *testing.T) (*Server, string, *atomic.Int32) {
 	var sends atomic.Int32
 	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		sends.Add(1)
+		var request struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if request.Model == "paid" {
+			json.NewEncoder(w).Encode(map[string]string{"chatStream": chatStreamOK})
+			return
+		}
 		window := map[string]any{"id": "free", "models": []string{"free"}, "resetAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}
 		json.NewEncoder(w).Encode(policyFixtureRefusal("quota", "model", []any{window}, http.StatusTooManyRequests))
 	})
@@ -232,6 +244,21 @@ func slowProbeStream(t *testing.T, ctx context.Context, s *Server, model string)
 }
 
 func TestSlowProbeStillAsksLastEligibleBeforeSDKWindow(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		probeTaken bool
+	}{
+		{name: "takes_probe"},
+		{name: "probe_already_held", probeTaken: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			testSlowProbeLastEligible(t, scenario.probeTaken)
+		})
+	}
+}
+
+func testSlowProbeLastEligible(t *testing.T, probeTaken bool) {
+	t.Helper()
 	s, blocked, sends := slowProbeWindow(t)
 	a := newHeldModel()
 	serveOn(t, "a", "ka", []string{"m"}, a)
@@ -239,45 +266,69 @@ func TestSlowProbeStillAsksLastEligibleBeforeSDKWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	slowRested(time.Now().Add(-time.Second))
-	_, first := slowProbeStream(t, t.Context(), s, "a/m")
-	arrives(t, a, "the first probe")
-	rec, second := slowProbeStream(t, t.Context(), s, "group/fallback")
+	expectedAsks := int32(1)
+	var first <-chan struct{}
+	if probeTaken {
+		_, first = slowProbeStream(t, t.Context(), s, "a/m")
+		arrives(t, a, "the first probe")
+		expectedAsks++
+	}
+	rec, group := slowProbeStream(t, t.Context(), s, "group/fallback")
 	select {
 	case <-a.arrived:
-	case <-second:
+	case <-group:
 		t.Fatalf("skipped the last eligible model: %d %s", rec.Code, rec.Body)
 	case <-time.After(10 * time.Second):
-		t.Fatal("the second request did not reach a/m")
+		t.Fatal("the group request did not reach a/m")
 	}
 	// A is also the last eligible model for first-token timing.
 	select {
-	case <-second:
+	case <-group:
 		t.Fatalf("cut off a/m before it answered: %d %s", rec.Code, rec.Body)
 	case <-time.After(1250 * time.Millisecond):
 	}
 	close(a.let)
-	<-first
-	<-second
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "from b") || a.asks.Load() != 2 || sends.Load() != 2 {
+	if first != nil {
+		<-first
+	}
+	<-group
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "from b") || a.asks.Load() != expectedAsks || sends.Load() != 2 {
 		t.Fatalf("status=%d a=%d SDK=%d body=%s", rec.Code, a.asks.Load(), sends.Load(), rec.Body)
 	}
 }
 
 func TestSlowProbeReleasedBeforeSDKWindowWait(t *testing.T) {
 	s, blocked, sends := slowProbeWindow(t)
-	a, spare := &countedOK{}, &countedOK{}
-	serveOn(t, "a", "ka", []string{"m"}, a)
+	id := strings.TrimSuffix(blocked, "/free")
+	available := id + "/paid"
+	spare := &countedOK{}
 	serveOn(t, "spare", "ks", []string{"m"}, spare)
 	for name, next := range map[string]string{"waiter": blocked, "observer": "spare/m"} {
-		if err := provider.SaveGroup(provider.Group{Name: name, Members: []string{"a/m", next}, Routing: provider.Ordered}); err != nil {
+		if err := provider.SaveGroup(provider.Group{Name: name, Members: []string{available, next}, Routing: provider.Ordered}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	onMiddleware(t, `
 export function onRequest(body, ctx) { ctx.state.waiter = body.model === "group/waiter"; return body; }
-export function onAccount(account, ctx) { if (ctx.state.waiter) return {skip:true}; }
+export function onAccount(account, ctx) {
+  if (ctx.state.waiter && account.model === "paid") return {skip:true};
+}
 `)
-	slowRested(time.Now().Add(-time.Second))
+	accounts, err := provider.ExtensionProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probes []candidate
+	for _, p := range accounts {
+		if p.ID == id && p.Account != nil {
+			probe := candidate{p: p, model: "paid"}
+			probes = append(probes, probe)
+			slowRestedModel(probe.restID(), probe.model, time.Now().Add(-time.Second))
+		}
+	}
+	if len(probes) != 2 {
+		t.Fatalf("expected two signed-in accounts, found %d", len(probes))
+	}
 	limit := 90_000
 	ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{ShortWaitMS: &limit, MaxDelayMS: &limit}})
 	rec, waiter := slowProbeStream(t, ctx, s, "group/waiter")
@@ -297,10 +348,17 @@ export function onAccount(account, ctx) { if (ctx.state.waiter) return {skip:tru
 			t.Fatal("B did not reserve its wait")
 		}
 	}
+	for _, probe := range probes {
+		held, ok := takeSlowAsk(probe)
+		if !ok || held != probe.restID() {
+			t.Fatalf("the probe for %s was not returned before B's wait", probe.restID())
+		}
+		letSlowAsk(held)
+	}
 	observer, done := slowProbeStream(t, t.Context(), s, "group/observer")
 	<-done
-	if observer.Code != 200 || a.asks.Load() != 1 || spare.asks.Load() != 0 || sends.Load() != 2 {
-		t.Fatalf("status=%d a=%d spare=%d SDK=%d", observer.Code, a.asks.Load(), spare.asks.Load(), sends.Load())
+	if observer.Code != 200 || spare.asks.Load() != 0 || sends.Load() != 3 {
+		t.Fatalf("status=%d spare=%d SDK=%d", observer.Code, spare.asks.Load(), sends.Load())
 	}
 	select {
 	case <-waiter:
