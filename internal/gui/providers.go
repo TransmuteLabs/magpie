@@ -89,6 +89,10 @@ type modelJSON struct {
 	// for one magpie doesn't know: the editor draws its models by maker
 	// (modelorder.js; WJaunita45604 on X)
 	Maker string `json:"maker,omitempty"`
+	// Route: one of a Remote magpie's routing groups, as its list said
+	// (catalog.Model.RoutingGroup), which the editor draws first under
+	// Routing groups, not by a maker its name looks like (maohy915 on X)
+	Route bool `json:"route,omitempty"`
 	// Released is the day it came out, its list's or else models.dev's
 	// (catalog.ReleasedOf): a maker's models are drawn the newest first
 	// (elis_pina on X); "" when neither dates it
@@ -1559,6 +1563,10 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 		}
 		if p.IsRemoteMagpie() {
 			j.By = m.By
+			if m.RoutingGroup() {
+				// drawn first, with no maker (modelOrder)
+				j.Route, j.Maker, j.Released = true, "", ""
+			}
 		}
 		if api, ok := p.ModelAPI(m.ID); ok {
 			j.API = string(api)
