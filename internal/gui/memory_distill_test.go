@@ -413,8 +413,9 @@ func TestMemoryManualRoutesRespectOwner(t *testing.T) {
 		}
 
 		kind, scope, status := memory.Fact, memory.Global, memory.Candidate
+		source := &memory.Source{Agent: "codex", Session: "fixture-session"}
 		for _, text := range []string{"Old", "Other"} {
-			if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, nil, nil); err != nil {
+			if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, source, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

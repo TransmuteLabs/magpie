@@ -75,7 +75,10 @@ func TestNativeHistoryReadConsentPrecedesEnumeration(t *testing.T) {
 			t.Fatal("registered history reader escaped delegation", owner)
 		}
 	}
-	if nativeSourceOwner("devin") || nativeSourceOwner("minimax-code") {
+	if !nativeSourceOwner("devin") {
+		t.Fatal("Devin's transcript reader escaped history delegation")
+	}
+	if nativeSourceOwner("minimax-code") {
 		t.Fatal("call-only readers acquired history ownership")
 	}
 	previous := OwnOff.Load()

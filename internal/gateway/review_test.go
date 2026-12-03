@@ -277,10 +277,11 @@ func TestReviewRedoAfterSDKCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &tc.limit}})
-			body := `{"model":"group/r","messages":[{"role":"user","content":"hello"}]}`
+			extra := ""
 			if tc.outcome == "completed" {
-				body = strings.TrimSuffix(body, "}") + `,"stream":true}`
+				extra = `,"stream":true`
 			}
+			body := chat("finish the task", nil, reviewLeast, extra)
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
 			req.Header.Set("X-Magpie-Session", t.Name())
 			req.RemoteAddr = "127.0.0.1:12345"

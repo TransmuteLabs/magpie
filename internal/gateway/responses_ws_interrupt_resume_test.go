@@ -184,6 +184,7 @@ func TestResponsesSocketInterruptedResponseKeepsCompletedToolCalls(t *testing.T)
 			gone := make(chan struct{}, 1)
 			u.mu.Lock()
 			u.reply = func(w http.ResponseWriter, r *http.Request, n int) {
+				startCall := `{"type":"custom_tool_call","id":"ctc_1","call_id":"call_repro_exec","name":"exec","input":"","status":"in_progress"}`
 				call := `{"type":"custom_tool_call","id":"ctc_1","call_id":"call_repro_exec","name":"exec","input":"{}","status":"completed"}`
 				reasoning := `{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc"}`
 				discard := `{"type":"message","id":"msg_discard","role":"assistant","content":[],"status":"completed"}`
@@ -191,6 +192,7 @@ func TestResponsesSocketInterruptedResponseKeepsCompletedToolCalls(t *testing.T)
 					`data: {"type":"response.created","response":{"id":"resp_interrupted","object":"response","status":"in_progress","output":[]}}`,
 					`data: {"type":"response.output_item.done","output_index":0,"item":` + discard + `}`,
 					`data: {"type":"response.output_item.done","output_index":1,"item":` + reasoning + `}`,
+					`data: {"type":"response.output_item.added","output_index":2,"item":` + startCall + `}`,
 					`data: {"type":"response.output_item.done","output_index":2,"item":` + call + `}`,
 				}
 				if tc.completed {

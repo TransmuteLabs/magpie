@@ -115,6 +115,10 @@ func RetryOpenCodeFreeOnZen(p Provider, proto Protocol, req *http.Request, res *
 			if err := p.SignOpenCodeZenFree(again, proto); err != nil {
 				return res, nil
 			}
+			// The retry reuses the wire bytes while replacing Go's headers.
+			if encoding := req.Header.Get("Content-Encoding"); encoding != "" {
+				again.Header.Set("Content-Encoding", encoding)
+			}
 			got, err := do(again)
 			said := ""
 			switch {
