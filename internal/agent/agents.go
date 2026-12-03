@@ -2069,7 +2069,6 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					}
 				}
 				clearSaved = !nextVia
-				clearMade = clearSaved && !current.Get(builtinpi.SubagentThinkingKey).Exists()
 				if nextVia && !wasVia && current.Get("defaultProvider").String() != magpieID &&
 					!gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(catalog.Body)), "providers."+magpieID).Exists() {
 					preimages = snapshots.Files[:2]
@@ -2087,10 +2086,11 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 						return piBlockKept(modelsPath, current, block(), false, updates)
 					}
 				}
-				plan, err := builtinpi.PlanSubagent(selection, sdk.ActionSettings{Files: snapshots.Files[:2]})
+				plan, removed, err := builtinpi.PlanSubagent(selection, sdk.ActionSettings{Files: snapshots.Files[:2]})
 				if err != nil {
 					return sdk.AgentPlan{}, err
 				}
+				clearMade = removed
 				plan.Files = append(native.Files, plan.Files...)
 				return plan, nil
 			}, files...)

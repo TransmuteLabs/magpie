@@ -22,10 +22,11 @@ type SubagentSelection struct {
 	DropCatalog   bool
 }
 
-func PlanSubagent(options SubagentSelection, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+// PlanSubagent reports whether the owned settings section is absent after the change.
+func PlanSubagent(options SubagentSelection, settings sdk.ActionSettings) (sdk.AgentPlan, bool, error) {
 	files := settings.Files
 	if len(files) != 2 || files[0].Path != SettingsFile || files[1].Path != CatalogFile {
-		return sdk.AgentPlan{}, errors.New("Pi subagent selection requires settings and catalog snapshots")
+		return sdk.AgentPlan{}, false, errors.New("Pi subagent selection requires settings and catalog snapshots")
 	}
 	const key = "providers.magpie"
 	var plan sdk.AgentPlan
@@ -34,25 +35,28 @@ func PlanSubagent(options SubagentSelection, settings sdk.ActionSettings) (sdk.A
 		value := options.Refresh(current.Raw)
 		if !edit.SameJSON(current.Raw, value) {
 			if err := patch(&plan, files[1], []edit.KV{{Path: key, Value: value}}, nil); err != nil {
-				return sdk.AgentPlan{}, err
+				return sdk.AgentPlan{}, false, err
 			}
 		}
 	} else if options.DropCatalog {
 		if err := patch(&plan, files[1], nil, []string{key}); err != nil {
-			return sdk.AgentPlan{}, err
+			return sdk.AgentPlan{}, false, err
 		}
 	}
 	var set []edit.KV
 	var remove []string
+	var removed bool
 	if options.Model != "" {
 		set = []edit.KV{{Path: SubagentModelKey, Value: options.Model}}
 	} else {
-		remove = subagentRemoval(parseSettings(files[0].Body).Get("subagents"), "defaultModel", options.RemoveSection)
+		subagents := parseSettings(files[0].Body).Get("subagents")
+		remove = subagentRemoval(subagents, "defaultModel", options.RemoveSection)
+		removed = options.RemoveSection && (!subagents.Exists() || remove[0] == "subagents")
 	}
 	if err := patch(&plan, files[0], set, remove); err != nil {
-		return sdk.AgentPlan{}, err
+		return sdk.AgentPlan{}, false, err
 	}
-	return plan, nil
+	return plan, removed, nil
 }
 
 const SubagentThinkingKey = "subagents.defaultThinking"

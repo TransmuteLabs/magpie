@@ -32,6 +32,7 @@ type Settings struct {
 
 func ReadSettings(body []byte) (Settings, error) {
 	var settings Settings
+	body = edit.TrimBOM(body)
 	if len(bytes.TrimSpace(body)) == 0 {
 		return settings, nil
 	}
