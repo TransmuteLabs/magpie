@@ -16,6 +16,7 @@ func TestGrokThroughBiliPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	const prefix = "http://127.0.0.1:8787/bili/"
+	key := agentKeyAt("grok", here(home).gw())
 	check := func(when, want string) {
 		t.Helper()
 		for _, model := range []string{"flash", "pro"} {
@@ -25,6 +26,9 @@ func TestGrokThroughBiliPrefix(t *testing.T) {
 			}
 			if got := m["base_url"]; got != want {
 				t.Fatalf("%s: %s base_url = %q, want %q", when, model, got, want)
+			}
+			if m["api_key"] != key {
+				t.Fatalf("%s: %s lost its Grok Build gateway key", when, model)
 			}
 		}
 	}

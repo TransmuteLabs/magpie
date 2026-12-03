@@ -101,7 +101,7 @@ func grokLikeIn(k grokKind, at place) *Agent {
 				url := at.v1()
 				st := settings.Load().ForAgent(k.id)
 				return builtingrok.Catalog{
-					URL: url, Key: keyAt(url), Models: sharedModels(k.id),
+					URL: url, Key: agentKeyAt(k.id, at.gw()), Models: sharedModels(k.id),
 					Working: st.Working, CompactPercent: st.CompactPercent(k.id),
 				}
 			}
@@ -163,8 +163,14 @@ func grokLikeIn(k grokKind, at place) *Agent {
 			if t == nil {
 				return k.name + "'s [model." + strconv.Quote(v) + "] (config.toml) is gone, so it no longer reaches magpie"
 			}
+			// the plain key an older magpie wrote still reaches it; the
+			// next sync (magpie's start) writes the one naming the agent
+			key := agentKeyAt(k.id, at.gw())
+			if t["api_key"] == at.gwKey() {
+				key = at.gwKey()
+			}
 			return wiringOff(k.name, path, func(k string) (string, bool) { v, ok := t[k]; return v, ok },
-				"base_url", at.v1(), "api_key", at.gwKey())
+				"base_url", at.v1(), "api_key", key)
 		},
 		Fields: []Field{
 			{
