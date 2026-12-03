@@ -16,6 +16,7 @@ import (
 	"github.com/yetone/magpie/internal/memdistill"
 	"github.com/yetone/magpie/internal/memory"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -26,8 +27,9 @@ var linkedDistillation = memdistill.Bind(distillAuto, distillComplete)
 // from, the last run, and whether one is going.
 type distillView struct {
 	sdk.MemoryDistillationStatus
-	Auto   string     `json:"auto"`
-	Models []modelRef `json:"models"`
+	Auto       string     `json:"auto"`
+	Models     []modelRef `json:"models"`
+	CanRunHere bool       `json:"canRunHere"`
 	// Efforts are the reasoning levels of the model in use (picked or
 	// automatic), weakest first, none when they aren't known; EffortNow
 	// the picked Effort fitted to them
@@ -40,7 +42,8 @@ func readDistill(service sdk.MemoryDistillationService) (*distillView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &distillView{MemoryDistillationStatus: status, Auto: distillAuto()}
+	status.Tidied = nil // the grouping history is for the nightly tidy
+	v := &distillView{MemoryDistillationStatus: status, Auto: distillAuto(), CanRunHere: served.Load() != nil}
 	inUse := status.Model
 	if inUse == "" {
 		inUse = v.Auto
@@ -67,6 +70,7 @@ func servedModels() []modelRef {
 			ms = append(ms, m)
 		}
 	}
+	shownRefs(settings.Shared(), ms)
 	return ms
 }
 
@@ -109,6 +113,12 @@ func retryAfterUnknownLength(stopReason, text string, unknownLevels bool, attemp
 }
 
 func completeVia(gw *gateway.Server, ctx context.Context, model, effort, system, user string) (string, error) {
+	return completeAs(gw, memdistill.Agent, ctx, model, effort, system, user)
+}
+
+// completeAs is completeVia sent as agent: memdistill.Agent for memory's
+// work, gateway.OwnAgent for magpie's other own asks.
+func completeAs(gw *gateway.Server, agent string, ctx context.Context, model, effort, system, user string) (string, error) {
 	if gw == nil {
 		return "", errors.New("the gateway isn't served by this magpie")
 	}
@@ -134,7 +144,7 @@ func completeVia(gw *gateway.Server, ctx context.Context, model, effort, system,
 		req.RemoteAddr = "127.0.0.1:0"
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("anthropic-version", "2023-06-01")
-		req.Header.Set("x-api-key", gateway.TokenFor(memdistill.Agent))
+		req.Header.Set("x-api-key", gateway.TokenFor(agent))
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -276,7 +286,7 @@ func memoryDistillRoutes(mux *http.ServeMux, service sdk.MemoryDistillationServi
 			fail(rw, err)
 			return
 		}
-		if read {
+		if read && served.Load() != nil {
 			service.ReadNow(backendCtx)
 		}
 		v, err := readDistill(service)
@@ -287,6 +297,10 @@ func memoryDistillRoutes(mux *http.ServeMux, service sdk.MemoryDistillationServi
 		writeJSON(rw, v)
 	})
 	mux.HandleFunc("POST /api/memory/distill/run", func(rw http.ResponseWriter, r *http.Request) {
+		if served.Load() == nil {
+			adminError(rw, http.StatusConflict, "the gateway isn't served by this magpie")
+			return
+		}
 		service.ReadNow(backendCtx)
 		v, err := readDistill(service)
 		if err != nil {
@@ -325,6 +339,10 @@ func memoryDistillRoutes(mux *http.ServeMux, service sdk.MemoryDistillationServi
 		writeJSON(rw, v)
 	})
 	mux.HandleFunc("POST /api/memory/dream/run", func(rw http.ResponseWriter, r *http.Request) {
+		if served.Load() == nil {
+			adminError(rw, http.StatusConflict, "the gateway isn't served by this magpie")
+			return
+		}
 		service.DreamNow(backendCtx)
 		v, err := readDistill(service)
 		if err != nil {

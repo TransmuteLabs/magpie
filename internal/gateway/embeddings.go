@@ -208,7 +208,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	// the tries too (#905): a group's members through it no less
 	if keyWho, held := accountHolds(r); held {
 		current := provider.CurrentAccountIDs(r.Context())
-		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !accountAllowed(keyWho, c.p, current) })
+		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !accountAllowed(r.Context(), keyWho, c.p, current) })
 		if len(tries) == 0 {
 			msg := keyAccountsError(keyWho, asked)
 			call.Status, call.Error = 403, msg
@@ -509,6 +509,11 @@ func (s *Server) retrieveOpen(ctx context.Context, p provider.Provider, proto pr
 	}
 	if err := p.Sign(ctx, req, proto, body); err != nil {
 		return nil, nil, "", 502, err
+	}
+	if p.IsRemoteMagpie() {
+		if err := passOnHold(ctx, req, p); err != nil {
+			return nil, nil, "", http.StatusForbidden, err
+		}
 	}
 	res, err := p.Do(s.client, req)
 	heardReply(ctx, p, res)

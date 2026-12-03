@@ -330,6 +330,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.UpdateHook, was.UpdateHookToken = "http://watchtower:8080/v1/update?key=kept", "kept-watchtower-token"
 	// the Routing groups page's defaults for every group (groups/defaults)
 	was.GroupSink, was.GroupFirstToken, was.GroupPatience = true, 30, 120
+	was.ConciseOutput = true // Settings › Models › Replies' Concise output, drawn by the gateway settings plugin, sent by its own row alone
 	retries := 3
 	was.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxRetries: &retries}}
 	was.GatewayBudgetPolicy = "fixture.budget/limit"

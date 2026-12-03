@@ -43,7 +43,7 @@ func scopeQuotas(ctx context.Context, w http.ResponseWriter, r *http.Request) (*
 	if quotaRequestDone(ctx, w, r) {
 		return nil, false
 	}
-	who := access.Caller(ctx)
+	who := access.Caller(ctx).BeforeAgent()
 	if !heldKey(who) {
 		return nil, true
 	}

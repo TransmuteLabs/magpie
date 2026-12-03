@@ -22,7 +22,8 @@ func nativeHistoryReaders(zcode func() []file) []nativeHistoryReader {
 		{agent: "pi", read: piFiles},
 		{agent: "raft", read: raftFiles},
 		{agent: "cindy", read: cindyFiles},
-		{wsl: []string{"pi", "raft", "omp", "kimi", "antigravity", "agy"}},
+		{agent: "stepcode", read: stepcodeFiles},
+		{wsl: []string{"pi", "raft", "omp", "stepcode", "kimi", "antigravity", "agy"}},
 		{agent: "zcode", read: zcode},
 		{agent: "dsh", read: dshFiles},
 		{agent: "cline", read: clineFiles},
@@ -44,6 +45,7 @@ func nativeHistoryReaders(zcode func() []file) []nativeHistoryReader {
 		{agent: "kimi", read: kimiFiles},
 		{agent: "agy", read: agyFiles},
 		{agent: "antigravity", read: antigravityFiles},
+		{agent: "devin", read: devinFiles},
 	}
 }
 

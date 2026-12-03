@@ -62,7 +62,7 @@ func HasTranscript(agent string) bool {
 		return false
 	}
 	switch agent {
-	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "stepcode", "omp", "cursor", "opencode", "zcode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes":
+	case "claude", "qoder", "qoder-cn", "codex", "pi", "raft", "cindy", "stepcode", "omp", "cursor", "opencode", "zcode", "kimi", "agy", "antigravity", "openmausbot", "catpaw", "dim", "liveagent", "workbuddy", "workbuddy-ai", "codebuddy", "hermes", "devin", "grok":
 		return true
 	}
 	return false
@@ -476,8 +476,14 @@ func readNativeHistoryParts(ctx context.Context, s Session, read historyRead, ad
 		return dimTranscript(s, spoken)
 	case "liveagent":
 		return liveagentTranscript(ctx, s.Path, spokenOnly, add)
+	case "devin":
+		return devinTranscript(s.Path, add)
 	case "workbuddy", "workbuddy-ai", "codebuddy":
 		return wbTranscript(ctx, s.Path, spokenOnly, add)
+	case "grok":
+		// Grok Build streams a message in chunks, so the words searched for
+		// can be spread over more than one updates line
+		return grokTranscript(s.Path, nil, add)
 	default:
 		return readClaudeHistoryParts(ctx, s, read, add)
 	}

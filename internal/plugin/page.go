@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/yetone/magpie/internal/windowmeta"
@@ -30,11 +29,11 @@ const (
 // Window is what a plugin at target adds to magpie's window. Invalid parts
 // are filtered out; only is true when it names neither main nor exports.
 func Window(target string) (w *WindowSpec, only bool) {
-	st, err := os.Stat(target)
+	st, err := statAt(target, target)
 	if err != nil || !st.IsDir() {
 		return nil, false
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	b, err := readAt(target, filepath.Join(target, "package.json"))
 	if err != nil {
 		return nil, false
 	}

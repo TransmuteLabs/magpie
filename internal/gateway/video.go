@@ -1451,7 +1451,7 @@ func (s *Server) startVideoOn(ctx context.Context, r *http.Request, p provider.P
 	onKey := false
 	if pinned {
 		onKey = pinnedOnKey
-		if keyWho, held := accountHolds(r); held && (p.Account != nil || p.Key != "") && !accountAllowed(keyWho, p, provider.CurrentAccountIDs(r.Context())) {
+		if keyWho, held := accountHolds(r); held && (p.Account != nil || p.Key != "") && !accountAllowed(r.Context(), keyWho, p, provider.CurrentAccountIDs(r.Context())) {
 			return videoStart{p: p}, 403, errors.New(keyAccountsError(keyWho, f.Model))
 		}
 	} else if !p.IsRemoteMagpie() && filmsCustom(p, model) {
@@ -1625,7 +1625,7 @@ func videoAsker(r *http.Request, p provider.Provider) (provider.Provider, string
 		return p, ""
 	}
 	if !p.IsRemoteMagpie() && (filmsOpenAI(p) || filmsMiniMax(p) || filmsDashScope(p) || filmsWorkBuddy(p) || arkMedia(p) && len(customVideomakers(p)) > 0) {
-		if p.Key == "" && p.Account == nil || accountAllowed(who, p, provider.CurrentAccountIDs(r.Context())) {
+		if p.Key == "" && p.Account == nil || accountAllowed(r.Context(), who, p, provider.CurrentAccountIDs(r.Context())) {
 			return p, ""
 		}
 		return p, keyAccountsError(who, p.ID)
@@ -1868,6 +1868,12 @@ func (s *Server) remoteVideoContent(ctx context.Context, w http.ResponseWriter, 
 	if err := p.Sign(ctx, req, provider.Chat, nil); err != nil {
 		writeError(w, provider.Chat, 502, err.Error())
 		return
+	}
+	if p.IsRemoteMagpie() {
+		if err := passOnHold(ctx, req, p); err != nil {
+			writeError(w, provider.Chat, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 	res, err := p.Do(s.client, req)
 	if err != nil {

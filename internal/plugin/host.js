@@ -1414,7 +1414,12 @@ function makeClient() {
           // OpenCode keeps what the plugin gives it, saving refreshed
           // tokens over the old; nothing is merged. It goes to the
           // account the request is for.
-          await editScopedAuth(keyFor(id), JSON.parse(JSON.stringify(body)))
+          try {
+            await editScopedAuth(keyFor(id), JSON.parse(JSON.stringify(body)))
+          } catch (error) {
+            send({ event: "log", level: "error", message: `${auths().get(id)?.spec ?? id}: auth.set: saving the sign-in: ${error?.message ?? error}` })
+            throw error
+          }
         }
         return { data: true }
       },
@@ -1533,8 +1538,12 @@ async function loadPlugins(list) {
     // set them in magpie, read when wanted, so a change reaches the
     // plugin without a restart (#2038). cardActions says this magpie
     // shows a card's actions and runs auth.action, for a plugin to
-    // feature-detect before naming them
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true },
+    // feature-detect before naming them. askedOnlySearches says this
+    // magpie searches with a plugin that acts only when asked
+    // (provider.AskedOnly) for another model only when Settings names it,
+    // and tells no other magpie it searches, whatever the plugin says of
+    // its search: agy-cli says its searches only then (tmr11235 on X)
+    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi
@@ -2242,23 +2251,23 @@ const listErrorEvery = 6 * 60 * 60 * 1000
 // signInOf is what tells one sign-in of an account from the next.
 const signInOf = (a) => JSON.stringify([a?.access ?? "", a?.refresh ?? "", a?.key ?? "", a?.[AUTH_EPOCH] ?? ""])
 
-async function info(id, key, strict, limit, quiet, signal) {
+async function info(id, key, strict, limit, quiet, signal, refresh) {
   signal?.throwIfAborted()
   if (!quiet) {
     let admitted = false
     try {
     return await usingCommunity(id, () => {
         admitted = true
-        return buildInfo(id, key, strict, limit, false, signal)
+        return buildInfo(id, key, strict, limit, false, signal, refresh)
       })
     } catch (e) {
       if (admitted || strict) throw e
     }
   }
-  return buildInfo(id, key, strict, limit, true, signal)
+  return buildInfo(id, key, strict, limit, true, signal, refresh)
 }
 
-async function buildInfo(id, key, strict, limit, quiet, signal) {
+async function buildInfo(id, key, strict, limit, quiet, signal, refresh) {
   signal?.throwIfAborted()
   const md = mdev()[id]
   const cfg = providerConfig(id)
@@ -2361,7 +2370,7 @@ async function buildInfo(id, key, strict, limit, quiet, signal) {
       const ask = () => listing.run(l, () => inScope(id, k, (local) => {
         ctl.signal.throwIfAborted()
         bound = local
-        return ph.models(given, { auth: authCopy(k), signal: ctl.signal })
+        return ph.models(given, { auth: authCopy(k), signal: ctl.signal, ...(refresh ? { refresh: true } : {}) })
       }, saved))
       const next = limit > 0 ? await inTime(ask, Math.max(limit - (Date.now() - began), 0), "the plugin's model list", ctl) : await ask()
       // a hook that asked its vendor, got no list and gave back the one it
@@ -2765,12 +2774,23 @@ function tiersOf(v) {
 // that gave up (signal) has every hook it would still have asked told, so
 // a timed-out listing stops its vendor reads instead of multiplying them
 // (#4678).
-async function providers({ proxies, off } = {}, signal) {
+async function providers({ proxies, off, only, with: also, ask, refresh } = {}, signal) {
   const { all: stored, known, recovered } = readAuthView()
   // a provider switched off in magpie is asked nothing: its models hook
   // (and the sign-in renewal before it) would reach its vendor. It is
-  // told as fallen back, so magpie keeps the list it had.
-  const quiet = new Set(Array.isArray(off) ? off : [])
+  // told as fallen back and quiet, so magpie keeps the list it had. So is
+  // one that acts only when asked (magpie puts it in off), and, when only
+  // names the plugins to ask (one just installed or updated), one of
+  // another plugin, unless with names it (the changed plugin served it
+  // last) or ask does (signed in just now).
+  const asked = new Set([...(Array.isArray(ask) ? ask : []), ...(Array.isArray(also) ? also : [])])
+  const quietOf = (id, spec) =>
+    off?.includes?.(id) || (Array.isArray(only) && !only.includes(spec) && !asked.has(id))
+  // the providers the user refreshes the list of (Fetch models, Refresh,
+  // magpie sync): their models hooks are told refresh, so one that keeps
+  // its list and asks its vendor again only when told (Antigravity's)
+  // asks it now. A listing magpie begins itself tells none of them.
+  const refreshing = new Set(Array.isArray(refresh) ? refresh : [])
   // every provider is listed side by side, each models hook given
   // listWait: one whose vendor is stuck holds up no other's row
   const row = async ([id, a]) => {
@@ -2785,21 +2805,21 @@ async function providers({ proxies, off } = {}, signal) {
       keepInfo(key, p, gens.get(key), saved, md, values)
       return p
     }
-    if (quiet.has(id)) {
+    if (quietOf(id, a.spec)) {
       const p = await info(id, undefined, false, listWait, true, signal)
-      return rowOf(id, a, keys, stored, p, [])
+      return { ...rowOf(id, a, keys, stored, p, []), quiet: true }
     }
     // every account is listed side by side, each hook given listWait: a
     // second account no longer waits behind the first, where two
     // listWaits back to back took one provider past refreshDeadline twice
     // over (#4065)
     const [p, own] = await Promise.all([
-      via.run(through(keys[0] ?? ""), () => info(id, first, false, listWait, false, signal)).then((q) => keep(first, q)),
+      via.run(through(keys[0] ?? ""), () => info(id, first, false, listWait, false, signal, refreshing.has(id))).then((q) => keep(first, q)),
       // each account's own models, as the built-ins read each account's: a
       // plan may serve fewer, or others, than the first account's. One that
       // can't be read is taken to have them all, or the ones it was last
       // told to have, as a built-in account whose fetch failed keeps its own.
-      Promise.all(keys.slice(1).map((k) => via.run(through(k), () => info(id, k, true, listWait, false, signal)).then((q) => keep(k, q)).catch((e) => ({ failed: true, listError: e?.message ?? String(e) })))),
+      Promise.all(keys.slice(1).map((k) => via.run(through(k), () => info(id, k, true, listWait, false, signal, refreshing.has(id))).then((q) => keep(k, q)).catch((e) => ({ failed: true, listError: e?.message ?? String(e) })))),
     ])
     return rowOf(id, a, keys, stored, p, own)
   }
@@ -3609,19 +3629,26 @@ async function load({ provider, account, proxy, providerOptions = scope.getStore
 // options, so a vendor read that supports stopping stops (#4678). printOnly
 // goes to the hook in the same options: magpie asks so for the one reading
 // of agy's usage the user asked for, which agy-cli then makes with
-// `agy -p /usage` alone (plugins#1824).
-async function usage({ provider, account, proxy, printOnly }, signal) {
-  return via.run(proxy ?? "", () => usageOf(provider, account, signal, printOnly === true))
+// `agy -p /usage` alone (plugins#1824). asked says the user started the
+// read (a refresh they pressed or ran), not magpie by itself (Switch
+// automatically): agy-cli lets agy renew an ended sign-in then
+// (plugins#1923), with the user there if Google asks them to sign in.
+async function usage({ provider, account, proxy, printOnly, asked }, signal) {
+  return via.run(proxy ?? "", () => usageOf(provider, account, signal, printOnly === true, asked === true))
 }
 
 // usageOptions are the options a usage hook is handed: none when there
-// is nothing to say, as before either was
-function usageOptions(signal, printOnly) {
-  if (signal === undefined && !printOnly) return undefined
-  return printOnly ? { ...(signal === undefined ? {} : { signal }), printOnly: true } : { signal }
+// is nothing to say, as before any was
+function usageOptions(signal, printOnly, asked = false) {
+  if (signal === undefined && !printOnly && !asked) return undefined
+  return {
+    ...(signal === undefined ? {} : { signal }),
+    ...(printOnly ? { printOnly: true } : {}),
+    ...(asked ? { asked: true } : {}),
+  }
 }
 
-async function usageOf(provider, account, signal, printOnly = false) {
+async function usageOf(provider, account, signal, printOnly = false, asked = false) {
   const a = auths().get(provider)?.auth
   if (typeof a?.usage !== "function") throw new Error(`${provider}'s plugin doesn't tell its usage`)
   const key = accountKey(provider, account)
@@ -3629,7 +3656,7 @@ async function usageOf(provider, account, signal, printOnly = false) {
   await fresh(provider, key)
   const p = await infoOf(provider, key)
   const saved = savedAuth(key)
-  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), usageOptions(signal, printOnly)), saved)) ?? {}
+  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), usageOptions(signal, printOnly, asked)), saved)) ?? {}
   const when = (v) => {
     if (v === undefined || v === null || v === "") return ""
     const d = new Date(typeof v === "number" && v < 1e11 ? v * 1000 : v)

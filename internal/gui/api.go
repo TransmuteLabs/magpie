@@ -325,6 +325,11 @@ type agentJSON struct {
 	// OpenApp: its row menu opens the desktop app, not only a terminal
 	// (Codex, by the setting codexOpen, Yink88564391 on X)
 	OpenApp bool `json:"openApp,omitempty"`
+	// SignIns: the accounts its app has been signed in to, which magpie
+	// keeps and signs the app in to again (provider.AppSignIns: WorkBuddy,
+	// WorkBuddy AI; Kevendryr on X). Not connected only, as Claude Code's
+	// switch is: none when it is.
+	SignIns []provider.AppSignIn `json:"signIns,omitempty"`
 	// Env: magpie can give it an environment variable from the Library
 	// (library.GivesEnv), which its row menu offers (SecSummers on X)
 	Env bool `json:"env,omitempty"`
@@ -387,6 +392,10 @@ type stateJSON struct {
 	// Unlisted are the models kept for routing groups, which the pickers
 	// don't offer: a filter that finds one of them says why it isn't there
 	Unlisted []unlistedJSON `json:"unlisted,omitempty"`
+	// KeptToAgent are the models of the providers that only switch their
+	// agent's sign-in (provider.KeptToAgent), which no picker offers: a
+	// filter that finds one says why, with a way to the provider
+	KeptToAgent []keptJSON `json:"keptToAgent,omitempty"`
 	// Recovered are magpie's files a crash left unreadable (all zero,
 	// #1505) that were read from their last good generation: the page
 	// tells the user once each
@@ -440,12 +449,34 @@ func unlistedModelsContext(ctx context.Context) []unlistedJSON {
 	}
 	in := provider.MemberGroupsContext(ctx)
 	out := make([]unlistedJSON, 0, len(es))
+	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range es {
 		gs := in[e.ID]
 		if gs == nil {
 			gs = []string{}
 		}
-		out = append(out, unlistedJSON{ID: e.ID, Name: e.Name, Provider: e.Provider.Name, Icon: e.Provider.Icon, Groups: gs})
+		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Name, Icon: e.Provider.Icon, Groups: gs})
+	}
+	return out
+}
+
+// keptJSON is a model of a provider kept to its agent's own sign-in, and
+// that agent, as a message names it (Provider.KeptAgentName).
+type keptJSON struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Provider   string `json:"provider"`
+	ProviderID string `json:"providerId"`
+	Icon       string `json:"icon,omitempty"`
+	Agent      string `json:"agent"`
+}
+
+// keptModels lists provider.KeptToAgent for the page.
+func keptModels() []keptJSON {
+	var out []keptJSON
+	set := settings.Shared() // Model IDs as names, read once for the list
+	for _, e := range provider.KeptToAgent() {
+		out = append(out, keptJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Name, ProviderID: e.Provider.ID, Icon: e.Provider.Icon, Agent: e.Provider.KeptAgentName()})
 	}
 	return out
 }
@@ -841,7 +872,7 @@ func searchState(s *settingsJSON, providers []provider.Provider, models []provid
 func applySearchState(s *settingsJSON, providers []provider.Provider, models []provider.Entry, projection gateway.SearchProjection) {
 	names := map[string]string{}
 	for _, e := range models {
-		names[e.ID] = cmp.Or(e.Name, e.Model)
+		names[e.ID] = cmp.Or(e.Shown(s.Settings), e.Model)
 	}
 	s.SearchAPIs, s.SearchVendors = []searchAPIJSON{}, []searchVendorJSON{}
 	listed := map[string]bool{} // the search APIs on the list, not switched off
@@ -898,6 +929,7 @@ func applySearchState(s *settingsJSON, providers []provider.Provider, models []p
 			id := p.ID + "/" + m.ID
 			j.Models = append(j.Models, modelRef{ID: id, Name: cmp.Or(names[id], m.Name, m.ID), Provider: p.ID, PName: p.Name, Icon: p.Icon})
 		}
+		shownRefs(s.Settings, j.Models)
 		s.SearchChoices = append(s.SearchChoices, j)
 	}
 	s.SearchRelays, s.SearchLeftOut = nil, nil
@@ -1159,6 +1191,8 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 		}
 		videoModels := videoSettingsModels(s.VideoGen, providers)
 		imageModels, imageShown, imageHidden := imageSettingsModels(s.ImageGen, providers, models, groups, &drawers)
+		shownRefs(s.Settings, imageModels)
+		shownRefs(s.Settings, videoModels)
 		applySearchState(&s, providers, models, search)
 		if row := builtinSearchRow(s.Builtins); row != nil {
 			var apis []string
@@ -1250,6 +1284,9 @@ func applySettingsModelLists(ctx context.Context, s *settingsJSON, providers []p
 			}
 		}
 	}
+	shownRefs(s.Settings, s.VisionModels)
+	shownRefs(s.Settings, s.TitleModels)
+	shownRefs(s.Settings, s.MaskRouteModels)
 }
 
 func videoSettingsModels(picked string, providers []provider.Provider) []modelRef {
@@ -1835,6 +1872,30 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
 		if err := a.RestartApp(ctx); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, state())
+	})
+	// its app signed in to another of the accounts it has been, or one of
+	// them forgotten (provider.SwitchAppSignIn: WorkBuddy's own sign-in)
+	mux.HandleFunc("POST /api/agents/signin/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Action, UID string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		var err error
+		switch in.Action {
+		case "switch":
+			err = provider.SwitchAppSignIn(r.PathValue("id"), in.UID)
+		case "forget":
+			err = provider.ForgetAppSignIn(r.PathValue("id"), in.UID)
+		default:
+			http.NotFound(rw, r)
+			return
+		}
+		if err != nil {
 			fail(rw, err)
 			return
 		}
@@ -4022,6 +4083,7 @@ func stateContext(ctx context.Context) stateJSON {
 	if s.Settings.Currency != "usd" {
 		s.FX = costFX(s.Settings)
 	}
+	s.KeptToAgent = keptModels()
 	s.Fetching = provider.PluginListsComingContext(ctx)
 	s.CLIBehind = cliBehind()
 	s.ConfigBlocked = configBlocked()
@@ -4134,6 +4196,9 @@ func stateContext(ctx context.Context) stateJSON {
 		aj.Command = agentLine(a, aj.Launch, runtime.GOOS)
 		aj.Terminal = terminalHere() && aj.Command != ""
 		aj.OpenApp = a.ID == "codex" && codexOpensApp()
+		if !aj.Wired {
+			aj.SignIns = provider.AppSignIns(a.ID)
+		}
 		aj.Env = library.GivesEnv(a)
 		s.Agents = append(s.Agents, aj)
 	}
@@ -4525,6 +4590,9 @@ func fail(rw http.ResponseWriter, err error) {
 	// a shared group usemagpie.ai took down, or no site to share on: an
 	// i18n.js key (said)
 	if code, said := groupGone(err); code != "" {
+		out["code"], out["said"] = code, said
+	}
+	if code, said := libGone(err); code != "" {
 		out["code"], out["said"] = code, said
 	}
 	// a text that isn't a group to import (laincatx on X), said in the

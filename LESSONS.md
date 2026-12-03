@@ -256,6 +256,20 @@ without, until the code is right.**
   unknown address, and assert the answers are the same.
 - Seen 1× (2026-12-02).
 
+**A value handed to another program as an argument can be read as its
+switch. No shell is not the same as safe.**
+- fe40b803d (#8763) opened a sign-in's link in the browser BROWSER names,
+  as an argument of its own, through exec with no shell. The review
+  called that safe. A link starting "-" (or "/" on Windows) was read as
+  a switch, and Chromium's --gpu-launcher runs a command; open, xdg-open
+  and rundll32 took such an argument too. The links come from vendors
+  and plugins. 7ced5776b opens only a link with a scheme, at the one
+  place every opener passes, with a test red on the old code.
+- Before calling an exec safe, ask what the program does with an
+  argument starting "-", "/" or "@", and where the value came from.
+  Refuse it, or put it after "--" when the program honours that.
+- Seen 1× (2026-12-03).
+
 **A file another process rewrites is read as possibly half-written.**
 - #1928's host.js `mdev()` read models.json while catalog.Sync rewrote it
   in place, and could drop the catalog on a half-written read (194b2fd3c).
@@ -423,7 +437,14 @@ could match the same key.**
   red everywhere.
 - Hold every clock the path reads, or write the fixture at time.Now(). Run
   it once with TZ=UTC and once in a far zone.
-- Seen 1× (2026-10-15).
+- time.Now() minus a span is not "at time.Now()" when the test counts
+  days. #8606: TestCodexConversationIsSummedWhole wrote rollouts 5 to 50
+  minutes back, so in the first 50 minutes after local midnight one
+  conversation fell on two days and the overview counted it twice. It
+  was red on CI at 00:30 UTC (run 47002495895). b7b166d52 puts the
+  fixture at noon of yesterday, local time. Inject a "now" just after
+  midnight to see the red before fixing it.
+- Seen 2× (2026-10-15, 2026-12-03).
 
 **A test never swaps time.Local: the code it tests takes its zone from a
 variable of its own.**
@@ -918,6 +939,20 @@ started under the old one.**
 - Seen 3× (2026-10-17, 2026-11-15, 2026-11-27); moved into the code
   standards' "Whatever a test starts ends when the test does".
 
+**A test that gives itself new folders also drops what the process
+loaded from the old ones.**
+- #8705 (12-02): TestDreamDefaultReasoningThroughGateway's "levels
+  unknown" case set a fresh XDG_CACHE_HOME but never reset the catalog,
+  which is loaded once per process (cleared only by catalog.Reset). A
+  DeepSeek list an earlier test left loaded gave deepseek-v4.1-flash its
+  line's levels, so the first request asked one. Red in full runs on
+  Linux, then on macOS CI (46970854310); green alone. Loading the
+  DeepSeek fixture before the case turned it red with CI's message;
+  88a2ce179 resets the catalog at the start and end of each case.
+- A case asserting "nothing is known" about a real model's name is the
+  one the leftover state reaches: a made-up id (m1) borrows nothing.
+- Seen 1× (2026-12-03).
+
 **A request the page sends on its own is looked for in every GUI test
 that counts the page's requests, before it lands.**
 - 4623f5419 (11-10) had every Settings draw send `GET
@@ -1098,6 +1133,11 @@ cause:
   (#2207). b476dc5a9's Routing GUI reds on untouched main have #2252 and
   nothing else. A red gets its own issue, with its output, in the same
   commit.
+- 12-03: the #2444 pattern again. #8606 was filed "Not fixed here; I'm
+  not taking it", qq01-hub posted a working fork commit 8 hours later,
+  and nobody took it until it went red on CI 22 hours after filing
+  (b7b166d52 applied the patch as written). A filed red with a patch on
+  it is the next thing to take, not a record.
 - 10-17: the #1794 pattern on a second day. #2444 had ump45nose's patch
   for 22 hours while two sessions commented "seen again"; it went red on
   CI at f191d6423 and was fixed with that patch (50a703190). #2737 got
@@ -1400,9 +1440,22 @@ failure behind it.**
 - think-tags 0.1.1 can't publish (E404, publish.yml isn't its trusted
   publisher, plugins#180), so every plugins publish run since b3a860c is
   red, and a new package's failure would look the same.
-- Check each package with `npm view --prefer-online`, not the run's
-  colour, until the known red is fixed.
-- Seen 1× (2026-10-17).
+- Check each package with `npm view --prefer-online --registry
+  https://registry.npmjs.org`, not the run's colour, until the known red
+  is fixed.
+- 12-03: none of the last 40 publish runs is green. The reds are
+  middleware-system-prompt 0.1.1 (plugins#887) and think-tags 0.1.2
+  (#180), both waiting on the owner's `npm trust`. A check of all 125
+  packages against registry.npmjs.org found nothing else stale, but a
+  check through HQ's npm config reads registry.npmmirror.com and showed
+  devin 0.1.51 missing eight hours after it was published. A check that
+  doesn't name the registry can call a published version missing, or a
+  missing one published.
+- 97 of the 125 packages have never reached npm: a first version needs
+  NPM_TOKEN, publish.sh skips them without a red, and magpie installs
+  them from `dist`. That's by design (publish.yml's header), but it means
+  the run's colour says nothing about them at all.
+- Seen 2× (2026-10-17, 2026-12-03).
 
 **A GUI suite with hundreds of known reds is not a baseline.** "The same
 files fail at base" passes any change while main carries that many.

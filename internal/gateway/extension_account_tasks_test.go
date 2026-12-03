@@ -190,6 +190,11 @@ func taskGatewayFixture(t *testing.T, mode string, private ...string) (*Server, 
 
 func scheduleGatewayTask(t *testing.T, server *Server, id string, ctx context.Context, message ...string) string {
 	t.Helper()
+	return scheduleGatewayTaskHeld(t, server, id, ctx, "", message...)
+}
+
+func scheduleGatewayTaskHeld(t *testing.T, server *Server, id string, ctx context.Context, hold string, message ...string) string {
+	t.Helper()
 	content := "schedule"
 	if len(message) > 0 {
 		content = message[0]
@@ -197,6 +202,9 @@ func scheduleGatewayTask(t *testing.T, server *Server, id string, ctx context.Co
 	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+id+`/m1","messages":[{"role":"user","content":"`+content+`"}]}`)).WithContext(ctx)
 	request.RemoteAddr = "127.0.0.1:12442"
+	if hold != "" {
+		request.Header.Set(provider.RemoteHeldHeader, hold)
+	}
 	reply := httptest.NewRecorder()
 	server.Front().ServeHTTP(reply, request)
 	if reply.Code != 200 {
@@ -921,6 +929,11 @@ func TestExtensionAccountTaskSuccessorRunsAfterItsCompletedTick(t *testing.T) {
 }
 
 func TestExtensionAccountTaskUsesCurrentAccountIDsAndContext(t *testing.T) {
+	t.Run("gateway_key", func(t *testing.T) { testTaskAccountDiscovery(t, false) })
+	t.Run("remote_hold", func(t *testing.T) { testTaskAccountDiscovery(t, true) })
+}
+
+func testTaskAccountDiscovery(t *testing.T, remote bool) {
 	server, manager, _, _, count := taskGatewayFixture(t, "")
 	const publicProvider, publicUser, stableLogin = "saved-vendor", "saved-user", "saved-login"
 	scope := sdk.Scope{Plugin: "tasks.fixture", Provider: "vendor", Account: "selected", Generation: 1}
@@ -948,16 +961,20 @@ func TestExtensionAccountTaskUsesCurrentAccountIDsAndContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := access.Update("accounts-key", access.Change{Key: who.KeyID, Accounts: []string{publicProvider + "/" + stableLogin}}); err != nil {
-		t.Fatal(err)
-	}
-	who, err = access.Check(secret)
-	if err != nil {
-		t.Fatal(err)
+	hold := publicProvider + "/" + stableLogin
+	if !remote {
+		if _, err := access.Update("accounts-key", access.Change{Key: who.KeyID, Accounts: []string{hold}}); err != nil {
+			t.Fatal(err)
+		}
+		who, err = access.Check(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold = ""
 	}
 	cancel, done := serveKeepAliveGateway(t, server)
 	waitFor(t, "task gateway listener", func() bool { return server.Addr() != "" })
-	blockedOp := scheduleGatewayTask(t, server, publicProvider, access.WithIdentity(t.Context(), who))
+	blockedOp := scheduleGatewayTaskHeld(t, server, publicProvider, access.WithIdentity(t.Context(), who), hold)
 	if err := settings.Save(settings.Settings{NoAccountDiscovery: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -969,7 +986,7 @@ func TestExtensionAccountTaskUsesCurrentAccountIDsAndContext(t *testing.T) {
 	if err := settings.Save(settings.Settings{NoAccountDiscovery: false}); err != nil {
 		t.Fatal(err)
 	}
-	admittedOp := scheduleGatewayTask(t, server, publicProvider, access.WithIdentity(t.Context(), who), "schedule:overdue")
+	admittedOp := scheduleGatewayTaskHeld(t, server, publicProvider, access.WithIdentity(t.Context(), who), hold, "schedule:overdue")
 	taskReceipt(t, manager, admittedOp, "completed")
 	if count.Load() != 1 {
 		t.Fatalf("scoped account task after re-enabling account discovery ran %d times, want 1", count.Load())

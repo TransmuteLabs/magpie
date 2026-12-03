@@ -34,6 +34,8 @@ type MemorySemanticStatus struct {
 type MemorySemanticRanker struct {
 	Ready func() bool
 	Rank  func(MemorySemanticRequest) map[string]float64
+	// Vectors returns only vectors already present in the local index.
+	Vectors func([]MemorySemanticRecord) [][]float32
 }
 
 // MemorySemanticRequest contains the query and the host-selected records.

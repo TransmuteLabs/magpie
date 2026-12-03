@@ -560,6 +560,9 @@ func Install(staged, bundle string) error {
 	if err != nil {
 		return err
 	}
+	// the copies nothing runs from go first, so this one takes the
+	// lowest free place (retiredPath)
+	RemoveRetired(bundle)
 	old := retiredPath(bundle)
 	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
 		return err

@@ -46,6 +46,18 @@ func SemanticIndexSnapshot() ([]sdk.MemorySemanticRecord, error) {
 	return records, nil
 }
 
+func indexedVectors(memories []*Memory) [][]float32 {
+	ranker := linkedSemantic.Ranker
+	if ranker.Vectors == nil || ranker.Ready == nil || !ranker.Ready() {
+		return nil
+	}
+	records := make([]sdk.MemorySemanticRecord, len(memories))
+	for i, memory := range memories {
+		records[i] = semanticRecord(memory)
+	}
+	return ranker.Vectors(records)
+}
+
 func semanticRecord(item *Memory) sdk.MemorySemanticRecord {
 	return sdk.MemorySemanticRecord{ID: item.ID, Text: item.Text, Why: item.Why}
 }

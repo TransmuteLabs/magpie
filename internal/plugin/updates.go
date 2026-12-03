@@ -156,18 +156,14 @@ func Pinned(spec string) bool {
 
 var (
 	updatesMu sync.Mutex
-	// latestOf is the version npm has of each package, asked now, "" for
-	// one it never told (tests stub it). Not Info's answer of up to an
+	// latestOf is what npm says of each package's newest version, asked
+	// now, none for one it never told (tests stub it). Not Info's answer of up to an
 	// hour ago: a magpie started after a community fix was published, or
 	// the hourly look, found the version before it and updated nothing
 	// for another hour (ysm119 on Discord: Cursor's 0.2.25 a quarter of an
 	// hour after it was published, on a magpie started since).
-	latestOf = func(ctx context.Context, names []string) map[string]string {
-		out := map[string]string{}
-		for n, i := range infoWithin(ctx, names, 0) {
-			out[n] = i.Version
-		}
-		return out
+	latestOf = func(ctx context.Context, names []string) map[string]NPM {
+		return infoWithin(ctx, names, 0)
 	}
 	// installNewest installs the version of the package npm has as its
 	// newest (installAt; tests stub it)
@@ -293,7 +289,7 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 		}
 	}
 	start := time.Now()
-	latest := map[string]string{}
+	latest := map[string]NPM{}
 	if len(names) > 0 {
 		latest = latestOf(ctx, names)
 	}
@@ -304,6 +300,8 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 	var waiting []Waiting
 	var made []Updated
 	var errs []error
+	// the plugins updated, whose providers alone are listed again
+	var updated []string
 	// a git one waits for the reader whoever's it is, unless they switched
 	// its automatic updates on: its repository's newest commit is nobody's
 	// release
@@ -331,10 +329,11 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 			continue
 		}
 		made = append(made, Updated{Package: w.Package, From: w.Version, To: w.Latest, At: time.Now().UTC().Truncate(time.Second)})
+		updated = append(updated, e.Spec)
 		log.Printf("updated the plugin %s from %s to %s", e.Spec, w.Version, w.Latest)
 	}
 	for _, e := range es {
-		pkg, have, now := Name(e.Spec), Installed(e.Spec), latest[Name(e.Spec)]
+		pkg, have, now := Name(e.Spec), Installed(e.Spec), latest[Name(e.Spec)].Version
 		// with no answer now, infoWithin's is what npm said last: why
 		// none came is kept, as a Check keeps it
 		looked[e.Spec] = npmSaid(pkg, start)
@@ -345,6 +344,12 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 			unknown[e.Spec] = true
 		}
 		if e.Off || have == "" || now == "" || !update.Newer(now, have) {
+			continue
+		}
+		if needs := newerThanThis(latest[pkg].Needs); needs != "" {
+			// a version this magpie can't run: the one installed stays,
+			// and no update waits for the reader that would install it
+			log.Printf("the plugin %s stays at %s: %s needs magpie %s, this is %s", pkg, have, now, needs, MagpieVersion)
 			continue
 		}
 		if !AutoUpdates(e) {
@@ -362,6 +367,7 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 			v = now
 		}
 		made = append(made, Updated{Package: pkg, From: have, To: v, At: time.Now().UTC().Truncate(time.Second)})
+		updated = append(updated, e.Spec)
 		log.Printf("updated the plugin %s from %s to %s", pkg, have, v)
 	}
 	updatesMu.Lock()
@@ -389,8 +395,8 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 		}
 	}
 	updatesMu.Unlock()
-	if len(made) > 0 {
-		Restart()
+	if len(updated) > 0 {
+		RestartFor(updated...)
 	}
 	if len(errs) > 0 {
 		return u, errs[0]
@@ -407,8 +413,8 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 // switched on said so, on Windows). One switched off is installed too, so
 // it loads when it is switched back on.
 func InstallMissing(ctx context.Context) (int, error) {
-	n := 0
 	var errs []error
+	var made []string
 	for _, e := range Load().Plugins {
 		if IsPath(e.Spec) || Installed(e.Spec) != "" {
 			continue
@@ -420,11 +426,12 @@ func InstallMissing(ctx context.Context) (int, error) {
 		if err := ensurePi(ctx, Target(e.Spec)); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", e.Spec, err))
 		}
-		n++
+		made = append(made, e.Spec)
 	}
+	n := len(made)
 	if n > 0 {
 		settleWaiting()
-		Restart()
+		RestartFor(made...)
 	}
 	return n, errors.Join(errs...)
 }

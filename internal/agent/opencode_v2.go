@@ -30,9 +30,16 @@ import (
 
 // openCodeVersion is the local OpenCode version, "" when not known; a var
 // so tests can fake it.
-var openCodeVersion = func() string { return localOpenCodeVersion(runtime.GOOS) }
+var openCodeVersion = openCodeVersionHere
 
-var openCodeAppNames = []string{"OpenCode.app", "OpenCode Beta.app", "OpenCode Dev.app"}
+func openCodeVersionHere() string {
+	if v := localOpenCodeVersion(runtime.GOOS); v != "" {
+		return v
+	}
+	return OpenCodeDesktopCLIVersion()
+}
+
+var openCodeAppNames = []string{"OpenCode.app", "OpenCode Beta.app", "OpenCode Dev.app", "OpenCode (Rune).app"}
 
 func localOpenCodeVersion(goos string) string {
 	version := (&Agent{ID: "opencode", Bin: "opencode"}).InstalledVersion()

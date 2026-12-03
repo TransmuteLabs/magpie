@@ -39,6 +39,9 @@ body:not(.side-nav) :is(#view-library, #view-plugins) { scroll-padding-top: calc
   /* Artifacts by its glyph alone: the name stays its aria-label, and the
      line keeps room for Library folder and Backups */
   body.web .lib-toart > span:not(.lib-mini) { display: none; }
+  /* the rules' or instructions' market by its glyph too: its name is
+     longer than Discover's, and Backups keeps its line */
+  body.web .lib-tomarket > span:not(.lib-mini) { display: none; }
   /* a phone's inputs are 44pt with 16px text: the search box grows round it */
   body.web .editor.lib-hubsheet label.lib-hubsearch { height: 44px; border-radius: 10px; }
   /* the card's × as big to tap as the buttons beside it */
@@ -374,6 +377,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-ag.blocked:hover { background: none; }
 /* a stopped WSL distro's agent: shown as last seen, quietly greyer */
 .lib-ag.asleep .ic, .lib-row.asleep > .ic { opacity: .55; filter: grayscale(1); }
+/* another computer's agent: quieter than this one's */
+.lib-ag.elsewhere .ic, .lib-row.elsewhere > .ic { opacity: .6; }
 .lib-row.asleep .lib-path:hover { color: var(--muted); text-decoration: none; }
 .lib-row.asleep .lib-switch[aria-disabled="true"] { opacity: .35; cursor: default; }
 .lib-localbox .lib-switch[aria-disabled="true"] { opacity: .35; cursor: default; }
@@ -438,6 +443,9 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-row > .lib-agents .lib-ag.all { width: auto; padding: 0 7px; margin-right: 6px; justify-content: center; font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); }
 .lib-row > .lib-agents .lib-ag.all.on { color: var(--fg); }
 .lib-row > .lib-agents .lib-ag.all + .lib-ag { margin-left: 0; }
+/* +n: the agents not chosen on the Agents page, after the hand, not in it */
+.lib-agents > .lib-ag.more { justify-content: center; padding: 0 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.lib-row > .lib-agents .lib-ag.more { width: auto; min-width: 24px; padding: 0 5px; margin-left: 3px; justify-content: center; }
 @media not all and (max-width: 560px) {
   .lib-list > .lib-server > .lib-agents {
     --lib-stack: clamp(-19px, var(--lib-mcp-gap, -7px), -7px);
@@ -564,6 +572,14 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-md { margin: 0; max-height: min(60vh, 520px); overflow: auto; font: var(--code-style, normal) var(--code-weight, 400) 12px/1.6 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card-2); border-radius: 8px; padding: 12px 14px; user-select: text; -webkit-user-select: text; }
 .lib-reader .bar .lib-path { max-width: 70%; }
 /* a skill's files: Markdown as it reads, its front matter as rows, edited in place */
+/* a skill's files take the window's height, its width as a roomy dialog's,
+   and the file alone scrolls between the fixed note and bar (ZeeJune1112,
+   #8550) */
+.modal.lib .dialog:has(> .lib-skillfile) { width: min(max(600px, 56vw), 880px, 100%); height: min(90dvh, 100%); }
+.modal.lib .dialog > .lib-skillfile { flex: 1; }
+.modal.lib .lib-skillfile.framed > .ebody { display: flex; flex-direction: column; align-items: stretch; overflow: hidden; }
+.lib-skillbody { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; overscroll-behavior: contain; }
+.lib-skillbody > :is(.lib-mdview, .lib-md, .lib-text.lib-skilltext) { flex: 1; width: 100%; min-width: 0; height: 100%; max-height: none; min-height: 0; overscroll-behavior: contain; resize: none; }
 .lib-skillfile .ehead { min-width: 0; }
 .lib-filepick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 50%; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg-2); font: inherit; font-size: 12px; cursor: pointer; }
 .lib-filepick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -596,6 +612,24 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 #view-library .row-head .lib-everyrm:hover { background: var(--red-soft); }
 .lib-pickbar .lib-pickrm { color: var(--red); }
 .lib-pickbar .lib-pickrm:hover { background: var(--red-soft); }
+
+/* the markets of shared rules and instructions (renderLibMarket), in
+   place of the tab's list */
+.lib-tomarket.on { color: var(--fg); background: var(--pill); }
+.lib-mkthead { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 10px; }
+.lib-mktback { flex: none; white-space: nowrap; }
+.lib-mkttitle { min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-mktcard .mk-desc { white-space: pre-line; }
+.lib-like { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.lib-like:active { transform: scale(.97); }
+.lib-like.on { color: var(--red); }
+.lib-like.on svg path { fill: currentColor; }
+.mk-sheet .mk-sheethead .lib-like { margin-left: auto; }
+.lib-mkttext { max-height: 340px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font: var(--code-style, normal) var(--code-weight, 400) 12px/1.5 var(--code-font, var(--code)); white-space: pre-wrap; overflow-wrap: anywhere; }
+.lib-mktpaths { font-size: 12px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.lib-sharelink { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lib-sharelink code { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.lib-sharejson { max-height: 220px; margin: 6px 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--card); font-size: 11px; line-height: 1.4; white-space: pre; }
 
 /* the market: servers and skills to add, each with its own picture */
 .mk { display: flex; flex-direction: column; }
@@ -677,7 +711,14 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-sheet .mk-hint .mk-ext:hover { background: none; text-decoration: underline; text-underline-offset: 2px; }
 .mk-sheet .bar .mk-id { margin-left: 2px; }
 /* a repository's skills, to pick all or a few */
-.mk-reposheet .mk-repopicks { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* its skill list scrolls in the room the agent choices leave, wrapped to
+   several lines too, its last one clear of them (Gavinchen92, #8071) */
+.mk-reposheet .mk-repopicks { grid-column: 1 / -1; align-self: stretch; display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+/* framed dialogs give each row at least its content's height (app.css),
+   so this sheet alone keeps rows sized auto: the picks column, a list that
+   scrolls itself, shrinks to the room left and the agent choices stay in
+   sight, instead of the whole body scrolling (#8071) */
+.modal .editor.framed.mk-reposheet > .ebody { grid-auto-rows: auto; }
 .mk-reposheet .mk-repopicks .lib-probehead { padding: 0 6px; }
 .mk-reposheet .mk-repowait, .mk-reposheet .mk-repoerr { padding: 2px 6px; font-size: 11.5px; color: var(--muted); }
 .mk-reposheet .mk-sheethead .mk-ext { margin-left: auto; }

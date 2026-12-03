@@ -1,10 +1,10 @@
 package provider
 
 // Search APIs answer a model's web search when no provider can (#419):
-// Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Volcengine's
-// Doubao Search, Tencent Cloud's Yuanbao Search, TinyFish, Jina, a SearXNG of the
-// user's. They are kept in providers.json beside the providers, their keys
-// with theirs.
+// Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Ollama,
+// Volcengine's Doubao Search, Tencent Cloud's Yuanbao Search, TinyFish,
+// Jina, a SearXNG of the user's. They are kept in providers.json beside
+// the providers, their keys with theirs.
 
 import (
 	"context"
@@ -101,6 +101,9 @@ var SearchVendors = []SearchVendor{
 	{ID: "firecrawl", Name: "Firecrawl", Base: "https://api.firecrawl.dev", KeysURL: "https://www.firecrawl.dev/app/api-keys", Paths: []string{"/v2/search"}},
 	{ID: "you", Name: "You.com", Base: "https://ydc-index.io", KeysURL: "https://you.com/platform", KeyOptional: true, Paths: []string{"/v1/search", "/v1/agents/search"}},
 	{ID: "deepseek", Name: "DeepSeek", Base: "https://api.deepseek.com", KeysURL: "https://platform.deepseek.com/api_keys", Paths: []string{"/v1/tools/search"}},
+	// Ollama's web search, with an ollama.com account key (the one
+	// ollama-cloud takes)
+	{ID: "ollama", Name: "Ollama", Base: "https://ollama.com", KeysURL: "https://ollama.com/settings/keys", Paths: []string{"/api/web_search"}},
 	// Volcengine's Doubao Search Custom (豆包搜索 Custom版, once 联网搜索 /
 	// 融合信息搜索), with an API key from its console (CyberCaius on Discord)
 	{ID: "volcengine", Name: "Doubao Search (Volcengine)", Base: "https://open.feedcoopapi.com", KeysURL: "https://console.volcengine.com/search-infinity/api-key", Paths: []string{"/search_api/web_search"}},
@@ -434,6 +437,7 @@ func SetSearchAPI(a SearchAPI) error {
 	} else {
 		f.Searches = append(f.Searches, a)
 	}
+	f.QuietSearchesDropped = true // the user's list now, dropQuietSearches leaves it
 	return store(f)
 }
 
@@ -550,7 +554,7 @@ func RestoreSearchAPIs(as []SearchAPI) error {
 			out = append(out, a)
 		}
 	}
-	f.Searches = out
+	f.Searches, f.QuietSearchesDropped = out, true
 	return store(f)
 }
 
@@ -574,7 +578,7 @@ func MirrorSearchAPIs(as []SearchAPI) error {
 	if len(out) == 0 && len(f.Searches) == 0 {
 		return nil
 	}
-	f.Searches = out
+	f.Searches, f.QuietSearchesDropped = out, true
 	return store(f)
 }
 

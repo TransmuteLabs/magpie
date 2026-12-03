@@ -78,6 +78,10 @@ type NPM struct {
 	// magpie.icon, as npm has it: magpie checks and keeps it before the
 	// page shows it, as a GitHub-tagged plugin's (the GUI's listings)
 	Icon string `json:"icon,omitempty"`
+	// Needs is the lowest magpie the latest version runs on, from its
+	// package.json's engines.magpie (needsOf): an update or install of it
+	// waits for a magpie that new (tooNew)
+	Needs string `json:"needs,omitempty"`
 }
 
 // ownIcon is a picture a package.json's magpie.icon gives, as host.js's
@@ -468,7 +472,10 @@ type npmLatest struct {
 	NPMUser struct {
 		Name string `json:"name"`
 	} `json:"_npmUser"`
-	Magpie struct {
+	// Engines is read apart (engineMagpie): an old package's engines may
+	// be a list, which mustn't fail reading the rest
+	Engines json.RawMessage `json:"engines"`
+	Magpie  struct {
 		Icon    string          `json:"icon"`
 		Name    string          `json:"name"`
 		Summary json.RawMessage `json:"summary"`
@@ -578,6 +585,7 @@ func npmOf(l npmLatest) NPM {
 	info.Repository = repoURL(l.Repository)
 	info.Publisher = person(l.Author)
 	info.Icon = ownIcon(l.Magpie.Icon)
+	info.Needs = needsOf(engineMagpie(l.Engines))
 	if info.Publisher == "" {
 		info.Publisher = l.NPMUser.Name
 	}
@@ -751,10 +759,13 @@ func ReadmeIn(ctx context.Context, name, lang string) (page Page, err error) {
 		}
 	}
 	if IsPath(name) || IsGit(name) {
-		if p, ok := folderLangReadme(Target(name), lang); ok {
-			return p, nil
-		}
-		return folderReadme(Target(name))
+		t := Target(name)
+		return onPath(t, "readme:"+lang, func() (Page, error) {
+			if p, ok := folderLangReadme(t, lang); ok {
+				return p, nil
+			}
+			return folderReadme(t)
+		})
 	}
 	if !pkgName.MatchString(name) {
 		return Page{}, fmt.Errorf("%q isn't an npm package name", name)
@@ -879,11 +890,12 @@ func installedOwn(spec string) (own struct {
 	Icon string `json:"icon"`
 	Name string `json:"name"`
 }) {
-	target := Target(spec)
-	if st, err := os.Stat(target); err == nil && !st.IsDir() {
+	root := Target(spec)
+	target := root
+	if st, err := statAt(root, target); err == nil && !st.IsDir() {
 		target = filepath.Dir(target)
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	b, err := readAt(root, filepath.Join(target, "package.json"))
 	if err != nil {
 		return own
 	}
@@ -949,7 +961,7 @@ func Upgrade(ctx context.Context, name string) error {
 			if err == nil {
 				settleWaiting()
 			}
-			Restart()
+			RestartFor(e.Spec)
 			return err
 		}
 		if Name(e.Spec) == name && !IsPath(e.Spec) {

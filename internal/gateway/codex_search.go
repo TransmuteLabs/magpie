@@ -155,7 +155,7 @@ func (s *Server) relaySearchers(r *http.Request, model string) []searchTarget {
 	var out []searchTarget
 	current := provider.CurrentAccountIDs(r.Context())
 	for _, c := range cs {
-		if !accountAllowed(who, c.p, current) {
+		if !accountAllowed(r.Context(), who, c.p, current) {
 			continue
 		}
 		if !upstreamSearches(c.p) || magpieSearches(r.Context(), c.p) {
@@ -191,7 +191,7 @@ func chatGPTSearchers(r *http.Request, model string) ([]provider.Provider, strin
 	current := provider.CurrentAccountIDs(r.Context())
 	for _, o := range all {
 		c := candidate{p: o, model: bare, rest: o.ID}
-		if !accountAllowed(who, o, current) {
+		if !accountAllowed(r.Context(), who, o, current) {
 			continue
 		}
 		if resting(c) || provider.SignInMarked(o.Account) {

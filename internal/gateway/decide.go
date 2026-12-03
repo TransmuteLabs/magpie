@@ -837,6 +837,11 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 	if err := p.Sign(ctx, req, p.DecideProtocol(), body); err != nil {
 		return decided{}, err
 	}
+	if p.IsRemoteMagpie() {
+		if err := passOnHold(ctx, req, p); err != nil {
+			return decided{}, err
+		}
+	}
 	res, err := p.Do(s.client, req)
 	reply := decided{sent: req, body: body, attempt: attempt, usage: attempt.Usage()}
 	if err != nil {

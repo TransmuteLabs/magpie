@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yetone/magpie/internal/applog"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
@@ -127,6 +129,7 @@ var die = func(s os.Signal) {
 	// one renewing a sign-in is given the time EndHosts gives it, and
 	// one past that is killed with what it started
 	stopRuntimeHelpers(hostsOnSignal)
+	applog.Ended(fmt.Sprintf("signal %v", s)) // the app's run, when this is one
 	raise(s)
 	code := 1
 	if n, ok := s.(syscall.Signal); ok {

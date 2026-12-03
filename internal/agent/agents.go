@@ -238,8 +238,11 @@ var others = []*Agent{
 	{ID: "kimi-code-desktop", Name: "Kimi Code Desktop", Icon: "kimi-code-desktop", UA: []string{"kimi-code-desktop"}},
 	// Kettu (kettu.sh) runs the user's own `codex app-server` with its name
 	// as clientInfo, which Codex makes its originator and User-Agent
-	// ("Kettu/0.169.0 (...)"), so its Codex turns are Kettu's and were drawn
-	// as the cube. Its icon is the app's own build/icon.png, inside an SVG.
+	// ("Kettu/0.169.0 (...)"), so its Codex turns were Kettu's and drawn
+	// as the cube. The gateway counts those, with Codex's turn headers, as
+	// Codex's now (codexForHost), as it does T3 Code's and Orca's; the name
+	// is kept for the rest and for calls recorded before. Its icon is the
+	// app's own build/icon.png, inside an SVG.
 	{ID: "kettu", Name: "Kettu", Icon: "kettu-color", UA: []string{"kettu"}},
 	// Raft (slock's raft-computer) runs Pi in each of its agents' folders;
 	// Sessions lists those as Raft's (internal/sessions/raft.go), while
@@ -1591,9 +1594,13 @@ func sameGateway(base, v1 string) bool {
 }
 
 func opencode(home, cfg string) *Agent {
-	return openCodeLike(here(home), "opencode", "OpenCode", "opencode", "opencode",
+	a := openCodeLike(here(home), "opencode", "OpenCode", "opencode", "opencode",
 		openCodeDir(cfg), filepath.Join(home, ".local", "share", "opencode", "auth.json"),
 		[]string{"opencode"}, "oc")
+	// one of its desktop apps, which runs its own opencode on this config,
+	// before it has made the folder (opencode_desktop.go)
+	a.sign = func() bool { return (&Agent{ID: "opencode"}).HasApp() }
+	return a
 }
 
 // opencodeIn is OpenCode in a WSL distro (see wsl.go): its config in
@@ -2107,6 +2114,8 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		a.Fields = append(a.Fields, piProtocolField(at, modelsPath, func(chosen string) error {
 			return pickPiProtocol(at, dir, modelsPath, key, viaExt, renderExtension, chosen)
 		}, viaExt))
+		// prompt cache and session-affinity provider settings (pi_compat.go)
+		a.Fields = append(a.Fields, piCompatFields(at, modelsPath, viaExt)...)
 	}
 	return a
 }

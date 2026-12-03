@@ -206,7 +206,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 	}
 	if keyWho, held := accountHolds(r); held {
 		current := provider.CurrentAccountIDs(r.Context())
-		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !accountAllowed(keyWho, c.p, current) })
+		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !accountAllowed(r.Context(), keyWho, c.p, current) })
 		if len(tries) == 0 {
 			refuse(http.StatusForbidden, keyAccountsError(keyWho, asked))
 			return
@@ -451,6 +451,12 @@ func (s *Server) dialRealtime(ctx context.Context, r *http.Request, p provider.P
 	if err := p.Sign(dctx, req, provider.Chat, nil); err != nil {
 		cancel()
 		return nil, http.StatusBadGateway, err
+	}
+	if p.IsRemoteMagpie() {
+		if err := passOnHold(dctx, req, p); err != nil {
+			cancel()
+			return nil, http.StatusForbidden, err
+		}
 	}
 	conn, res, err := websocket.Dial(dctx, u, &websocket.DialOptions{
 		HTTPClient:   &http.Client{Transport: s.client.Transport, CheckRedirect: provider.KeepsCredentials},

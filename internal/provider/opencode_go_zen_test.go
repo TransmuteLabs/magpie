@@ -138,6 +138,7 @@ func TestOpenCodeGoListsZenFreeModels(t *testing.T) {
 // goModelTestAsk is a request a model test sent: where, and with which key.
 type goModelTestAsk struct {
 	url, auth, apiKey, model string
+	enc                      string
 	privateHeader            string
 	session, project         string
 }
@@ -154,13 +155,16 @@ type goModelTestAsk struct {
 func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 	autolistHome(t)
 	modelsDevZenFree(t)
+	// the bodies gzipped, as OpenCode 2.4.3 and later send them: the retry
+	// at Zen reads the model from the gzipped body
+	t.Cleanup(OpenCodeGzipForTests(true))
 	var mu sync.Mutex
 	var asked []goModelTestAsk
 	rt := openCodeTransport(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
 		r.Body.Close()
-		model := gjson.GetBytes(b, "model").String()
-		ask := goModelTestAsk{
+		model := gjson.GetBytes(OpenCodePlain(r.Header, b), "model").String()
+		ask := goModelTestAsk{enc: r.Header.Get("Content-Encoding"),
 			url: r.URL.Host + r.URL.Path, model: model, privateHeader: r.Header.Get("X-Go-Fixture-Token"),
 			session: strings.Join(valuesFold(r.Header, "X-Opencode-Session"), ","),
 			project: strings.Join(valuesFold(r.Header, "X-Opencode-Project"), ","),
@@ -191,6 +195,11 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		a := asked
+		for _, x := range a {
+			if x.enc != "gzip" {
+				t.Errorf("%s asked at %s with Content-Encoding %q", x.model, x.url, x.enc)
+			}
+		}
 		asked = nil
 		return a
 	}

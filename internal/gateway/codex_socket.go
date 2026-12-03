@@ -180,6 +180,8 @@ func shunCodexSocket(host string, why string, d time.Duration) {
 // goes through next.
 type codexSocket struct{ next http.RoundTripper }
 
+type translatedSocketInputKey struct{}
+
 func codexSocketTurn(req *http.Request) (turn, shun bool) {
 	if codexSocketOff.Load() || req.Method != http.MethodPost || req.GetBody == nil {
 		return false, false
@@ -320,6 +322,7 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 		}
 	}
 	if !keptAttempted {
+		translated, _ := req.Context().Value(translatedSocketInputKey{}).(bool)
 		var k *codexKept
 		if taken != nil {
 			if shape != nil && key != "" && taken.key == key {
@@ -337,7 +340,7 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 			after := ""
 			if relay && codexDeltaLapsed(req.URL.Host) {
 				// it answered a delta not as one lately: whole on its socket
-			} else if d, ok := k.delta(body, shape); ok {
+			} else if d, ok := k.delta(body, shape, translated); ok {
 				send = create(d)
 				if relay {
 					after = k.replyID

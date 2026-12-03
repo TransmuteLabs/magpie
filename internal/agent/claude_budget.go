@@ -34,6 +34,12 @@ type claudeBudget struct {
 	// pick, behavesAs: gateway.DesktopBehavesAs), and so at that model's
 	// window, not at the one it is told: it always gets its own entry
 	behaves bool
+	// named: one of Anthropic's Claude models (claudeModel, or a group of
+	// them), by whichever provider it comes. Claude Code takes no window
+	// told for a Claude name (claudeContextEnv), so it counts for no other
+	// model's; it is in the plan for its own entry alone, which keeps it
+	// off the working window magpie holds the rest to
+	named bool
 }
 
 // claudeLong is the window Claude Code takes a "[1m]" model for.
@@ -78,6 +84,7 @@ func claudeCompactCap(n int) int {
 func claudePlan(models []claudeBudget, base int, theirs map[string]string) (top int, entries map[string]int) {
 	for _, m := range models {
 		switch {
+		case m.named:
 		case !m.long && m.window > top:
 			top = m.window
 		case m.long:
@@ -99,7 +106,13 @@ func claudePlan(models []claudeBudget, base int, theirs map[string]string) (top 
 			top = min(top, m.window)
 		}
 	}
-	if top <= 0 {
+	// Claude models alone (desktopPlan beside another main) have their own
+	// windows to run to, with no window told for any of them
+	alone := len(models) > 0
+	for _, m := range models {
+		alone = alone && m.named
+	}
+	if top <= 0 && !alone {
 		return 0, nil
 	}
 	entries = map[string]int{}
@@ -110,12 +123,16 @@ func claudePlan(models []claudeBudget, base int, theirs map[string]string) (top 
 			continue
 		}
 		assumed := top
-		if m.long {
+		switch {
+		case m.long:
 			assumed = claudeLong
+		case m.named && m.window > 0:
+			// Claude Code runs a Claude name at its own window, not top
+			assumed = m.window
 		}
 		want := assumed
 		switch {
-		case m.window > 0 && !m.long:
+		case m.window > 0 && !m.long && !m.named:
 			want = min(m.window, top)
 		case m.long && m.window > 0 && m.window < claudeLong:
 			// listed by its "[1m]" id though its window is smaller

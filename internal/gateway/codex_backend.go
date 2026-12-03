@@ -939,10 +939,10 @@ func compactSigninHeld(r *http.Request, model string, on *provider.Provider) (ac
 	if on != nil {
 		// compacted on another of Codex's accounts (compactOn): the key
 		// holds that one, not the sign-in
-		return who, !accountAllowed(who, *on, current)
+		return who, !accountAllowed(r.Context(), who, *on, current)
 	}
 	p, _, ok := provider.Resolve("codex/" + model)
-	if !ok || p.Account == nil || p.Account.Agent != "codex" || !accountAllowed(who, p, current) {
+	if !ok || p.Account == nil || p.Account.Agent != "codex" || !accountAllowed(r.Context(), who, p, current) {
 		return who, true
 	}
 	return who, false
@@ -3106,7 +3106,8 @@ func codexMerged(own []any, cached bool) []any {
 	for _, m := range own {
 		if o, ok := m.(map[string]any); ok {
 			slug, _ := o["slug"].(string)
-			if n, most, ok := window(slug); ok {
+			base, _ := o["context_window"].(float64) // decoded backend or cache JSON
+			if n, most, ok := window(slug, int(base)); ok {
 				codexcat.Window(o, n, most)
 			} else {
 				// none the user set: the longest context for every model

@@ -53,13 +53,13 @@ func TestRestrictedAccountSelectionRequiresCurrentIdentity(t *testing.T) {
 		retained, filtered, _ := allowedCandidates(t.Context(), who, []candidate{selected}, plan, map[string]bool{"codex/sample": true})
 		_, compactHeld := compactSigninHeld(req, "sample", &p)
 		for path, got := range map[string]bool{
-			"candidate": accountAllowed(who, selected.p, current),
+			"candidate": accountAllowed(t.Context(), who, selected.p, current),
 			"plan":      len(retained) == 1,
 			"held":      len(filtered.held) == 1,
 			"capped":    len(filtered.capped) == 1,
 			"unlisted":  len(filtered.unlisted) == 1,
-			"group":     groupHeld(selected, []provider.Group{group}, current) == "",
-			"member":    memberHeld(selected, member, group, current) == "",
+			"group":     groupHeld(t.Context(), selected, []provider.Group{group}, current) == "",
+			"member":    memberHeld(t.Context(), selected, member, group, current) == "",
 			"compact":   !compactHeld,
 		} {
 			if got != allowed {
@@ -71,11 +71,11 @@ func TestRestrictedAccountSelectionRequiresCurrentIdentity(t *testing.T) {
 	write([]byte(`[`))
 	check("unavailable current ID", false)
 	withoutAccount := access.Identity{Accounts: []string{"codex/!reader-id"}}
-	if accountAllowed(withoutAccount, p, provider.CurrentAccountIDs(t.Context())) {
+	if accountAllowed(t.Context(), withoutAccount, p, provider.CurrentAccountIDs(t.Context())) {
 		t.Error("an unknown identity passed an account exclusion")
 	}
 	unrelated := access.Identity{Accounts: []string{"custom/another-id"}}
-	if !accountAllowed(unrelated, p, func(provider.Provider) (string, bool) {
+	if !accountAllowed(t.Context(), unrelated, p, func(provider.Provider) (string, bool) {
 		t.Error("resolved an account with no restrictions on its provider")
 		return "", false
 	}) {
@@ -213,7 +213,7 @@ func TestExclusionProjectionFailsClosedWhenIdentityMissing(t *testing.T) {
 	if !accountServesOn(t.Context(), exclude, p, "sample", []provider.AccountRef{{ID: "other-id", User: "other@example.test"}}) {
 		t.Error("non-excluded account was refused on model projection")
 	}
-	if accountAllowed(exclude, p, func(provider.Provider) (string, bool) { return "", true }) {
+	if accountAllowed(t.Context(), exclude, p, func(provider.Provider) (string, bool) { return "", true }) {
 		t.Error("empty known account ID passed an account exclusion")
 	}
 

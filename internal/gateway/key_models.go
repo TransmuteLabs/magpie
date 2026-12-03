@@ -72,7 +72,9 @@ func keyAllows(r *http.Request, p provider.Provider) func(model string) bool {
 // spent limit leaves its models listed, as a spent limit of the whole key
 // does, and a request for one is told why it is refused.
 func keyListHolds(r *http.Request) (access.Identity, bool) {
-	who := access.Caller(r.Context())
+	// the accounts its agent was set to use hold which account serves it,
+	// not the models listed to it (#8635)
+	who := access.Caller(r.Context()).BeforeAgent()
 	who.Spent = nil
 	if !who.Restricted() {
 		return who, false
@@ -623,7 +625,7 @@ func allowedCandidates(ctx context.Context, who access.Identity, cs []candidate,
 		if !members[c.p.ID+"/"+c.model] && !modelAllowed(who, c.p, c.model) {
 			continue // a model the key may not use: skipped, as before
 		}
-		if !accountAllowed(who, c.p, current) {
+		if !accountAllowed(ctx, who, c.p, current) {
 			held = true
 			if i < len(pl.order) {
 				w := pl.order[i]
@@ -641,7 +643,7 @@ func allowedCandidates(ctx context.Context, who access.Identity, cs []candidate,
 	// nor is one held for its credits there for a reset to bring back, or
 	// one past its cap for a conversation kept strictly on it
 	gone := func(c candidate) bool {
-		return !members[c.p.ID+"/"+c.model] && !modelAllowed(who, c.p, c.model) || !accountAllowed(who, c.p, current)
+		return !members[c.p.ID+"/"+c.model] && !modelAllowed(who, c.p, c.model) || !accountAllowed(ctx, who, c.p, current)
 	}
 	pl.held = slices.DeleteFunc(slices.Clone(pl.held), gone)
 	pl.capped = slices.DeleteFunc(slices.Clone(pl.capped), gone)
@@ -663,19 +665,20 @@ func allowedCandidates(ctx context.Context, who access.Identity, cs []candidate,
 // fingerprint — "<provider>/<ref>", told apart in lower case, as
 // accounts are. A key that lists none uses every account, as keys
 // always did.
-func accountAllowed(who access.Identity, p provider.Provider, current accountIDLookup) bool {
+func accountAllowed(ctx context.Context, who access.Identity, p provider.Provider, current accountIDLookup) bool {
 	if len(who.Accounts) == 0 {
 		return true
 	}
-	pid := strings.TrimSpace(p.ID)
-	for _, entry := range who.Accounts {
-		named, _, scoped := strings.Cut(strings.TrimSpace(entry), "/")
-		if scoped && strings.EqualFold(named, pid) {
-			id, known := current(p)
-			return known && id != "" && who.AllowsAccount(pid, id)
+	if p.IsRemoteMagpie() {
+		if _, held := who.RemoteHeld(p.ID); held && !provider.RemoteHolds(ctx, p) {
+			return false
 		}
 	}
-	return who.AllowsAccount(pid, "")
+	if who.NamesProvider(p.ID) {
+		id, known := current(p)
+		return known && id != "" && who.AllowsAccount(p.ID, id)
+	}
+	return who.AllowsAccount(p.ID, "")
 }
 
 type accountIDLookup func(provider.Provider) (string, bool)
@@ -738,9 +741,9 @@ func heldByGroupAt(r *http.Request, id string) *http.Request {
 // groupHeld is the name of the first of gs, routing groups a candidate is
 // reached through, held to accounts (Group.Accounts) that leave its account
 // or key out — by AllowsAccount, a gateway key's rule; "" for none.
-func groupHeld(c candidate, gs []provider.Group, current accountIDLookup) string {
+func groupHeld(ctx context.Context, c candidate, gs []provider.Group, current accountIDLookup) string {
 	for _, g := range gs {
-		if !accountAllowed(access.Identity{Accounts: g.Accounts}, c.p, current) {
+		if !accountAllowed(ctx, access.Identity{Accounts: g.Accounts}, c.p, current) {
 			return cmp.Or(g.Name, g.ID)
 		}
 	}
@@ -750,8 +753,8 @@ func groupHeld(c candidate, gs []provider.Group, current accountIDLookup) string
 // memberHeld is the name of g, the group m is a member of, when m names
 // an account of its own (Member.Account, EastonXvii on X) other than c's;
 // "" when it names none or c's.
-func memberHeld(c candidate, m provider.Member, g provider.Group, current accountIDLookup) string {
-	if m.Account == "" || accountAllowed(access.Identity{Accounts: []string{m.Account}}, c.p, current) {
+func memberHeld(ctx context.Context, c candidate, m provider.Member, g provider.Group, current accountIDLookup) string {
+	if m.Account == "" || accountAllowed(ctx, access.Identity{Accounts: []string{m.Account}}, c.p, current) {
 		return ""
 	}
 	if len(m.Via) > 0 {
@@ -773,10 +776,10 @@ func memberHeld(c candidate, m provider.Member, g provider.Group, current accoun
 func allowedKey(ctx context.Context, who access.Identity, p provider.Provider) (provider.Provider, bool) {
 	current := provider.CurrentAccountIDs(ctx)
 	if p.Key == "" {
-		return p, p.Account == nil || accountAllowed(who, p, current)
+		return p, p.Account == nil || accountAllowed(ctx, who, p, current)
 	}
 	for _, k := range p.KeysOn() {
-		if q := p.WithKey(k); accountAllowed(who, q, current) {
+		if q := p.WithKey(k); accountAllowed(ctx, who, q, current) {
 			return q, true
 		}
 	}
@@ -805,7 +808,7 @@ func (s *Server) onKeys(r *http.Request, p provider.Provider, model, asked strin
 	}
 	if keyWho, held := accountHolds(r); held {
 		current := provider.CurrentAccountIDs(r.Context())
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c.p, current) })
+		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(r.Context(), keyWho, c.p, current) })
 		if len(cs) == 0 {
 			return nil, http.StatusForbidden, keyAccountsError(keyWho, asked)
 		}

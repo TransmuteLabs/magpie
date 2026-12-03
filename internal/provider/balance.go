@@ -2,6 +2,7 @@ package provider
 
 // What is left on an API key, as the vendor's own balance endpoint tells
 // it: DeepSeek, Kimi, OpenRouter, StepFun, Command Code, Ollama Cloud,
+// Xiaomi MiMo,
 // AiHubMix and Zhipu/Z.ai pay-as-you-go keys are known by their hosts
 // (AiHubMix tells the whole account's to its access token, BalanceToken;
 // SiliconFlow's query is gone, siliconFlowRetired);
@@ -11,6 +12,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +75,7 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 		case "api.moonshot.ai":
 			return balanceSource{"https://api.moonshot.ai/v1/users/me/balance", readMoonshot("$"), "", nil, nil, nil}, true
 		case "openrouter.ai":
-			return balanceSource{openRouterCreditsURL, readOpenRouter, "", nil, nil, nil}, true
+			return balanceSource{openRouterCreditsURL, readOpenRouter, "", nil, readOpenRouterSplit, nil}, true
 		case "api.siliconflow.cn":
 			return balanceSource{"https://api.siliconflow.cn/v1/user/info", readSiliconFlow("¥"), "", siliconFlowGone("https://cloud.siliconflow.cn", " (余额充值 → 代金券)"), nil, nil}, true
 		case "api.siliconflow.com":
@@ -89,6 +91,8 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 		case "ollama.com":
 			// the credits bought past the plan's allowance (#1888)
 			return balanceSource{ollamaBalanceURL, readOllamaCredits, "", nil, nil, nil}, true
+		case "api.xiaomimimo.com":
+			return balanceSource{"https://api.xiaomimimo.com/v1/platform/balance", readXiaomiBalance, "", nil, nil, nil}, true
 		case "aihubmix.com":
 			if p.BalanceToken != "" {
 				return balanceSource{"https://aihubmix.com/api/user/self", readAiHubMixAccount, p.BalanceToken, nil, nil, nil}, true
@@ -427,11 +431,41 @@ func readDeepSeek(b []byte) (string, error) {
 	return strings.Join(parts, " · "), nil
 }
 
+// readXiaomiBalance reads a pay-as-you-go MiMo account's balance:
+//
+//	{"balance_infos":[{"currency":"CNY","total_available":"500.50"}]}
+func readXiaomiBalance(b []byte) (string, error) {
+	var r struct {
+		Infos []struct {
+			Currency string `json:"currency"`
+			Total    any    `json:"total_available"`
+		} `json:"balance_infos"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return "", err
+	}
+	parts := make([]string, 0, len(r.Infos))
+	for _, in := range r.Infos {
+		total, ok := number(in.Total)
+		if !ok {
+			continue
+		}
+		parts = append(parts, money(currencySign(in.Currency), total))
+	}
+	if len(parts) == 0 {
+		return "", errors.New("no balance in the reply")
+	}
+	return strings.Join(parts, " · "), nil
+}
+
 // Split labels: what a balance is made of, each a key the GUI words in
 // the user's language (the TUI and CLI say it in English).
 const (
 	SplitGranted = "Granted"
 	SplitTopUp   = "Topped up"
+	// SplitGrants is a part the vendor's API doesn't tell: OpenRouter's
+	// grants (readOpenRouterSplit), with no amount and why as its Error
+	SplitGrants = "Grants not included"
 )
 
 // SplitWords is a balance's split on one line, in English, for the TUI
@@ -444,10 +478,53 @@ func SplitWords(split []BalancePart) string {
 			out = append(out, p.Text+" until "+p.Expires.Add(-time.Second).Format("Jan 2"))
 			continue
 		}
+		if p.Error != "" {
+			// a part not told: "grants not included"
+			out = append(out, strings.ToLower(strings.TrimSpace(p.Label+" "+p.Text)))
+			continue
+		}
 		out = append(out, strings.ToLower(p.Label)+" "+p.Text)
 	}
 	return strings.Join(out, " · ")
 }
+
+// BalanceRepeated is whether q's Balance is what one of its windows has
+// left, the same money told twice (FrankYa25198244 on X: a custom
+// provider's balance beside the quota group read from it; Copilot's
+// premium requests): a window's Limit less its Amount, or a wallet
+// window's Balance, at the balance's decimals and in its currency when
+// both name one. The TUI leaves such a balance out, as the GUI does
+// (balanceRepeated, plugins/usage/page.js); routing reads it as before.
+func BalanceRepeated(q SubscriptionQuota) bool {
+	m := balanceFigure.FindStringSubmatch(q.Balance)
+	if q.Error != "" || len(q.BalanceParts) > 0 || m == nil || balanceScaled.MatchString(m[4]) {
+		return false
+	}
+	n, err := strconv.ParseFloat(strings.ReplaceAll(m[2], ",", "")+"."+cmp.Or(m[3], "0"), 64)
+	if err != nil {
+		return false
+	}
+	near := 0.5/math.Pow(10, float64(len(m[3]))) + 1e-9
+	cur := map[string]string{"$": "USD", "¥": "CNY", "€": "EUR", "£": "GBP"}[strings.TrimSpace(m[1]+m[4])]
+	for _, w := range q.Windows {
+		left := math.NaN()
+		if w.Balance != nil {
+			left = *w.Balance
+		} else if w.Limit > 0 && !w.Text && !w.Unlimited {
+			left = w.Limit - w.Amount
+		}
+		money := w.Unit == "USD" || w.Unit == "CNY" || w.Unit == "EUR" || w.Unit == "GBP"
+		if math.Abs(left-n) <= near && (cur == "" || !money || w.Unit == cur) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	balanceFigure = lazyre.New(`^([^\d-]*)(-?\d[\d,]*)(?:\.(\d+))?(\D*)$`)
+	balanceScaled = lazyre.New(`^\s*(?i:[kmb]|万|亿)`)
+)
 
 // readDeepSeekSplit is what each currency's balance is made of: the
 // granted credit apart from the money topped up (wwcraft_ on Discord),
@@ -505,6 +582,25 @@ func readOpenRouter(b []byte) (string, error) {
 	}
 	used, _ := number(r.Data.Usage)
 	return money("$", credits-used), nil
+}
+
+// openRouterNoGrants is why an OpenRouter balance leaves its grants out.
+const openRouterNoGrants = "OpenRouter's API doesn't report grants, so this is the credits purchased less what was used"
+
+// readOpenRouterSplit says what an OpenRouter balance leaves out: the
+// grants an account has (a newsletter's credit, a promotion's) beside the
+// credits bought. /credits tells only total_credits, "Total credits
+// purchased", and total_usage (openrouter.ai/docs, Get remaining
+// credits), and /key no grant either, so the balance is the purchased
+// credits left, which OpenRouter's own Credits page shows apart from its
+// grants ("$5.79 purchased • $100.00 in grants", iamai_omni on X). The
+// card says so under the figure rather than passing it off as all that is
+// left.
+func readOpenRouterSplit(b []byte) []BalancePart {
+	if _, err := readOpenRouter(b); err != nil {
+		return nil
+	}
+	return []BalancePart{{Label: SplitGrants, Error: openRouterNoGrants}}
 }
 
 // readSiliconFlow: {"code":20000,"data":{"totalBalance":"88.88",…}}
@@ -838,7 +934,8 @@ type BalancePart struct {
 	Label   string   `json:"label,omitempty"`
 	Text    string   `json:"text"`
 	Percent *float64 `json:"percent,omitempty"`
-	// Error is why the amount couldn't be read, its Text then "—".
+	// Error is why the amount couldn't be read, its Text then "—", or
+	// why the vendor tells none (OpenRouter's grants), its Text empty.
 	Error string `json:"error,omitempty"`
 	// Expires is when the part counts no more, for a balance typed with
 	// credit that expires (key_balance_own.go); the GUI says in how many
@@ -1567,7 +1664,24 @@ func Balance(ctx context.Context, p Provider) (amount string, ok bool, err error
 // BalanceWithGroups is Balance, and the windows of p's quota groups as
 // read (quota_groups.go), for the editor's check.
 func BalanceWithGroups(ctx context.Context, p Provider) (amount string, ok bool, groups []QuotaWindow, err error) {
-	amount, _, _, ws, _, ok, err := balanceRead(ctx, p)
+	amount, _, ok, groups, err = balanceWithAll(ctx, p)
+	return amount, ok, groups, err
+}
+
+// BalanceUntold is Balance, and what the vendor's API leaves out of the
+// amount (OpenRouter's grants), as the card says it under the figure.
+func BalanceUntold(ctx context.Context, p Provider) (amount string, untold []BalancePart, ok bool, err error) {
+	amount, split, ok, _, err := balanceWithAll(ctx, p)
+	for _, s := range split {
+		if s.Error != "" {
+			untold = append(untold, s)
+		}
+	}
+	return amount, untold, ok, err
+}
+
+func balanceWithAll(ctx context.Context, p Provider) (amount string, split []BalancePart, ok bool, groups []QuotaWindow, err error) {
+	amount, _, split, ws, _, ok, err := balanceRead(ctx, p)
 	for _, w := range ws {
 		if w.Group {
 			groups = append(groups, w)
@@ -1576,7 +1690,7 @@ func BalanceWithGroups(ctx context.Context, p Provider) (amount string, ok bool,
 	if !ok && errors.Is(err, errNoBalance) {
 		// a relay added by hand whose balance was found nowhere: no
 		// balance to ask, as with no Balance URL
-		return "", false, nil, nil
+		return "", nil, false, nil, nil
 	}
 	// a quota group is its own window, not what the key has left
 	ws = slices.DeleteFunc(ws, func(w QuotaWindow) bool { return w.Group })
@@ -1587,7 +1701,7 @@ func BalanceWithGroups(ctx context.Context, p Provider) (amount string, ok bool,
 		}
 		amount = money("$", max(0, left))
 	}
-	return amount, ok, groups, err
+	return amount, split, ok, groups, err
 }
 
 // balanceRead is what Balance reads, with the amounts of a balance field

@@ -99,6 +99,34 @@ async function lit(page, name) {
     return n / (p.length / 4);
   }, [a, b]);
 }
+// how light the middle of the screen is, 0 to 255, on the card's face in
+// the hand and in the deal's shot alike; and its glare, the share of a
+// wider middle lit near white
+async function tone(page) {
+  const b64 = (await page.screenshot()).toString("base64");
+  return page.evaluate(async (b64) => {
+    const im = new Image();
+    im.src = "data:image/png;base64," + b64;
+    await im.decode();
+    const cv = document.createElement("canvas");
+    cv.width = im.width; cv.height = im.height;
+    const x = cv.getContext("2d");
+    x.drawImage(im, 0, 0);
+    const box = (fw, fh) => { const w = Math.round(im.width * fw), h = Math.round(im.height * fh); return x.getImageData(Math.round((im.width - w) / 2), Math.round((im.height - h) / 2), w, h).data; };
+    let p = box(0.3, 0.16), t = 0;
+    for (let i = 0; i < p.length; i += 4) t += (p[i] + p[i + 1] + p[i + 2]) / 3;
+    const mean = t / (p.length / 4);
+    p = box(0.56, 0.44), t = 0;
+    const lum = new Float32Array(p.length / 4);
+    for (let i = 0; i < p.length; i += 4) { lum[i / 4] = (p[i] + p[i + 1] + p[i + 2]) / 3; if (lum[i / 4] > 100) t++; }
+    // busy: the share of the middle off the middle's median by more than
+    // 12 levels; the bare backdrop, a smooth dark, is near none of it
+    const med = Float32Array.from(lum).sort()[lum.length >> 1];
+    let busy = 0;
+    for (const v of lum) if (Math.abs(v - med) > 12) busy++;
+    return { mean, glare: t / (p.length / 4), busy: busy / lum.length };
+  }, b64);
+}
 // Which two cards pass through each other, now: for each pair of cards in
 // sight that aren't near parallel, the line their planes meet on, clipped
 // to each card; a stretch inside both over 2% of a card's width is a
@@ -111,7 +139,7 @@ const CHECK = () => {
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const vis = [];
   // the lifted card is drawn in a pass of its own over the deck: it never
-  // shows through one
+  // shows through one (put back, it is in the deck again once clear)
   const up = d.lifted ? d.lifted() : -1;
   for (let i = 0; i < N; i++) if (S[i] > 0.05 && i !== up) vis.push(i);
   const C = {};
@@ -272,7 +300,7 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         for (let k = 1; k <= 6; k++) { await page.mouse.move(box[0] + (dx * k) / 6, box[1] + (dy * k) / 6); await page.waitForTimeout(16); }
         await page.mouse.up();
       };
-      const unsettled = [];
+      const unsettled = [], back = [];
       const move = async (m, most, fn) => {
         await page.evaluate((m) => { window.__cross.move = m; }, m);
         await fn();
@@ -289,7 +317,20 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         await move(`${m}-back`, most, () => flick(wh ? 0 : 300, wh ? -300 : 0));
         await page.mouse.move(box[0], box[1]);
         await move(`${m}-take`, 0.01, () => page.keyboard.press("Enter"));
+        await page.evaluate(() => {
+          const d = window.__deck, i = d.state.held, b = window.__back = { i, p0: d.P[i].toArray(), at: null };
+          const f = () => { if (b.at) return; if (d.lifted() < 0) b.at = d.P[i].toArray(); else requestAnimationFrame(f); };
+          requestAnimationFrame(f);
+        });
         await move(`${m}-drop`, most, () => page.keyboard.press("Escape"));
+        // put back, it goes in among the other cards (behind those in front
+        // of its place) from early on its way, not over them all until it
+        // lies in its place
+        const left = await page.evaluate(() => {
+          const d = window.__deck, b = window.__back, p = d.P[b.i].toArray(), far = (a) => Math.hypot(a[0] - p[0], a[1] - p[1], a[2] - p[2]);
+          return b.at ? far(b.at) / Math.max(1e-6, far(b.p0)) : -1;
+        });
+        if (left < 0.5) back.push(`${m}: ${left < 0 ? "never" : (left * 100).toFixed(0) + "% of the way left"}`);
       }
       for (const [m, most] of [["book", 0.01], ["sky", 0.25], ["spread", 0.01], ["wheel", 0.01], ["book", 0.01]]) {
         await move(`then-${m}`, most, () => page.click(`.dk-modes button[data-m=${m}]`));
@@ -298,6 +339,7 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       const bad = Object.entries(hits).map(([m, h]) => `${m}: ${h.length} frames, e.g. cards ${h[0][0]} and ${h[0][1]} (${h[0][2]} long, ${h[0][3]}°)`);
       assert.deepEqual(bad, [], `cards cross: ${bad.join("; ")}`);
       assert.deepEqual(unsettled, [], `the deck never comes to rest after: ${unsettled.join(", ")}`);
+      assert.deepEqual(back, [], `a card put back is drawn over the deck until it is nearly in its place: ${back.join("; ")}`);
       assert.deepEqual(errors, []);
       console.log(`ok ${name}`);
     } catch (e) {
@@ -539,9 +581,9 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
   }
 
   // A flick up deals the card in the hand: it flies off as thrown, the
-  // camera follows it out, it lands on its edge on the floor and comes to
-  // rest standing, the camera low and its view kicked in at the landing,
-  // and holds it face on, large, the bar out of the way. A touch brings
+  // camera follows it out, it stops up in the air wide side level, the
+  // view kicked in at the stop, and holds still while the camera goes once
+  // round it, then holds it face on, large, the bar out of the way. A touch brings
   // camera and card back. A flick deals after the finger rested first, and
   // up at a slant; a fast one deals before the finger lifts, which a
   // trackpad does late and a phone's edge swipe never; ↑ deals too, and a
@@ -574,10 +616,10 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
           const v = d.P[i].clone().set((x * d.CW) / 2, (y * d.CH) / 2, 0).multiplyScalar(d.S[i]).applyQuaternion(d.Q[i]).add(d.P[i]).project(c);
           x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
         }
-        const n = d.P[i].clone().set(0, 0, 1).applyQuaternion(d.Q[i]), to = c.position.clone().sub(d.P[i]).normalize();
-        return { w: (x1 - x0) / 2, h: (y1 - y0) / 2, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, face: n.dot(to), fov: c.fov, cam: c.position.toArray() };
+        const n = d.P[i].clone().set(0, 0, 1).applyQuaternion(d.Q[i]), to = c.position.clone().sub(d.P[i]).normalize(), m = d.P[i].clone().project(c);
+        return { w: (x1 - x0) / 2, h: (y1 - y0) / 2, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, mx: m.x, my: m.y, face: n.dot(to), fov: c.fov, cam: c.position.toArray() };
       });
-      const before = await view(), heldAt0 = await page.evaluate(() => window.__deck.P[window.__deck.state.held].toArray());
+      const before = await view(), heldAt0 = await page.evaluate(() => window.__deck.P[window.__deck.state.held].toArray()), hand = await tone(page), handTone = hand.mean;
       const cx = width / 2, cy = H / 2;
       // the finger down, resting `rest` ms, n moves of (dx, dy) `gap` ms
       // apart, resting `stop` ms more, and up
@@ -641,8 +683,21 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         };
         const soft = await reach(-24), hard = await reach(-70);
         assert.ok(hard.speed > soft.speed * 1.5 && hard.reach > soft.reach * 1.3, `a harder flick didn't throw it further: ${JSON.stringify([soft, hard])}`);
+        // a hard one goes a long way, many times its own length off
+        assert.ok(hard.reach > 45, `a hard flick doesn't go far: ${hard.reach.toFixed(2)}`);
         console.log(`  ${name}: soft ${soft.speed.toFixed(1)}/s reaches ${soft.reach.toFixed(2)}, hard ${hard.speed.toFixed(1)}/s reaches ${hard.reach.toFixed(2)}`);
       }
+      // the held card's turn, each frame of the deal's flight, for its spin
+      if (motion !== "reduce") await page.evaluate(() => {
+        const d = window.__deck, got = (window.__spin = []);
+        const tick = () => {
+          const g = d.state.deal;
+          if (g && g.land && d.state.t - g.t0 > g.land + 0.1) return;
+          if (g) got.push([d.state.t - g.t0, ...d.Q[d.state.held].toArray(), d.state.smear || 0]);
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
       // quick, short, up: a deal
       await fling(cx, cy + 80, 8, -45, 4, 0);
       if (motion === "reduce") {
@@ -661,7 +716,9 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       // start: the card in the middle of the frame, the camera about as
       // near it as in the hand, and gone about as far as it has
       const d0 = await dealt();
-      assert.ok(d0.land >= 1.8, `the card isn't long in the air: ${d0.land}s`);
+      assert.ok(d0.land >= 3.2, `the card isn't long in the air: ${d0.land}s`);
+      assert.ok(d0.reach >= 3, `the card doesn't go far: ${d0.reach}`);
+      assert.ok(d0.turns / d0.land >= 3, `the card doesn't spin fast: ${d0.turns} turns in ${d0.land}s`);
       const near = await page.evaluate((p) => window.__deck.camera.position.distanceTo(new window.__deck.P[0].constructor(...p)), heldAt0);
       for (const t of [0.25, 0.3 * d0.land, 0.5 * d0.land, 0.7 * d0.land]) {
         await at(t);
@@ -671,47 +728,110 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
           return [d.P[i].distanceTo(new V(...p)), d.camera.position.distanceTo(d.P[i]), d.camera.position.distanceTo(new V(...c))];
         }, [heldAt0, before.cam]);
         if (shots) await page.screenshot({ path: `${shots}/${name}-${t.toFixed(2)}.png` });
+        if (t === 0.25) {
+          // smeared, it is still there in the frame's middle: its rim and
+          // its face, not the bare backdrop, and not blown out to white
+          const k = await page.evaluate(() => window.__deck.state.smear), tn = await tone(page);
+          assert.ok(k >= 2, `the card spinning as it leaves isn't smeared: ${k}`);
+          assert.ok(tn.busy > 0.05, `the smeared card isn't drawn: ${tn.busy.toFixed(3)} of the middle off the backdrop`);
+          assert.ok(tn.glare < 0.2, `the smeared card is blown out: ${tn.glare.toFixed(3)} of the middle white`);
+          console.log(`  ${name}: smeared from ${k} turns at ${t}s, ${tn.busy.toFixed(3)} of the middle drawn, ${tn.glare.toFixed(3)} white`);
+        }
         assert.ok(gone > 0.3, `at ${t}s the card hasn't gone far: ${gone}`);
         assert.ok(went > gone * 0.4, `at ${t}s the camera hasn't gone with it: ${went} of ${gone}`);
         if (t === 0.25) continue;
-        assert.ok(Math.abs(fly.cx) < 0.35 && Math.abs(fly.cy) < 0.35, `at ${t}s the card isn't in the middle: ${JSON.stringify(fly)}`);
+        // its middle: spinning, it stands up near the camera now and then,
+        // and its near end, drawn big, would pull its corners' middle off
+        assert.ok(Math.abs(fly.mx) < 0.35 && Math.abs(fly.my) < 0.35, `at ${t}s the card isn't in the middle: ${JSON.stringify(fly)}`);
         assert.ok(far < near * 1.4, `at ${t}s the camera fell behind: ${far} from it, ${near} in the hand`);
         assert.ok(went > gone * 0.7, `at ${t}s the camera hasn't gone with it: ${went} of ${gone}`);
       }
-      // it lands: on its edge on the floor, standing, then still, the
-      // camera low under its middle, and the view kicks in as it lands
+      // it stops in the air, over where it left the hand, its wide side
+      // level and standing up, and holds still while the camera, after the
+      // punch in at the stop, goes once round it and comes back before its
+      // face, low under its middle
       const d = await dealt();
-      assert.ok(typeof d.land === "number" && typeof d.floor === "number", `the card never lands: ${JSON.stringify(d)}`);
+      assert.ok(typeof d.land === "number" && Array.isArray(d.at), `the card never stops: ${JSON.stringify(d)}`);
       const rest = () => page.evaluate(() => {
-        const d = window.__deck, i = d.state.held, c = d.camera, q = d.Q[i];
-        let lo = 9;
-        for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) lo = Math.min(lo, d.P[i].clone().set((x * d.CW) / 2, (y * d.CH) / 2, 0).multiplyScalar(d.S[i]).applyQuaternion(q).add(d.P[i]).y);
-        return { lo: lo - d.state.deal.floor, ny: d.P[i].clone().set(0, 0, 1).applyQuaternion(q).y, p: d.P[i].toArray(), q: q.toArray(), y: d.P[i].y - d.state.deal.floor, camy: c.position.y - d.state.deal.floor, fov: c.fov };
+        const d = window.__deck, i = d.state.held, c = d.camera, q = d.Q[i], V = d.P[0].constructor;
+        const x = new V(1, 0, 0).applyQuaternion(q), n = new V(0, 0, 1).applyQuaternion(q), to = c.position.clone().sub(d.P[i]);
+        return { xy: x.y, ny: n.y, p: d.P[i].toArray(), q: q.toArray(), y: d.P[i].y, camy: c.position.y, fov: c.fov, a: Math.atan2(to.z, to.x), far: to.length() };
       });
       await at(d.land + 0.05);
-      const kick = await rest();
-      if (shots) await page.screenshot({ path: `${shots}/${name}-land.png` });
-      await at(d.land + 1.1);
-      const r1 = await rest();
-      await at(d.land + 1.5);
+      // it spins fast as it leaves the hand, ten turns a second or so, and
+      // keeps much of that half way, the air braking it to still as it
+      // stops. A turn
+      // from frames under 1/30s apart, where it can't alias
+      const spin = await page.evaluate(() => window.__spin);
+      const rate = (a, b) => {
+        const r = [];
+        for (let k = 1; k < spin.length; k++) {
+          const [t0, ...p] = spin[k - 1].slice(0, 5), [t1, ...q] = spin[k].slice(0, 5), dt = t1 - t0;
+          if (t0 < a * d.land || t1 > b * d.land || dt <= 0 || dt > 1 / 30) continue;
+          const dot = Math.min(1, Math.abs(p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3]));
+          r.push((2 * Math.acos(dot)) / (2 * Math.PI) / dt);
+        }
+        r.sort((x, y) => x - y);
+        return r.length >= 3 ? r[r.length >> 1] : NaN;
+      };
+      const w = [rate(0, 0.03), rate(0.45, 0.55), rate(0.9, 1)], qs = [rate(0.22, 0.28)];
+      console.log(`  ${name}: spins ${w.map((x) => x.toFixed(2))} turns/s leaving, half way, stopping; ${qs[0].toFixed(2)} a quarter way`);
+      assert.ok(w[0] >= 12 && w[0] <= 17, `the card doesn't spin fast as it leaves the hand, or spins too fast: ${w[0]} turns/s`);
+      // the air brakes it hardest near the hand, where the card is fast:
+      // it loses more of its spin over the first quarter than the second
+      assert.ok(w[0] - qs[0] > qs[0] - w[1], `the spin isn't braked hardest near the hand: ${w[0]}, ${qs[0]}, ${w[1]} turns/s leaving, a quarter and half way`);
+      // that fast, each frame is drawn smeared over its turn, from many
+      // turns while it spins fastest, and sharp again as it slows to a stop
+      const sub = (a, b) => spin.filter((r) => r[0] >= a * d.land && r[0] <= b * d.land).map((r) => r[5]);
+      const fast = sub(0, 0.2), slow = sub(0.97, 1);
+      assert.ok(fast.length >= 3 && fast.filter((k) => k >= 6).length >= fast.length * 0.8, `the fast spin isn't smeared: ${fast.join(" ")}`);
+      assert.ok(slow.every((k) => k === 0), `the card is still smeared as it stops: ${slow.join(" ")}`);
+      assert.ok(w[1] > w[0] * 0.25, `the spin dies early: ${w[1]} turns/s half way, ${w[0]} leaving`);
+      assert.ok(w[1] < w[0] * 0.6, `the air doesn't brake the spin: ${w[1]} turns/s half way, ${w[0]} leaving`);
+      assert.ok(w[2] < 0.5, `the card still spins as it stops: ${w[2]} turns/s`);
+      const kick = await rest(), glare = [(await tone(page)).glare];
+      if (shots) await page.screenshot({ path: `${shots}/${name}-stop.png` });
+      const go = [kick];
+      for (const o of [0.25, 0.5, 0.75]) {
+        await at(d.land + d.wait + o * d.orbit);
+        go.push(await rest());
+        if (o === 0.25) glare.push((await tone(page)).glare);
+        if (shots) await page.screenshot({ path: `${shots}/${name}-round-${o}.png` });
+      }
+      await at(d.land + d.wait + d.orbit + 0.3);
       const r2 = await rest();
-      assert.ok(Math.abs(r1.lo) < 0.01 && Math.abs(r2.lo) < 0.01, `the card isn't on the floor: ${JSON.stringify([r1, r2])}`);
-      assert.ok(Math.abs(r2.ny) < 0.2, `the card doesn't stand: ${JSON.stringify(r2)}`);
+      go.push(r2);
+      const r1 = go[1];
+      assert.ok(r2.y > d.from[1] + 0.2, `the card didn't stop up in the air: at ${r2.y}, thrown from ${d.from[1]}`);
+      assert.ok(Math.abs(r2.xy) < 0.15 && Math.abs(r2.ny) < 0.3, `the card isn't wide side level and standing: ${JSON.stringify(r2)}`);
       const turned = 2 * Math.acos(Math.min(1, Math.abs(r1.q.reduce((a, v, k) => a + v * r2.q[k], 0))));
-      assert.ok(r1.p.every((v, k) => Math.abs(v - r2.p[k]) < 1e-4) && turned < 1e-3, `the card hasn't come to rest: ${JSON.stringify([r1, r2])}`);
-      assert.ok(r2.camy > 0 && r2.camy < r2.y, `the camera isn't low: ${JSON.stringify(r2)}`);
-      assert.ok(kick.fov < r1.fov * 0.99, `the view didn't kick in at the landing: ${JSON.stringify([kick.fov, r1.fov])}`);
-      await at(Math.max(3, d.land + 1.6));
+      assert.ok(r1.p.every((v, k) => Math.abs(v - r2.p[k]) < 1e-4) && r1.p.every((v, k) => Math.abs(v - d.at[k]) < 1e-4) && turned < 1e-3, `the card didn't hold still: ${JSON.stringify([r1, r2])}`);
+      // once round: each step the same way, a quarter or more, and all of them a whole turn
+      let way = 0;
+      const steps = go.slice(1).map((g, k) => { let s = g.a - go[k].a; while (s > Math.PI) s -= 2 * Math.PI; while (s < -Math.PI) s += 2 * Math.PI; return s; });
+      for (const s of steps) way += s;
+      assert.ok(steps.every((s) => Math.sign(s) === Math.sign(steps[0]) && Math.abs(s) > 0.6) && Math.abs(Math.abs(way) - 2 * Math.PI) < 0.1, `the camera didn't go once round it: ${JSON.stringify(steps)}`);
+      assert.ok(go.every((g) => g.far > r2.far * 0.95 && g.far < r2.far * 1.15), `the camera didn't keep its distance going round: ${JSON.stringify(go.map((g) => g.far))}`);
+      assert.ok(r2.camy < r2.y, `the camera isn't low: ${JSON.stringify(r2)}`);
+      assert.ok(kick.fov < r2.fov * 0.99, `the view didn't kick in at the stop: ${JSON.stringify([kick.fov, r2.fov])}`);
       const shot = await view();
       if (shots) await page.screenshot({ path: `${shots}/${name}-3.png` });
       // the shot: large, in the middle, face on, larger than in the hand
       assert.ok(shot.w > 0.6 && shot.w < 0.95 && shot.h < 0.95, `the card isn't large in the shot: ${JSON.stringify(shot)}`);
-      // larger by area: on a tall screen the shot turns it on its side, so
-      // it is as wide as in the hand and much taller
       assert.ok(shot.w * shot.h > before.w * before.h * 1.1, `the card is no larger than in the hand: ${JSON.stringify([shot, before])}`);
       assert.ok(Math.abs(shot.cx) < 0.15 && Math.abs(shot.cy) < 0.2, `the card isn't in the middle of the shot: ${JSON.stringify(shot)}`);
       assert.ok(shot.face > 0.9, `the card doesn't face the camera: ${shot.face}`);
       assert.ok(shot.fov < before.fov - 1, `the camera didn't narrow: ${shot.fov}`);
+      // lit as in the hand: the room's light off its face doesn't wash the
+      // metal and the foil out to grey
+      const got = await tone(page), shotTone = got.mean;
+      glare.push(got.glare);
+      console.log(`  ${name}: face ${shotTone.toFixed(1)} in the shot, ${handTone.toFixed(1)} in the hand; glare ${glare.map((g) => g.toFixed(3))}, ${hand.glare.toFixed(3)} in the hand`);
+      // close up, the key light's glare isn't a white blot on its face
+      assert.ok(Math.max(...glare) < 0.05, `the key light's glare sits on the card's face: ${glare.map((g) => g.toFixed(3))} at the stop, a quarter round and in the shot`);
+      // nor its lacquer's mirror of the room a milky veil over the black:
+      // close up, the black card is darker than in the hand
+      assert.ok(shotTone < handTone * 0.5, `the card's face is washed out in the shot: ${shotTone.toFixed(1)}, ${handTone.toFixed(1)} in the hand`);
       assert.equal(await page.$eval(".dk-bar", (b) => getComputedStyle(b).visibility), "hidden");
       assert.equal(await page.$eval(".dk-acts", (b) => getComputedStyle(b).visibility), "hidden", "the card's buttons are over the shot");
       // a touch: both come back, the card still in the hand, not turned over

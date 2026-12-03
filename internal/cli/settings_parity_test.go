@@ -253,6 +253,7 @@ var cliForRoute = map[string]string{
 	"POST /api/usage/plugin-action":        "magpie quota action",
 	"GET /api/usage/requests.csv":          "magpie usage --csv",
 	"POST /api/usage/workbuddy-checkin":    "magpie accounts checkin",
+	"POST /api/agents/signin/{id}":         "magpie accounts signin",
 	"GET /api/update":                      "magpie update check",
 	"POST /api/update/check":               "magpie update check",
 	"GET /api/update/signing":              "magpie update signing",
@@ -450,12 +451,14 @@ var notYet = map[string]string{
 	"GET /api/library/mcp-signin/{id}":           L,  // library.go
 	"GET /api/library/pi":                        L,  // library.go
 	"GET /api/library/rtk":                       L,  // library.go
+	"GET /api/library/share/state":               L,  // library_share.go: what is shared from here; the market has no command yet
 	"GET /api/library/skill":                     L,  // library.go
 	"POST /api/library/bili":                     L,  // library.go
 	"POST /api/library/bili/install":             L,  // library.go
 	"POST /api/library/bili/settings":            L,  // library.go
 	"POST /api/library/bili/update":              L,  // library.go
 	"POST /api/library/market/about":             L,  // library.go
+	"POST /api/library/market/translate":         L,  // library.go: Discover's descriptions in the GUI's language
 	"POST /api/library/mcp-account":              L,  // library.go
 	"POST /api/library/mcp-icon":                 W,  // library.go: the picture comes from the window's file picker
 	"POST /api/library/mcp-signin":               L,  // library.go
@@ -474,6 +477,7 @@ var notYet = map[string]string{
 	"POST /api/library/rtk/install":              L,  // library.go
 	"POST /api/library/rtk/path":                 L,  // library.go
 	"POST /api/library/rtk/upgrade":              L,  // library.go
+	"POST /api/library/share/{action}":           L,  // library_share.go: share, unshare, the market and likes; no command yet
 	"POST /api/library/skills/check":             L,  // library.go
 	"POST /api/library/skills/probe":             L,  // library.go
 	"POST /api/library/plugins/probe":            L,  // library.go

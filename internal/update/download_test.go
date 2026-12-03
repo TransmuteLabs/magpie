@@ -371,8 +371,11 @@ func TestDownloadStallEveryTimeSaysSo(t *testing.T) {
 // A download still moving, however slowly, is never ended by a total time
 // (#5572: the 83 MB Windows exe under ~140 KB/s failed at the client's 10
 // minutes). Here the feed's client gives up after 300ms and the body
-// takes ~1.2s, a byte every 100ms well inside the stall's while: one try
-// reads it whole, with no break and no retry.
+// takes ~3.5s, longer than the stall's 3s too, so only a stall clock
+// that each block starts again lets it through; a block comes every
+// 150ms, which leaves a loaded machine 2.85s for any one gap (#8467: a
+// gap over 1s broke the try off when the stall was 1s). One try reads it
+// whole, with no break and no retry.
 func TestDownloadSlowButMovingOutlastsTheClientTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quickRetries(t)

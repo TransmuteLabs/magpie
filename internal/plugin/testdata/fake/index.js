@@ -214,6 +214,10 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // $FAKE_SEARCHES: the provider's upstream searches by itself (#2027),
     // as a plugin in front of Claude's API says
     if (process.env.FAKE_SEARCHES) cfg.provider[ID].searches = true
+    // $FAKE_SEARCHES_ASKED: the same, only when this magpie never picks a
+    // provider that acts only when asked to search by itself
+    // (magpie.askedOnlySearches), as agy-cli says it (tmr11235 on X)
+    if (process.env.FAKE_SEARCHES_ASKED && magpie?.askedOnlySearches === true) cfg.provider[ID].searches = true
     // $FAKE_SEARCH_TOOL: the models (by id, comma-separated) whose upstream
     // runs the web search tool, the rest not, as Command Code's plan marks
     // its searching models (#1836)
@@ -355,10 +359,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
     usage: async (getAuth, _info, options) => {
       const a = await getAuth()
       // $FAKE_USAGE: the plan is what the vendor's page there says; a read
-      // asked as printOnly (agy-cli's agy -p /usage alone) says so there
+      // asked as printOnly (agy-cli's agy -p /usage alone) says so there,
+      // and one the user started (asked) too
       if (process.env.FAKE_USAGE) {
         const u = new URL(process.env.FAKE_USAGE)
         if (options?.printOnly === true) u.searchParams.set("printOnly", a.accountId ?? "")
+        if (options?.asked === true) u.searchParams.set("asked", a.accountId ?? "")
         const r = await fetch(u)
         // a 401 there: the vendor refused the sign-in
         if (r.status === 401) return { error: "the FakeCo sign-in has expired — sign in again" }
@@ -515,7 +521,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
   // spends its refresh token asking, as a rotating one does
   provider: {
     id: ID,
-    models: async (p, { auth }) => {
+    models: async (p, { auth, refresh }) => {
       // $FAKE_MODELS_LOG: each time the hook is asked is a line there
       if (process.env.FAKE_MODELS_LOG) (await import("node:fs")).appendFileSync(process.env.FAKE_MODELS_LOG, "asked " + (auth?.refresh ?? auth?.key ?? "-") + "\n")
       if (auth?.refresh === "r-dead" || auth?.key === "dead") throw new Error("the vendor refused the sign-in")
@@ -614,8 +620,9 @@ export const FakePlugin = async ({ client, magpie }) => ({
         if (p.models["fake-resp"]) p.models["fake-resp"] = { ...p.models["fake-resp"], serviceTiers: ["ultrafast"] }
       }
       // $FAKE_MODELS: the vendor's list, whose answer names one more model
+      // (asked with ?refresh=1 when magpie said the user refreshes the list)
       if (process.env.FAKE_MODELS && auth) {
-        const r = await fetch(process.env.FAKE_MODELS).then((r) => r.text()).catch((e) => {
+        const r = await fetch(process.env.FAKE_MODELS + (refresh === true ? "?refresh=1" : "")).then((r) => r.text()).catch((e) => {
           // $FAKE_MODELS_THROW: the hook throws, as Cursor's, Grok's and Devin's do
           if (process.env.FAKE_MODELS_THROW === "1") throw e
           return null

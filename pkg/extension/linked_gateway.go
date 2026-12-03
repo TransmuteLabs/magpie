@@ -109,6 +109,8 @@ type LinkedMiddlewareRun interface {
 }
 
 type LinkedMiddlewareTarget struct {
+	// Origin is the scheme and host of the upstream, without credentials or path.
+	Origin  string `json:"origin,omitempty"`
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Account string `json:"account,omitempty"`

@@ -61,6 +61,11 @@ func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			// the catalog is the process's, loaded once: one an earlier
+			// test left loaded (a DeepSeek list) gave deepseek-v4.1-flash
+			// its line's levels, so "levels unknown" asked low (#8705)
+			catalog.Reset()
+			t.Cleanup(catalog.Reset)
 			var mu sync.Mutex
 			var sent []byte
 			attempts := 0
@@ -108,9 +113,11 @@ func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 			}
 			prev := served.Swap(gateway.New())
 			t.Cleanup(func() { served.Store(prev) })
+			// from one conversation, so the tidy shows them together
 			for _, text := range []string{"An old inferred fact", "Another inferred fact"} {
 				kind, scope, status := memory.Fact, memory.Global, memory.Candidate
-				if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, nil, nil); err != nil {
+				src := &memory.Source{Agent: "codex", Session: "s1"}
+				if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, src, nil); err != nil {
 					t.Fatal(err)
 				}
 			}

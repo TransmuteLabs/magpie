@@ -542,7 +542,7 @@ func (s *Server) askDecisionGroupWithContext(ctx context.Context, wait time.Dura
 	// group asking holds its classifier to
 	current := provider.CurrentAccountIDs(ctx)
 	cs = slices.DeleteFunc(cs, func(c candidate) bool {
-		return groupHeld(c, []provider.Group{g}, current) != "" || !accountAllowed(access.Caller(ctx), c.p, current)
+		return groupHeld(ctx, c, []provider.Group{g}, current) != "" || !accountAllowed(ctx, access.Caller(ctx), c.p, current)
 	})
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	if len(cs) == 0 {
@@ -565,7 +565,7 @@ func (s *Server) askDeciderWithContext(ctx context.Context, wait time.Duration, 
 	who := access.Caller(ctx)
 	if len(who.Accounts) > 0 {
 		current := provider.CurrentAccountIDs(ctx)
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(who, c.p, current) })
+		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(ctx, who, c.p, current) })
 	}
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	if len(cs) == 0 {

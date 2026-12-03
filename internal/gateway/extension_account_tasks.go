@@ -34,12 +34,13 @@ func (server *Server) accountTaskRequests(next http.Handler) http.Handler {
 		if original.KeyID == "" {
 			caller = "local-owner"
 		}
-		ctx := extensionhost.WithAccountTaskAdmission(request.Context(), caller, server.accountTaskAdmitter(original, localOwner))
+		held, _ := request.Context().Value(remoteHoldKey{}).([]string)
+		ctx := extensionhost.WithAccountTaskAdmission(request.Context(), caller, server.accountTaskAdmitter(original, localOwner, held))
 		next.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
 
-func (server *Server) accountTaskAdmitter(original access.Identity, localOwner bool) extensionhost.AccountTaskAdmit {
+func (server *Server) accountTaskAdmitter(original access.Identity, localOwner bool, remoteHold []string) extensionhost.AccountTaskAdmit {
 	return func(ctx context.Context, selection extensionhost.AccountTaskSelection) (extensionhost.AccountTaskAdmission, error) {
 		who := original
 		if who.KeyID != "" {
@@ -48,6 +49,7 @@ func (server *Server) accountTaskAdmitter(original access.Identity, localOwner b
 			if err != nil {
 				return extensionhost.AccountTaskAdmission{}, err
 			}
+			who = who.HeldByRemote(remoteHold)
 		} else if !localOwner {
 			return extensionhost.AccountTaskAdmission{}, errors.New("paid account task has no current caller authority")
 		}
@@ -61,7 +63,7 @@ func (server *Server) accountTaskAdmitter(original access.Identity, localOwner b
 			return extensionhost.AccountTaskAdmission{}, err
 		}
 		if !modelAllowed(who, selected, selection.Model) ||
-			!accountAllowed(who, selected, provider.CurrentAccountIDs(ctx)) {
+			!accountAllowed(ctx, who, selected, provider.CurrentAccountIDs(ctx)) {
 			return extensionhost.AccountTaskAdmission{}, errors.New("paid account task is outside the caller's current model/account authority")
 		}
 		candidate, err := accountTaskCandidate(ctx, selected, selection.Model)
@@ -112,11 +114,11 @@ func (server *Server) accountTaskAdmitter(original access.Identity, localOwner b
 		check := func(checkCtx context.Context) error {
 			if original.KeyID != "" {
 				latest, err := access.CurrentIdentity(original)
-				if err != nil || !reflect.DeepEqual(latest, who) {
+				if err != nil || !reflect.DeepEqual(latest.HeldByRemote(remoteHold), who) {
 					return errors.New("paid account task caller policy changed during admission")
 				}
 			}
-			if !accountAllowed(who, selected, provider.CurrentAccountIDs(checkCtx)) {
+			if !accountAllowed(checkCtx, who, selected, provider.CurrentAccountIDs(checkCtx)) {
 				return errors.New("paid account task is outside the caller's current model/account authority")
 			}
 			if _, resting := restedUntil(candidate); resting {

@@ -112,8 +112,9 @@ func On() bool {
 func Bind(source sdk.MemorySemanticIndexSource) sdk.MemorySemanticService {
 	return sdk.MemorySemanticService{
 		Ranker: sdk.MemorySemanticRanker{
-			Ready: func() bool { return On() && Installed() },
-			Rank:  similar,
+			Ready:   func() bool { return On() && Installed() },
+			Rank:    similar,
+			Vectors: stored,
 		},
 		On:     On,
 		Status: func() sdk.MemorySemanticStatus { return status(source) },
@@ -515,3 +516,18 @@ func similar(request sdk.MemorySemanticRequest) map[string]float64 {
 
 // inline is how many memories not read yet a search reads itself.
 const inline = 16
+
+// stored is memory.Vectors: the vector of each of ms already read, nil
+// for one not read yet, while switched on. It reads none itself: the
+// nightly tidy asks for a whole library, and Keep reads what is missing.
+func stored(records []sdk.MemorySemanticRecord) [][]float32 {
+	if len(records) == 0 || !On() || !Installed() {
+		return nil
+	}
+	vs := vectors()
+	out := make([][]float32, len(records))
+	for i, record := range records {
+		out[i], _ = vs.get(key(record.Text, record.Why))
+	}
+	return out
+}

@@ -798,3 +798,11 @@ func Keep(ctx context.Context, first, interval time.Duration, auto func() string
 		}
 	}
 }
+
+// asksCap is how many requests a tidy makes at most.
+func asksCap(s State) int {
+	if s.SweepChunks > 0 {
+		return s.SweepChunks
+	}
+	return nightAsks
+}

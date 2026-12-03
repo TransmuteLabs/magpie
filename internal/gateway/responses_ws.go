@@ -748,6 +748,31 @@ func (rs *responsesSocket) keepPlan(id string, prior heldTurn, plan *socketTurnP
 	rs.remember(t)
 }
 
+// interruptedCalls is what an interrupted reply leaves of its delivered
+// items (#8430): the tool calls the client may have run, whose results
+// its next turn can name, and the reasoning items before the last of them,
+// which a call is replayed with as a turn that wasn't interrupted has it
+// (OpenAI refuses a call without its reasoning item). The reply's message
+// output was discarded, and is not replayed.
+func interruptedCalls(items []json.RawMessage) []json.RawMessage {
+	isCall := func(item json.RawMessage) bool {
+		return strings.HasSuffix(topGet(item, "type").String(), "_call") && topGet(item, "call_id").String() != ""
+	}
+	last := -1
+	for i, item := range items {
+		if isCall(item) {
+			last = i
+		}
+	}
+	var kept []json.RawMessage
+	for _, item := range items[:last+1] {
+		if isCall(item) || topGet(item, "type").String() == "reasoning" {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
 // ownItems are items copied into one buffer of their own.
 func ownItems(items []json.RawMessage) []json.RawMessage {
 	n := 0
@@ -890,7 +915,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 			out.finish()
 			if ctx.Err() != nil {
 				if id := t.interrupted(); id != "" {
-					rs.keepPlan(id, held, plan, nil)
+					rs.keepPlan(id, held, plan, interruptedCalls(out.items))
 				}
 				return
 			}
@@ -940,10 +965,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 	out.finish()
 	if ctx.Err() != nil {
 		if id := t.interrupted(); id != "" {
-			// The interrupt acknowledgement sends an empty output, so keep only
-			// the input so naming this response continues the conversation
-			// without replaying discarded partial output
-			rs.keepBuilt(id, held, built, nil)
+			rs.keepBuilt(id, held, built, interruptedCalls(out.items))
 		}
 		return
 	}
@@ -1473,13 +1495,17 @@ func (w *socketTurnWriter) event(data []byte) error {
 	case "response.created", "response.in_progress":
 		w.note(string(e.Response))
 	case "response.output_item.done":
-		// in the order they came, as Codex adds them to its side
+		// Only a delivered item can be part of the client's next turn.
+		if err := w.send(data); err != nil {
+			return err
+		}
 		if len(e.Item) > 0 {
 			if cap(e.Item)-len(e.Item) > len(e.Item) {
 				e.Item = bytes.Clone(e.Item)
 			}
 			w.items = append(w.items, e.Item)
 		}
+		return nil
 	case "response.completed":
 		w.note(string(e.Response))
 		w.ended, w.completed = true, true

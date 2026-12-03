@@ -150,6 +150,27 @@ func TestProtocolBridgeThroughFront(t *testing.T) {
 	}
 }
 
+func TestRemoteHoldSurvivesProtocolNormalization(t *testing.T) {
+	seen, _ := agentRelay(t)
+	_, secrets := newCaller(t, "Remote caller")
+	adapter := fixtureInbound{decode: func(ctx context.Context, headers http.Header, body []byte) (sdk.Request, error) {
+		if headers.Get(provider.RemoteHeldHeader) != "" {
+			t.Error("protocol adapter received the gateway account header")
+		}
+		return (fixtureInbound{}).Decode(ctx, headers, body)
+	}}
+	req := httptest.NewRequest(http.MethodPost, adapter.Path(), strings.NewReader("relay/m"))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Authorization", "Bearer "+secrets[0])
+	req.Header.Set(provider.RemoteHeldHeader, "relay/"+provider.KeyID("sk-B"))
+	reply := httptest.NewRecorder()
+	protocolServer(t, adapter).Front().ServeHTTP(reply, req)
+	if got := seen(); reply.Code != http.StatusOK || reply.Header().Get(provider.RemoteHoldsHeader) != "1" ||
+		len(got) != 1 || got[0] != "sk-B" {
+		t.Fatalf("protocol hold: status %d, accounts %v, headers %v", reply.Code, got, reply.Header())
+	}
+}
+
 func TestProtocolBridgeKeepsCallerRestrictions(t *testing.T) {
 	fresh(t)
 	calls := limitedUpstream(t, 0)

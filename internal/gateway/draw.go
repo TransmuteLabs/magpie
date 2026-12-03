@@ -1159,7 +1159,7 @@ func (s *Server) drawingTriesContext(ctx context.Context, g provider.Group, ms [
 	current := provider.CurrentAccountIDs(ctx)
 	for _, c := range cs {
 		for _, m := range ms {
-			if m.Provider.ID == c.p.ID && m.Model == c.model && memberHeld(c, m, g, current) == "" && add(m) {
+			if m.Provider.ID == c.p.ID && m.Model == c.model && memberHeld(ctx, c, m, g, current) == "" && add(m) {
 				break
 			}
 		}
@@ -1629,7 +1629,7 @@ func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, as
 	// than the first, so none it may not use draws
 	if keyWho, held := accountHolds(r); held {
 		lookup := current()
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c.p, lookup) })
+		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(ctx, keyWho, c.p, lookup) })
 		if len(cs) == 0 {
 			return nil, http.StatusForbidden, time.Time{}, keyAccountsError(keyWho, asked)
 		}
@@ -1873,6 +1873,11 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 	}
 	for k, v := range extra {
 		req.Header[k] = v
+	}
+	if p.IsRemoteMagpie() {
+		if err := passOnHold(ctx, req, p); err != nil {
+			return nil, http.StatusForbidden, err
+		}
 	}
 	asked := time.Now()
 	res, err := p.Do(s.client, req) // a plugin's through the plugin

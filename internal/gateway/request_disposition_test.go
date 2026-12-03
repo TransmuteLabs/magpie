@@ -932,6 +932,7 @@ func TestCompletedSDKRefusalDoesNotTeachForwardCompatibility(t *testing.T) {
 	}{
 		{"byte limit", http.StatusRequestEntityTooLarge, `{"error":{"message":"request body exceeds 1024 bytes"}}`},
 		{"token field", http.StatusBadRequest, openAIRefusal},
+		{"output limit", http.StatusBadRequest, `{"error":{"message":"max_tokens must be less than or equal to 4096"}}`},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			var sends atomic.Int32
@@ -941,10 +942,13 @@ func TestCompletedSDKRefusalDoesNotTeachForwardCompatibility(t *testing.T) {
 			})
 			server := New()
 			t.Cleanup(server.idle.stop)
-			body := `{"model":"` + id + `/free","max_tokens":32,"messages":[{"role":"user","content":"` + strings.Repeat("x", 4096) + `"}]}`
+			body := `{"model":"` + id + `/free","max_tokens":8192,"messages":[{"role":"user","content":"` + strings.Repeat("x", 4096) + `"}]}`
 			reply := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/chat/completions", body)
 			if reply.Code != http.StatusConflict || sends.Load() != 1 {
 				t.Fatalf("refusal status=%d sends=%d, response=%s", reply.Code, sends.Load(), reply.Body)
+			}
+			if got := server.outputCaps.of(id, "free"); got != 0 {
+				t.Errorf("completed SDK refusal taught an output cap of %d", got)
 			}
 			if got := server.bodyCaps.of(id); got != 0 {
 				t.Errorf("completed SDK refusal taught a body cap of %d", got)

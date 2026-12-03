@@ -94,8 +94,9 @@ func piOnMagpie(v string) bool {
 func piSubagentField(dir, path string, set func(string) error, models func(cur string) []Option) Field {
 	return Field{
 		Key: "subagent", Label: "subagents", Quiet: true, Follows: "model",
-		Get: func() string { v, _ := edit.GetJSON(path, piSubagentKey); return v },
-		Set: set,
+		Get:      func() string { v, _ := edit.GetJSON(path, piSubagentKey); return v },
+		OwnValue: func(v string) bool { return v != "" && !strings.HasPrefix(v, magpieID+"/") },
+		Set:      set,
 		Options: func(cur map[string]string) []Option {
 			if cur["subagent"] == "" && !piSubagentsInstalled(dir, path) {
 				return nil

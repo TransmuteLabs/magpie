@@ -50,7 +50,15 @@ func distillationReply(reply string) []sdk.MemoryDistillationProposal {
 func dreamPrompt(request sdk.MemoryDreamRequest) sdk.MemoryModelPrompt {
 	var user strings.Builder
 	fmt.Fprintf(&user, "Today: %s\n\nNotes:\n", request.Today.Format("2006-01-02"))
+	var group int
 	for _, note := range request.Notes {
+		if group != note.Group {
+			if group != 0 {
+				user.WriteByte('\n')
+			}
+			group = note.Group
+		}
+
 		fmt.Fprintf(&user, "%s | %s | %s | used %d× | ", note.Label, note.Kind, note.Created.Local().Format("2006-01-02"), note.Uses)
 		if note.Fixed {
 			user.WriteString("fixed | ")
@@ -73,6 +81,7 @@ func dreamReply(reply string) sdk.MemoryDreamSuggestions {
 	if json.Unmarshal([]byte(reply[first:last+1]), &suggestions) != nil {
 		return sdk.MemoryDreamSuggestions{}
 	}
+	suggestions.Answered = true
 	return suggestions
 }
 

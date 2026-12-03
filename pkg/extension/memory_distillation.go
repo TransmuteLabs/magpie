@@ -62,6 +62,10 @@ type MemoryDistillationState struct {
 	DreamError string               `json:"dreamError,omitempty"`
 	Changes    []MemoryTidyChange   `json:"changes,omitempty"`
 	Undone     bool                 `json:"undone,omitempty"`
+	// Tidied records when each unchanged group was last shown to the model.
+	Tidied map[string]time.Time `json:"tidied,omitempty"`
+	// SweepChunks is the configured nightly request cap. Zero uses the default.
+	SweepChunks int `json:"sweepChunks,omitempty"`
 }
 
 // MemoryDistillationCodec is a linked Go module for formatting model
@@ -111,6 +115,7 @@ type MemoryDreamRequest struct {
 // Label takes the place of the store ID, and Fixed is decided by the host.
 type MemoryDreamNote struct {
 	Label   string
+	Group   int
 	Kind    string
 	Created time.Time
 	Uses    int
@@ -122,8 +127,9 @@ type MemoryDreamNote struct {
 // MemoryDreamSuggestions are untrusted model suggestions. The host
 // resolves labels from the original request and checks changes at the store.
 type MemoryDreamSuggestions struct {
-	Merge []MemoryDreamMerge `json:"merge"`
-	Stale []MemoryDreamStale `json:"stale"`
+	Answered bool               `json:"-"`
+	Merge    []MemoryDreamMerge `json:"merge"`
+	Stale    []MemoryDreamStale `json:"stale"`
 }
 
 type MemoryDreamMerge struct {

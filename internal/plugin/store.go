@@ -429,8 +429,9 @@ var hostStale atomic.Bool
 
 // checkList notices plugins.json changed by another magpie, or a plugin
 // added by its path edited (pathstamp.go): the host is started again with
-// the plugins as they are, and the providers the other magpie last saw
-// asked for are the ones known meanwhile. It says whether they changed.
+// the plugins as they are, and the providers known meanwhile are the ones
+// listed last, here or by the other magpie (keepListedMeanwhile). It says
+// whether they changed.
 func checkList() bool {
 	st := seenStamp()
 	listSeen.Lock()
@@ -457,9 +458,7 @@ func checkList() bool {
 	if installedPart(st) == installedPart(prev) && was != "" && hp == was {
 		return false
 	}
-	provMu.Lock()
-	provCache = nil
-	provMu.Unlock()
+	keepListedMeanwhile()
 	hostStale.Store(true)
 	changed()
 	return true
@@ -650,7 +649,7 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 	}
 	if IsPath(spec) {
 		t := Target(spec)
-		if _, err := os.Stat(t); err != nil {
+		if _, err := statAt(t, t); err != nil {
 			return Entry{}, err
 		}
 		spec = t
@@ -672,6 +671,8 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 			if err := installAt(ctx, Name(spec), version); err != nil {
 				return Entry{}, err
 			}
+		} else if err := refuseLatestTooNew(spec); err != nil {
+			return Entry{}, err
 		} else if err := install(ctx, spec); err != nil {
 			return Entry{}, err
 		}
@@ -708,6 +709,8 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 	}
 	e := Entry{Spec: spec}
 	name := Name(spec)
+	// the plugins listed again: this one, and the one it replaces
+	relist := []string{spec}
 	if i := slices.IndexFunc(l.Plugins, func(x Entry) bool {
 		n, ok := was[x.Spec]
 		if !ok {
@@ -727,6 +730,9 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 				l.Prefer[id] = spec
 			}
 		}
+		if l.Plugins[i].Spec != spec {
+			relist = append(relist, l.Plugins[i].Spec)
+		}
 		l.Plugins[i] = e
 	} else {
 		l.Plugins = append(l.Plugins, e)
@@ -735,7 +741,7 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 		return Entry{}, err
 	}
 	settleWaiting()
-	Restart()
+	RestartFor(relist...)
 	return e, nil
 }
 
@@ -749,7 +755,7 @@ var indexFiles = []string{"index.ts", "index.tsx", "index.js", "index.mjs", "ind
 // (bin), an MCP server like magpie-x-search, is installed fine and then
 // never loads (#1327).
 func notPlugin(target string) error {
-	st, err := os.Stat(target)
+	st, err := statAt(target, target)
 	if err != nil || !st.IsDir() || IsPi(target) {
 		return nil
 	}
@@ -774,7 +780,7 @@ func notPlugin(target string) error {
 		Exports json.RawMessage `json:"exports"`
 		Bin     json.RawMessage `json:"bin"`
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	b, err := readAt(target, filepath.Join(target, "package.json"))
 	if err != nil || json.Unmarshal(b, &pkg) != nil {
 		return nil
 	}
@@ -782,7 +788,7 @@ func notPlugin(target string) error {
 		return nil
 	}
 	for _, f := range indexFiles {
-		if _, err := os.Stat(filepath.Join(target, f)); err == nil {
+		if _, err := statAt(target, filepath.Join(target, f)); err == nil {
 			return nil
 		}
 	}
@@ -814,6 +820,10 @@ func Update(ctx context.Context) error {
 			}
 			var err error
 			switch {
+			case v != "" && tooNew(Name(e.Spec), v) != "":
+				// npm's newest needs a newer magpie: the one installed
+				// stays, as the hourly update leaves it
+				log.Printf("the plugin %s stays at %s: %v", Name(e.Spec), Installed(e.Spec), refuseTooNew(Name(e.Spec), v))
 			case v != "" && Pinned(e.Spec):
 				if update.Newer(v, Installed(e.Spec)) {
 					_, err = add(ctx, Name(e.Spec), v)
@@ -886,7 +896,7 @@ func Remove(ctx context.Context, name string) error {
 			_ = removeDep(ctx, bun, Name(e.Spec))
 		}
 	}
-	Restart()
+	RestartFor(e.Spec)
 	return nil
 }
 
@@ -910,7 +920,7 @@ func SetOff(name string, off bool) error {
 	if err := save(l); err != nil {
 		return err
 	}
-	Restart()
+	RestartFor(l.Plugins[i].Spec)
 	return nil
 }
 
@@ -1001,7 +1011,7 @@ func SetOptions(name string, opts map[string]any) error {
 	if err := save(l); err != nil {
 		return err
 	}
-	Restart()
+	RestartFor(l.Plugins[i].Spec)
 	return nil
 }
 
@@ -1158,6 +1168,9 @@ func bunAddOnce(ctx context.Context, bun, spec string) error {
 // through restarts and the hourly updates). Asked for the version, bun
 // says why it can't install it.
 func installAt(ctx context.Context, pkg, version string) error {
+	if err := refuseTooNew(pkg, version); err != nil {
+		return err
+	}
 	if err := install(ctx, pkg+"@"+version); err != nil {
 		// what bun said comes first: the page's status line shows the
 		// start of a long message
@@ -1235,12 +1248,12 @@ const piAgent = "@earendil-works/pi-coding-agent"
 // IsPi is whether the plugin at target is pi's (a pi package or
 // extension) rather than OpenCode's, as host.js's pi.js tells them.
 func IsPi(target string) bool {
-	st, err := os.Stat(target)
+	st, err := statAt(target, target)
 	if err != nil {
 		return false
 	}
 	if !st.IsDir() {
-		b, err := os.ReadFile(target)
+		b, err := readAt(target, target)
 		if err != nil {
 			return false
 		}
@@ -1252,7 +1265,7 @@ func IsPi(target string) bool {
 		}
 		return false
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	b, err := readAt(target, filepath.Join(target, "package.json"))
 	if err != nil {
 		return false
 	}
@@ -1289,7 +1302,7 @@ func ensurePi(ctx context.Context, target string) error {
 	if _, err := os.Stat(filepath.Join(Dir(), "node_modules", piAgent, "package.json")); err == nil {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(target, "node_modules", piAgent, "package.json")); err == nil {
+	if _, err := statAt(target, filepath.Join(target, "node_modules", piAgent, "package.json")); err == nil {
 		return nil
 	}
 	return install(ctx, piAgent)
@@ -1400,14 +1413,15 @@ func dlEnv() []string { return netproxy.EnvDownloads(os.Environ()) }
 // Version is the version of the package spec installed (or checked out
 // at its path), "" when there is none.
 func Version(spec string) string {
-	dir := Target(spec)
-	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+	target := Target(spec)
+	dir := target
+	if fi, err := statAt(target, dir); err == nil && !fi.IsDir() {
 		dir = filepath.Dir(dir)
 	}
 	var pj struct {
 		Version string `json:"version"`
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil && json.Unmarshal(b, &pj) == nil {
+	if b, err := readAt(target, filepath.Join(dir, "package.json")); err == nil && json.Unmarshal(b, &pj) == nil {
 		return pj.Version
 	}
 	return ""
@@ -1419,14 +1433,15 @@ func PackageName(spec string) string {
 	if !IsPath(spec) {
 		return Name(spec)
 	}
-	dir := Target(spec)
-	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+	target := Target(spec)
+	dir := target
+	if fi, err := statAt(target, dir); err == nil && !fi.IsDir() {
 		dir = filepath.Dir(dir)
 	}
 	var pj struct {
 		Name string `json:"name"`
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil && json.Unmarshal(b, &pj) == nil && pj.Name != "" {
+	if b, err := readAt(target, filepath.Join(dir, "package.json")); err == nil && json.Unmarshal(b, &pj) == nil && pj.Name != "" {
 		return pj.Name
 	}
 	return spec
