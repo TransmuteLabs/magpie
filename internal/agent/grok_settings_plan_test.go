@@ -114,10 +114,12 @@ func TestGrokLikeSettingsPublishModelAndEffortTogether(t *testing.T) {
 				t.Fatalf("settings publication: writes=%d, err=%v", writes, err)
 			}
 			raw := readFile(agent.Path)
-			if !strings.HasPrefix(raw, "\ufeff# user settings\r\n") || strings.Contains(strings.ReplaceAll(raw, "\r\n", ""), "\n") ||
-				!strings.Contains(raw, `default = "`+selected+`" # choice`) ||
-				!strings.Contains(raw, `default_reasoning_effort = "high" # reasoning`) ||
-				!strings.Contains(raw, "[ui]\r\ntheme = \"dark\"\r\n") ||
+			// New catalog tables go before the user's commented TOML tail.
+			wantTail := "# user settings\r\n[models]\r\ndefault = \"" + selected + "\" # choice\r\n" +
+				"default_reasoning_effort = \"high\" # reasoning\r\n\r\n[ui]\r\ntheme = \"dark\"\r\n"
+			if !strings.HasPrefix(raw, "\ufeff") || strings.Count(raw, "\ufeff") != 1 ||
+				strings.Contains(strings.ReplaceAll(raw, "\r\n", ""), "\n") ||
+				!strings.HasSuffix(raw, wantTail) ||
 				!strings.Contains(raw, "campaigns = false\r\n") ||
 				!strings.Contains(raw, "context_window = 50000\r\n") ||
 				!strings.Contains(raw, "reasoning_efforts = [\"low\", \"high\"]\r\n") {
