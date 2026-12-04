@@ -966,6 +966,7 @@ type file struct {
 	PendingFoldSettings  map[string]string `json:"pendingFoldSettings,omitempty"`
 	PendingFoldHistories map[string]string `json:"pendingFoldHistories,omitempty"`
 	source               providerSource
+	fallbackSource       []byte
 	groupRestore         groupRestore
 }
 
@@ -1066,6 +1067,7 @@ func read() (file, error) {
 		if err := json.Unmarshal(bak, &f); err != nil {
 			return file{}, &unreadableError{Path(), err}
 		}
+		f.fallbackSource = bak
 	}
 	f.source = source
 	f.SearchesSet = f.SearchesSet || len(f.Searches) > 0
@@ -1177,6 +1179,9 @@ func publishProvidersWith(f file, publish func(providerWrite) error) error {
 	written := false
 	defer func() {
 		if written {
+			if f.fallbackSource != nil {
+				previous = f.fallbackSource
+			}
 			recordStoredGroups(previous, f.Groups, f.groupRestore)
 		}
 	}()

@@ -34,6 +34,22 @@ func TestGroupHistoryFollowsGuardedPublication(t *testing.T) {
 	if got := kinds(t, "top"); !slices.Equal(got, []string{"created", "changed"}) {
 		t.Fatalf("published group history: %v", got)
 	}
+	f, err = read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Groups[0].Members = []string{"a/z"}
+	if err := publishProvidersWith(f, func(write providerWrite) error {
+		if err := write(nil); err != nil {
+			return err
+		}
+		return refused
+	}); !errors.Is(err, refused) {
+		t.Fatalf("post-publication failure returned %v", err)
+	}
+	if got := kinds(t, "top"); !slices.Equal(got, []string{"created", "changed", "changed"}) {
+		t.Fatalf("history lost a publication before the callback failed: %v", got)
+	}
 }
 
 func TestGroupHistoryRestoreBelongsToItsWrite(t *testing.T) {
@@ -59,6 +75,50 @@ func TestGroupHistoryRestoreBelongsToItsWrite(t *testing.T) {
 	}
 	if got := kinds(t, g.ID); !slices.Equal(got, []string{"created", "changed", "restored"}) {
 		t.Fatalf("history attributed an edit to the wrong write: %v", got)
+	}
+}
+
+func TestGroupHistoryRestoreClearsAbsentOverrides(t *testing.T) {
+	historySandbox(t)
+	g := Group{ID: "top", Name: "Top", Members: []string{"a/x"}}
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	g.Keys, g.Redact = []string{"current-key"}, RedactOn
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroup(g.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	restored := load().Groups[0]
+	if len(restored.Keys) != 0 || restored.Redact != "" {
+		t.Fatalf("restore kept current overrides: keys %v, redaction %q", restored.Keys, restored.Redact)
+	}
+}
+
+func TestGroupHistoryRecordsFromRecoveredSource(t *testing.T) {
+	historySandbox(t)
+	g := Group{ID: "top", Name: "Top", Members: []string{"a/x"}}
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path()+".bak", b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path(), make([]byte, len(b)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.Members = []string{"a/y"}
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(t, g.ID); !slices.Equal(got, []string{"created", "changed"}) {
+		t.Fatalf("history lost the recovered generation: %v", got)
 	}
 }
 

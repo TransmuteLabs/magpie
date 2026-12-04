@@ -256,5 +256,13 @@ func RestoreGroup(id string, v int) error {
 	}
 	g := cloneGroup(vs[i].Group)
 	g.ID = id
+	// SaveGroup treats absent overrides as a partial edit. A history
+	// restore applies the old settings even when they were unset.
+	if g.Keys == nil {
+		g.Keys = []string{}
+	}
+	if g.Redact == "" {
+		g.Redact = RedactFollow
+	}
 	return saveGroup(g, v)
 }
