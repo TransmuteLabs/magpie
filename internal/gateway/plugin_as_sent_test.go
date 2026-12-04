@@ -8,6 +8,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/claudeseal"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -190,5 +193,85 @@ func TestPluginPassthroughStillMasked(t *testing.T) {
 	}
 	if strings.Contains(got[0].body, routeWord) || !strings.Contains(got[0].body, "{{TERM_") {
 		t.Fatalf("vendor got %s", got[0].body)
+	}
+}
+
+const asSentResponse = `{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`
+
+func TestPluginPassthroughEffectiveTier(t *testing.T) {
+	pid, seen := asSentFake(t, true, "application/json", asSentResponse)
+	s := New()
+	for _, tc := range []struct{ name, policy, ask, want string }{
+		{"follow", "", "fast", "fast"},
+		{"add", "priority", "", "priority"},
+		{"replace", "priority", "flex", "priority"},
+		{"standard", settings.CodexTierStandard, "priority", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ordinary = `"ordinary" : { "n" : 1.23000 }`
+			body := `{"model":"` + pid + `/fake-resp","input":"hello",` + ordinary
+			if tc.ask != "" {
+				body += `,"service_tier":"` + tc.ask + `"`
+			}
+			before := len(seen())
+			r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body+"}"))
+			r = r.WithContext(access.WithIdentity(r.Context(), access.Identity{ServiceTier: tc.policy}))
+			w := httptest.NewRecorder()
+			s.handle(provider.Responses)(w, r)
+			got := seen()
+			if w.Code != 200 || len(got) != before+1 {
+				t.Fatalf("status %d, vendor calls %d: %s", w.Code, len(got)-before, w.Body)
+			}
+			wire := got[before].body
+			tier := topValue([]byte(wire), tierField)
+			if tier.Exists() != (tc.want != "") || tier.String() != tc.want || !strings.Contains(wire, ordinary) {
+				t.Fatalf("want tier %q and original ordinary field, got %s", tc.want, wire)
+			}
+		})
+	}
+}
+
+func TestPluginPassthroughFastGroupTier(t *testing.T) {
+	t.Setenv("FAKE_TIERS", "1")
+	pid, seen := asSentFake(t, true, "application/json", `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	members := []string{pid + "/fake-1"}
+	for _, want := range []string{"priority", "ultrafast"} {
+		t.Run(want, func(t *testing.T) {
+			group := provider.Group{ID: "f", Name: "F", Members: members, Fast: members, Routing: provider.Ordered}
+			if want == "ultrafast" {
+				group.Ultra = members
+			}
+			if err := provider.SaveGroup(group); err != nil {
+				t.Fatal(err)
+			}
+			const ordinary = `"ordinary" : 1.23000`
+			body := `{"model":"group/f","messages":[{"role":"user","content":"hi"}],` + ordinary + `}`
+			before := len(seen())
+			w := httptest.NewRecorder()
+			New().Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+			got := seen()
+			if w.Code != 200 || len(got) != before+1 || askedTier([]byte(got[before].body)) != want || !strings.Contains(got[before].body, ordinary) {
+				t.Fatalf("status %d, vendor requests %+v", w.Code, got)
+			}
+		})
+	}
+}
+
+func TestPluginPassthroughResponsesRecipient(t *testing.T) {
+	pid, seen := asSentFake(t, true, "application/json", asSentResponse)
+	const ordinary = `"ordinary" : { "n" : 1.23000 }`
+	const item = `{"role" : "user", "content" : "hello"}`
+	body := `{"model":"` + pid + `/fake-resp","access_programs":["cyber"],` + ordinary + `,"input":[` + claudeConversation() + "," + item + "]}"
+	w := httptest.NewRecorder()
+	New().Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body)))
+	got := seen()
+	if w.Code != 200 || len(got) != 1 {
+		t.Fatalf("status %d, vendor calls %d: %s", w.Code, len(got), w.Body)
+	}
+	wire := got[0].body
+	input := topValue([]byte(wire), "input").Array()
+	if len(input) != 7 || input[1].Get("summary.0.text").String() != "I should list the files." || input[4].Get("encrypted_content").String() != "gAAAA-openai-sealed" ||
+		strings.Contains(wire, claudeseal.Mark) || strings.Contains(wire, "access_programs") || topValue([]byte(wire), "ordinary").Get("n").Raw != "1.23000" || input[6].Get("content").String() != "hello" {
+		t.Fatalf("unexpected Responses request: %s", wire)
 	}
 }

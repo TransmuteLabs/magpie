@@ -4337,6 +4337,14 @@ func keepsAccessPrograms(p provider.Provider, in http.Header) bool {
 		p.CodexAsSent && p.Account == nil && fromCodex(in)
 }
 
+func responsesForRecipient(p provider.Provider, in http.Header, body []byte) []byte {
+	body = withoutClaudeSeals(body)
+	if !keepsAccessPrograms(p, in) {
+		body = withoutAccessPrograms(body)
+	}
+	return body
+}
+
 // withoutAccessPrograms is body without its top-level access_programs, the
 // rest byte for byte (withoutTopMember).
 func withoutAccessPrograms(body []byte) []byte {

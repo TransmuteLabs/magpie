@@ -28,13 +28,7 @@ func codexTiered(r *http.Request, body []byte, model string) []byte {
 	if set == "" || !fromCodex(r.Header) && agentOf(r) != "codex" {
 		return body
 	}
-	if set == "ultrafast" && !strings.Contains(model, "/") && !provider.UltraModels()[model] {
-		set = "priority"
-	}
-	if set == settings.CodexTierStandard {
-		set = ""
-	}
-	return withServiceTier(body, set)
+	return modelServiceTier(body, model, set)
 }
 
 // keyTiered is body with the service tier the gateway key behind r is set
@@ -48,6 +42,10 @@ func keyTiered(r *http.Request, body []byte, model string) []byte {
 	if set == "" {
 		return body
 	}
+	return modelServiceTier(body, model, set)
+}
+
+func modelServiceTier(body []byte, model, set string) []byte {
 	if set == "ultrafast" && !strings.Contains(model, "/") && !provider.UltraModels()[model] {
 		set = "priority"
 	}

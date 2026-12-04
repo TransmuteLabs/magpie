@@ -3032,15 +3032,18 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 		if from == provider.Responses && codexRuns(r) {
 			body = spawnAgentModels(r, body, model, false)
 		}
-		// the service tier set for Codex, in place of the one it asked
-		// (codexTiered)
-		if from == provider.Responses && (fromCodex(r.Header) || agentOf(r) == "codex") {
-			body = codexTiered(r, body, model)
-		}
-		// the service tier the gateway key is set to, over the client's
-		// ask and the Codex setting (keyTiered)
+		// The key's explicit choice takes precedence over Codex's preference.
 		if from == provider.Responses || from == provider.Chat {
-			body = keyTiered(r, body, model)
+			set := access.Caller(r.Context()).ServiceTier
+			if set == "" && from == provider.Responses && (fromCodex(r.Header) || agentOf(r) == "codex") {
+				set = provider.CodexServiceTier()
+			}
+			if set != "" {
+				body = modelServiceTier(body, model, set)
+				if asSent != nil {
+					asSent.tierSet = true
+				}
+			}
 		}
 		if from == provider.Chat {
 			decoded, err := (chatNormalizer{}).Decode(r.Context(), r.Header, body)
@@ -5432,6 +5435,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// OpenAI's own Chat Completions turns Ultrafast away, which its
 		// Responses take (OoopsHh on X), so there it goes as Fast too
 		openAI := from == provider.Chat || from == provider.Responses
+		routeTier := openAI && fast
 		if (openAI && askedTier(attemptBody) == "ultrafast" || ultra && from == provider.Anthropic) && (!takesTier(c, "ultrafast") || from == provider.Chat && chatNoUltra(c.p)) {
 			if j := tierMate(cands[i+1:], c, "ultrafast"); j >= 0 {
 				j += i + 1
@@ -5441,6 +5445,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 			if openAI {
+				routeTier = true
 				attemptBody = withFields(attemptBody, map[string]any{"service_tier": "priority"})
 			}
 			ultra = false
@@ -5536,6 +5541,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// once (hw.stop), not read on until the vendor hangs up
 			ctx, cancelAttempt := context.WithCancelCause(withWireAt(r.Context(), at))
 			stop := func() { cancelAttempt(errGatewayAttemptStopped) }
+			if routeTier && asSentFor(ctx, c.p, from) != nil {
+				ctx = context.WithValue(ctx, routedTierKey{}, true)
+			}
 			if c.off {
 				ctx = c.p.WithPinnedPluginAccount(ctx)
 			}
@@ -8064,13 +8072,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// its oldest images left out (body_cap.go)
 	body = s.withinCap(p, to, path, body)
 	if to == provider.Responses {
-		// whatever the route, Claude's blocks never reach a Responses API
-		body = withoutClaudeSeals(body)
-	}
-	if to == provider.Responses && !keepsAccessPrograms(p, in) {
-		// Codex's Cyber program, relayed or built, goes to OpenAI alone
-		// (#3172); before the user's own fields, which may name one
-		body = withoutAccessPrograms(body)
+		body = responsesForRecipient(p, in, body)
 	}
 	if to == provider.Gemini && !p.FactoryGemini() {
 		// the model is in a Gemini API's and Vertex AI's path
@@ -8706,7 +8708,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if a := asSentFor(r.Context(), p, proto); a != nil {
 		// a plugin that wants the agent's request as it came
 		// (plugin_as_sent.go)
-		return s.relayAsSent(w, r, p, proto, model, a, u)
+		return s.relayAsSent(w, r, p, proto, model, a, body, u)
 	}
 	// the headers the user gave the model, on p's requests for it
 	r = r.WithContext(provider.WithModel(r.Context(), p.ID, model))

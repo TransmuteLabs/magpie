@@ -21,7 +21,7 @@ import (
 // keys sorted, cache_control added, stream forced on and empty tools
 // dropped. Such a plugin is given, on a request relayed in the agent's
 // own API:
-//   - the body's bytes as they came, the model alone named as the
+//   - the body's bytes as they came, the routed tier when set and the model named as the
 //     plugin knows it (rewriteModel keeps every other byte);
 //   - the path magpie sends the API at, with the agent's query;
 //   - the agent's headers but its key, cookies, the connection's and
@@ -38,12 +38,15 @@ import (
 // agentRequest is the request as the agent sent it, kept for a plugin
 // that wants it.
 type agentRequest struct {
-	proto provider.Protocol
-	body  []byte
+	proto   provider.Protocol
+	body    []byte
+	tierSet bool
 	// taken: serve took it for the agent's request; a request magpie
 	// makes in that request's name finds it taken and goes without
 	taken atomic.Bool
 }
+
+type routedTierKey struct{}
 
 type agentRequestKey struct{}
 
@@ -141,10 +144,17 @@ func asSentQuery(raw string) string {
 // agent's request as sent (a): sent so, and its reply written as it came.
 // An error goes as passthrough's does, and one another member answers
 // leaves the request to it (done false).
-func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.Provider, proto provider.Protocol, model string, a *agentRequest, u *Usage) (status int, msg string, done bool) {
+func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.Provider, proto provider.Protocol, model string, a *agentRequest, effective []byte, u *Usage) (status int, msg string, done bool) {
 	r = r.WithContext(provider.WithModel(r.Context(), p.ID, model))
 	upstream := provider.UpstreamNameAsIn(wiresOf(r.Context()), p.ID, model, p.SentIDAt(model, sentEffortIf(p, model, proto, a.body)))
 	body := rewriteModel(a.body, upstream)
+	routedTier, _ := r.Context().Value(routedTierKey{}).(bool)
+	if a.tierSet || routedTier {
+		body = withoutTopMember(body, tierField)
+		if tier, found, ok := topMember(effective, tierField); ok && found {
+			body = withTopField(body, tierField, tier)
+		}
+	}
 	r = r.WithContext(provider.WithSentName(r.Context(), p.ID, upstream))
 	path := upstreamPath(p, proto, model, upstream)
 	if q := asSentQuery(r.URL.RawQuery); q != "" {
@@ -233,6 +243,9 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 // agent's request as sent: body and the agent's headers (asSentHeader) as
 // they came, and magpie's for the plugin.
 func (s *Server) forwardAsSent(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header) (*http.Response, error) {
+	if to == provider.Responses {
+		body = responsesForRecipient(p, in, body)
+	}
 	ctx = s.metered(p.Via(ctx), p, "")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.Base(to)+path, nil)
 	if err != nil {
