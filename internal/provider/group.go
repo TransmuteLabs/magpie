@@ -2290,9 +2290,13 @@ func saveGroup(g Group, restore groupRestore) error {
 	}
 	if restore.version > 0 {
 		for _, cur := range f.Groups {
-			if cur.ID == g.ID && !cur.Hidden {
+			if cur.Hidden {
+				continue
+			}
+			if cur.ID == g.ID {
 				g.Pick = cur.Pick
-				break
+			} else if slices.Contains(cur.Former, g.ID) {
+				return fmt.Errorf("%s was renamed to %s; restore from its current history", g.ID, cur.ID)
 			}
 		}
 		f.groupRestore = restore

@@ -276,6 +276,31 @@ func TestGroupHistoryFollowsARename(t *testing.T) {
 	}
 }
 
+func TestGroupHistoryRestoreRefusesFormerID(t *testing.T) {
+	historySandbox(t)
+	if err := SaveGroup(Group{ID: "one", Name: "One", Members: []string{"a/x"}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(historyPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameGroup("one", "two"); err != nil {
+		t.Fatal(err)
+	}
+	// Leave the on-disk history as it would be if its update failed
+	// after the provider rename was committed.
+	if err := os.WriteFile(historyPath(), before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroup("one", 1); err == nil {
+		t.Fatal("stale history recreated a renamed group")
+	}
+	if gs := load().Groups; len(gs) != 1 || gs[0].ID != "two" || !slices.Contains(gs[0].Former, "one") {
+		t.Fatalf("stale history changed renamed group or its alias: %+v", gs)
+	}
+}
+
 func TestGroupHistoryKeepsARemovedGroup(t *testing.T) {
 	historySandbox(t)
 	if err := SaveGroup(Group{ID: "gone", Name: "Gone", Members: []string{"a/x"}}); err != nil {
