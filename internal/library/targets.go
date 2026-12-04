@@ -181,7 +181,11 @@ func targetOf(a *agent.Agent) *Target {
 		if places == nil {
 			return targetOf(target)
 		}
-		return extensionAgentTarget(&Target{Agent: target, customSDK: a.HasSDKAgentDeclaration()}, places)
+		t := extensionAgentTarget(&Target{Agent: target, customSDK: a.HasSDKAgentDeclaration()}, places)
+		if t != nil && t.MCP != nil && a.ID == "claude" && !t.customSDK {
+			t.MCP.Also = agent.OrcaClaudeConfigs(home())
+		}
+		return t
 	}
 	if a.WSL != "" {
 		return wslTargetOf(a)
@@ -209,6 +213,22 @@ func targetOf(a *agent.Agent) *Target {
 		t.Agent = &named
 	}
 	switch a.ID {
+	case "cc-haha":
+		// cc-haha, a fork of Claude Code, reads Claude Code's own files
+		// (its CLAUDE_CONFIG_DIR, else ~/.claude, and ~/.claude.json), so
+		// the two are twins; Claude Code's settings.json is Claude Code's
+		//
+		// Orca's chat runs Claude Code on an account Orca manages with its
+		// own CLAUDE_CONFIG_DIR, whose .claude.json Orca adds the user's
+		// servers into on each launch but never takes one out of: the
+		// servers go into those files too, so one taken out here is out of
+		// Orca's chats as well (lx_78654 on Discord). Its skills folder is
+		// a link to this one, its CLAUDE.md imports this one and its
+		// settings.json follows this one (agent.OrcaClaudeConfigs)
+		d := claudeDir()
+		t.Instructions = filepath.Join(d, "CLAUDE.md")
+		t.MCP = &mcpFile{Path: claudeJSON(), Format: fmtClaude, Also: agent.OrcaClaudeConfigs(h)}
+		t.Skills = filepath.Join(d, "skills")
 	case "gemini":
 		d := filepath.Join(h, ".gemini")
 		t.Instructions = filepath.Join(d, "GEMINI.md")
@@ -1592,6 +1612,13 @@ func Takes(q, kind string) (string, error) {
 	// recorded and then given nothing ("every agent already has it")
 	if a.CLIMissing() {
 		return "", fmt.Errorf("%s's CLI isn't installed here; nothing reads its %s until it is installed again%s", a.Name, what, takenBy(kind, what))
+	}
+	// Selecting a WSL target is a user action: wait for wsl.exe's complete
+	// running list so a busy Windows host does not call a live distro stopped
+	// after the page's short probe timed out. A stopped distro still follows
+	// the queued asleep path below.
+	if a.WSL != "" {
+		agent.WSLRunsAsked(a.WSL)
 	}
 	t := targetOf(a)
 	var has bool

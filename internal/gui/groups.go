@@ -86,6 +86,10 @@ type groupsJSON struct {
 	// state, read again each time the page is shown: one installed since
 	// the state was read is offered at once (guhailin3 on X)
 	JSRoutings []routes.Option `json:"jsRoutings"`
+	// Names: how many models and groups the agents' lists show by each
+	// name (provider.NamesListed), so the editor's "Agents' lists show"
+	// says the "· routing group" a group named as a model keeps under Off
+	Names map[string]provider.NameCount `json:"names"`
 }
 
 type groupKeyJSON struct {
@@ -219,6 +223,10 @@ type memberJSON struct {
 	ProviderOff bool   `json:"providerOff,omitempty"`
 	OffWhy      string `json:"offWhy,omitempty"`
 	KeptTo      string `json:"keptTo,omitempty"`
+	// Makes is what its model makes when that is images or videos and no
+	// chat (provider.MakesOnly): "image" or "video". A chat sent to the
+	// group never reaches it, which the Routing page says on its row.
+	Makes string `json:"makes,omitempty"`
 	// Of is the model's id without the effort the member is fixed at, and
 	// Effort that effort ("provider/model:low"); "" for one without
 	Of     string `json:"of,omitempty"`
@@ -322,6 +330,9 @@ type modelRef struct {
 	// Routing page's pickers offer each provider's newest first (elis_pina
 	// on X); "" when nothing dates it
 	Released string `json:"released,omitempty"`
+	// Makes: "image" or "video" for a model that makes those and no chat
+	// (provider.MakesOnly), which a group's chats never reach
+	Makes string `json:"makes,omitempty"`
 }
 
 // shownRefs names each of rs as magpie's own pickers name it
@@ -456,6 +467,7 @@ func groupsState() groupsJSON {
 	out := groupsJSON{Groups: []groupJSON{}, Models: []modelRef{}, Pools: []poolJSON{}, Deciders: []modelRef{}, Drawers: []modelRef{}, Found: provider.AutoGroupsOn(), OfOne: provider.AutoGroupsOfOneOn(), Templates: provider.Templates(),
 		Clock: clockJSON{Zone: provider.LocalZone(), Offset: offset}, RoutingOptions: routingOptions()}
 	out.JSRoutings = pluginRoutingOptions(out.RoutingOptions)
+	out.Names = provider.NamesListed("")
 	out.Links, out.From = groupshare.Shared(), groupshare.Sources()
 	def := settings.Load()
 	out.Defaults = groupDefaultsJSON{Sink: def.GroupSink, FirstToken: def.GroupFirstToken, Patience: def.GroupPatience}
@@ -515,6 +527,11 @@ func groupsState() groupsJSON {
 			ref := servedRef(e, set)
 			ref.UltraOK = ref.CanFast && provider.UltraOn(*e.Provider, e.Model, ultra())
 			ref.ModelTest = testWhyOf(*e.Provider, e.Model)
+			outs := e.Outputs
+			if outs == nil {
+				outs = []string{} // a chat entry: its fetched row isn't read again
+			}
+			ref.Makes = provider.MakesOnly(*e.Provider, e.Model, outs)
 			out.Models = append(out.Models, ref)
 		}
 	}
@@ -596,7 +613,7 @@ func groupsState() groupsJSON {
 						// the levels it offers agents: those every model in
 						// it has, not one of them its own
 						m.Efforts = e.Efforts
-						gj.Ready = true
+						gj.Ready = gj.Ready || !g.IsOff(id)
 						break
 					}
 				}
@@ -628,14 +645,19 @@ func groupsState() groupsJSON {
 				m.Free = p.FreeModel(model)
 				m.Billing = p.BillingKind()
 				m.ModelTest = testWhyOf(p, model)
+				var outputs []string // nil: no chat entry of p's (MakesOnly)
 				for _, e := range served {
 					if e.Group == "" && e.Provider.ID == p.ID && e.Model == model {
 						m.Context, m.Images, m.ImagesUnknown = e.Context, seesImages(e), imagesUnknown(e)
 						m.Efforts = e.Efforts
+						if outputs = e.Outputs; outputs == nil {
+							outputs = []string{}
+						}
 						break
 					}
 				}
-				gj.Ready = true
+				m.Makes = provider.MakesOnly(p, model, outputs)
+				gj.Ready = gj.Ready || !g.IsOff(id)
 			} else if p, ok := draws[of]; ok && effort == "" {
 				// an image model its provider's picks leave out: the group
 				// draws on it (gateway.drawingMembers)
@@ -643,7 +665,9 @@ func groupsState() groupsJSON {
 				_, model, _ := strings.Cut(of, "/")
 				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Name, p.Icon, model, max(len(who), 1)
 				m.ModelTest = testWhy(p)
-				gj.Ready = true
+				// no chat reaches it: it isn't one of p's (unpicked)
+				m.Makes = cmp.Or(provider.MakesOnly(p, model, nil), provider.KindImage)
+				gj.Ready = gj.Ready || !g.IsOff(id)
 			} else if pid, model, ok := strings.Cut(of, "/"); ok {
 				if p, err := provider.Find(pid); err == nil && !p.On() {
 					m.ProviderOff, m.Provider, m.Name, m.Icon, m.Model = true, p.ID, p.Name, p.Icon, model
@@ -653,6 +677,9 @@ func groupsState() groupsJSON {
 			}
 			gj.Info = append(gj.Info, m)
 		}
+		// gj.Ready above counted no member switched off in the group: the
+		// gateway asks it no more (Group.routes, #8881). A manual group's
+		// pick is asked switched off or not.
 		if g.Routing == provider.Manual {
 			// agents can pick it while the member picked can answer
 			gj.Picked = g.Picked()
@@ -700,6 +727,7 @@ func groupsState() groupsJSON {
 
 func groupRoutes(mux *http.ServeMux) {
 	groupSavingsRoutes(mux)
+	groupDraftRoute(mux)
 	mux.HandleFunc("GET /api/groups", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, groupsState())
 	})

@@ -1212,6 +1212,12 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	keyWho, keyHeld := keyHolds(r)
 	if named && (isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model)) {
+		// a group's limit spent is its image (video) members', which a
+		// chat's FindGroup leaves out (provider.MakesOnly)
+		if isGroup && !groupBarred(keyWho, g) {
+			fail(keyGroupRefusal(w, keyWho, f.Model, ms))
+			return
+		}
 		fail(keyModelRefusal(w, keyWho, f.Model))
 		return
 	}
@@ -1225,7 +1231,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	tries := []provider.Member{{Provider: p, Model: model}}
 	if isGroup {
 		var paused []provider.Paused
-		if ms, paused = provider.PausedOut(g.Live(), ms, agentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
+		if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
 			fail(503, pausedError(f.Model, paused))
 			return
 		}

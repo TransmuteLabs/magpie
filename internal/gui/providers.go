@@ -47,6 +47,9 @@ type modelJSON struct {
 	Kept    []string `json:"kept,omitempty"`    // the reasoning levels the user keeps of Efforts, when not all
 	Efforts []string `json:"efforts,omitempty"`
 	Given   bool     `json:"given,omitempty"` // its levels aren't known: Efforts are those it can be given, Kept those it was
+	// Twin: the agents' lists show another model by its name, so it keeps
+	// its provider's after it under Off too (provider.NamesListed)
+	Twin bool `json:"twin,omitempty"`
 	// Reasonless: the user said it takes no reasoning ask
 	// (provider.SetModelReasonless): none of Efforts is kept, and none is sent
 	Reasonless bool    `json:"reasonless,omitempty"`
@@ -115,6 +118,9 @@ type modelJSON struct {
 	// Proxy is the model's own way out (provider.SetModelProxy), "" for
 	// the provider's
 	Proxy string `json:"proxy,omitempty"`
+	// EffortBy is the decision model that picks the model's reasoning for
+	// each turn (provider.SetModelEffortBy), "" for the agent's
+	EffortBy string `json:"effortBy,omitempty"`
 	// Listed is the reasoning levels the vendor's list gives a model the
 	// user said takes others (Override, provider.ModelEffortOverrides,
 	// #8107), which Efforts are then. FastOffered is the user's word that
@@ -401,6 +407,10 @@ type providerJSON struct {
 	// a Qwen AI platform Token Plan's windows, told only to a sign-in on
 	// the platform: whether magpie has one, and whose
 	QianwenPlan *qianwenPlanJSON `json:"qianwenPlan,omitempty"`
+	// an OpenCode provider's free models, signed with the OpenCode
+	// account signed in to in magpie: whether there is one, and whose
+	// (never its token)
+	OpenCodeAccount *provider.OpenCodeAccountState `json:"opencodeAccount,omitempty"`
 	// a Baidu Qianfan Token Plan Personal's month, told only to a sign-in
 	// on Baidu Cloud's console, brought from the user's browser as
 	// StepFun's is: whether one is kept, and where and how to get one
@@ -753,9 +763,6 @@ type accountJSON struct {
 	// (provider.UsageWithheld), so each row says why, not "No allowance
 	// reported" (KorwinTeo on X)
 	NoUsage bool `json:"noUsage,omitempty"`
-	// AskedUsage: read only when the user refreshes it, the account agy
-	// is on alone (provider.UsageReadWhenAsked): its row has the refresh
-	AskedUsage bool `json:"askedUsage,omitempty"`
 	// agy-cli's: the account agy and the Antigravity app are really
 	// signed in to, which its row is marked by (provider.MarkAgyOn, #1762)
 	provider.AgySignIn
@@ -1319,6 +1326,10 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 	if provider.QianwenPlan(p) {
 		out.QianwenPlan = &qianwenPlanJSON{provider.QianwenSignedIn(p.ID), provider.QianwenAccount(p.ID)}
 	}
+	if provider.OpenCodeAccountFor(p) {
+		a := provider.OpenCodeAccountNow()
+		out.OpenCodeAccount = &a
+	}
 	if provider.QianfanPlan(p) {
 		out.QianfanPlan = &stepPlanJSON{"", provider.QianfanSignedIn(p.ID), provider.QianfanSignInURL, provider.QianfanBookmarklet(), provider.QianfanEnded(p.ID), false}
 	}
@@ -1446,8 +1457,12 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 		if pp, ok := provider.PluginOf(p.ID); ok && p.IsPlugin() {
 			// a plugin's sign-in: the page follows it by the provider's id
 			out.Account.Agent, out.Account.Builtin = p.ID, pp.ID
-			out.Account.AskedUsage = provider.UsageReadWhenAsked(p.ID)
-			out.Account.NoUsage = provider.UsageWithheld(pp.ID) && !out.Account.AskedUsage
+			// agy-cli's and agy-tui's rows are read when the user refreshes
+			// each one, as any other plugin's row is refreshed, once its
+			// plugin reads usage at all (agy-tui 0.1.14): before, agy-tui's
+			// rows still say magpie doesn't read it (#8908)
+			asked := provider.UsageReadWhenAsked(p.ID) && (pp.ID == provider.AgyCLIID || pp.Usage)
+			out.Account.NoUsage = provider.UsageWithheld(pp.ID) && !asked
 			out.Account.Logins = provider.Logins(p.ID)
 			if pp.ID == provider.AgyCLIID {
 				out.Account.AgySignIn = markAgyOn(out.Account.Logins)
@@ -1509,6 +1524,8 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 	if loadSpan == nil {
 		loadSpan = func(string) (provider.LoadSpan, bool) { return provider.LoadSpan{}, false }
 	}
+	// the names the agents' lists show, counted once for the list (Twin)
+	listedNames := sync.OnceValue(func() map[string]provider.NameCount { return provider.NamesListed("") })
 	named := func(m catalog.Model, on bool) modelJSON {
 		ref := p.ID + "/" + m.ID
 		refs = append(refs, ref)
@@ -1561,6 +1578,7 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 		} else {
 			j.Plain = m.Plain
 		}
+		j.Twin = on && !held.IDNames && listedNames()[strings.ToLower(cmp.Or(j.Plain, j.Name, m.ID))].Models > 1
 		if p.IsRemoteMagpie() {
 			j.By = m.By
 			if m.RoutingGroup() {
@@ -1589,6 +1607,7 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 		j.System = held.ModelSystemPrompts[ref]
 		j.Upstream = held.ModelUpstreams[ref]
 		j.Proxy = held.ModelProxies[ref]
+		j.EffortBy = held.ModelEffortDeciders[ref]
 		if j.CanFast = provider.CanFast(p, m.ID); j.CanFast {
 			j.Tier = held.ModelTiers[ref]
 			j.CanUltra = provider.UltraOn(p, m.ID, ultraModels())
@@ -3434,7 +3453,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					fail(rw, fmt.Errorf("%s can't carry Codex's native compaction: only a provider with a Responses API, a ChatGPT account or GitHub Copilot can", cmp.Or(in.Name, in.ID)))
 					return
 				}
-				if err := provider.Save(in); err != nil {
+				// the editor's picks are made from the list it shows: a
+				// model listed since, served beside the picks and unticked
+				// there, stays out (provider.SavePicks)
+				if err := provider.SavePicks(in); err != nil {
 					fail(rw, err)
 					return
 				}
@@ -4765,6 +4787,39 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		if err := provider.SignOutQianwen(id); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeProvidersJSON(rw, providersState())
+	})
+	// the OpenCode account whose token signs Zen's free models, signed
+	// in to with OpenCode's own device sign-in (opencode_account.go)
+	mux.HandleFunc("POST /api/opencode/signin", func(rw http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		u, code, err := provider.StartOpenCodeSignIn(ctx)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, struct {
+			URL  string `json:"url"`
+			Code string `json:"code"`
+		}{u, code})
+	})
+	mux.HandleFunc("GET /api/opencode/signin", func(rw http.ResponseWriter, r *http.Request) {
+		state, why := provider.OpenCodeSignInState()
+		writeJSON(rw, struct {
+			State string `json:"state"`
+			Error string `json:"error,omitempty"`
+		}{state, why})
+	})
+	mux.HandleFunc("POST /api/opencode/signin/cancel", func(rw http.ResponseWriter, r *http.Request) {
+		provider.CancelOpenCodeSignIn()
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/opencode/signout", func(rw http.ResponseWriter, r *http.Request) {
+		if err := provider.SignOutOpenCodeAccount(); err != nil {
 			fail(rw, err)
 			return
 		}

@@ -9,8 +9,9 @@ package sessions
 // does (SearchSession over the agent's sessions, 8 s at most), and over
 // every agent it would be tens of gigabytes a query: this computer's
 // Claude Code history is 29 GB in 7,390 files, Codex's 8 GB. So the words
-// said in them (the user's and the model's text, about 1% of the bytes)
-// are kept in an index, said-v1.db beside sessions.json: an SQLite FTS5
+// in them (the user's and the model's text, and the tools called and what
+// they answered, as read_session shows them; not the model's thinking)
+// are kept in an index, said-v3.db beside sessions.json: an SQLite FTS5
 // table that keeps no text, only which words are in which session
 // (content='', detail='none'). It is made the first time a search asks,
 // in the background, the newest sessions first, and kept up to date from
@@ -23,7 +24,8 @@ package sessions
 //
 // Words are a letter-or-digit run, matched by their start ("auth" finds
 // "authentication", not "oauth"); Chinese, Japanese and Korean have no
-// spaces, so each two characters side by side are a word there. An agent
+// spaces, so each two characters side by side are a word there. Text
+// with URL escapes is kept with them undone too. An agent
 // magpie may not read (Reads) is left out of the index the next time it
 // is brought up to date, and out of every answer at once.
 
@@ -42,6 +44,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/extension"
 )
@@ -63,7 +66,10 @@ type SaidFound struct {
 	Indexed int       `json:"indexed"`
 	Total   int       `json:"total"`
 	Cut     bool      `json:"cut,omitempty"`
-	Listing bool      `json:"listing,omitempty"`
+	// Slow: the search's time to read the sessions ran out before it
+	// read all that may say it (Cut too); a higher limit finds no more
+	Slow    bool `json:"slow,omitempty"`
+	Listing bool `json:"listing,omitempty"`
 	// LeftOut are the sessions that ran the search (SearchSaidSince's
 	// not) and say it too, as agent:id
 	LeftOut []string `json:"left_out,omitempty"`
@@ -116,7 +122,17 @@ type saidIndex struct {
 var saidIdx = &saidIndex{where: SaidPath, list: saidSessions}
 
 // SaidPath is the index's file.
-func SaidPath() string { return filepath.Join(filepath.Dir(CachePath()), "said-v1.db") }
+//
+// said-v1.db held the words of the text alone, so a word only a tool's
+// call or answer had wasn't found (cryingLiu on X: tool output can be
+// read but not searched); v2 holds them too, made anew, and v1's files
+// are taken away when it is opened. v3 holds the words of text with URL
+// escapes undone too (lucgry on Discord: api.example.com didn't find
+// %2Fapi.example.com), which v2 never read, so it is made anew again.
+func SaidPath() string { return filepath.Join(filepath.Dir(CachePath()), "said-v3.db") }
+
+// saidOld are the files of the indexes before SaidPath's.
+var saidOld = []string{"said-v1.db", "said-v2.db"}
 
 // SearchSaid finds needle (NeedleOf) in what was said in every agent's
 // sessions, or in agent's alone when it is given: at most limit hits.
@@ -230,6 +246,13 @@ func (x *saidIndex) open() (*sql.DB, error) {
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return nil, err
+	}
+	for _, old := range saidOld {
+		if old = filepath.Join(filepath.Dir(file), old); old != file {
+			for _, f := range []string{old, old + "-wal", old + "-shm"} {
+				os.Remove(f)
+			}
+		}
 	}
 	db, err := sql.Open("sqlite", sqliteURL(file, "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"))
 	if err != nil {
@@ -455,11 +478,16 @@ func saidReadContext(ctx context.Context, db *sql.DB, key string, ss saidSession
 		chunks = append(chunks, b.String())
 		clear(words)
 	}
+	read := saidReadOptions(ss.s)
 	add := func(_ bool, p Part) bool {
-		if said(p) {
-			saidWords(p.Text, func(w string) {
-				words[w] = struct{}{}
-			})
+		if indexed(p) {
+			put := func(w string) { words[w] = struct{}{} }
+			saidWords(p.Text, put)
+			// and with its URL escapes undone: %2Fapi.example.com is
+			// "2fapi" as written, and api.example.com found it not
+			if plain, escaped := urlUnescaped(p.Text); escaped {
+				saidWords(plain, put)
+			}
 			if len(words) >= saidChunk {
 				flush()
 			}
@@ -472,10 +500,9 @@ func saidReadContext(ctx context.Context, db *sql.DB, key string, ss saidSession
 		if whole {
 			from = 0
 		}
-		err = owner.readParts(ctx, historyRead{spokenOnly: true, span: &historySpan{from: from, to: upto}}, add)
-	} else {
-		err = readHistoryParts(ctx, owner, nil, true, add)
+		read.span = &historySpan{from: from, to: upto}
 	}
+	err = owner.readParts(ctx, read, add)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
@@ -513,6 +540,36 @@ func saidReadContext(ctx context.Context, db *sql.DB, key string, ss saidSession
 		return err
 	}
 	return tx.Commit()
+}
+
+// indexed says whether the index keeps a part's words: what the user or
+// the model said, and a tool's call and its answer, which read_session
+// shows too; not the model's thinking, nor what searched leaves out.
+func indexed(p Part) bool {
+	return said(p) || searched(p) && (p.Kind == "tool_use" || p.Kind == "tool_result")
+}
+
+// saidReadOptions keeps the inexpensive spoken index on history sources
+// without bounded tool records. Codex can skip large tool records before
+// decoding without dropping messages stored in those same files.
+func saidReadOptions(s Session) historyRead {
+	if s.source != nil || (s.Agent != "codex" && !ccCallAgent(s.Agent)) {
+		return historyRead{spokenOnly: true}
+	}
+	if s.Agent != "codex" {
+		return historyRead{}
+	}
+	return historyRead{keep: func(line []byte) bool {
+		kind := gjson.GetBytes(line, "payload.type").Str
+		switch kind {
+		case "reasoning", "magpie_reasoning":
+			return false
+		case "function_call_output", "custom_tool_call_output":
+			return len(line) <= transcriptMax
+		default:
+			return true
+		}
+	}}
 }
 
 // lineEnd is where the last whole line of a file ends, at or before size:
@@ -738,7 +795,7 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 			out.Cut = true
 			break
 		}
-		h, ok, err := searchSession(reading, ss.s, needle, true)
+		h, ok, err := searchSessionParts(reading, ss.s, needle, saidReadOptions(ss.s))
 		if err == nil && ok {
 			out.Hits = append(out.Hits, SaidHit{Session: ss.s, Hit: h})
 		}
@@ -751,12 +808,13 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 		if reading.Err() != nil {
 			break
 		}
-		if _, ok, err := searchSession(reading, ss.s, needle, true); err == nil && ok {
+		if _, ok, err := searchSessionParts(reading, ss.s, needle, saidReadOptions(ss.s)); err == nil && ok {
 			matchedSelf = append(matchedSelf, ss.s)
 		}
 	}
+	out.Slow = errors.Is(reading.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	out.Cut = out.Cut || reading.Err() != nil
-	return out, nil
+	return out, ctx.Err()
 }
 
 // saidSessions are every session whose conversation can be read, of the

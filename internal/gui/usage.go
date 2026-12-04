@@ -350,6 +350,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		qs = provider.WithWindowPeriods(qs)
 		qs = provider.WithHeldWindows(qs, now)
 		qs = provider.WithModelsOffContext(ctx, qs)
+		qs = provider.WithModelScope(qs)
 		qs = provider.ValidateSubscriptionQuotas(ctx, withTrayKinds(qs))
 		if r.Context().Err() != nil {
 			return

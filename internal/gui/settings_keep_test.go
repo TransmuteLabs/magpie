@@ -30,6 +30,7 @@ func TestSettingsSaveKeepsCorruptFile(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{"/api/settings", `{"theme":"light"}`},
 		{"/api/settings/quota-left", `{"on":true}`},
+		{"/api/settings/panel-art", `{"hidden":true}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			h := t.TempDir()
@@ -166,6 +167,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		DisabledModels:       []string{"*fable*", "p/m"},
 		PickedModels:         map[string][]string{"opencode": {"p/m"}},
 		OwnModelsHidden:      []string{"dsh"},
+		OwnModelsShown:       []string{"codex"},
 		PicksJoin:            []string{"opencode"},
 		OrderedModels:        map[string][]string{"codex": {"group/g", "p/n"}},
 		FastPicks:            map[string][]string{"codex": {"p/n"}},
@@ -198,6 +200,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		ModelUpstreams:       map[string]string{"p/m": "deepinfra/fp4"},
 		ModelProxies:         map[string]string{"p/m": "direct"},
 		ModelEffortOverrides: map[string][]string{"p/m": {"low", "high"}},
+		ModelEffortDeciders:  map[string]string{"p/m": "ts/jev-latest"},
 		ModelFastOffered:     map[string]bool{"p/m": true},
 		RedactRules:          []redact.Rule{{Kind: "prefix", Prefix: "oc_sk_"}},
 		RedactActions:        map[string]string{"API_KEY": "block", "EMAIL": "warn"},
@@ -227,6 +230,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		PlainNames:           true,
 		PlainOwnNames:        true,
 		IDNames:              true,
+		ProviderFirst:        true,
 		AgentSuffix:          map[string]string{"pi": "off"},
 		BareModelIDs:         true,
 		CodexAgentsV1:        true,
@@ -266,10 +270,12 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		DesktopLongest:       true,
 		DesktopIsolated:      true,
 		GuideHidden:          true,
+		PanelArtHidden:       true,
 		GatewayMode:          "off",
 		QuotaReads:           "asked",
 		SearchAll:            true,
 		SearchCount:          9,
+		PageReader:           "crawl-search:crawl",
 		NoAccountDiscovery:   true,
 		AgentTelemetryOff:    true,
 		RedactModel:          true,
@@ -295,9 +301,11 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.ContextCapAll = true                          // its own route, POST /api/settings/context-cap-mode
 	was.BareModelIDsOnly = true                       // its own route, POST /api/settings/bare-ids
 	was.SearcherThen = []string{"fake/m1", "fake/m2"} // set in its own row
+	was.Fallback = []string{"fake/m2", "group/g"}     // Settings › Models › Routing's Fallback models, sent by that row alone
 	was.RouterNote = "Los Angeles"                    // the Library's servers/hub-note
 	was.RouterAllTools = true                         // the Library's servers/hub-tools
 	was.RouterNoCode = true                           // the Library's servers/hub-code
+	was.MCPTelemetry = true                           // the Library's servers/no-track
 	was.BusyLoad = 150                                // the Routing page's busy-load
 	was.MTLS = true                                   // Network and sharing's settings/mtls
 	was.Wallpaper = 1700000000000                     // Settings > General's Background image, appearance/wallpaper
@@ -306,7 +314,9 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.HTTPS = true                                  // Network and sharing's settings/https
 	was.OnTop = true                                  // the title bar's pin, window/ontop
 	was.ImageResolution = "4K"                        // Settings > Images' Resolution row, sent by that row alone
+	was.Translate = "p/m"                             // Settings > Models' Advanced › Translation, sent by that row alone
 	was.RedactModelDir = "/Volumes/models"            // Privacy's Advanced › models folder, moved by its own route
+	was.RedactModelDevice = "1"                       // Privacy's Advanced › the GPU the model runs on, set by its own route
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
 	// Privacy's Advanced › how long and how much recorded gateway
@@ -1107,5 +1117,45 @@ func TestSettingsSpecializedEnvelopeEndpointsFollowPublicationContract(t *testin
 				t.Fatalf("desktop POST %s omitted desktop GPU settings: %s", tc.path, deskReply.Body)
 			}
 		})
+	}
+}
+
+// The tray panel's newest artifacts hidden from the section's menu stay
+// hidden through a save of the Settings page, which never sends it, and
+// Settings › General's Show brings them back (Phoen1xCode on Discord).
+// The answer is the settings, so the page that asked draws from it.
+func TestPanelArtHidden(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(h, ".cache"))
+	post := func(path, body string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		Handler(nil, nil).ServeHTTP(rec, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	if settings.Load().PanelArtHidden {
+		t.Fatal("hidden before anyone hid it")
+	}
+	if body := post("/api/settings/panel-art", `{"hidden":true}`); !strings.Contains(body, `"panelArtHidden":true`) {
+		t.Fatalf("the answer doesn't say it is hidden: %s", body)
+	}
+	if !settings.Load().PanelArtHidden {
+		t.Fatal("not kept hidden")
+	}
+	post("/api/settings", `{"theme":"dark"}`)
+	if s := settings.Load(); !s.PanelArtHidden || s.Theme != "dark" {
+		t.Fatalf("after a save of the Settings page: hidden %v theme %q", s.PanelArtHidden, s.Theme)
+	}
+	if body := post("/api/settings/panel-art", `{"hidden":false}`); strings.Contains(body, `"panelArtHidden"`) {
+		t.Fatalf("still said hidden: %s", body)
+	}
+	if s := settings.Load(); s.PanelArtHidden || s.Theme != "dark" {
+		t.Fatalf("shown again: hidden %v theme %q", s.PanelArtHidden, s.Theme)
 	}
 }

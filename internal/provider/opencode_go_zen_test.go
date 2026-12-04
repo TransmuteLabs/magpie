@@ -149,7 +149,7 @@ type goModelTestAsk struct {
 // deepseek-v4.1-flash-free isn't included in OpenCode Go", while
 // OpenCode itself answered it. The gateway asked it at Zen's free tier;
 // the test asked Go with the user's Go key. It asks where the gateway
-// asks now: Zen's free tier, with the public key. Go's own models stay on
+// asks now: Zen's free tier, with the user's key. Go's own models stay on
 // Go with the key, and a free model Go's stale list still has, which Go
 // turns away, is asked once more at Zen, as the gateway asks it.
 func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
@@ -223,7 +223,7 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 			continue
 		}
 		if len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" || a[0].auth != "Bearer "+OpenCodeAnonymousKey ||
-			strings.Contains(a[0].auth+a[0].apiKey, "sk-go") || a[0].model != m {
+			a[0].apiKey != "" || a[0].model != m {
 			t.Errorf("%s asked %+v", m, a)
 		}
 	}
@@ -233,7 +233,7 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 	}
 
 	// Go's list as fetched before it dropped hy4-flash-free: asked at Go,
-	// turned away, and asked at Zen's free tier with the public key
+	// turned away, and asked at Zen's free tier with the user's key
 	stale := goKey
 	stale.ID = "go-stale"
 	if err := Save(stale); err != nil {

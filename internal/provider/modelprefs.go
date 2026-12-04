@@ -253,6 +253,11 @@ func ChangeModelEfforts(ref string, efforts []string) (bool, error) {
 }
 
 func setModelEfforts(ref string, efforts []string) (bool, error) {
+	if key := goneSpecKey(ref); key != "" && len(efforts) == 0 {
+		// every level again, for a provider that has gone: its levels are
+		// taken off the key they are kept under (#8803)
+		return dropGoneSpec(key, SpecChange{Reasoning: new(Auto)})
+	}
 	p, model, err := splitRef(ref)
 	if err != nil {
 		return false, err
@@ -631,6 +636,9 @@ type ModelPref struct {
 	// Proxy is the model's own way out, as SetModelProxy takes it: "" for
 	// the provider's
 	Proxy *string `json:"proxy,omitempty"`
+	// EffortBy is the decision model that picks the model's reasoning for
+	// each turn, as SetModelEffortBy takes it: "" for the agent's
+	EffortBy *string `json:"effortBy,omitempty"`
 }
 
 // SetModelPrefs makes the changes to a provider's models, by model id, as
@@ -720,6 +728,13 @@ func SetModelPrefs(pid string, prefs map[string]ModelPref) error {
 			// nor is its proxy, read for each request (modelproxy.go)
 			if m.Proxy != nil {
 				if _, err := setModelProxy(ref, *m.Proxy); err != nil {
+					return err
+				}
+			}
+			// nor is who picks its reasoning, read for each request
+			// (modeleffortby.go)
+			if m.EffortBy != nil {
+				if _, err := setModelEffortBy(ref, *m.EffortBy); err != nil {
 					return err
 				}
 			}
@@ -887,7 +902,24 @@ func renameModelPrefs(s *settings.Settings, from, to string) bool {
 			}
 		}
 	}
-	return moved || hidden
+	// and the fallbacks every provider goes on to name it by provider too
+	// (a copy: the loaded slice may be the one settings.Shared reads)
+	fell := false
+	if slices.ContainsFunc(s.Fallback, func(id string) bool { return strings.HasPrefix(id, from+"/") }) {
+		var out []string
+		for _, id := range s.Fallback {
+			if rest, ok := strings.CutPrefix(id, from+"/"); ok {
+				id = to + "/" + rest
+			}
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+		s.Fallback, fell = out, true
+	}
+	// and the decision models that pick a model's reasoning name it too
+	decides := mapEffortDeciders(s, func(m string) string { return renamedRef(m, from, to) })
+	return moved || hidden || fell || decides
 }
 
 // Label is how an agent's list names the entry: its name (the user's own,
@@ -899,7 +931,33 @@ func renameModelPrefs(s *settings.Settings, from, to string) bool {
 // named by its name there alone and the provider serving it there after
 // this one's: "Claude Sonnet 5 · Office › RelayA" (lcc580 on X).
 func (e Entry) Label() string {
-	by, name := e.Provider.Name, e.Name
+	name, by, said := e.labelParts()
+	if said {
+		return name
+	}
+	return name + " · " + by
+}
+
+// firstLabel is Label with the provider's before the name (SuffixFirst):
+// "DeepSeek · DeepSeek V4", "Routing group · Sol". An agent's picker that
+// sorts by name puts each provider's together, and one that cuts a long
+// name at its end keeps the provider (Sinian__ on X).
+func (e Entry) firstLabel() string {
+	name, by, said := e.labelParts()
+	if said {
+		return name
+	}
+	if e.Group != "" {
+		by = "Routing group"
+	}
+	return by + " · " + name
+}
+
+// labelParts are what Label is made of: the name, its provider's (or
+// "routing group"), and whether the name, one the user gave, carries the
+// provider's already, so it is said alone.
+func (e Entry) labelParts() (name, by string, said bool) {
+	by, name = e.Provider.Name, e.Name
 	if e.Group != "" {
 		by = "routing group"
 	} else if up := e.upstream(); up != "" {
@@ -908,10 +966,7 @@ func (e Entry) Label() string {
 			name = e.PlainName()
 		}
 	}
-	if e.Default != "" && strings.Contains(strings.ToLower(name), strings.ToLower(by)) {
-		return name
-	}
-	return name + " · " + by
+	return name, by, e.Default != "" && strings.Contains(strings.ToLower(name), strings.ToLower(by))
 }
 
 // upstream is the provider a Remote magpie's model is served by there,
@@ -964,8 +1019,15 @@ func Labels(es []Entry) []string { return LabelsFor("", es) }
 // provider), else by the one for every agent. "" is every agent's.
 func LabelsFor(agent string, es []Entry) []string {
 	mode := suffixModeOf(heldSettings(), agent)
-	if mode == SuffixID {
+	switch mode {
+	case SuffixID:
 		return idLabels(es)
+	case SuffixFirst:
+		out := make([]string, len(es))
+		for i, e := range es {
+			out[i] = e.firstLabel()
+		}
+		return out
 	}
 	out := make([]string, len(es))
 	plain := mode == SuffixOff
@@ -974,15 +1036,9 @@ func LabelsFor(agent string, es []Entry) []string {
 	// group", so a model it shares a name with stays plain (nb5p on
 	// Discord: one relay's GPT-6.1 Terra kept "· MyGateway" beside the
 	// group found for it while its GPT-6.1 Sol had none)
-	models, groups := map[string]int{}, map[string]int{}
+	var named map[string]NameCount
 	if plain || own {
-		for _, e := range es {
-			if e.Group == "" {
-				models[strings.ToLower(e.PlainName())]++
-			} else {
-				groups[strings.ToLower(e.PlainName())]++
-			}
-		}
+		named = countNames(es)
 	}
 	for i, e := range es {
 		out[i] = e.Label()
@@ -996,12 +1052,46 @@ func LabelsFor(agent string, es []Entry) []string {
 		if e.upstream() != "" && !mine {
 			continue
 		}
-		k := strings.ToLower(name)
-		if e.Group == "" && models[k] == 1 || e.Group != "" && models[k] == 0 && groups[k] == 1 {
+		if n := named[strings.ToLower(name)]; e.Group == "" && n.Models == 1 || e.Group != "" && n.Models == 0 && n.Groups == 1 {
 			out[i] = name
 		}
 	}
 	return out
+}
+
+// NameCount is how many of the models, and how many of the routing
+// groups, an agent's list shows by one name (Entry.PlainName, in lower
+// case). Under Off and Not on names I set, a model's name stands alone
+// only when Models is 1, and a group's only when Models is 0 and Groups
+// 1: the others keep their provider's or "· routing group" to be told
+// apart (LabelsFor).
+type NameCount struct {
+	Models int `json:"models,omitempty"`
+	Groups int `json:"groups,omitempty"`
+}
+
+func countNames(es []Entry) map[string]NameCount {
+	out := map[string]NameCount{}
+	for _, e := range es {
+		k := strings.ToLower(e.PlainName())
+		n := out[k]
+		if e.Group == "" {
+			n.Models++
+		} else {
+			n.Groups++
+		}
+		out[k] = n
+	}
+	return out
+}
+
+// NamesListed is NameCount for each name the agent of that id's list
+// shows ("" every agent's), for magpie's window to say what a group or a
+// model is called there: the Routing page said a group named as a model
+// was listed as its name alone, under Off, while the agents' lists said
+// "GPT 6.1 Sol · routing group" (an X user).
+func NamesListed(agent string) map[string]NameCount {
+	return countNames(catalogKept(agent).shown)
 }
 
 // idLabels are Labels by the ids models are asked for by (SuffixID,
@@ -1092,17 +1182,20 @@ func (e Entry) Thinks() bool { return e.Reasoning || len(e.Efforts) > 0 }
 
 // The ways the agents' lists name models (SuffixMode): every name with its
 // provider's after it, as by default; all but the names the user gave
-// models (#92); none (#335); or each model by its id instead of its name
-// (#8645).
+// models (#92); none (#335); each model by its id instead of its name
+// (#8645); or every name with its provider's before it, so an agent's
+// picker that sorts by name keeps each provider's together (Sinian__ on
+// X). The ids the agents ask for are the same in each.
 const (
-	SuffixOn  = "on"
-	SuffixOwn = "own"
-	SuffixOff = "off"
-	SuffixID  = "id"
+	SuffixOn    = "on"
+	SuffixOwn   = "own"
+	SuffixOff   = "off"
+	SuffixID    = "id"
+	SuffixFirst = "first"
 )
 
 // SuffixMode is how the agents' lists name models: SuffixOn, SuffixOwn,
-// SuffixOff or SuffixID.
+// SuffixOff, SuffixID or SuffixFirst.
 func SuffixMode() string { return suffixModeOf(settings.Load(), "") }
 
 // SuffixModeFor is how the lists of the agent of that id name models: its
@@ -1126,13 +1219,15 @@ func suffixKey(agent string) string {
 func suffixModeOf(s settings.Settings, agent string) string {
 	if agent != "" {
 		switch m := s.AgentSuffix[suffixKey(agent)]; m {
-		case SuffixOn, SuffixOwn, SuffixOff, SuffixID:
+		case SuffixOn, SuffixOwn, SuffixOff, SuffixID, SuffixFirst:
 			return m
 		}
 	}
 	switch {
 	case s.IDNames:
 		return SuffixID
+	case s.ProviderFirst:
+		return SuffixFirst
 	case s.PlainNames:
 		return SuffixOff
 	case s.PlainOwnNames:
@@ -1142,7 +1237,7 @@ func suffixModeOf(s settings.Settings, agent string) string {
 }
 
 // SetAgentSuffix gives the agent of that id a Provider in model names of
-// its own, mode (SuffixOn, SuffixOwn, SuffixOff or SuffixID), over the one for every
+// its own, mode (SuffixOn, SuffixOwn, SuffixOff, SuffixID or SuffixFirst), over the one for every
 // agent; "" takes it away, and the agent follows that one again. The
 // agents are told when it changes.
 func SetAgentSuffix(agent, mode string) error {
@@ -1151,9 +1246,9 @@ func SetAgentSuffix(agent, mode string) error {
 		return errors.New("no agent")
 	}
 	switch mode {
-	case "", SuffixOn, SuffixOwn, SuffixOff, SuffixID:
+	case "", SuffixOn, SuffixOwn, SuffixOff, SuffixID, SuffixFirst:
 	default:
-		return fmt.Errorf("provider in model names: on, own, off, id or \"\" for every agent's, not %q", mode)
+		return fmt.Errorf("provider in model names: on, own, off, id, first or \"\" for every agent's, not %q", mode)
 	}
 	s := settings.Load()
 	if s.AgentSuffix[agent] == mode {
@@ -1176,13 +1271,14 @@ func SetAgentSuffix(agent, mode string) error {
 }
 
 // SetSuffixMode has the agents' model lists name models as mode says (see
-// Labels), and the agents told when it changes. SuffixID keeps the mode it
-// is set over (IDNames beside PlainNames and PlainOwnNames), so turning it
-// off in Settings' Advanced gives the names back as they were; any other
-// mode turns it off.
+// Labels), and the agents told when it changes. SuffixID and SuffixFirst
+// keep the mode they are set over (IDNames or ProviderFirst beside
+// PlainNames and PlainOwnNames), so turning one off in Settings' Advanced
+// gives the names back as they were; any other mode turns both off, and
+// each turns the other off.
 func SetSuffixMode(mode string) error {
 	s := settings.Load()
-	plain, own, ids := s.PlainNames, s.PlainOwnNames, false
+	plain, own, ids, first := s.PlainNames, s.PlainOwnNames, false, false
 	switch mode {
 	case SuffixOn:
 		plain, own = false, false
@@ -1192,13 +1288,15 @@ func SetSuffixMode(mode string) error {
 		plain, own = true, false
 	case SuffixID:
 		ids = true
+	case SuffixFirst:
+		first = true
 	default:
-		return fmt.Errorf("provider in model names: on, own, off or id, not %q", mode)
+		return fmt.Errorf("provider in model names: on, own, off, id or first, not %q", mode)
 	}
-	if s.PlainNames == plain && s.PlainOwnNames == own && s.IDNames == ids {
+	if s.PlainNames == plain && s.PlainOwnNames == own && s.IDNames == ids && s.ProviderFirst == first {
 		return nil
 	}
-	s.PlainNames, s.PlainOwnNames, s.IDNames = plain, own, ids
+	s.PlainNames, s.PlainOwnNames, s.IDNames, s.ProviderFirst = plain, own, ids, first
 	if err := settings.Save(s); err != nil {
 		return err
 	}

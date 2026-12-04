@@ -23,6 +23,9 @@ var kindTitles = map[string]string{
 }
 
 func renderDigest(request sdk.MemoryDigestRequest) (sdk.MemoryDigestResult, error) {
+	if request.Ranked {
+		return sdk.MemoryDigestResult{ByScope: renderRanked(request)}, nil
+	}
 	scopes := make(map[string][]sdk.MemoryDigestRecord)
 	for _, record := range request.Records {
 		scopes[record.Scope] = append(scopes[record.Scope], record)
@@ -59,10 +62,7 @@ func renderScope(records []sdk.MemoryDigestRecord, order []string, budget int) s
 	picked := map[string][]string{}
 	used := 0
 	for _, record := range records {
-		line := "- " + Indented(record.Text, "  ")
-		if record.Why != "" {
-			line += " (why: " + strings.Join(strings.Fields(record.Why), " ") + ")"
-		}
+		line := itemLine(record)
 		size := utf8.RuneCountInString(line) + 1
 		if used+size > budget {
 			continue
@@ -70,6 +70,64 @@ func renderScope(records []sdk.MemoryDigestRecord, order []string, budget int) s
 		used += size
 		picked[record.Kind] = append(picked[record.Kind], line)
 	}
+	return renderItems(picked, order)
+}
+
+func itemLine(record sdk.MemoryDigestRecord) string {
+	line := "- " + Indented(record.Text, "  ")
+	if record.Why != "" {
+		line += " (why: " + strings.Join(strings.Fields(record.Why), " ") + ")"
+	}
+	return line
+}
+
+func renderRanked(request sdk.MemoryDigestRequest) map[string]string {
+	headings := make(map[string]string, len(request.Projects))
+	for _, project := range request.Projects {
+		headings[project.Scope] = projectHeading(project.Location)
+	}
+	items := map[string]map[string][]string{}
+	remaining := request.Budget
+	for _, record := range request.Records {
+		if !slices.Contains(request.KindOrder, record.Kind) {
+			continue
+		}
+		line := itemLine(record)
+		size := utf8.RuneCountInString(line)
+		section := items[record.Scope]
+		switch {
+		case section == nil:
+			heading := headings[record.Scope]
+			if strings.HasPrefix(record.Scope, "agent:") {
+				heading = agentHeading
+			}
+			size += utf8.RuneCountInString(heading + kindTitles[record.Kind] + ":\n")
+			if len(items) != 0 {
+				size += 2
+			}
+		case len(section[record.Kind]) == 0:
+			size += utf8.RuneCountInString(kindTitles[record.Kind] + ":\n\n\n")
+		default:
+			size++
+		}
+		if size > remaining {
+			continue
+		}
+		if section == nil {
+			section = map[string][]string{}
+			items[record.Scope] = section
+		}
+		remaining -= size
+		section[record.Kind] = append(section[record.Kind], line)
+	}
+	out := make(map[string]string, len(items))
+	for scope, section := range items {
+		out[scope] = renderItems(section, request.KindOrder)
+	}
+	return out
+}
+
+func renderItems(picked map[string][]string, order []string) string {
 	var result strings.Builder
 	for _, kind := range order {
 		if len(picked[kind]) == 0 {
@@ -85,11 +143,20 @@ func renderScope(records []sdk.MemoryDigestRecord, order []string, budget int) s
 	return strings.TrimSpace(result.String())
 }
 
+const agentHeading = "Only for you:\n"
+
+func projectHeading(location string) string {
+	return "When working in " + location + ":\n"
+}
+
 func composeDigest(request sdk.MemoryDigestDeliveryRequest) (string, error) {
 	var parts []string
 	used := 0
 	add := func(section string) {
 		size := utf8.RuneCountInString(section)
+		if len(parts) != 0 {
+			size += 2
+		}
 		if used+size <= request.Budget {
 			used += size
 			parts = append(parts, section)
@@ -99,7 +166,7 @@ func composeDigest(request sdk.MemoryDigestDeliveryRequest) (string, error) {
 		add(request.Global)
 	}
 	if request.Agent != "" {
-		add("Only for you:\n" + request.Agent)
+		add(agentHeading + request.Agent)
 	}
 	projects := slices.Clone(request.Projects)
 	slices.SortFunc(projects, func(left, right sdk.MemoryDigestProject) int {
@@ -109,7 +176,7 @@ func composeDigest(request sdk.MemoryDigestDeliveryRequest) (string, error) {
 		return strings.Compare(left.Scope, right.Scope)
 	})
 	for _, project := range projects {
-		add("When working in " + project.Location + ":\n" + project.Markdown)
+		add(projectHeading(project.Location) + project.Markdown)
 	}
 	if len(parts) == 0 {
 		return "", nil

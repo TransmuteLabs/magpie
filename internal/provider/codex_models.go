@@ -91,7 +91,9 @@ func codexModelsAt(ctx context.Context, sign func(context.Context, *http.Request
 func CodexLiveList(ctx context.Context) ([]byte, error) {
 	home, _ := os.UserHomeDir()
 	p, ok := codexAccount(home)
-	if !ok || p.Account == nil || p.Account.sign == nil {
+	// a saved account served in Codex's place (codexStandIn) isn't one
+	// Codex is signed in to
+	if !ok || p.Account == nil || p.Account.sign == nil || p.Account.standIn {
 		return nil, errors.New("Codex is not signed in to ChatGPT")
 	}
 	ctx = ViaSignedIn(ctx, "codex")
@@ -553,7 +555,7 @@ func codexPoolModels(ms []catalog.Model) []catalog.Model { return poolModels("co
 func poolModels(agent string, ms []catalog.Model) []catalog.Model {
 	var lists [][]catalog.Model
 	for _, l := range Logins(agent) {
-		if l.Active || !l.On {
+		if l.Active || l.first || !l.On {
 			continue
 		}
 		if live, _, ok := catalog.Live(accountModels(agent, l.User)); ok {
@@ -647,7 +649,7 @@ func codexFetchSaved(ctx context.Context) {
 	ls := Logins("codex")
 	codexSavedAsked.Lock()
 	for _, l := range ls {
-		if l.Active || !l.On {
+		if l.Active || l.first || !l.On {
 			continue
 		}
 		key := accountModels("codex", l.User)
@@ -898,7 +900,8 @@ func buildCodexListTag(kind string) string {
 // A provider switched off picks nothing, as it serves no agent anything
 // (Provider.Off): its picks are kept for when it is switched on again and
 // are not a narrowing now. Usage only narrows the visible native list to
-// none, as it does the general catalog; codexModels keeps hidden jobs. Best
+// none, as it does the general catalog, till the user switches Codex's own
+// models on (OwnModelsLeftOut); codexModels keeps hidden jobs. Best
 // in family narrows it to the newest of each family the account lists, Free
 // only to the models it lists free.
 func CodexNativePicked() (map[string]bool, bool) {
@@ -907,7 +910,9 @@ func CodexNativePicked() (map[string]bool, bool) {
 		return nil, false
 	}
 	if p.ServesNone() {
-		return nil, true
+		// unless the user switched Codex's own models on since
+		// (codexOwnUsageOnly): the list left whole
+		return nil, codexOwnUsageOnly()
 	}
 	if len(p.Models) == 0 && p.BestInFamily {
 		// Best in family: the newest of each family the account lists

@@ -2067,6 +2067,7 @@ func (h *host) releaseSlot(c *call) {
 	<-h.slots
 	if c.stream {
 		<-h.streams
+		noteFetch() // a request ended: the plugins are quiet from now (updatewait.go)
 	}
 }
 
@@ -2456,6 +2457,7 @@ func FetchWithAuth(ctx context.Context, r FetchRequest) (*http.Response, FetchAu
 		c.resolveRoute = r.Route.Resolve
 	}
 	c.mu.Unlock()
+	noteFetch()
 	line, err := fetchLine(id, r)
 	if err != nil {
 		c.settle(err)

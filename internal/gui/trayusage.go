@@ -330,6 +330,16 @@ func trayCardText(lang string, q provider.SubscriptionQuota, now time.Time, left
 		if c.extra && !picked {
 			continue // shown nowhere unless picked
 		}
+		if w.NotReadSince != nil {
+			// started again since the reading kept for it: what it holds
+			// now is unknown, so no figure, not "100% left" (plugins#1923)
+			if kinds == nil || picked {
+				short = append(short, "—")
+			}
+			at := w.NotReadSince.In(settings.Location()).Format(trayText(lang, "Jan 2 15:04"))
+			long = append(long, trayWindowName(lang, w.Name)+" "+trayText(lang, "reset at %s, not read since", at))
+			continue
+		}
 		used := math.Max(0, math.Min(100, w.Used))
 		n := int(math.Round(used))
 		word := "%s used"
@@ -491,7 +501,7 @@ func trayNotAsked(lang string, cards []provider.SubscriptionQuota) []provider.Su
 }
 
 // trayAskedOnly is the tooltip's line for a card whose usage magpie reads
-// only when the user refreshes it (agy-cli's, provider.UsageReadWhenAsked)
+// only when the user refreshes it (agy-cli's and agy-tui's, provider.UsageReadWhenAsked)
 // and hasn't read yet.
 const trayAskedOnly = "magpie reads its usage only when you refresh it"
 

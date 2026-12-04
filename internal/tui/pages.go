@@ -673,7 +673,9 @@ func (m *model) openProviderModels(id string) {
 				ids = append(slices.Clone(ids), model)
 			}
 			p.Models = ids
-			if err := provider.Save(*p); err != nil {
+			// a toggle is a pick made now: the last model listed since
+			// turned off stays off (provider.SavePicks)
+			if err := provider.SavePicks(*p); err != nil {
 				return nil, err.Error(), false
 			}
 			items := modelOptions(id)
@@ -1787,6 +1789,11 @@ func quotaLines(qs []provider.SubscriptionQuota, asked, left bool, width int, no
 func quotaCell(w provider.QuotaWindow, left bool, now time.Time) string {
 	if w.Unlimited {
 		return sMuted.Render(w.Name) + " " + sText.Render(tr("Unlimited"))
+	}
+	if w.NotReadSince != nil {
+		// started again since the reading kept for it: what it holds is
+		// unknown, so no meter and no share (plugins#1923)
+		return sMuted.Render(w.Name) + " " + sFaint.Render(trf("reset %s, not read since", provider.ResetClock(*w.NotReadSince, now)))
 	}
 	used := int(math.Round(math.Max(0, math.Min(100, w.Used))))
 	n, word := used, tr("used")

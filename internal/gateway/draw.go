@@ -909,6 +909,12 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		}
 		keyWho, keyHeld := keyHolds(r)
 		if named && (isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model)) {
+			// a group's limit spent is its image (video) members', which a
+			// chat's FindGroup leaves out (provider.MakesOnly)
+			if isGroup && !groupBarred(keyWho, g) {
+				fail(keyGroupRefusal(w, keyWho, d.Model, ms))
+				return
+			}
 			fail(keyModelRefusal(w, keyWho, d.Model))
 			return
 		}
@@ -921,7 +927,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		tries := []provider.Member{{Provider: p, Model: model}}
 		if isGroup {
 			var paused []provider.Paused
-			if ms, paused = provider.PausedOut(g.Live(), ms, agentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
+			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
 				fail(503, pausedError(d.Model, paused))
 				return
 			}
@@ -1588,8 +1594,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 // the model as the caller named it).
 func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, time.Time, string) {
 	ctx := r.Context()
-	q := p
-	q.Fallback = nil
+	q := p.Alone()
 	cs := s.candidatesContext(ctx, q, model, provider.Chat)
 	// an account whose list lacks the image model is put aside for text
 	// when another's list is unknown; for drawing it is asked last

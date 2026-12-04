@@ -142,6 +142,12 @@ type Library struct {
 	// olds are the old copies of skills found in each folder this
 	// change looked in, by skill (skills_old.go)
 	olds map[string]map[string][]string
+	// from is the file it was read from, and save writes there: a sync or
+	// a read holds what it read through slow work (an agent's files in
+	// WSL, a remote magpie that doesn't answer), and with the file named
+	// again at the save, one begun before the folder of magpie's files
+	// changed wrote its library over the new folder's (#8960)
+	from string
 }
 
 // Instructions are the shared texts, and for each agent whether it gets
@@ -284,17 +290,25 @@ func Dir() string { return filepath.Join(settings.Dir(), "library") }
 
 func path() string { return filepath.Join(settings.Dir(), "library.json") }
 
+// file is the file l was read from, or path() for one made in memory.
+func (l *Library) file() string {
+	if l.from != "" {
+		return l.from
+	}
+	return path()
+}
+
 func readSaved() (*Library, error) {
-	l := &Library{}
+	l := &Library{from: path()}
 	savedMu.RLock()
-	b, err := edit.Read(path())
+	b, err := edit.Read(l.from)
 	savedMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
 	if len(b) > 0 {
 		if err := json.Unmarshal(b, l); err != nil {
-			return nil, fmt.Errorf("%s: %w", path(), err)
+			return nil, fmt.Errorf("%s: %w", l.from, err)
 		}
 	}
 	return l, nil
@@ -385,8 +399,9 @@ func (l *Library) saveWithPublication(lockPublication func() (func(), error)) er
 	if err != nil {
 		return err
 	}
+	to := l.file()
 	if err := l.reshapedCopy(); err != nil {
-		return fmt.Errorf("keeping %s before writing it in magpie's shape: %w", path(), err)
+		return fmt.Errorf("keeping %s before writing it in magpie's shape: %w", to, err)
 	}
 	var release func()
 	defer func() {
@@ -417,7 +432,7 @@ func (l *Library) saveWithPublication(lockPublication func() (func(), error)) er
 		}
 		return nil
 	}
-	if err := edit.WriteAtomicChecked(path(), append(b, '\n'), check, nil); err != nil {
+	if err := edit.WriteAtomicChecked(to, append(b, '\n'), check, nil); err != nil {
 		return err
 	}
 	noteRouterName(l)

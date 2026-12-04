@@ -541,13 +541,13 @@ func accountRows(ls []provider.Login, now time.Time) []accountRow {
 			r.Plan = cmp.Or(q.Plan, r.Plan)
 		}
 		r.Error, r.Resets, r.AsOf, r.ReadAt, r.Balance = q.Error, q.Resets, q.AsOf, q.ReadAt, q.Balance
-		if q.Error == provider.ErrUsageNotAsked.Error() || q.Error == provider.ErrUsageNotOn {
+		if provider.UsageNotAsked(q) || q.Error == provider.ErrUsageNotOn {
 			r.Error = provider.UsageUnread(r.Agent)
 		}
 		// a pool's own windows stand in for the models' drawing on it,
 		// as the usage page shows them
 		for _, w := range provider.PooledWindows(q.Windows) {
-			s := quotaSpan{Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, Display: w.Display, Text: w.Text, Pool: w.Pool, Unit: w.Unit, Balance: w.Balance}
+			s := quotaSpan{Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, NotReadSince: w.NotReadSince, Display: w.Display, Text: w.Text, Pool: w.Pool, Unit: w.Unit, Balance: w.Balance}
 			if s.ResetsAt == nil && w.ResetSecs > 0 {
 				t := now.Add(time.Duration(w.ResetSecs) * time.Second)
 				s.ResetsAt = &t
@@ -565,6 +565,11 @@ func quotaCell(w quotaSpan, now time.Time) string {
 		// no cap is not 0% of one: a remote magpie's gateway key held to
 		// no limit (#1547) read "Limit 0%"
 		return name + " unlimited"
+	}
+	if w.NotReadSince != nil {
+		// started again since the reading kept for it: unknown, not 0%
+		// (plugins#1923)
+		return name + " " + muted.Render("reset "+w.NotReadSince.Local().Format("Jan 2 15:04")+", not read since")
 	}
 	cell := fmt.Sprintf("%s %.0f%%", name, w.Used)
 	if w.Balance != nil {
@@ -600,7 +605,9 @@ func quotaReadingCell(at, readAt *time.Time, ws []quotaSpan) string {
 		return ""
 	}
 	cell := "  " + muted.Render("as of "+at.Local().Format("Jan 2 15:04")+" (cached)")
-	if slices.ContainsFunc(ws, func(w quotaSpan) bool { return w.ResetsAt != nil && !w.ResetsAt.After(time.Now()) }) {
+	if slices.ContainsFunc(ws, func(w quotaSpan) bool {
+		return w.NotReadSince != nil || w.ResetsAt != nil && !w.ResetsAt.After(time.Now())
+	}) {
 		cell += muted.Render(" · expired window; current allowance unknown")
 	}
 	return cell

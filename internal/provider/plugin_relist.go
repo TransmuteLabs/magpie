@@ -129,6 +129,11 @@ func pluginListedIDsAndSources(ps []plugin.Provider, sources map[string][]string
 		ids := make(map[string]bool, len(p.Models))
 		for _, m := range p.Models {
 			ids[m.ID] = true
+			// and an id the model was listed by before is still its
+			// (plugin_former.go): a pick of it isn't of a model gone
+			for _, id := range m.Former {
+				ids[id] = true
+			}
 		}
 		// picks are of the ids the user lists them by (SetModelID)
 		id := PluginID(p.ID)

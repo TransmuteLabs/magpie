@@ -129,6 +129,17 @@ const KeyHeldCode = "gateway_key_held"
 // before the key was held; the remote's own card says why (errRemoteHeld).
 var errKeyHeld = errors.New("remote magpie holds this key to a budget, models or accounts")
 
+// errRemoteGroupsUntold is the card standing for a Remote magpie's cards
+// left out as no routing group here tells their providers: the Remote is
+// enabled for a group of its own, and a magpie before magpie_cards
+// doesn't say which providers the group reaches (huige545 on X, a
+// 0.1.4626 there). The groups' ids there follow in brackets.
+const errRemoteGroupsUntold = "remote magpie doesn't tell which providers its routing groups use, so their quotas aren't shown; update magpie on that computer"
+
+// remoteGroupsCard is the card id errRemoteGroupsUntold's card goes
+// under, after the remote's id ("office/~groups").
+const remoteGroupsCard = "~groups"
+
 // errRemoteUnreachable starts the error of a remote magpie that couldn't
 // be reached at all.
 const errRemoteUnreachable = "couldn't reach the remote magpie"
@@ -369,7 +380,10 @@ func remoteCards(ctx context.Context, p Provider, fresh bool) []SubscriptionQuot
 }
 
 func namedRemoteRead(p Provider, r remoteCardsRead) []SubscriptionQuota {
-	cards := namedRemoteCards(p, r.cards)
+	name := remoteName(p)
+	scope := remoteCardScope(p)
+	cards, hidden := namedRemoteCardsIn(p, scope, r.cards)
+
 	if r.err != "" && !r.goodAt.IsZero() {
 		for i := range cards {
 			at := r.goodAt
@@ -381,6 +395,12 @@ func namedRemoteRead(p Provider, r remoteCardsRead) []SubscriptionQuota {
 			cards[i].AsOf = &at
 			cards[i].ReadDeferred = false
 		}
+	}
+	if hidden && len(scope.untold) > 0 {
+		// cards left out as no group's providers are known: said, not
+		// silently gone (a Remote magpie before magpie_cards)
+		cards = append(cards, SubscriptionQuota{Provider: p.ID + "/" + remoteGroupsCard, Name: "Routing groups · " + name, Icon: "magpie", Kind: "subscription", From: name, Windows: []QuotaWindow{},
+			Error: errRemoteGroupsUntold + " (" + strings.Join(scope.untold, ", ") + ")"})
 	}
 	return cards
 }
@@ -394,11 +414,22 @@ func namedRemoteRead(p Provider, r remoteCardsRead) []SubscriptionQuota {
 // back to it (two magpies each the other's Remote) is left out, as a
 // model listed that way is (catalog.Loops).
 func namedRemoteCards(p Provider, cards []SubscriptionQuota) []SubscriptionQuota {
+	out, _ := namedRemoteCardsIn(p, remoteCardScope(p), cards)
+	return out
+}
+
+// namedRemoteCardsIn is namedRemoteCards in scope, and whether a card
+// was left out as of a provider scope doesn't want.
+func namedRemoteCardsIn(p Provider, scope cardScope, cards []SubscriptionQuota) ([]SubscriptionQuota, bool) {
 	name := remoteName(p)
-	wanted := remoteCardWanted(p)
 	out := make([]SubscriptionQuota, 0, len(cards))
+	hidden := false
 	for _, q := range cards {
-		if q.Provider == "" || catalog.Loops(q.Via) || !wanted(q.Provider) {
+		if q.Provider == "" || catalog.Loops(q.Via) {
+			continue
+		}
+		if !scope.wanted(q.Provider) {
+			hidden = true
 			continue
 		}
 		q.Windows = slices.Clone(q.Windows)
@@ -430,7 +461,7 @@ func namedRemoteCards(p Provider, cards []SubscriptionQuota) []SubscriptionQuota
 		}
 		out = append(out, q)
 	}
-	return out
+	return out, hidden
 }
 
 func remoteName(p Provider) string {
@@ -475,6 +506,10 @@ func refreshRemote(ctx context.Context, p Provider, card, user string) {
 	if card == remoteKeyCard {
 		remoteKeyCards(ctx, p, true, user)
 		return
+	}
+	if card == remoteGroupsCard {
+		// stands for no card there: every one is read again
+		card, user = "", ""
 	}
 	q := url.Values{}
 	if card != "" {

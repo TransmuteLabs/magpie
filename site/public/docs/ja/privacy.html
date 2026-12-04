@@ -222,6 +222,7 @@
 }</pre>
     </div>
     <p><code>MAGPIE_STATS_HOST</code> はカウントを別のホストへ送ります（テスト用で、設定するとソースからのビルドも送ります）。</p>
+    <p>magpie が起動する MCP サーバーと、エージェントの設定に書き込む MCP サーバーには、それ自身のテレメトリーを送らないよう求めます。どれにも <code>DO_NOT_TRACK=1</code> を、別の変数を読むサーバーには作者が示すその変数も設定します（chrome-devtools-mcp、codegraph など）。サーバーに自分で設定した値はそのまま残ります。<span class="ui">ライブラリ</span> → <span class="ui">MCP</span> → <span class="ui">詳細設定</span> → <span class="ui">サーバーのテレメトリーをオフ</span> をオフにすると、元どおり送ります。</p>
 
     <h2 id="files"><a class="anchor" href="#files">コンピューター上のファイル</a></h2>
     <div class="table-wrap"><table>
@@ -234,7 +235,7 @@
       <tr><td><code>partner-counts.json</code>（キャッシュフォルダー）</td><td>まだ送っていないパートナーの回数。最大 14 日分</td></tr>
     </table></div>
     <p><code>install-id</code> と <code>stats-sent</code> は magpie のフォルダーにあります。macOS と Linux では <code>~/.config/magpie</code>、Windows では <code>%USERPROFILE%\.config\magpie</code>、<code>$XDG_CONFIG_HOME</code> が設定されていれば <code>$XDG_CONFIG_HOME/magpie</code>、ポータブル版ではそのデータフォルダーです。<code>partner-counts.json</code> は <code>~/.cache/magpie</code>（<code>$XDG_CACHE_HOME/magpie</code>、ポータブル版ではデータフォルダーの <code>cache</code>）にあります。どれも削除できます。<code>install-id</code> を消すと次の送信で新しいランダムな ID が作られ、新しいユーザーとして数えられます。カウントをオフにすれば、どれも再び書かれません。</p>
-    <p>リクエストアーカイブ（<span class="ui">使用量</span>ページのリクエスト一覧の上にある<span class="ui">リクエストアーカイブ</span>スイッチ）は<b>既定でオフ</b>です。同期に S3 バケットがないときにオンにすると、ゲートウェイを通る各呼び出しのヘッダーと本文を、S3 アーカイブと同じようにシークレットを伏せて、magpie のフォルダーの <code>request-archive</code> に 1 呼び出し 1 ファイルで保存します。読めるのはあなたのユーザーだけです。上限は 1 GiB（settings.json の <code>requestArchiveLocalMB</code>）で、超えると古い呼び出しから削除します。このスイッチはこのコンピューターだけのもので、同期で別のコンピューターでオンになることはありません。S3 バケットがあるときはバケットに送られ（そちらも 1 GiB まで、<code>requestArchiveMB</code>。超えると古い呼び出しから削除します）、ここには何も書かれません。フォルダーはいつでも削除できます。</p>
+    <p>リクエストアーカイブ（<span class="ui">使用量</span>ページのリクエスト一覧の上にある<span class="ui">リクエストアーカイブ</span>スイッチ）は<b>既定でオフ</b>です。同期に S3 バケットも Azure Blob コンテナーもないときにオンにすると、ゲートウェイを通る各呼び出しのヘッダーと本文を、S3 アーカイブと同じようにシークレットを伏せて、magpie のフォルダーの <code>request-archive</code> に 1 呼び出し 1 ファイルで保存します。読めるのはあなたのユーザーだけです。上限は 1 GiB（settings.json の <code>requestArchiveLocalMB</code>）で、超えると古い呼び出しから削除します。このスイッチはこのコンピューターだけのもので、同期で別のコンピューターでオンになることはありません。バケットかコンテナーがあるときはそちらに送られ（そちらも 1 GiB まで、<code>requestArchiveMB</code>。超えると古い呼び出しから削除します）、ここには何も書かれません。フォルダーはいつでも削除できます。</p>
     <p>アプリは自分のしたことをログ <code>app.log</code> に書きます。macOS では <code>~/Library/Logs/magpie</code>、Windows では <code>%LOCALAPPDATA%\magpie\logs</code>、Linux では <code>~/.local/state/magpie</code> です（<a href="/docs/ja/start#log">magpie のログはどこにありますか？</a>）。読めるのはあなたのユーザーだけです。magpie がしたことと出会ったエラーを記録し、キー、プロンプト、返答は記録しません。あなたが送らない限り、このコンピューターから出ません。上限は 5 MiB で、古いもの 1 つ（<code>app.old.log</code>）を残します。いつでも削除できます。</p>
 
     <h2 id="site"><a class="anchor" href="#site">usemagpie.ai に見えるもの</a></h2>
@@ -260,6 +261,7 @@
 
     <h2 id="masking"><a class="anchor" href="#masking">プロバイダに送る内容のマスク</a></h2>
     <p>ここまでの節は magpie が自分で送るものです。エージェントが送る内容は選んだプロバイダに届きますが、<b>プライバシーマスク</b>はその中の秘密をこのコンピュータに留めます。<b>既定ではオフ</b>で、<span class="ui">設定</span> → <span class="ui">プライバシー</span> でオンにします。</p>
+    <p id="page-reader">エージェントが magpie の <code>web_fetch</code> ツールで読むページや、チャットページが読むページは、magpie 自身がダウンロードします。<span class="ui">設定</span> → <span class="ui">モデル</span> → <span class="ui">ウェブ検索</span> → <span class="ui">ページの読み取りに使う</span> でプラグインの検索 API を選ぶと、その API が代わりに読むため、ページの URL はそのベンダーに送られます。渡すのは公開アドレスの URL だけで、このコンピュータやネットワーク内のアドレスは決して渡さず、これまでどおり magpie 自身が読みます。</p>
     <figure class="figure">
       <img class="for-light" src="/img/masking-ja-light.png" width="1912" height="1038" loading="lazy" alt="観測 › マスク：7 日間でベンダーに渡さなかった値と、マスクしたリクエストごとの記録">
       <img class="for-dark" src="/img/masking-ja-dark.png" width="1912" height="1038" loading="lazy" alt="観測 › マスク：7 日間でベンダーに渡さなかった値と、マスクしたリクエストごとの記録">

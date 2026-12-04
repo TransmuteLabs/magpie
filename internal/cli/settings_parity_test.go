@@ -189,6 +189,7 @@ var cliForRoute = map[string]string{
 	"POST /api/provider/extension-options": "magpie plugin sdk provider-options",
 	"GET /api/claude/screens":              "magpie claude-code screen",
 	"GET /api/agent-models/{id}":           "magpie models",
+	"POST /api/agents/uninstall/{id}":      "magpie agents uninstall",
 	"GET /api/settings":                    "magpie settings list",
 	"POST /api/settings":                   "magpie settings set",
 	"POST /api/settings/account-discovery": "magpie accounts discovery",
@@ -222,6 +223,7 @@ var cliForRoute = map[string]string{
 	"POST /api/settings/https/ca":          "magpie https ca",
 	"POST /api/settings/https/import":      "magpie https import",
 	"POST /api/settings/https/remove":      "magpie https remove",
+	"POST /api/settings/https/trust":       "magpie https trust",
 	"POST /api/settings/mtls":              "magpie mtls on",
 	"POST /api/settings/mtls/issue":        "magpie mtls issue",
 	"POST /api/settings/mtls/revoke":       "magpie mtls revoke",
@@ -361,6 +363,8 @@ var notYet = map[string]string{
 	"POST /api/settings/login":                   S2, // api.go
 	"POST /api/settings/minimax-checkin":         S2, // api.go
 	"POST /api/settings/panel-shortcut":          W,  // api.go
+	"POST /api/settings/page-reader":             S2, // api.go
+	"POST /api/settings/panel-art":               W,  // api.go: the tray panel's Artifacts tab, turned off from the tab's menu
 	"POST /api/settings/plain-names":             S2, // api.go
 	"POST /api/settings/plugin-checkin":          S2, // api.go
 	"POST /api/settings/plugin-option":           S2, // api.go
@@ -424,6 +428,9 @@ var notYet = map[string]string{
 	"POST /api/gateway/restart":                  A,  // gateway_takeover.go
 	"POST /api/gateway/take-over":                A,  // gateway_takeover.go
 	"GET /api/groups/savings":                    U,  // group_savings.go: what each group's routing saved in 7 days, on its Routing card
+	"POST /api/groups/draft":                     W,  // group_draft.go: Smart create's draft, shown with its routing preview and saved only on Allow; `magpie group` saves one
+	"GET /api/groups/draft":                      W,  // group_draft.go: how far a Smart create draft under way has got, polled while it waits
+	"GET /api/groups/saved":                      U,  // group_savings.go: what every group saved over a period, in the sidebar, the tray panel and over the Routing groups page
 	"GET /api/importapps":                        P,  // importapps.go
 	"GET /api/importapps/discovery":              P,  // importapps.go
 	"POST /api/importapps":                       P,  // importapps.go
@@ -453,11 +460,15 @@ var notYet = map[string]string{
 	"GET /api/library/rtk":                       L,  // library.go
 	"GET /api/library/share/state":               L,  // library_share.go: what is shared from here; the market has no command yet
 	"GET /api/library/skill":                     L,  // library.go
+	"GET /api/library/check/skills":              L,  // library.go: the skill check's findings; no command yet
 	"POST /api/library/bili":                     L,  // library.go
 	"POST /api/library/bili/install":             L,  // library.go
 	"POST /api/library/bili/settings":            L,  // library.go
 	"POST /api/library/bili/update":              L,  // library.go
 	"POST /api/library/market/about":             L,  // library.go
+	"POST /api/library/check/market":             L,  // library.go: a market skill's check before it is added
+	"GET /api/library/check/servers":             L,  // library.go: the MCP server check's findings; no command yet
+	"POST /api/library/check/market-server":      L,  // library.go: a market MCP server's check before it is added
 	"POST /api/library/market/translate":         L,  // library.go: Discover's descriptions in the GUI's language
 	"POST /api/library/mcp-account":              L,  // library.go
 	"POST /api/library/mcp-icon":                 W,  // library.go: the picture comes from the window's file picker
@@ -480,6 +491,8 @@ var notYet = map[string]string{
 	"POST /api/library/share/{action}":           L,  // library_share.go: share, unshare, the market and likes; no command yet
 	"POST /api/library/skills/check":             L,  // library.go
 	"POST /api/library/skills/probe":             L,  // library.go
+	"GET /api/library/download":                  W,  // library.go: the bar of a download the window started
+	"POST /api/library/download/cancel":          W,  // library.go: that bar's x
 	"POST /api/library/plugins/probe":            L,  // library.go
 	"POST /api/library/subagents/probe":          L,  // library.go
 	"POST /api/library/commands/probe":           L,  // library.go
@@ -563,6 +576,10 @@ var notYet = map[string]string{
 	"POST /api/qianwen/{id}/signin":              P,  // providers.go
 	"POST /api/qianwen/{id}/signin/cancel":       P,  // providers.go
 	"POST /api/qianwen/{id}/signout":             P,  // providers.go
+	"POST /api/opencode/signin":                  P,  // providers.go
+	"GET /api/opencode/signin":                   P,  // providers.go
+	"POST /api/opencode/signin/cancel":           P,  // providers.go
+	"POST /api/opencode/signout":                 P,  // providers.go
 	"POST /api/mistral/signin":                   P,  // providers.go
 	"GET /api/mistral/signin/{id}":               P,  // providers.go
 	"POST /api/mistral/signin/{id}/cancel":       P,  // providers.go

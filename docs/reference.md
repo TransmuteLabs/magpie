@@ -98,6 +98,7 @@ line; agents connected to magpie lose it when it quits.
 | Agent        | File                              | Fields          |
 | ------------ | --------------------------------- | --------------- |
 | Claude Code  | `~/.claude/settings.json`         | provider, model, opus/sonnet/haiku/fable, auto mode, sign-in (through magpie) |
+| cc-haha (Claude Code Haha) | `cc-haha/providers.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` | model (cc-haha's own Magpie preset as a provider entry: the gateway's address, no key, the model as main and each tier, each model's window and reply limit; made the active provider. What was active, and a Magpie entry of your own as it was, put back on Disconnect; start a new session to use it). Library: Claude Code's `CLAUDE.md`, skills and `~/.claude.json`, which cc-haha reads too |
 | Claude Desktop | `Claude/` + `Claude-3p/configLibrary/` in `~/Library/Application Support` (`%LOCALAPPDATA%` on Windows, `~/.config` on Linux). A Desktop installed as an MSIX package on Windows keeps them in its package instead (`%LOCALAPPDATA%\Packages\Claude_<publisher>\LocalCache\Local`, or `AnthropicPBC.Claude_<publisher>` for the Store's package, its own data in `LocalCache\Roaming\Claude`). Desktop 2.31226 and later, packaged, reads the real `%LOCALAPPDATA%\Claude-3p` instead, so for a packaged Desktop magpie writes both ([`desktopdir`](../internal/desktopdir/desktopdir.go)) | provider (its third-party gateway mode: Code and Cowork on magpie, no Anthropic sign-in; restart Desktop), opus/sonnet/haiku/fable, subagent model and subagent effort (magpie's settings, applied by the gateway to subagent tool turns; no restart) |
 | Codex        | `~/.codex/config.toml`            | provider, model, effort |
 | Gemini CLI   | `~/.gemini/settings.json`, `~/.gemini/.env` | auth, model |
@@ -171,6 +172,7 @@ line; agents connected to magpie lose it when it quits.
 | Tuanjie Cowork | `~/.codely/settings.json` | model (a `magpie` entry in `customModelProviders`, the gateway's `/v1` with Cowork's own key, and a `magpie` entry in `customModels` on `wireApi` `chat`; the user's providers and models kept; pick "<model> (magpie)" in Cowork's model menu once, restarting Cowork if it isn't listed yet) |
 | NewMax       | `newmax.db` (SQLite, the row `app` of its `settings` table) in `$NEWMAX_USER_DATA_DIR`, else `~/.newmax` (every OS) | provider (a `magpie-gateway` entry in its `providers` and `providerOrder`, magpie's models in its model picker; the rest of the row kept byte for byte; refused while NewMax runs, as it writes its settings back whenever one changes) |
 | PopAgent     | the data `providerSettings.document` in its defaults domain `ai.popagent.app` (macOS; the account's own, whatever HOME says) | provider (a custom provider with a fixed id, keyless at `<gateway>/agent/popagent/v1`, magpie's models in its model picker; the rest of the document kept byte for byte; refused while PopAgent runs, as it writes its providers back whenever one changes in it) |
+| Tinycast     | the data `aiConnections` in its defaults domain `com.abueammar.tinycast` (macOS; the account's own, whatever HOME says) | provider (an `openAICompatible` connection with a fixed id, keyless at `<gateway>/agent/tinycast/v1`, magpie's models with their reasoning levels in its AI chat's model picker; the user's connections kept byte for byte; Tinycast reads it at start, so the row offers a Restart) |
 | PI-Desktop   | `pi.sqlite` (SQLite, its `providers` table; the key in `secrets/`, AES-256-GCM under `secrets/.machine-key`) in `$PI_DESKTOP_DATA_DIR`, else the data root of `PI-Desktop/storage-location.json` in the app data folder (`~/Library/Application Support`, `%APPDATA%`, `$XDG_CONFIG_HOME` or `~/.config`), else `~/.pi-desktop` | provider (a `magpie` row on Chat Completions at the gateway's `/v1` with PI-Desktop's own key, magpie's models in its `config_json`; the user's name, on/off and other settings of the row kept; a running PI-Desktop lists it once restarted) |
 | LiveAgent    | `config.json` (JSONC, K-brain's) in `$LIVEAGENT_HOME`, else `$K_BRAIN_HOME`, else the folder `~/.liveagent/data-dir.json` points to, else `~/.liveagent` (every OS) | provider (`magpie`, `magpie-responses` and `magpie-anthropic` entries in its `providers`, each model on the one of the API it is served on natively: Chat Completions and Responses at the gateway's `/v1` as OpenAI providers whose request format the user can switch in LiveAgent and magpie keeps, Anthropic Messages at its root; magpie's models in its model picker; a model or provider of magpie's deleted in LiveAgent stays out; a default still K-brain's own demo model becomes magpie's first; refused while LiveAgent or its `k-brain` backend runs, as it writes its settings back whenever one changes) |
 | T3 Code      | `~/.t3/userdata/settings.json` (`$T3CODE_HOME/userdata`) | provider (a `magpie` provider instance on Claude Code, magpie's models as its custom models; a `magpie-codex` instance on Codex, whose `launchArgs` are Codex's own `-c` overrides to magpie and a `magpie-codex-models.json` catalog beside the settings. The harness is picked in T3's model picker) |
@@ -1094,6 +1096,42 @@ unencrypted key, in one file or several. It is kept in
 `~/.config/magpie/https` and read again when it changes; Remove goes back
 to magpie's CA. `--tls-cert` comes before both. A page open from another
 computer can't turn HTTPS on or off under itself.
+
+**HTTPS for apps on this computer.** Some apps take only an `https://`
+base URL (eachg0 on X). With HTTPS on, this computer calls magpie at
+`https://localhost:<port>` as well as `http://` (Settings shows the
+address under This computer, with Copy). Turn on Trust on this computer
+(or `magpie https trust`) and the system trusts it, after its own prompt:
+
+- macOS: the login keychain, trusted for SSL in your own trust settings;
+  macOS asks for your password. Safari, Chrome, Apple's `curl`, Go
+  programs and apps on Apple's TLS take it.
+- Windows: your own Root certificates; Windows asks you to confirm. Edge,
+  Chrome and Go programs take it. Windows' `curl.exe` still needs
+  `--ssl-no-revoke`.
+- Linux: the system's certificates (`update-ca-certificates`, or
+  `update-ca-trust`), as root through the desktop's password prompt
+  (pkexec); without one, Settings and `magpie https` show the `sudo`
+  command to run. OpenSSL, `curl`, Python's `ssl` and Go programs take it.
+
+Node apps (Claude Code among them) keep their own list: once trusted,
+Settings shows `NODE_EXTRA_CA_CERTS=<file>` to copy. Python's `requests`
+reads certifi's list, not the system's: give it `REQUESTS_CA_BUNDLE`.
+
+What is trusted is a CA of its own, made on that click
+(`~/.config/magpie/mtls/local-ca.pem`), not the CA other computers trust.
+It is name-constrained: it can sign only server certificates, only for
+`localhost` and its subdomains, this computer's own name (and its `.local`
+name; a name such as `dev` that is a public suffix is left out),
+loopback and the private address ranges (10/8, 172.16/12, 192.168/16,
+100.64/10, 169.254/16, fc00::/7, fe80::/10). A certificate it signed for
+any other name or address, or for anything but a server, fails
+verification. Settings and `magpie https` show its SHA-256. Only this
+computer's connections to those names get its certificate; other
+computers, WSL included, get the one above. Turning it off (`magpie https
+untrust`) takes it out of the system and deletes it and its key. A Node
+app here given `NODE_EXTRA_CA_CERTS=magpie-ca.crt` before trusting needs
+the new file named instead.
 
 **Client certificates (mTLS).** A magpie open to the internet can also
 ask every other computer for a client certificate it issued itself
@@ -4554,7 +4592,7 @@ magpie web                      # the app's window in a browser (WSL, a server o
                                 # (behind a reverse proxy, MAGPIE_WEB_URL=https://<the page there> prints the link through it)
 magpie serve                    # the gateway alone, no window; --web[=host:port] serves the page too, from the same process
                                 # --tls-cert <file> --tls-key <file>: https:// for other computers (see HTTPS under sharing)
-magpie https                    # https:// for other computers: on, off, import <files>, remove, ca [--out]
+magpie https                    # https://: on, off, trust, untrust (this computer), import <files>, remove, ca [--out]
 magpie mtls                     # other computers need a client certificate magpie issued: on, off, issue <device>, revoke <device>, list
 magpie daemon install           # run magpie serve as a service (systemd, launchd); --web, --lan, --addr serve the page too; --tls-cert/--tls-key, --no-tls
 magpie ls                       # list every agent and its current settings
@@ -4735,6 +4773,8 @@ the gateway runs. Choose one of these:
   Synology.
 - **S3**: a bucket on AWS S3, Cloudflare R2, Backblaze B2, MinIO, Garage, a
   NAS or any other S3-compatible server.
+- **Azure Blob**: a container in an Azure Storage account, reached with the
+  container's SAS URL or the account key.
 - **GitHub**: an existing repository, using a fine-grained token
   with Contents read and write permission. The repository must be private:
   sync refuses a public one, whose history would give anyone every sealed version.
@@ -4759,6 +4799,7 @@ magpie webdav on https://dav.jianguoyun.com/dav/ user=me@example.com
 magpie s3 on s3://my-bucket/magpie endpoint=https://<account>.r2.cloudflarestorage.com access-key-id=…
 magpie s3 on s3://backups endpoint=http://nas.local:9000 path-style=yes access-key-id=…
 magpie s3                       # where it syncs to and how the last sync went; magpie s3 now, off
+magpie azure on https://<account>.blob.core.windows.net/<container>/magpie
 magpie github on github://owner/private-backups/settings branch=main
 magpie github                   # where it syncs to and how the last sync went; magpie github now, off
 ```
@@ -4786,6 +4827,25 @@ For S3:
   repeated continuation token, or a listing still truncated after 100 pages,
   reports a sync error and keeps previously downloaded usage days in place.
 
+For Azure Blob:
+
+- Settings → Sync → **Azure Blob** takes the container's SAS URL, pasted
+  whole (Storage account → Containers → the container → Shared access
+  tokens). Give the SAS Read, Add, Create, Write, Delete and List. The
+  account key goes under **Advanced** instead.
+- `magpie azure on <the container's URL>` asks for the SAS token (the
+  whole SAS URL is taken too) or the account key. Neither is accepted in
+  a command line. The one saved is used only with the storage account it
+  was given for.
+- `endpoint=` is for another Azure cloud, or for the emulator
+  (`http://127.0.0.1:10000/devstoreaccount1`). The container must already
+  exist.
+- Writes are conditional, as on S3. Shared usage is reconciled only after
+  a complete listing: a repeated marker, or a listing still unfinished
+  after 100 pages, reports a sync error.
+- With sync on Azure Blob, the request archive goes to the container, as
+  it does to an S3 bucket.
+
 For GitHub:
 
 - Create the repository before enabling sync. Leaving Branch empty uses its
@@ -4801,7 +4861,7 @@ For GitHub:
   the GitHub token. The token and sync connection settings stay on each computer.
 - The file limit is 64 MiB. Repository history retains encrypted old versions,
   including usage files if sharing is enabled.
-- Switching between WebDAV, S3 and GitHub keeps the other services' settings
+- Switching between WebDAV, S3, Azure Blob and GitHub keeps the other services' settings
   and credentials for switching back; one service syncs at a time.
 
 ## OTLP export

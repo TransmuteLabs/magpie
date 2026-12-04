@@ -222,6 +222,7 @@
 }</pre>
     </div>
     <p><code>MAGPIE_STATS_HOST</code> 会把计数发到另一个主机（用于测试，设置后源码构建也会发送）。</p>
+    <p>magpie 启动的、或写进 agent 配置的 MCP 服务器，会被要求不发送它们自己的遥测：每个都设置 <code>DO_NOT_TRACK=1</code>，服务器另读自己的变量时也设置作者写明的那个（chrome-devtools-mcp、codegraph 等）。你在服务器上自己设的值会保留。关掉 <span class="ui">资源库</span> → <span class="ui">MCP</span> → <span class="ui">高级</span> → <span class="ui">关闭服务器遥测</span>，它们就照原样发送。</p>
 
     <h2 id="files"><a class="anchor" href="#files">本机上的文件</a></h2>
     <div class="table-wrap"><table>
@@ -234,7 +235,7 @@
       <tr><td><code>partner-counts.json</code>（缓存文件夹）</td><td>还没发送的合作伙伴次数，最多保留 14 天</td></tr>
     </table></div>
     <p><code>install-id</code> 和 <code>stats-sent</code> 在 magpie 的文件夹里：macOS 和 Linux 上是 <code>~/.config/magpie</code>，Windows 上是 <code>%USERPROFILE%\.config\magpie</code>，设置了 <code>$XDG_CONFIG_HOME</code> 时是 <code>$XDG_CONFIG_HOME/magpie</code>，便携版则在它的数据文件夹里。<code>partner-counts.json</code> 在 <code>~/.cache/magpie</code>（或 <code>$XDG_CACHE_HOME/magpie</code>，便携版数据文件夹里的 <code>cache</code>）。这些文件都可以删：删掉 <code>install-id</code> 后，下次发送会生成新的随机 ID，你会被算作新用户；关掉计数后，它们都不会再写入。</p>
-    <p>请求存档（<span class="ui">用量</span>页请求列表上方的<span class="ui">请求存档</span>开关）<b>默认关闭</b>。同步没有 S3 存储桶时打开它，每次经过网关的调用的请求头和正文会存到 magpie 文件夹里的 <code>request-archive</code>，一次调用一个文件，只有你的用户能读，密钥按 S3 存档同样的方式遮掉。它最多占 1 GiB（settings.json 里的 <code>requestArchiveLocalMB</code>），超过后先删最早的调用。这个开关只属于这台电脑，同步不会在别的电脑上把它打开。有 S3 存储桶时调用存到桶里（桶里同样最多 1 GiB，<code>requestArchiveMB</code>，超过时先删除最早的），这里不写任何东西。这个文件夹随时可以删。</p>
+    <p>请求存档（<span class="ui">用量</span>页请求列表上方的<span class="ui">请求存档</span>开关）<b>默认关闭</b>。同步没有 S3 存储桶或 Azure Blob 容器时打开它，每次经过网关的调用的请求头和正文会存到 magpie 文件夹里的 <code>request-archive</code>，一次调用一个文件，只有你的用户能读，密钥按 S3 存档同样的方式遮掉。它最多占 1 GiB（settings.json 里的 <code>requestArchiveLocalMB</code>），超过后先删最早的调用。这个开关只属于这台电脑，同步不会在别的电脑上把它打开。有存储桶或容器时调用存到那里（那里同样最多 1 GiB，<code>requestArchiveMB</code>，超过时先删除最早的），这里不写任何东西。这个文件夹随时可以删。</p>
     <p>应用会把它做了什么写进日志 <code>app.log</code>：macOS 上在 <code>~/Library/Logs/magpie</code>，Windows 上在 <code>%LOCALAPPDATA%\magpie\logs</code>，Linux 上在 <code>~/.local/state/magpie</code>（见 <a href="/docs/zh/start#log">magpie 的日志在哪里？</a>），只有你的用户能读。它记下 magpie 做了什么和遇到的错误，从不记密钥、提示词或回复，除非你发出去，否则只留在你的电脑上。它最多 5 MiB，另留一个更早的 <code>app.old.log</code>。随时可以删。</p>
 
     <h2 id="site"><a class="anchor" href="#site">usemagpie.ai 能看到什么</a></h2>
@@ -260,6 +261,7 @@
 
     <h2 id="masking"><a class="anchor" href="#masking">发给供应商的内容脱敏</a></h2>
     <p>上面几节讲的是 magpie 自己发出的东西。你的 Agent 发出的内容会去往你选的供应商，<b>隐私脱敏</b>让其中的密钥留在这台电脑上。它<b>默认关闭</b>，在 <span class="ui">设置</span> → <span class="ui">隐私</span> 里打开。</p>
+    <p id="page-reader">Agent 用 magpie 的 <code>web_fetch</code> 工具读取的网页、聊天页读取的网页，都由 magpie 自己下载。如果你在 <span class="ui">设置</span> → <span class="ui">模型</span> → <span class="ui">联网搜索</span> → <span class="ui">网页读取方式</span> 里选了插件提供的搜索 API，就改由它读取，网页的 URL 会发给它的供应商。只有公网地址的 URL 会交出去；本机或局域网里的地址从不发出，仍由 magpie 自己读取。</p>
     <figure class="figure">
       <img class="for-light" src="/img/masking-zh-light.png" width="1912" height="1038" loading="lazy" alt="观测 › 脱敏：7 天里没让厂商看到的值，以及每个被脱敏的请求">
       <img class="for-dark" src="/img/masking-zh-dark.png" width="1912" height="1038" loading="lazy" alt="观测 › 脱敏：7 天里没让厂商看到的值，以及每个被脱敏的请求">

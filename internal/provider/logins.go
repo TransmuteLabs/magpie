@@ -84,8 +84,9 @@ type Login struct {
 	OffUntil            *time.Time `json:"offUntil,omitempty"`
 	ExtensionGeneration string     `json:"extensionGeneration,omitempty"`
 
-	// first is the saved Claude account served in the place of Claude
-	// Code's own while it is signed out (claudeStandIn).
+	// first is the saved account served in the place of the agent's own
+	// while it is signed out: Claude's (claudeStandIn), or a Codex one
+	// kept access token only (codexStandIn).
 	first bool
 	// home is the other Codex folder a ChatGPT account is signed in to
 	// in, Codex's own there (codexHomeLogins): not one to switch ~/.codex to.
@@ -924,9 +925,10 @@ func claudeSignedInUser(plan, statusPlan, status string) (user string, acct map[
 // are served beside the account the agent is signed in to, and there is
 // none.
 func savedButSignedOut() []Exclusion {
+	ls := readLogins()
 	saved := map[string]int{}
 	users := map[string][]string{}
-	for _, l := range readLogins() {
+	for _, l := range ls {
 		saved[l.Agent]++
 		users[l.Agent] = append(users[l.Agent], l.User)
 	}
@@ -939,6 +941,13 @@ func savedButSignedOut() []Exclusion {
 		}
 		if _, ok := liveLogin(a); ok {
 			continue
+		}
+		// Codex signed out, an account kept access token only is served
+		// in its place, the others on behind it (codexStandIn, #6141)
+		if a == "codex" {
+			if _, ok := codexStandIn(ls); ok {
+				continue
+			}
 		}
 		n := "1 account is"
 		if saved[a] > 1 {
@@ -1421,6 +1430,13 @@ func legacyBuiltinLoginsContext(ctx context.Context, agent string) []Login {
 		// signed-out one too, which the row then says is signed out
 		standIn = claudeListed(ls)
 	}
+	codexFirst := ""
+	if _, ok := active["codex"]; !ok {
+		// the one codexStandInAccount lists the provider on
+		if l, ok := codexStandIn(ls); ok {
+			codexFirst = l.User
+		}
+	}
 	back := map[string]string{}
 	for a, user := range active {
 		// only where magpie goes back to it (returnsToFirst): a return
@@ -1434,7 +1450,8 @@ func legacyBuiltinLoginsContext(ctx context.Context, agent string) []Login {
 			continue
 		}
 		using := strings.EqualFold(active[l.Agent], l.User)
-		first := l.Agent == "claude" && strings.EqualFold(standIn, l.User)
+		first := l.Agent == "claude" && strings.EqualFold(standIn, l.User) ||
+			l.Agent == "codex" && strings.EqualFold(codexFirst, l.User)
 		lg := Login{Agent: l.Agent, User: l.User, Plan: l.Plan, Seen: l.Seen, Active: using, On: using || first || l.On,
 			Paused: (using || first) && pausedOwn(ls, l.Agent, l.User), first: first}
 		lg.OffUntil = offUntilOf(l, lg.On && !lg.Paused)

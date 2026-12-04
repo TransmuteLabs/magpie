@@ -202,6 +202,11 @@ applies:
   fixed or filed before the merge.
 - **Docs match the source.** A reference is checked against the code it
   links, and every link must resolve (#889).
+- **Nothing a review found is merged as is.** A PR whose own new test
+  fails is not merged, and a problem a review names is fixed first, or
+  gets an issue in the same merge. "Left as is" in a merge body is neither
+  (#846's known-wrong translations, plugins#1183's untested tool loop,
+  plugins#1949's header comment, fixed after in plugins 39cb7b7b).
 - **Keep the PR to its goal.** Unrelated tests and refactors go in a PR of
   their own. Comments name functions, not line numbers. Fixture names match
   what they stand for (#901).
@@ -218,6 +223,7 @@ applies:
 - Use no native `<select>`. Dropdowns use the app's own menu (`openProtoMenu`).
 - A click never scrolls the page (`scrollOnPurpose`).
 - Don't use colored left-border stripes. Mark state with a dot or a swatch.
+- A segmented control with an off state puts Off (or Paused, Hide) first, after only a default Automatic, and On last, on the right, as a macOS switch does (`segsOO` for a plain one). `settings-off-on-order.test.cjs` reads every one in every Settings tab (LeiCheng42 on X).
 - A glyph drawn beside words has its ink centred in its own box: the path is drawn so its stroked bounds' middle is the viewBox's middle, within 0.1 of 16 units. Then the row's `align-items: center` lines it up with the text, the same for every glyph. Don't nudge one spot with `translateY` or a margin; shift the path itself (every absolute y). `icon-text-align.test.cjs` measures every glyph beside words on five pages, in both engines and en, zh and ja, and names the offenders; a glyph drawn off its middle on purpose goes in its `ALLOW` with why. About 33 commits since 09-01 fixed one icon's alignment at a time before this rule (the owner, 11-23).
 - An icon beside words that run to two or more lines, standing taller than it, meets the top of the first line's capitals; it is not centred on the column. Centred, each row's icon sits at its own height beside its first line, and a list of rows with one, two and four lines looks uneven (Plugins › Installed). Beside one line it stays centred. Don't set this per page: `app.css`'s shared rule after `.row .sub` puts a row's `.ic`, `.pm-logo` or `.ag-handle` and its `.who` at the row's top when the `.who` has a `.sub` line (or models under it); a row with no icon keeps its `.who` centred, as a `.sub` can rest out of sight (Settings' hints) and leave one line beside a taller control (`settings-name-centre.test.cjs`). A new row kind uses those classes or joins that rule. `icon-text-top.test.cjs` finds every icon beside words by geometry on eleven pages, in both engines, all five languages and at 1180px and 420px, and names each offender with its offset; a pair drawn otherwise on purpose goes in its `ALLOW` with why (the owner, 11-28: 「靠文字顶部对齐」, 「要把它变成一个强制的代码规范」).
 

@@ -165,7 +165,18 @@ function periodHours(p) {
   const n = m ? +m[1] : 0;
   return n >= 1 && n <= HOURS_MAX ? n : 0;
 }
-const keptPeriod = (id) => PERIODS.some(([p]) => p === id) || periodHours(id) > 0;
+const keptPeriod = (id) => PERIODS.some(([p]) => p === id) || periodHours(id) > 0 || usagePins.includes(id);
+// The Custom menu's spans, each of which can be shown as a tab beside the
+// presets (iXerol on X), kept on this device. A span's days are counted
+// each time it is read: a tab of This month is the month it is then, not
+// the one it was pinned in. periodPin is the span the period is, while
+// period is still the days it was read as (periodPinned); a period set
+// any other way (a route from Routing, the tray's link) leaves it.
+const PIN_TAB = "M6 2.5h4M7 2.5v4.2L5 9.5h6L9 6.7V2.5M8 9.5v4";
+const QUICKS = [["yesterday", "Yesterday"], ["month", "This month"], ["lastmonth", "Last month"], ["90d", "90 days"]];
+let usagePins = [], periodPin = "", periodPinned = "";
+try { const v = JSON.parse(localStorage.getItem("magpie.usagePins") || "[]"); usagePins = QUICKS.map(([id]) => id).filter((id) => v.includes(id)); } catch {}
+const pinOn = () => !!periodPin && period === periodPinned;
 const hoursName = (n) => (n === 1 ? t("Last hour") : t("Last {n} hours", { n }));
 try { const v = localStorage.getItem("magpie.usagePeriod"); if (keptPeriod(v)) period = v; } catch {}
 
@@ -185,6 +196,7 @@ const usageZoneQ = () => (usageZone() ? "&tz=" + encodeURIComponent(usageZone())
 // period and tab the page is on, whether a pick or the timer asked for it.
 let usageRead = 0;
 async function loadUsage(asked, range) {
+  pinNow();
   renderUsageTab();
   renderUsageEvery(); // the refresh's tooltip says what it reads on this tab
   // only the Overview shows the allowances: the page opened on another
@@ -239,15 +251,20 @@ function quotaReading(p) {
 function renderPeriod(loading) {
   const seg = $("#period");
   seg.replaceChildren();
-  for (const [id, name] of PERIODS) {
-    const b = el("button", "opt" + (id === period ? " on" : ""), t(name));
+  // the spans shown as tabs go before All; a right-click on the strip
+  // picks them, as the Custom menu's pin does
+  const on = pinOn() ? periodPin : period;
+  for (const [id, name] of [...PERIODS.slice(0, -1), ...QUICKS.filter(([id]) => usagePins.includes(id)), PERIODS.at(-1)]) {
+    const b = el("button", "opt" + (id === on ? " on" : ""), t(name));
     b.disabled = !!loading;
+    if (quickSpan(id)) b.title = rangeName(quickSpan(id));
     b.onclick = () => { for (const x of seg.querySelectorAll(".opt")) x.classList.toggle("on", x === b); slide(seg, "period"); pickPeriod(id); };
     seg.append(b);
   }
+  seg.oncontextmenu = (e) => { e.preventDefault(); openPins(e.target.closest(".opt") || seg); };
   // days of the reader's own (#1492): the last opt names them once picked,
   // and opens the range menu to pick them, or others
-  const range = periodDays(period);
+  const days = periodDays(period), range = pinOn() ? null : days;
   // hours other than the 24 the preset has name the same chip
   const hours = PERIODS.some(([id]) => id === period) ? 0 : periodHours(period);
   const b = el("button", "opt range-opt" + (range || hours ? " on" : ""));
@@ -261,7 +278,9 @@ function renderPeriod(loading) {
   b.onclick = () => {
     if (b.classList.contains("open")) return closeProtoMenu();
     // on a phone the strip is hidden behind the head's menu, which opens it
-    openRangeMenu(b.offsetParent ? b : $("#usageRangeMenu"), range, hours, (from, to) => {
+    const at = b.offsetParent ? b : $("#usageRangeMenu");
+    openRangeMenu(at, days, hours, (from, to, id) => {
+      if (usagePins.includes(id)) return pickPeriod(id);
       const picked = periodDays(from + ".." + to);
       for (const x of seg.querySelectorAll(".opt")) x.classList.toggle("on", x === b);
       b.lastChild.textContent = rangeName(picked);
@@ -274,7 +293,7 @@ function renderPeriod(loading) {
       b.lastChild.textContent = hoursName(n);
       slide(seg, "period");
       pickPeriod("last:" + n + "h");
-    });
+    }, () => openPins(at));
   };
   seg.append(b);
   slide(seg, "period");
@@ -314,8 +333,11 @@ function renderPeriod(loading) {
 }
 
 function pickPeriod(id) {
-  period = id; ledDay = ""; ledOffset = 0;
+  period = periodOf(id); ledDay = ""; ledOffset = 0;
   if (keptPeriod(id)) try { localStorage.setItem("magpie.usagePeriod", id); } catch {}
+  // the allowances aren't read again for a range (loadUsage), but their
+  // credits a day are drawn for it: drawn again now (#8876)
+  if (quotas) renderQuotas(true);
   loadUsage(false, true).catch((e) => status(e.message, "err"));
 }
 
@@ -329,6 +351,48 @@ function rangeName({ from, to, fromAt = "", toAt = "" }) {
   if (!fromAt && !toAt) return from === to ? name(from) : name(from) + " – " + name(to);
   const end = from === to ? toAt || "24:00" : name(to) + (toAt ? " " + toAt : "");
   return name(from) + " " + (fromAt || "00:00") + " – " + end;
+}
+// quickSpan: a span of the Custom menu's, as days counted now
+function quickSpan(id) {
+  const now = new Date();
+  now.setHours(12, 0, 0, 0);
+  const back = (n) => { const d = new Date(now); d.setDate(d.getDate() - n); return d; };
+  const s = {
+    yesterday: [back(1), back(1)],
+    month: [new Date(now.getFullYear(), now.getMonth(), 1, 12), now],
+    lastmonth: [new Date(now.getFullYear(), now.getMonth() - 1, 1, 12), new Date(now.getFullYear(), now.getMonth(), 0, 12)],
+    "90d": [back(89), now],
+  }[id];
+  return s ? { from: dayKeyOf(s[0]), to: dayKeyOf(s[1]) } : null;
+}
+// periodOf: the period id stands for, a span shown as a tab as its days
+function periodOf(id) {
+  const r = usagePins.includes(id) && quickSpan(id);
+  periodPin = r ? id : "";
+  return (periodPinned = r ? r.from + ".." + r.to : id);
+}
+// pinNow: a span shown as a tab read again has its days counted again,
+// a day or a month having turned over since
+function pinNow() {
+  if (!pinOn() || !usagePins.includes(periodPin)) return;
+  const p = periodOf(periodPin);
+  if (p !== period) { period = p; ledDay = ""; ledOffset = 0; }
+}
+if (usagePins.includes(period)) period = periodOf(period);
+// openPins: which of the Custom menu's spans are tabs too. Pinning the
+// span the page is on lights its tab.
+function openPins(anchor) {
+  openProtoMenu(anchor, QUICKS.map(([v, name]) => ({ v, name, note: "" })), [...usagePins], (ids) => {
+    usagePins = ids;
+    try { localStorage.setItem("magpie.usagePins", JSON.stringify(ids)); } catch {}
+    if (!ids.includes(periodPin)) periodPin = "";
+    const hit = !pinOn() && ids.find((id) => { const r = quickSpan(id); return period === r.from + ".." + r.to; });
+    if (hit) {
+      periodOf(hit);
+      try { localStorage.setItem("magpie.usagePeriod", hit); } catch {}
+    }
+    renderPeriod($("#view-usage").classList.contains("loading"));
+  }, "Show as tabs");
 }
 // typedTime reads a time typed into the range menu, "9:30", "0930" or "09:30",
 // as "09:30"; "" when empty, null when it isn't one. The end's "24:00" is
@@ -428,8 +492,9 @@ function noCallsIn(p) {
 // spans a click away, and a month to pick the first day on, then the last.
 // Days after today can't be picked. choose gets the two days, in order.
 // hours is the last N hours the page is on, 0 when it is not; chooseHours
-// gets N from the row at the menu's top.
-function openRangeMenu(anchor, current, hours, choose, chooseHours) {
+// gets N from the row at the menu's top; pins, the pin at the spans' end,
+// which of them are tabs.
+function openRangeMenu(anchor, current, hours, choose, chooseHours, pins) {
   closeProtoMenu();
   const today = dayKeyOf(new Date());
   let start = null; // the first day clicked, waiting for the last
@@ -440,22 +505,23 @@ function openRangeMenu(anchor, current, hours, choose, chooseHours) {
   box.setAttribute("aria-label", t("Pick days"));
   const head = el("div", "pm-head");
   const quick = el("div", "rm-quick");
-  const span = (from, to) => ({ from: dayKeyOf(from), to: dayKeyOf(to) });
-  const now = new Date();
-  now.setHours(12, 0, 0, 0);
-  const back = (n) => { const d = new Date(now); d.setDate(d.getDate() - n); return d; };
-  const quicks = [
-    ["Yesterday", span(back(1), back(1))],
-    ["This month", span(new Date(now.getFullYear(), now.getMonth(), 1, 12), now)],
-    ["Last month", span(new Date(now.getFullYear(), now.getMonth() - 1, 1, 12), new Date(now.getFullYear(), now.getMonth(), 0, 12))],
-    ["90 days", span(back(89), now)],
-  ];
-  for (const [name, r] of quicks) {
-    const b = el("button", "rm-span" + (current && current.from === r.from && current.to === r.to ? " on" : ""), t(name));
+  for (const [id, name] of QUICKS) {
+    const r = quickSpan(id);
+    const b = el("button", "rm-span" + (current && !current.fromAt && !current.toAt && current.from === r.from && current.to === r.to ? " on" : ""), t(name));
     b.type = "button";
     b.title = rangeName(r);
-    b.onclick = (e) => { e.stopPropagation(); closeProtoMenu(); choose(r.from, r.to); };
+    b.onclick = (e) => { e.stopPropagation(); closeProtoMenu(); choose(r.from, r.to, id); };
     quick.append(b);
+  }
+  if (pins) {
+    const pin = el("button", "rm-pin" + (usagePins.length ? " on" : ""));
+    pin.type = "button";
+    pin.setAttribute("aria-label", t("Show as tabs"));
+    pin.setAttribute("aria-haspopup", "menu");
+    pin.dataset.tt = t("Show as tabs");
+    pin.append(svg(PIN_TAB, 12, 1.4));
+    pin.onclick = (e) => { e.stopPropagation(); pins(); };
+    quick.append(pin);
   }
   // the last N hours, up to now: N is kept on this device
   const lastH = el("label", "rm-times rm-hours");
@@ -1129,6 +1195,9 @@ function usageSum(groups) {
     for (const [k, v] of Object.entries(g)) {
       if (typeof v === "number") s[k] = (s[k] || 0) + v;
       else if (k === "own" && v) s.own = add(s.own || {}, v);
+      // the speeds' histograms too: Other's speed is the median of all its
+      // replies, as the speed ranking's Other is (#8806)
+      else if (k === "rates" && v) s.rates = ledRatesPlus(s.rates, v);
     }
     return s;
   };
@@ -1235,7 +1304,9 @@ function renderUsage() {
     r.dataset.id = g.id || "";
     r.append(icon(g.icon || "generic"));
     const who = el("div", "who");
-    who.append(el("div", "name" + (g.name ? "" : " faint"), g.name || t("account not recorded")));
+    // a gateway key's name is the user's own label (own-name), not an
+    // account Hide accounts hides
+    who.append(el("div", "name" + (g.name ? id === "usageKeys" ? " own-name" : "" : " faint"), g.name || t("account not recorded")));
     const sub = [];
     if (g.sub) sub.push(g.sub);
     sub.push(t(g.calls === 1 ? "{n} call" : "{n} calls", { n: g.calls }));
@@ -1657,7 +1728,7 @@ function usageBoundTo(q) {
 // that one hidden, they go with it; with no card of its own, one is made
 // for it where the first of them was (made: its Hide hides theirs)
 function boundCards(list, all) {
-  if (!list.some(usageBoundTo)) return list;
+  if (!list.some(usageBoundTo)) return remoteGroups(list);
   const by = new Map();
   for (const q of list) {
     const to = usageBoundTo(q);
@@ -1684,7 +1755,41 @@ function boundCards(list, all) {
     }
     out.push(host);
   }
-  return out;
+  return remoteGroups(out);
+}
+// remoteGroups: a Remote magpie's cards of several providers on one card
+// of its own, named for that computer, each provider in a box there as a
+// bound one is (huige545 on X: they stood among this computer's). Where
+// its first card was, so the order the user dragged holds (byUsageOrder
+// ranks them by the computer's id once the card is dragged). The remote's
+// own card, saying why nothing was read, never comes with others
+// (remoteCards). A card the user merged into another, or with others
+// merged into it, stays as they put it.
+function remoteGroups(list) {
+  const rid = (q) => q.from && q.provider.includes("/") && !q.bound && !usageBoundTo(q) && q.provider.split("/")[0];
+  if (!list.some(rid)) return list;
+  const out = [], by = new Map();
+  for (const q of list) {
+    const r = rid(q);
+    if (!r) { out.push(q); continue; }
+    if (!by.has(r)) by.set(r, out.push({ provider: r, name: q.from, icon: "magpie", windows: [], made: true, bare: true, remote: true, of: new Map() }) - 1);
+    const of = out[by.get(r)].of;
+    of.set(q.provider, [...(of.get(q.provider) || []), q]);
+  }
+  for (const i of by.values()) { out[i].bound = [...out[i].of.values()]; delete out[i].of; }
+  // a computer with one provider's cards: its card, named for both already
+  // ("Codex · Office"), the one it would hold
+  return out.flatMap((q) => q.remote && q.bound.length < 2 ? q.bound[0] : [q]);
+}
+// fromName: a remote's card named on its computer's card, less that
+// computer's name, which the card's head says ("Codex · magpie1" of
+// "Codex · magpie1 · magpie2" on magpie2's); any other, quotaName's
+function fromName(q) {
+  if (!q.from) return quotaName(q);
+  if (isKeyCard(q)) return t("Gateway keys");
+  if (/\/~groups$/.test(q.provider || "")) return t("Routing groups");
+  const end = " · " + q.from;
+  return q.name.endsWith(end) ? q.name.slice(0, -end.length) : q.name;
 }
 // drawBound: under the card's own (renderQuotas' part), each bound
 // provider in a box named in its head, drawn as its own card would be,
@@ -1696,12 +1801,13 @@ function drawBound(card, first, part) {
     const box = card.appendChild(el("div", "subscription-acct subscription-bound"));
     box.dataset.bound = q.provider;
     const head = el("div", "subscription-account");
-    head.append(icon(q.icon), el("b", "", quotaName(q)));
+    head.append(icon(q.icon), el("b", "", first.remote ? fromName(q) : quotaName(q)));
     if (!q.user && (q.plan || q.until)) head.append(planSpan(q));
     box.append(head);
     for (const s of subs) part(s, subs, box, !!card.dataset.folded || !usageAcctOpen(s, subs));
   }
-  if (!usage) return;
+  // a remote's card: its accounts' figures alone
+  if (!usage || first.remote) return;
   card.querySelector(".quota-spend")?.remove();
   const row = spendRow({ provider: first.provider, spend: usage.providers?.find((g) => g.id === first.provider) || { calls: 0 } });
   row.title = t("Calls through magpie in this period");
@@ -1827,7 +1933,8 @@ function quotaCardMenu(target, card, subs, from) {
     const anchor = from || box.firstElementChild, again = agentMenu?.anchor === anchor;
     closeAgentMenu();
     if (!again) openRowMenu(anchor, [
-      { name: "Show on its own", icon: MOVE_UP, run: () => bindQuotaCard(box.dataset.bound, "") },
+      // a remote's card holds its own (remoteGroups), never another's
+      ...(subs[0].remote ? [] : [{ name: "Show on its own", icon: MOVE_UP, run: () => bindQuotaCard(box.dataset.bound, "") }]),
       { name: "Hide from Overview", icon: EYE_OFF, run: () => hideQuotaCards(bound.flatMap(cardHideKeys), true) },
     ]);
     return;
@@ -1856,7 +1963,7 @@ function quotaCardMenu(target, card, subs, from) {
     ...rows,
     // a card shown inside another's, or the ones shown inside this one
     // their way back (boundCards)
-    ...(subs[0].bound || []).map((g, i) => ({ name: t("Show {name} on its own", { name: quotaName(g[0]) }), literal: true, icon: MOVE_UP, sep: !i, run: () => bindQuotaCard(g[0].provider, "") })),
+    ...(subs[0].remote ? [] : subs[0].bound || []).map((g, i) => ({ name: t("Show {name} on its own", { name: quotaName(g[0]) }), literal: true, icon: MOVE_UP, sep: !i, run: () => bindQuotaCard(g[0].provider, "") })),
     ...(subs[0].bound || subs[0].spend || who || peeked.length ? [] : [{ name: "Merge into…", icon: MERGE_INTO, sep: true, run: () => pickBound(anchor, subs[0]) }]),
     // the ones hidden already, from the menu that hid them
     ...(others ? [{ name: t("Show {n} Hidden", { n: others }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "quotaHid", () => { quotaHidOpen = true; renderQuotaHid(); }) }] : []),
@@ -2357,6 +2464,17 @@ function renderLedgerLoading() {
   }
 }
 
+// callerLine: a request's agent (as at says it), then its gateway key's
+// name in a span of its own: the name is the user's own label (own-name),
+// so Hide accounts doesn't hide it as an account of the same text
+// (0xBCD18E on X)
+function callerLine(r, at) {
+  const s = el("span", "", r.via ? t("{agent} · via {host}", { agent: at, host: r.via }) : at);
+  const key = r.callerKeyLabel || r.callerKeyName;
+  if (key) s.append(s.textContent ? " · " : "", el("span", "own-name", key));
+  return s;
+}
+
 function ledTime(when) {
   const d = new Date(when), now = new Date();
   const opts = { hour: "2-digit", minute: "2-digit", second: "2-digit", ...hourClock() };
@@ -2536,7 +2654,7 @@ function ledDetail(r, signal) {
     const name = r.agentName || r.agent;
     const at = r.computerName ? t("{agent} · on {computer}", { agent: name, computer: r.computerName }) : name;
     const who = el("span", "who");
-    who.append(icon(r.icon || "generic"), el("span", "", [r.via ? t("{agent} · via {host}", { agent: at, host: r.via }) : at, r.callerKeyLabel || r.callerKeyName].filter(Boolean).join(" · ")));
+    who.append(icon(r.icon || "generic"), callerLine(r, at));
     add("Agent", who);
   }
   // where it came from: kept by the gateway since this version; a row from
@@ -2914,7 +3032,9 @@ function drawLedSpeed(l) {
   ledSpeedLast = l;
   const byProv = ledSpeedBy === "provider";
   const checks = byProv ? ledChecks() : {};
-  const list = ((byProv ? l.provider_speeds : l.speeds) || []).map((x) => byProv ? { ...x, check: checks[x.provider + "\u0000" + x.model] } : x);
+  // a row of a model a router picked is checked as the router: the model
+  // the check can ask for, as the Models list's actions act on it
+  const list = ((byProv ? l.provider_speeds : l.speeds) || []).map((x) => byProv ? { ...x, check: checks[x.provider + "\u0000" + (x.asked || x.model)] } : x);
   box.hidden = !(l.speeds?.length || l.provider_speeds?.length);
   box.replaceChildren();
   if (box.hidden) return;
@@ -2997,10 +3117,11 @@ function drawLedSpeed(l) {
     const act = el("td", "act");
     const go = el("button", "text led-spd-check", t("Check…"));
     go.type = "button";
-    go.title = t("Check {model} on {provider} with a few small real calls", { model: x.name || x.model, provider: x.provider_name || x.provider });
+    const checkName = x.asked ? (x.name || "").split(" \u2192 ")[0] || x.asked : x.name || x.model;
+    go.title = t("Check {model} on {provider} with a few small real calls", { model: checkName, provider: x.provider_name || x.provider });
     go.onclick = async () => {
       try { window.relayCheck || await import(new URL("relaycheck.js", document.baseURI).href); } catch (err) { return status(err.message, "err"); }
-      relayCheck(x.provider, x.model, x.provider_name || x.provider, x.name || x.model);
+      relayCheck(x.provider, x.asked || x.model, x.provider_name || x.provider, checkName);
     };
     act.append(go);
     tr.append(act);
@@ -4270,7 +4391,7 @@ function renderLedger() {
     const name = r.agentName || r.agent;
     // one made on another computer, whose usage sync brought (#542)
     const at = r.computerName ? t("{agent} · on {computer}", { agent: name, computer: r.computerName }) : name;
-    who.append(icon(r.icon || "generic"), el("span", "", [r.via ? t("{agent} · via {host}", { agent: at, host: r.via }) : at, r.callerKeyLabel || r.callerKeyName].filter(Boolean).join(" · ")));
+    who.append(icon(r.icon || "generic"), callerLine(r, at));
     // a request magpie made by itself, apart from the agents' own (#1839);
     // one that tested the provider (the editor's Test, Detect APIs, a model
     // list) is counted nowhere, and says so (neiko on Discord)
@@ -6122,6 +6243,7 @@ function refreshUsage(now = false) {
   }
   const run = async (want) => {
     try {
+      pinNow();
       if (usageTab === "sessions") {
         if (sessions && (want || performance.now() - sessionsAt > 15e3)) { sessionsAt = performance.now(); await loadSessions(); }
       } else if (usageTab === "requests") {
@@ -6226,10 +6348,33 @@ function panelPageCut(list, peek = () => false, hidden = new Set()) {
   const gone = (p) => list.some((q) => q.provider === p) && list.every((q) => q.provider !== p || cardHideKeys(q).every((k) => hid.has(k)));
   const kept = list.filter((q) => !hid.has(cardHideKey(q)) || peek(q));
   // a row hidden first: a balance it repeated is the card's to tell then
-  const cards = byUsageOrder(keyCards(kept.map(withoutHiddenRows)));
+  const cards = byUsageOrder(keyCards(kept.map(withoutHiddenRows))).sort(remoteLast);
   const peeked = (p) => list.some((q) => q.provider === p && peek(q));
   const away = new Set(list.map((q) => q.provider).filter((p) => (hidden.has(p) || gone(p)) && !peeked(p)));
   return { gone, away, cards };
+}
+
+// remoteLast: the Allowances tab's order: this computer's cards, then
+// those of a Remote magpie that couldn't be read (its own card, why), then
+// each read one's, under its name (panelFrom)
+const fromRank = (q) => !q.from ? 0 : q.provider.includes("/") ? 2 : 1;
+const remoteLast = (a, b) => fromRank(a) - fromRank(b);
+// panelFrom: where the Allowances tab puts a card's group or balance: a
+// Remote magpie's in a section of that computer's, under its name
+// (huige545 on X), its groups named as on its Usage card (fromName); the
+// remote's own card, saying why nothing was read, is named for it already
+function panelFrom(box, q) {
+  const r = q.from && q.provider.includes("/") && q.provider.split("/")[0];
+  if (!r) return box;
+  let sec = [...box.children].find((c) => c.dataset.from === r);
+  if (!sec) {
+    sec = box.appendChild(el("div", "pq-remote"));
+    sec.dataset.from = r;
+    const head = el("div", "pq-gh pq-rh");
+    head.append(icon("magpie"), el("span", "pq-gn", q.from));
+    sec.append(head);
+  }
+  return sec;
 }
 
 // usageCardsHidden with a vendor's every card shown again, for the panel's

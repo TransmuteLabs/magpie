@@ -1151,6 +1151,33 @@ func renewed(agent, user string) {
 	allowanceRenewed(agent, user, false, nil)
 }
 
+// eased has the rests out of quota (or a ChatGPT account's credit, as
+// liftRests) that a vendor gave the time of asked once again
+// (askOnRenewalLocked) when a reading finds room for the rest's model
+// that the reading before didn't show: the account's window clearly
+// roomier, though not renewed by renewed's rule (a plan upgraded, or a
+// reset moved sooner, with no reading having found the window full
+// first), or a reading the user asked for of an account routing reads
+// nothing of (agy-cli's). mayne_wong on X: an agy-cli account refused
+// till a reset 115h on, its plan upgraded, answered that refusal locally
+// till magpie restarted. A rest of a model the reading still finds full
+// is not asked; nothing is lifted: refused again, the new rest holds as
+// the vendor says.
+func eased(agent, user string, room func(model string) bool) {
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	now := time.Now()
+	for k, r := range restingUntil.note {
+		if r.agent != agent || !strings.EqualFold(r.user, user) || !(r.Why == failQuota || r.Why == failCredit && agent == "codex") || r.By != "resets" && r.By != "retry-after" {
+			continue
+		}
+		if !room(r.ownModel) {
+			continue
+		}
+		askOnRenewalLocked(k, r, now)
+	}
+}
+
 // restarted lifts what a reading's word alone may not: the rests the
 // vendor itself gave the time of. Told as renewed is, when a window
 // stands started again in fact, or a reset was spent.
@@ -1228,9 +1255,12 @@ func askOnRenewalLocked(k string, r Rest, now time.Time) {
 // rested the account until its window renewed, days on, while Codex by
 // itself goes on on them (@123xtv03k on X). A rate limit's rest, or one
 // out of the credits themselves, stands; so does Codex's own hold of a
-// relayed turn for them.
+// relayed turn for them. A plugin's account is lifted the same way, once
+// its plugin says it goes on past a used-up window on credits (a Kiro
+// month used up while a bonus has credits left): rested until the month
+// renewed, it sat out the bonus Kiro would have spent.
 func creditsKnown(agent, user string) {
-	if agent != "codex" {
+	if agent != "codex" && !strings.HasPrefix(agent, "plugin:") {
 		return
 	}
 	restingUntil.Lock()
@@ -1254,6 +1284,7 @@ func creditsKnown(agent, user string) {
 
 func init() {
 	provider.OnAllowanceRenewal(allowanceRenewed)
+	provider.OnEased(eased)
 	provider.OnCredits(creditsKnown)
 }
 
@@ -1279,13 +1310,15 @@ var narrowing sync.WaitGroup
 // Ziqi-Cui): Factory's Standard pool used up leaves Droid Core's models
 // in. A reading that says nothing of pools, or none in time, leaves the
 // account's rest as it is, and so does a rest lifted or made again since.
-// It waits off the request, which has failed over already.
-func narrowWhenRead(c candidate, r Rest) {
+// It waits off the request, which has failed over already. await and
+// read are awaitAllowance and allowances as they were when the rest was
+// made: a test swaps them, and a goroutine an earlier test left reading
+// the package vars raced the next test's swap (#8873).
+func narrowWhenRead(c candidate, r Rest, await func(context.Context, string, string) bool, read func(string) map[string]provider.Allowance) {
 	defer narrowing.Done()
 	ctx, done := context.WithTimeout(context.Background(), allowanceWait)
 	defer done()
-	if !awaitAllowance(ctx, r.agent, r.user) ||
-		!allowances(r.agent)[r.user].Pooled(r.ownModel, provider.SpentShareOf(c.p.Routing), time.Now()) {
+	if !await(ctx, r.agent, r.user) || !c.pooledIn(read, time.Now()) {
 		return
 	}
 	id, rid := c.restKey(), c.restID()
@@ -2414,7 +2447,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	noteLimit(r, header, body, now)
 	if needsNarrowing {
 		narrowing.Add(1)
-		go narrowWhenRead(c, r)
+		go narrowWhenRead(c, r, awaitAllowance, allowances)
 	}
 	return r
 }
@@ -2476,9 +2509,32 @@ var antigravityPoolQuota = lazyre.New(`(?i)\b(?:individual|third-party) quota re
 // the rest by, and the refusal's own words are what tell it. Only a
 // Google sign-in's (googleSignIn): another vendor's "individual quota
 // reached" says nothing of pools, and rests what it always did.
+//
+// A relay that serves an agy-cli account behind a key (an OpenAI-compatible
+// provider of its own name, another magpie behind a relay that drops
+// magpie's headers) passes the same refusal on in the plugin's own framing,
+// "agy bridge: Antigravity quota reached: …" (agyBridgeQuota), or Code
+// Assist's "exhausted your capacity on this model". That is the model's
+// pool upstream too, not the key's allowance at the relay, so it rests the
+// model on that key (mayne_wong on X, magpie 0.1.5515: a relay's "agy
+// bridge … out of its allowance" 429 rested the whole key for 115h, and
+// every other model on it was answered the kept 429). Antigravity's bare
+// words from any other provider still rest what they always did.
 func antigravityPoolSpent(c candidate, why string, body []byte) bool {
-	return c.model != "" && (why == failQuota || why == failRate) && googleSignIn(c.p) && antigravityPoolQuota.Match(wordsOf(body))
+	if c.model == "" || why != failQuota && why != failRate {
+		return false
+	}
+	words := wordsOf(body)
+	if googleSignIn(c.p) {
+		return antigravityPoolQuota.Match(words)
+	}
+	return agyBridgeQuota.Match(words)
 }
+
+// agyBridgeQuota is the agy-cli plugin's quota refusal as a relay passes it
+// on ("agy bridge: Antigravity quota reached: Individual quota reached. …
+// Resets in 115h…"), or Code Assist's, which names the model itself.
+var agyBridgeQuota = lazyre.New(`(?i)\bagy bridge: antigravity quota reached: (?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b`)
 
 // modelLimitedBy is modelLimited, and a Claude account's plain rate limit
 // (claudeModelRate) too, which the reply's headers help tell.
@@ -2906,6 +2962,11 @@ func keepRetry(dst, src http.Header, body []byte) {
 		// was its Zero Data Retention setting goes on beside it
 		dst.Set(zdrHeader, "1")
 	}
+	if src.Get(shapeToldHeader) != "" {
+		// a plugin said another member may take the request
+		// (notePluginShape): noted for the routing loop
+		dst.Set(shapeToldHeader, "1")
+	}
 }
 
 // keepRetryOut is keepRetry onto a reply that goes to the client as it
@@ -2913,6 +2974,7 @@ func keepRetry(dst, src http.Header, body []byte) {
 func keepRetryOut(dst, src http.Header, body []byte) {
 	keepRetry(dst, src, body)
 	dst.Del(answeredThereHeader)
+	dst.Del(shapeToldHeader)
 	dst.Del(keyLimitThereHeader)
 }
 
@@ -3002,6 +3064,16 @@ func retryAfterSaid(h http.Header, now time.Time) time.Duration {
 	for k, vs := range h {
 		k = strings.ToLower(k)
 		if d > 0 || len(vs) == 0 || !strings.Contains(k, "reset") || !strings.Contains(k, "ratelimit") {
+			continue
+		}
+		if base, ok := strings.CutSuffix(k, "-reset"); ok && strings.Contains(base, "ratelimit-unified") && h.Get(base+"-status") != "rejected" {
+			// an allowance window that didn't refuse (allowed,
+			// allowed_warning, or no status said) only says when it
+			// renews, not when to try again: magpie says a Claude
+			// account's kept 5-hour window on every reply of its own
+			// (limitHeaders), and a passing 502 beside it was taken to
+			// say "hours", so it was never asked again after a moment
+			// (#8824). A window Anthropic rejected says when it is back
 			continue
 		}
 		v := vs[0]

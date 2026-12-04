@@ -26,6 +26,7 @@ func (b *MemoryBundle) Hash() string {
 	for index, record := range b.Memories {
 		copy := *record
 		copy.Used, copy.Uses = time.Time{}, 0
+		copy.Reinforced, copy.Prior, copy.PriorAt = nil, 0, time.Time{}
 		snapshot.Memories[index] = &copy
 	}
 	body, _ := json.Marshal(snapshot)

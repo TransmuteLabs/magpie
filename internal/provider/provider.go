@@ -136,6 +136,10 @@ type Provider struct {
 	// reply has been sent: models as agents pick them (provider/model),
 	// tried in order.
 	Fallback []string `json:"fallback,omitempty"`
+	// alone is set on the copy the gateway routes a request that must stay
+	// on this provider (Alone): no fallback, its own or settings', is
+	// tried for it
+	alone bool
 
 	// Routing is how requests spread over the keys or accounts it has on:
 	// "" smart, the first while it has quota to spare, then whichever has
@@ -1399,6 +1403,9 @@ func allProvidersContext(ctx context.Context) providerInventory {
 		if a.ID == "antigravity" { // picked before its levels were one model
 			a.Models = antigravityPicks(a.Models)
 		}
+		// a plugin's, picked before its plugin listed them as one model
+		// (plugin_former.go)
+		a = withFormerPicks(a)
 		out = append(out, a)
 	}
 	return providerInventory{providers: ordered(out, own.order), complete: complete && err == nil}
@@ -1643,7 +1650,21 @@ func Slug(name string) string {
 }
 
 // Save adds or replaces a provider.
-func Save(p Provider) error {
+func Save(p Provider) error { return save(p, false) }
+
+// SavePicks is Save of a provider whose picks (Models) the user has just
+// made, looking at its list as it is now: in an editor, the TUI's toggles
+// or `models=`. The list is kept with them as the list they were picked
+// from (PickedFrom) even when they are the picks saved before. A model
+// listed since and served beside those picks (withNewlyListed), which the
+// editor shows ticked, is then left out when the user unticks it: kept
+// with the old list, it was new again and came back on every Save (Alex
+// on Discord: OpenCode Go's free models, Zen's listed beside them since
+// 12-02, couldn't be unticked). Save of the same picks for anything else
+// (a rename, a proxy) keeps the list they were picked from.
+func SavePicks(p Provider) error { return save(p, true) }
+
+func save(p Provider, picked bool) error {
 	// a key given a Vertex AI provider is refused here, before normalize
 	// drops it: it would never be sent
 	if p.IsVertex() && len(p.Keys) > 0 {
@@ -1773,7 +1794,7 @@ func Save(p Provider) error {
 		was = &f.Providers[i]
 	}
 	p.Models, p.Delisted = goneKeptAside(p, was)
-	p.PickedFrom = listedWith(p, was)
+	p.PickedFrom = listedWith(p, was, picked)
 	p.Delisted = delistedWith(p, was)
 	p.DelistedAt = delistedAtWith(p, was)
 	if was != nil {
@@ -1906,7 +1927,8 @@ func delistedAtWith(p Provider, was *Provider) time.Time {
 
 // listedWith is what p.PickedFrom is saved as: none without picks; what was
 // kept with the picks when they are the same picks; and the models listed
-// now when the picks are new, as the user picked them from that list. While
+// now when the picks are new, or made again from the list as it is
+// (picked, SavePicks), as the user picked them from that list. While
 // some picks are set aside, the list is known to be short, so those listed
 // when the picks were saved before are kept too: a model the user saw and
 // left unpicked isn't new when the list that left it out for a while has it
@@ -1916,24 +1938,31 @@ func delistedAtWith(p Provider, was *Provider) time.Time {
 // provider of keys saved before PickedFrom was kept is given it at its next
 // Save, the same picks too, as withNewlyListed serves those picks as they
 // are until it has one (TestLegacyPicksOfEveryModelGetPickedFromAtSave).
-func listedWith(p Provider, was *Provider) []string {
+func listedWith(p Provider, was *Provider, picked bool) []string {
 	if len(p.Models) == 0 {
 		return nil
 	}
+	// the same picks, saved for something else: the list they were
+	// picked from stays (picked: made just now, from the list as it is,
+	// SavePicks)
 	same := was != nil && slices.Equal(normalModels(was.Models), normalModels(p.Models))
-	if same && was.PickedFrom != nil {
+	if same && !picked && was.PickedFrom != nil {
 		return was.PickedFrom
 	}
 	from := p
 	if q, err := Find(p.ID); err == nil {
 		from = *q // with its account, whose list it is
 	}
-	if same && (from.Account != nil || p.Account != nil) {
+	if same && !picked && (from.Account != nil || p.Account != nil) {
 		return was.PickedFrom // a subscription keeps the date rule
 	}
 	var ids []string
 	for _, m := range from.Available() {
 		ids = append(ids, m.ID)
+	}
+	if same && len(ids) == 0 {
+		// no list read now says nothing of what the user saw
+		return was.PickedFrom
 	}
 	if was != nil && len(ids) > 0 && len(delistedWith(p, was)) > 0 {
 		for _, id := range was.PickedFrom {

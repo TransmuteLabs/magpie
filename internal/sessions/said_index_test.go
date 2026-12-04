@@ -279,8 +279,8 @@ func TestSearchSaidClaudeKeepsTextBesideToolResult(t *testing.T) {
 		t.Fatalf("spoken text beside tool result: %+v, error: %v", found, err)
 	}
 	found, err = index.search(t.Context(), NeedleOf("discardedtooltext"), "", 10)
-	if err != nil || len(found.Hits) != 0 {
-		t.Fatalf("tool result in spoken index: %+v, error: %v", found, err)
+	if err != nil || len(found.Hits) != 1 || found.Hits[0].Hit.Kind != "tool_result" {
+		t.Fatalf("tool result beside spoken text: %+v, error: %v", found, err)
 	}
 	hit, ok, err := SearchSession(t.Context(), session.s, NeedleOf("discardedtooltext"))
 	if err != nil || !ok || hit.Kind != "tool_result" {
@@ -317,20 +317,20 @@ func TestSearchSaidChecksThePhraseInConversation(t *testing.T) {
 	session := saidFile(t, t.TempDir(), "codex", "codex-phrase", time.Now(),
 		cxSaid("user", "codex"),
 		cxSaid("assistant", "оптими"),
-		`{"type":"response_item","payload":{"type":"function_call_output","output":"codex оптими"}}`)
+		`{"type":"response_item","payload":{"type":"function_call_output","output":"command completed"}}`)
 	index := saidTestIndex(t, func() []saidSession { return []saidSession{session} })
 	needle := NeedleOf("codex оптими")
 	found, err := index.search(t.Context(), needle, "", 10)
 	if err != nil || len(found.Hits) != 0 || found.Indexed != 1 {
-		t.Fatalf("global search matched a tool-only phrase: %+v, error: %v", found, err)
+		t.Fatalf("global search matched words from separate parts: %+v, error: %v", found, err)
 	}
 	hit, ok, err := SearchSession(t.Context(), session.s, needle)
-	if err != nil || !ok || hit.Kind != "tool_result" {
-		t.Fatalf("direct search for tool output: %+v, found %t, error %v", hit, ok, err)
+	if err != nil || ok {
+		t.Fatalf("direct search matched words from separate parts: %+v, found %t, error %v", hit, ok, err)
 	}
 	fromCaller, err := index.searchSince(t.Context(), needle, "", time.Time{}, 10, false, Caller{session.s.Agent, session.s.ID})
 	if err != nil || len(fromCaller.Hits) != 0 || len(fromCaller.LeftOut) != 0 {
-		t.Fatalf("caller search reported a tool-only phrase: %+v, error: %v", fromCaller, err)
+		t.Fatalf("caller search reported words from separate parts: %+v, error: %v", fromCaller, err)
 	}
 }
 
@@ -375,11 +375,12 @@ func TestSearchSaidAcrossAgents(t *testing.T) {
 	if f, _ := x.search(ctx, NeedleOf("rainbow"), "claude", 10); !reflect.DeepEqual(saidAgents(f), []string{"claude:c1"}) {
 		t.Fatalf("claude's rainbow: %v", saidAgents(f))
 	}
-	// a word said in no session, and one only a tool call has
-	for _, w := range []string{"kubernetes", "kubectl"} {
-		if f, _ := x.search(ctx, NeedleOf(w), "", 10); len(f.Hits) != 0 {
-			t.Fatalf("%s found in %v", w, saidAgents(f))
-		}
+	// a word said in no session; one only a tool call has is found there
+	if f, _ := x.search(ctx, NeedleOf("kubernetes"), "", 10); len(f.Hits) != 0 {
+		t.Fatalf("kubernetes found in %v", saidAgents(f))
+	}
+	if f, _ := x.search(ctx, NeedleOf("kubectl"), "", 10); !reflect.DeepEqual(saidAgents(f), []string{"codex:x1"}) || f.Hits[0].Hit.Kind != "tool_use" {
+		t.Fatalf("kubectl found in %v", saidAgents(f))
 	}
 	// the limit
 	if f, _ := x.search(ctx, NeedleOf("rainbow"), "", 1); len(f.Hits) != 1 || !f.Cut {
@@ -628,10 +629,16 @@ func TestSearchSaidWhileTheSessionsAreFound(t *testing.T) {
 	if !f.Listing || len(f.Hits) != 0 {
 		t.Fatalf("while listing: %+v", f)
 	}
-	letGo()
+	// the run is taken while its listing is held: once let go it can end
+	// and set running to nil before this reads it, and a nil channel is
+	// waited on forever (ubuntu CI, run 47125079187)
 	x.mu.Lock()
 	run := x.running
 	x.mu.Unlock()
+	if run == nil {
+		t.Fatal("no refresh running while its listing is held")
+	}
+	letGo()
 	<-run
 	f, err = x.search(context.Background(), "zanzibar", "", 10)
 	if err != nil || f.Listing || f.Indexed != 1 || f.Total != 1 || len(f.Hits) != 1 {

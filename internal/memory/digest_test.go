@@ -68,8 +68,7 @@ func TestPublishUsesLinkedDigestRenderer(t *testing.T) {
 			}
 			want := sdk.MemoryDigestRecord{Text: active.Text, Kind: Rule, Scope: Global, Updated: active.Updated}
 			if !slices.Equal(request.Records, []sdk.MemoryDigestRecord{want}) ||
-				!slices.Equal(request.KindOrder, Kinds) || request.GlobalBudget != globalBudget ||
-				request.ProjectBudget != projectBudget || request.AgentBudget != agentBudget {
+				!slices.Equal(request.KindOrder, Kinds) || !request.Ranked || request.Budget != wasGlobal {
 				t.Fatalf("linked request: %+v", request)
 			}
 			return sdk.MemoryDigestResult{ByScope: map[string]string{Global: rendered}}, nil
@@ -192,9 +191,9 @@ func TestDigestUsesLinkedComposer(t *testing.T) {
 
 func TestDigestPartsAndBudget(t *testing.T) {
 	at := fresh(t)
-	old := globalBudget
-	globalBudget = 120
-	t.Cleanup(func() { globalBudget = old })
+	old := allBudget
+	allBudget = 230 // all but the older long fact, with every heading
+	t.Cleanup(func() { allBudget = old })
 
 	save(t, strings.Repeat("a", 60), Fact, Global)
 	*at = at.Add(time.Minute)
@@ -348,9 +347,9 @@ func TestIndented(t *testing.T) {
 // stored Why fields; turning it back off restores the suffixes.
 func TestDigestOmitWhy(t *testing.T) {
 	at := fresh(t)
-	old := globalBudget
-	globalBudget = 80
-	t.Cleanup(func() { globalBudget = old })
+	old := allBudget
+	allBudget = 80
+	t.Cleanup(func() { allBudget = old })
 
 	why1 := strings.Repeat("reason ", 8)
 	m1, _, err := Save(Input{Text: str("Use pnpm"), Kind: str(Rule), Scope: str(Global), Why: str(why1)}, FromUser, nil, nil)

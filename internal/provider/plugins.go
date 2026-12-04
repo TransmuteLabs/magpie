@@ -210,6 +210,24 @@ func (p Provider) PluginTakesDeferred() bool {
 	return p.IsPlugin() && p.Account.plugin.DeferredTools
 }
 
+// PluginPassesThrough is whether p is a plugin's provider whose config
+// hook says its upstream wants the agent's request as the agent sent it
+// (plugin.Provider.Passthrough).
+func (p Provider) PluginPassesThrough() bool {
+	return p.IsPlugin() && p.Account.plugin.Passthrough
+}
+
+// AnyPluginPassesThrough is whether a plugin's provider says so, for the
+// gateway to keep a request's bytes as they came only then.
+func AnyPluginPassesThrough() bool {
+	for _, pp := range heldPlugins() {
+		if pp.Passthrough {
+			return true
+		}
+	}
+	return false
+}
+
 // PluginProvider is the id OpenCode knows the plugin's provider p is by
 // (grok, kiro), whatever magpie names it; "" for one no plugin gives.
 func (p Provider) PluginProvider() string {
@@ -366,6 +384,16 @@ func pluginModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 	for _, m := range pp.Models {
 		if m.ID == id {
 			return m, true
+		}
+	}
+	// an id the plugin listed a model by before (plugin_former.go): that
+	// model, asked under the id, which its plugin still takes
+	if now, ok := pluginNowID(pp, id); ok {
+		for _, m := range pp.Models {
+			if m.ID == now {
+				m.ID, m.APIID = id, id
+				return m, true
+			}
 		}
 	}
 	if len(settings.SharedModelIDs()) == 0 {
@@ -620,7 +648,12 @@ func (a *Account) pluginLists(model string) bool {
 	}
 	for _, ac := range pp.Accounts {
 		if ac.Key == a.pluginKey && toldList(ac) != nil {
-			return slices.Contains(ac.Models, model)
+			if slices.Contains(ac.Models, model) {
+				return true
+			}
+			// an id the plugin listed a model by before (plugin_former.go)
+			now, ok := pluginNowID(pp, model)
+			return ok && slices.Contains(ac.Models, now)
 		}
 	}
 	return true
@@ -1101,6 +1134,18 @@ const SignInHeader = "X-Magpie-Sign-In"
 // it as the try's and the ledger row's Wire, read from a plugin's answer
 // only; like every X-Magpie- header it never reaches the agent.
 const SentModelHeader = "X-Magpie-Sent-Model"
+
+// ShapeRefusedHeader, "1" on an error, is how a plugin says it turned the
+// request away over something it alone can't send on (agy-tui's link to
+// an image, an audio part, a tool that isn't a function, a message longer
+// than agy types in one), not over a request no vendor would take: a
+// routing group then asks its next member, as for a vendor's own word
+// that it can't read the request's shape (the gateway's shapeRefused),
+// and the plugin doesn't rest (mayne_wong on X: a group ended at agy-tui's
+// 400 while agy-cli, next in it, took the same request). Only a plugin is
+// taken at its word; like every X-Magpie- header it never reaches the
+// agent.
+const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
 
 // ModelUnserved are how a vendor says the model isn't one it serves this
 // key, or this way — words another provider, or key, may not answer with

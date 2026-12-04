@@ -12,15 +12,19 @@ type MemoryDigestRenderer struct {
 	Compose func(MemoryDigestDeliveryRequest) (string, error)
 }
 
-// MemoryDigestRequest contains active records in store order. Budgets count
-// the characters in item lines and their line breaks. Section headings are
-// additional. KindOrder specifies the digest's kind order.
+// MemoryDigestRequest contains active records and the digest's kind order.
+// Ranked requests carry records in priority order and a combined rune
+// budget including headings and separators. Projects supplies their headings.
+// Other requests use the individual item-line budgets, excluding headings.
 type MemoryDigestRequest struct {
 	Records       []MemoryDigestRecord
 	KindOrder     []string
 	GlobalBudget  int
 	ProjectBudget int
 	AgentBudget   int
+	Ranked        bool
+	Budget        int
+	Projects      []MemoryDigestProject
 }
 
 // MemoryDigestRecord contains the fields needed to render and order an item.

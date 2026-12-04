@@ -56,7 +56,11 @@ type MemoryRecord struct {
 	Edited       time.Time      `json:"edited,omitzero"`
 	Used         time.Time      `json:"used,omitzero"`
 	Uses         int            `json:"uses,omitempty"`
-	Skill        string         `json:"skill,omitempty"`
+	// Reinforced is the set of local dates when the record was confirmed.
+	Reinforced []string  `json:"reinforced,omitempty"`
+	Prior      int       `json:"prior,omitempty"`
+	PriorAt    time.Time `json:"priorAt,omitzero"`
+	Skill      string    `json:"skill,omitempty"`
 }
 
 // MemoryQuery selects scopes, kinds and tags before ranking. Empty Scopes

@@ -1304,6 +1304,11 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		r.Error = err.Error()
 		return r
 	}
+	// the OpenCode account, else the user's key, and what OpenCode's
+	// Console gives it, as the gateway sends it (opencode_account.go)
+	if !publicZen {
+		OpenCodeFreeAuth(req)
+	}
 	if OpenCodeURL(url) {
 		// gzipped, as the gateway sends it and OpenCode 2.4.3 and later
 		// send theirs (opencode_gzip.go)
@@ -1361,9 +1366,14 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		res, err = RetryZhipuCoding(p, req, res, send)
 	}
 	if err == nil && OpenCodeURL(req.URL.String()) {
+		// one of Zen's free models whose key Zen turned away as a key,
+		// asked again signed out, as the gateway asks it
+		res, err = RetryZenFreePublic(p, proto, req, res, send)
+	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
 		// a free model OpenCode Go turns away ("Model is unavailable",
 		// "isn't included in OpenCode Go") asked at Zen's free tier with
-		// the public key, as the gateway asks it
+		// public authentication, as the gateway asks it
 		res, err = RetryOpenCodeFreeOnZen(p, proto, req, res, send)
 	}
 	if err == nil {

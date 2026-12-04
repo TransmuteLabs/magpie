@@ -406,13 +406,31 @@ The row's Set price… and Clear usage… act on the router, which its calls
 were made and are priced under. `/api/model-speeds` sums the picks back
 into the router's ref, the one an agent's picker offers. Only the summary
 changes: picked.go is in neither `rowSource` nor `logSource`, so no row or
-log cache is made again. The Requests page still splits and filters by
-the model asked (its keys are rows' code); its search finds the served
-name, and a request's detail shows it. Verification:
+log cache is made again.
+
+The Requests page's Model speed table ranks the picks apart too:
+`speedRank.add` (speed_rank.go, in neither list) keys a router's call
+`router → picked` (`rankedModel`), and `ModelSpeed` gives the pick as
+Model and the router as `asked`, in the Models view and at each provider.
+usageapi names such a row as the Models list does, `auto → <model>`. Its
+Check… checks the router, the model a check can ask for, and the router's
+check shows on each of its picks. The counts are kept in page-v1.json,
+so the change raised `settledCountVersion` to 12: each user's settled
+page cells are counted once again on the first start, not the row or log
+caches. The chart's Split by (model, model · provider), its filter and
+the agents' models still go by the model asked: their keys are made in
+request_cells.go, ledger.go and request_page.go, which are rows' and log
+blocks' code, so splitting them would rebuild every user's
+requests-v1.bin and log index on upgrade. The Requests page's search
+finds the served name, and a request's detail shows it. Usage › Sessions
+lists a session's models by the model asked. Verification:
 `TestModelsCountARoutersCallsByTheModelItPicked`, `TestPicked`,
 `TestGroupAskedIsTheRouter`, `TestDirectCountsARoutersCallsByTheModelItPicked`,
 `TestModelsNameTheRouterAndTheModelItPicked`,
-`TestModelSpeedsSumARoutersPicks`, `usage-picked-model.test.cjs`.
+`TestModelSpeedsSumARoutersPicks`, `TestModelSpeedRankByTheModelARouterPicked`,
+`TestSpeedsNameTheRouterAndTheModelItPicked`,
+`TestNexusAutoSpeedsByTheModelItPicked`, `TestSettledCountedAsVersioned`,
+`usage-picked-model.test.cjs`, `usage-speed-picked.test.cjs`.
 
 Claude Code's sessions are read from every folder it is run in
 (`appdir.ClaudeHomes`, `sessions.ClaudeDirs`): `$CLAUDE_CONFIG_DIR` or
@@ -1198,12 +1216,25 @@ in them, for the Sessions page's filter. The query is lowered and its spaces
 made one (`sessions.NeedleOf`); under 2 runes it searches nothing. Native
 sessions of an agent whose files are read (`HasTranscript`) are read from their
 own file (`SearchSession`), first through a byte prefilter (`mayHold`: the
-query's longest word, ASCII case folded without a copy, in 1 MiB chunks;
+query's longest word, in pieces between what a URL may escape (`rawWords`:
+`api.example.com/v1` is `api.example.com` and `v1`), ASCII case folded
+without a copy, in 1 MiB chunks;
 skipped for zstd files, for queries JSON may escape, and for a session whose
 path isn't the file its conversation is in, `linesFile`: an OpenCode session's
 info file or database, a Cursor chat's SQLite store, whose newest pages sit in
 its `-wal`; `search_db_test.go`), then decoded only to
-the first match in what the user or the model said. Of a Claude or Codex file
+the first match in what the user or the model said, else in a tool's call or
+answer. A query of several words matches a part holding every one of them,
+anywhere in it; words in double quotes must be side by side as typed
+(`needleTerms`, `matchIn`; `client.js`'s `termsOf` marks the same words).
+Before, the query was one phrase, so "alpha beta" missed "alpha 和 beta"
+(cryingLiu on X). A part with URL escapes is also matched with them undone
+(`matchText`, `urlUnescaped`; `client.js`'s `holds`), so `api.example.com`
+finds `%2Fapi.example.com` (lucgry on Discord); a run of escapes that makes
+no character is left as it is. A word typed with letters that aren't
+ASCII is not found where a URL holds it escaped: the prefilter looks for
+it as typed. The match shown runs from the first word to the last
+when they are within 80 runes, else is the first word. Of a Claude or Codex file
 only the lines holding every word of the query are decoded (`readTranscriptOf`,
 a part being one line's). For plain Pi and OMP logs, `piTranscript` scans the
 tree for parent links and file offsets, then reads message content along the
@@ -1235,9 +1266,15 @@ for the line filter), `TestContainsFold`, `TestMayHoldSkipsAFileWithoutTheWords`
 The same search over every agent at once (cryingLiu on X) can't read the
 files each query: this computer's Claude Code history alone is 29 GB in
 7,390 files. `sessions.SearchSaid` asks an index of the words said in them,
-`said-v1.db` beside `sessions.json`: an SQLite FTS5 table with no text kept,
+`said-v3.db` beside `sessions.json`: an SQLite FTS5 table with no text kept,
 only which words are in which session (`content=''`, `detail='none'`; the
-user's and the model's text, about 1% of the bytes). It is made the first
+user's and the model's text, and each tool's call and answer, `indexed`,
+each also with its URL escapes undone). `said-v1.db` held the text alone,
+so a domain or a word only a command or its output had was found by
+nothing (cryingLiu on X); `said-v2.db` held the words as written, so
+`%2Fapi.example.com` was `2fapi` and `api` didn't find it (lucgry on
+Discord). Both are deleted when `said-v3.db` is opened (`saidOld`) and the
+new one is made again. It is made the first
 time a search asks, in the background, the newest sessions first, from the
 sessions `sessions.json` already lists (`saidSessions`), and brought up to
 date by the next search at least 10 s after the previous refresh finished
@@ -1275,6 +1312,15 @@ and the words round it, to `limit` hits. Snippet reads use the same text
 selection as the index and verify that the full phrase was said. The
 snippet reads share a six-second context deadline. A deadline reached
 during a read returns the hits collected so far with `cut` set.
+`SaidFound.Slow` distinguishes that deadline from the hit limit. Native
+Codex and Claude Code histories also index tool calls and answers. Codex
+large tool output is skipped before decoding. Other sources keep the
+spoken index. The snippet read applies the same selection.
+An agent is asked for by its id or any name it goes by, in any case, its
+spaces and dashes left out (`sessions.AgentOf`, names from
+`agent.All()` through `AgentNames`): `Codex`, `claude code`. One it doesn't
+know is an error naming the agents with sessions here, where an agent
+typed as `Codex` used to find nothing and say nothing said the words.
 An agent magpie may not read (`Reads`, Settings › Sessions and gateway
 mode) is left out of every answer at once and out of the index on its next
 update; turning gateway mode on or off closes the index (`Reset` →
@@ -1300,11 +1346,20 @@ context through lookup and transcript reads, including the `find` path.
   the browser has it, and the sheet, never the page, scrolled to it once.
 - The `magpie-sessions` MCP server (`SessionsMCPPath`,
   `/mcp/magpie/sessions`, [`sessions_mcp.go`](../../internal/gateway/sessions_mcp.go))
-  gives an agent `search_sessions(query, agent?, limit)` and
+  gives an agent `search_sessions(query, agent?, days?, limit)` (at most
+  50 hits) and
   `read_session(session, find?, from?, max_chars?, full?)`, as text: each hit's
   `agent:id`, title, folder, time and the words round it; a read numbers
   each message, shortens tool calls and answers, leaves thinking out, and
-  says how to go on (`from=`). Like Magpie Memory it answers the agents on
+  says how to go on (`from=`). A read with `find` shows the part holding
+  the words first: whole when it fits, else the words with what fits of
+  the part round them (`hitText`, `hitWindow`), then the messages before
+  it that fit `max_chars`. Before, it read from a few messages before the
+  words and was cut at `max_chars` before reaching them. A `find` no part
+  holds is an error (`ErrNotSaid`) naming `from=0`, where it gave the
+  session's start as if the words were there. `ReadTranscript` (`--json`)
+  holds the found part the same way, cut round the words when it is past
+  `partMax`. Like Magpie Memory it answers the agents on
   this computer alone, never another computer's key or a web page. The
   Library offers it as opt-in, run as `magpie mcp sessions`
   (`browsermcp.RunSessions`).
@@ -1325,7 +1380,10 @@ request itself still returns a unary reply.
 
 Verification: `TestSearchSaid*` (`TestSearchSaidReadsAGrownFileFromWhereItEnded`,
 `TestSearchSaidLeavesOutAgentsNotRead`), `TestSaidWords`, `TestSaidTerms`,
-`TestTranscriptAtStartsBeforeTheHit`, `TestHistoryPartsStopWithinRecord`, `TestSessionsMCP*`,
+`TestHistoryPartsStopWithinRecord`, `TestSearchFindsWordsInsideURLEscapes`, `TestSaidIndexTakesTheOldOneAway`,
+`TestTranscriptAtStartsBeforeTheHit`, `TestSessionsMCP*`
+(`TestSessionsMCPFindsWhatCodexSaidAndRan`, a Codex rollout with Windows'
+line ends), `TestReadFind*`, `TestAgentOf`, `TestSaidTextAtTheMost`,
 `TestSessionsServerInDiscover`, `TestGatewayModeListsNoOwnSessions`;
 browser `sessions-said.test.cjs`, `library-sessions-mcp.test.cjs`.
 

@@ -43,6 +43,8 @@ func sample(t reflect.Type, key string, was reflect.Value) reflect.Value {
 			s = "off" // a model is checked against the catalog
 		case "videoGen":
 			s = "studio/clip-1" // a video model, videoModel's
+		case "fallback":
+			s = "studio/chat-1" // a model magpie routes to, videoModel's
 		}
 		for _, c := range Choices[key] {
 			if c != was.String() {
@@ -469,6 +471,23 @@ func TestRedactModelDirIsNotASettingsSave(t *testing.T) {
 	}
 	if in.RedactModelDir != "/models" {
 		t.Errorf("a save changed the models folder: %q", in.RedactModelDir)
+	}
+}
+
+// Where the local model runs is set by its own picker, never by a
+// settings save: a save from a page that doesn't know it would put the
+// model back on the small GPU the user moved it off.
+func TestRedactModelDeviceIsNotASettingsSave(t *testing.T) {
+	cur := settings.Defaults()
+	cur.RedactModelDevice = "Vulkan1"
+	for _, body := range []string{`{"theme":"dark"}`, `{"theme":"dark","redactModelDevice":"cpu"}`} {
+		in, err := Merge([]byte(body), cur, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.RedactModelDevice != "Vulkan1" {
+			t.Errorf("%s changed the device: %q", body, in.RedactModelDevice)
+		}
 	}
 }
 

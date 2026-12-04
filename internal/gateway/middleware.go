@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -24,6 +25,10 @@ import (
 // magpie's to read.
 func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte) {
 	withGatewaySession(w, r)
+	// what came in, for the agent's request kept as it came: changed
+	// below (a hook, a middleware, a held conversation), it goes as
+	// changed (plugin_as_sent.go)
+	entering := body
 	// the agent's own turn, which the user's model for requests masking
 	// would change is for (maskRouteFor)
 	r = agentTurn(r)
@@ -54,6 +59,9 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, from provide
 		agents = append(agents, extensionMiddlewareAgent{selection: selection, ctx: r.Context()})
 	}
 	if len(agents) == 0 {
+		if !bytes.Equal(body, entering) {
+			r = dropAsSent(r)
+		}
 		s.serve(w, r, from, body)
 		return
 	}
@@ -88,6 +96,10 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, from provide
 	}
 	if len(runs.tried) > 0 || len(runs.accounts) > 0 {
 		r = r.WithContext(context.WithValue(r.Context(), triedKey{}, runs))
+	}
+	if len(runs.tried) > 0 || !bytes.Equal(body, entering) {
+		// a middleware changes it on each try too (onProvider)
+		r = dropAsSent(r)
 	}
 	s.serve(w, r, from, body)
 }

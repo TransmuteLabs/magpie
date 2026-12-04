@@ -4153,7 +4153,12 @@ type Entry struct {
 	Plain string `json:"-"`
 	// By is the provider a remote magpie's list names as serving the
 	// model there, the first in a chain of magpies (catalog.Model's)
-	By         string    `json:"-"`
+	By string `json:"-"`
+	// Cards and CardsTold are, for one of a remote magpie's routing
+	// groups, the provider paths there of its members' quota cards, as
+	// its list said them (catalog.Model's)
+	Cards      []string  `json:"-"`
+	CardsTold  bool      `json:"-"`
 	Efforts    []string  `json:"efforts,omitempty"`
 	Provider   *Provider `json:"-"`                // a group's: its first member's; shared, read only
 	Group      string    `json:"group,omitempty"`  // set on a routing group (group.go)
@@ -4684,7 +4689,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 		e.Plain = m.Plain
 	}
 	if p.IsRemoteMagpie() {
-		e.By = m.By
+		e.By, e.Cards, e.CardsTold = m.By, m.Cards, m.CardsTold
 	}
 	// a model that thinks still does with the levels the user kept or
 	// none at all; one its source says nothing of thinks as most of the
@@ -4803,7 +4808,9 @@ func entryIn(entries []Entry, id string) (Entry, bool) {
 // gateway asks GroupFor first, so with found groups on a bare id several
 // providers serve is that group, its members in the same order (MOMO on
 // Discord: glm-5.3 under opencode-go and a6api). magpie writes only
-// provider/model ids into agents' configs, so a bare one is the user's.
+// provider/model ids into agents' configs, so a bare one is the user's,
+// and one whose first part names a provider of the user's is that
+// provider's, served by none while it takes no request (resolveIn).
 // A group's id resolves to its first member.
 func Resolve(id string) (Provider, string, bool) {
 	// Claude Code's mark for a model with a 1M window; it drops it before
@@ -4848,8 +4855,20 @@ func resolveInContext(ctx context.Context, entries []Entry, id string) (Provider
 	if pid, model, ok := strings.Cut(id, "/"); ok {
 		// the providers a request holds (All): an agent's value of a
 		// model not listed lands here
-		if p := lookIn(sharedAllContext(ctx), pid); p != nil && p.On() && !p.ServesNone() {
-			return p.clone(), model, true
+		if p := lookIn(sharedAllContext(ctx), pid); p != nil {
+			if p.On() && !p.ServesNone() {
+				return p.clone(), model, true
+			}
+			// it names one of the user's providers, which takes no
+			// request now: that provider's model, served by none. Read
+			// again as a bare id, "openai/gpt-6.2-sol" with OpenAI off
+			// was OpenRouter's model of that id, and a group's member
+			// went to OpenRouter, switched off in the group (GokoShiki
+			// on Discord). With the provider on it is the provider's,
+			// so off it is no other vendor's either; an id whose first
+			// part names no provider of the user's is still looked up
+			// whole below.
+			return Provider{}, "", false
 		}
 	}
 	for i := range entries {
@@ -4888,9 +4907,26 @@ func listedByContext(ctx context.Context) map[string][]*Provider {
 			continue
 		}
 		pp := &p
-		for _, m := range p.availableContext(ctx) {
+		avail := p.availableContext(ctx)
+		for _, m := range avail {
 			if l := out[m.ID]; len(l) == 0 || l[len(l)-1] != pp { // each once
 				out[m.ID] = append(l, pp)
+			}
+		}
+		// an id a plugin's model was listed by before, as that model's
+		// (plugin_former.go): an agent's bare value of it is still served
+		if !p.IsPlugin() {
+			continue
+		}
+		plug, ok := pluginOfContext(ctx, p.ID)
+		if !ok {
+			continue
+		}
+		for id, now := range pluginFormer(plug) {
+			if slices.ContainsFunc(avail, func(m catalog.Model) bool { return m.ID == now }) {
+				if l := out[id]; len(l) == 0 || l[len(l)-1] != pp {
+					out[id] = append(l, pp)
+				}
 			}
 		}
 	}

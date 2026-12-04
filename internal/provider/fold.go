@@ -565,6 +565,7 @@ func foldSettings(current *settings.Settings, gone map[string]string) (bool, err
 	for _, lists := range []map[string][]string{current.HiddenModels, current.PickedModels, current.OrderedModels, current.FastPicks, current.UltraPicks} {
 		rewrite(lists, ref)
 	}
+	changed = mapEffortDeciders(current, ref) || changed
 	rewrite(current.Visible, func(name string) string {
 		if into, ok := gone[strings.ToLower(name)]; ok {
 			return into

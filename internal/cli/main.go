@@ -94,6 +94,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie webdav [on <address>|set k=v…|now|off]      the same, kept the same on every computer through a WebDAV folder (magpie webdav help)
   magpie s3 [on s3://<bucket>[/<prefix>]|set k=v…|now|off]   the same through an S3-compatible bucket: AWS, R2, B2, MinIO… (magpie s3 help)
   magpie github [on github://<owner>/<repo>[/<folder>]|set k=v…|now|off]   the same in an encrypted GitHub repository (magpie github help)
+  magpie azure [on https://<account>.blob.core.windows.net/<container>|set k=v…|now|off]   the same in an Azure Blob Storage container (magpie azure help)
 
   magpie library [sync|instructions|mcp|skill]   the instructions, MCP servers and skills written into every agent (magpie library help)
   magpie artifacts [open <id>|delete <id>] [--json]   the pages agents published through Magpie Artifacts, as Work › Artifacts lists them
@@ -159,8 +160,9 @@ const usage = `magpie — one place to pick every agent's model
   magpie mtls [on|off|issue <device>|list|revoke <device>]
                                   require a client certificate magpie issued from other computers (mTLS)
   magpie lan [on|off]             share the gateway with other computers on this network, or keep it on this computer (127.0.0.1)
-  magpie https [on|off|import <files>|remove|ca]
-                                  other computers call magpie at https://, with your certificate or one magpie's own CA signs
+  magpie https [on|off|trust|untrust|import <files>|remove|ca]
+                                  magpie at https://: trust makes this computer trust https://localhost; other
+                                  computers get your certificate or one magpie's own CA signs
   magpie heap [<file>]            a Go heap profile of the running magpie, with its memory numbers, for a report of it using too much memory
   magpie cpu [<file>] [--seconds N]   a Go CPU profile of the running magpie over 30s (5..120) while you use it, for a report of it using too much CPU
   magpie goroutines [<file>]      every goroutine of the running magpie, its stack and how long it waited, for a report of it stuck at something
@@ -209,6 +211,8 @@ const usage = `magpie — one place to pick every agent's model
   magpie statusline [<provider|account>]   one line for Claude Code's status line: the session's model and each account's windows
   magpie sync                     refresh the model catalog and vendor model lists
   magpie agents                   list every supported agent
+  magpie agents uninstall <agent> [--sessions] [--yes]
+                                  uninstall an agent's CLI with the package manager that installed it
   magpie agent config <agent> --gateway <url> (--key-env <NAME>|--key <key>|-) [--model <m>] [--models <a,b>] [--version <v>] [--json]
                                   an agent's config files for a computer magpie isn't on (codex, claude, opencode, dsh),
                                   printed with their paths under its HOME; nothing is written here
@@ -556,8 +560,9 @@ func runWithRestart(args []string, beforeRestart func()) error {
 		return lanCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "https" {
-		// HTTPS for other computers: the setting, the certificate and
-		// magpie's CA, nothing else
+		// HTTPS: the setting, the certificate, magpie's CA and this
+		// computer's trust of its local CA (behind the system's prompt),
+		// nothing else
 		return httpsCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "cpu" {
@@ -724,7 +729,7 @@ func runWithRestart(args []string, beforeRestart func()) error {
 	gateway.WhileServing = append(gateway.WhileServing, library.KeepSkillsCurrent)
 	// and the request archive, when it is on, goes to the bucket sync is to
 	gateway.ArchiveBucket = func() (gateway.Putter, bool) {
-		if b, ok := davsync.S3Bucket(); ok {
+		if b, ok := davsync.SyncBucket(); ok {
 			return b, true
 		}
 		return nil, false
@@ -788,11 +793,17 @@ func runWithRestart(args []string, beforeRestart func()) error {
 		shown, hidden := settings.Arrange(settings.Load(), agent.Detected(), func(a *agent.Agent) string { return a.ID })
 		return list(append(shown, hidden...), true, len(shown))
 	case "agents":
+		if len(args) > 1 && args[1] == "uninstall" {
+			return agentUninstallCmd(args[2:])
+		}
 		if len(args) > 1 {
 			return agentConfigCmd(args[1:])
 		}
 		return list(agent.All(), false, -1)
 	case "agent":
+		if len(args) > 1 && args[1] == "uninstall" {
+			return agentUninstallCmd(args[2:])
+		}
 		return agentConfigCmd(args[1:])
 	case "sync":
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -870,6 +881,8 @@ func runWithRestart(args []string, beforeRestart func()) error {
 		return s3Cmd(args[1:])
 	case "github":
 		return githubCmd(args[1:])
+	case "azure":
+		return azureCmd(args[1:])
 	case "claude-code":
 		return claudeCodeCmd(args[1:])
 	case "settings":

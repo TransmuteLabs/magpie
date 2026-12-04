@@ -231,9 +231,12 @@ func LoginUsageEditor(parent context.Context, agent string) (map[string]Subscrip
 }
 
 func loginUsageShown(ctx context.Context, agent string, completedOnly bool) map[string]SubscriptionQuota {
+	if pp, ok := pluginOfAgentContext(ctx, agent); ok && pp.ID == agyTUIID && !settings.AccountDiscoveryOff() && ctx.Err() == nil {
+		return keptAgyTUIUsage(pluginAskableLogins(ctx, pp))
+	}
 	if pp, ok := pluginOfAgentContext(ctx, agent); ok && pp.ID == agyCLIID && !settings.AccountDiscoveryOff() && ctx.Err() == nil {
 		logins := pluginAskableLogins(ctx, pp)
-		out := keptAgyUsage(logins)
+		out := keptAgyUsage(pp, logins)
 		for _, login := range logins {
 			if _, ok := out[login.User]; !ok {
 				out[login.User] = SubscriptionQuota{Provider: PluginID(pp.ID), User: login.User, Windows: []QuotaWindow{}, Error: errAgyNotOn}

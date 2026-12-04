@@ -2229,12 +2229,12 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		if ctx.Err() != nil {
 			return out
 		}
-		// the quota groups' windows over time, as an account's are
-		if groups := groupCards(out); len(groups) > 0 {
-			noteQuotaHistoryContext(ctx, groups, now)
-			if ctx.Err() != nil {
-				return out
-			}
+		// each card's windows over time, as an account's are: a quota
+		// group's, ClinePass's limits, a sub2api key's (leon38998 on
+		// Discord: a ClinePass card had no Left over time)
+		noteQuotaHistoryContext(ctx, out, now)
+		if ctx.Err() != nil {
+			return out
 		}
 		// the history of the cards read now and of those kept, a partial
 		// read (one card's refresh) keeping the others
