@@ -29,7 +29,7 @@ func TestPluginMonthOnBonusCredits(t *testing.T) {
 	onBonus := card(`{"name":"Credits","used":100,"amount":1000,"limit":1000,"unit":"credits","span":2592000,"resetsAt":"` + reset + `","aside":true,"credits":true}`)
 	spent := card(`{"name":"Credits","used":100,"amount":1000,"limit":1000,"unit":"credits","span":2592000,"resetsAt":"` + reset + `"}`)
 
-	r := quotaReport([]SubscriptionQuota{onBonus, spent}, nil, nil, now)
+	r := quotaReport(t.Context(), []SubscriptionQuota{onBonus, spent}, nil, nil, now)
 	if !r[0].Windows[0].Credits || r[0].Windows[0].Aside {
 		t.Errorf("the month on bonus credits reads %+v, want credits and not aside", r[0].Windows[0])
 	}

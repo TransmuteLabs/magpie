@@ -89,7 +89,8 @@ func TestPluginFormerIDsStayTheModels(t *testing.T) {
 		t.Fatalf("picks = %v, want %v", p.Models, want)
 	}
 	var served []string
-	for _, m := range p.ExposedOf(p.Available()) {
+	_, exposed := p.AvailableAndExposed(t.Context())
+	for _, m := range exposed {
 		served = append(served, m.ID)
 	}
 	if want := []string{"claude-opus-5-5", "gpt-oss-120b-medium"}; !slices.Equal(served, want) {

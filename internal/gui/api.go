@@ -2303,7 +2303,11 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 		}
-		s := settings.Load()
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
 		if s.PageReader != in.Vendor {
 			s.PageReader = in.Vendor
 			if err := settings.Save(s); err != nil {

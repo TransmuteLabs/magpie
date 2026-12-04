@@ -95,7 +95,8 @@ func TestAgyTUIUsageReadWhenAsked(t *testing.T) {
 	ctx, a, b, reads := agyTUIAskedWorld(t)
 	card := PluginID(agyTUIID)
 	cardOf := func(user string) *SubscriptionQuota {
-		for _, q := range fetchSubscriptionUsage(ctx) {
+		cards, _ := fetchSubscriptionUsage(ctx)
+		for _, q := range cards {
 			if q.Provider == card && strings.EqualFold(q.User, user) {
 				return &q
 			}

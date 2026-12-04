@@ -120,7 +120,7 @@ func TestSaidIndexTakesTheOldOneAway(t *testing.T) {
 		}
 	}
 	file := filepath.Join(dir, filepath.Base(SaidPath()))
-	x := &saidIndex{where: func() string { return file }, list: func() []saidSession { return nil }}
+	x := &saidIndex{where: func() string { return file }, list: func(context.Context) ([]saidSession, error) { return nil, nil }}
 	db, err := x.open()
 	if err != nil {
 		t.Fatal(err)

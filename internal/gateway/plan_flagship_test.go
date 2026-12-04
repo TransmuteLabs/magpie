@@ -38,7 +38,7 @@ func TestAutoVisionNotOnAPlansFlagship(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	seedAutoPicks()
+	seedAutoPicks(t.Context())
 	if got := AutoVision(); got != "codex/gpt-6.1-sol" {
 		t.Fatalf("AutoVision = %q with Sol the only model that sees", got)
 	}

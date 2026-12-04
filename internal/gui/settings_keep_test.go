@@ -31,6 +31,7 @@ func TestSettingsSaveKeepsCorruptFile(t *testing.T) {
 		{"/api/settings", `{"theme":"light"}`},
 		{"/api/settings/quota-left", `{"on":true}`},
 		{"/api/settings/panel-art", `{"hidden":true}`},
+		{"/api/settings/page-reader", `{"vendor":""}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			h := t.TempDir()

@@ -55,7 +55,8 @@ func agyAutoAge(d time.Duration) {
 func agyCardOf(t *testing.T, ctx context.Context, user string) SubscriptionQuota {
 	t.Helper()
 	var shown []SubscriptionQuota
-	for _, q := range fetchSubscriptionUsage(ctx) {
+	cards, _ := fetchSubscriptionUsage(ctx)
+	for _, q := range cards {
 		if q.Provider == PluginID(agyCLIID) && strings.EqualFold(q.User, user) {
 			shown = append(shown, q)
 		}

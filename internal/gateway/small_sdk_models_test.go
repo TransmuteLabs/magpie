@@ -108,7 +108,7 @@ func TestSmallCandidatesSDKPricesAndFreshModelList(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidates := func() []smallCand { return smallCands(*p, seesAt(p.ID)) }
-	if got, want := candidates(), []smallCand{{"vision-zero", 0}, {"vision-paid", 3}, {"shown-fallback", 9}, {"vision-unknown", 1e9}}; !slices.Equal(got, want) {
+	if got, want := candidates(), []smallCand{{"vision-zero", 0, true}, {"vision-paid", 3, true}, {"shown-fallback", 9, true}, {"vision-unknown", 1e9, true}}; !slices.Equal(got, want) {
 		t.Fatalf("candidates = %+v, want %+v", got, want)
 	}
 	updated.Store(true)
@@ -121,7 +121,7 @@ func TestSmallCandidatesSDKPricesAndFreshModelList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := candidates(), []smallCand{{"vision-zero", 0}, {"shown-fallback", 9}, {"vision-paid", 13}, {"vision-unknown", 1e9}}; !slices.Equal(got, want) {
+	if got, want := candidates(), []smallCand{{"vision-zero", 0, true}, {"shown-fallback", 9, true}, {"vision-paid", 13, true}, {"vision-unknown", 1e9, true}}; !slices.Equal(got, want) {
 		t.Fatalf("candidates after refresh = %+v, want %+v", got, want)
 	}
 	if err := extension.Default().SetEnabled(t.Context(), module, false); err != nil {

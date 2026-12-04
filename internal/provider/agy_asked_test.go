@@ -513,7 +513,7 @@ func TestAgyCLIManualRefreshPerAccount(t *testing.T) {
 	if rows["stale@x.com"].Error != errAgyNotOn {
 		t.Fatalf("SwitchOnly stale@x.com (no agyHome) row = %+v, want errAgyNotOn", rows["stale@x.com"])
 	}
-	_ = fetchSubscriptionUsage(ctx)
+	_, _ = fetchSubscriptionUsage(ctx)
 	RefreshEach(ctx, []SubscriptionQuota{{Provider: card, User: "a@x.com"}, {Provider: card, User: "b@x.com"}})
 	if len(readUsers) != 0 {
 		t.Fatalf("background/RefreshEach read %v, want none", readUsers)

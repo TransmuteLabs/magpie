@@ -90,7 +90,9 @@ func TestModelSuffixIDCmd(t *testing.T) {
 // turn each other off, and an agent takes it alone too.
 func TestModelSuffixFirstCmd(t *testing.T) {
 	groupsHome(t)
-	catalog.Changed = nil
+	previous := catalog.ChangedHook()
+	catalog.SetChanged(nil)
+	t.Cleanup(func() { catalog.SetChanged(previous) })
 	for _, args := range [][]string{{"suffix", "own"}, {"suffix", "id"}, {"suffix", "first"}, {"suffix"}} {
 		if err := modelCmd(args); err != nil {
 			t.Fatal(args, err)

@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +42,7 @@ func TestSessionsMCPFindsWhatCodexSaidAndRan(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\r\n")+"\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := sessions.SaidReady(context.Background(), time.Minute, nil); err != nil {
+	if _, err := sessions.SearchSaidOnce(t.Context(), "alpha", "codex", time.Time{}, 1, time.Minute, nil); err != nil {
 		t.Fatal(err)
 	}
 	h := lanGuard(New().Handler())

@@ -65,7 +65,7 @@ func TestKeptWindowResetSinceItsReadingIsNotFull(t *testing.T) {
 	}
 
 	// what the API and `magpie quota --json` say of it
-	if r := quotaReport([]SubscriptionQuota{q}, nil, nil, now); len(r) != 1 || len(r[0].Windows) != 3 || r[0].Windows[0].NotReadSince == nil || !r[0].Windows[0].NotReadSince.Equal(fiveReset) {
+	if r := quotaReport(t.Context(), []SubscriptionQuota{q}, nil, nil, now); len(r) != 1 || len(r[0].Windows) != 3 || r[0].Windows[0].NotReadSince == nil || !r[0].Windows[0].NotReadSince.Equal(fiveReset) {
 		t.Errorf("QuotaSpan drops NotReadSince: %+v", r)
 	}
 	// and no point is drawn for it in the history
