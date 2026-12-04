@@ -55,6 +55,10 @@ func parsedFlags(t *testing.T, paths ...string) map[string]string {
 				return true
 			}
 			s, err := strconv.Unquote(lit.Value)
+			if s == "-plugin" && filepath.Base(name) == "accounts_cli.go" {
+				// This is the suffix of the legacy agy-cli provider ID.
+				return true
+			}
 			if err == nil && flagLiteral.MatchString(s) {
 				out[strings.TrimSuffix(s, "=")] = name
 			}

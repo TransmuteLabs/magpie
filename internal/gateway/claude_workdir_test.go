@@ -73,7 +73,7 @@ func claudeWorkDirsBody(t *testing.T, from string, prepare func(work string), bo
 pwd -P >> ` + dir + `/dirs
 env >> ` + dir + `/env
 while read -r line; do
-  echo "$line" >> ` + dir + `/told
+  printf '%s\n' "$line" >> ` + dir + `/told
   echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","model":"claude-sonnet-5","usage":{"input_tokens":1}}}}'
   echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}}'
   echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}}'
@@ -509,8 +509,15 @@ func TestClaudeCodeEnvironmentInAUserTurnIsTheCallers(t *testing.T) {
 			if len(dirs) != 2 || dirs[0] != want || dirs[1] != want {
 				t.Fatalf("working directories %q, want %s (the caller's %s, magpie's %s)", dirs, want, proj, work)
 			}
-			if c.note != "" && strings.Count(told, c.note) != 2 {
-				t.Fatalf("not told in both runs that the caller's environment is the tools': %s", told)
+			if c.note != "" {
+				// The fixture records each turn as one JSON line.
+				encoded, err := json.Marshal(c.note)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Count(told, string(encoded[1:len(encoded)-1])) != 2 {
+					t.Fatalf("not told in both runs that the caller's environment is the tools': %s", told)
+				}
 			}
 			if c.note == "" && strings.Contains(told, "every tool runs in") {
 				t.Fatalf("told a note of a folder elsewhere: %s", told)

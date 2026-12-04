@@ -23,10 +23,10 @@ var knownFlags = map[string]bool{}
 func init() {
 	for _, f := range strings.Fields(`
 		--about --access-only --account --accounts --addr --agent --agent-settings --all
-		--amount --as --audience --author --balance --by --cache-reads --cap --card
+		--amount --apply --as --audience --author --backup-dir --balance --by --cache-reads --cap --card
 		--careful --claim --clear --codex --confirm --context --cost --csv --ctx
 		--data-after --days --default --description --effort --efforts --email
-		--environment --error --expiring --expiring-remove --file --find --folder
+		--environment --error --expected --expiring --expiring-remove --file --find --folder
 		--follow --for --force --format --from --full --gateway --gone --help --home
 		--host --images --issuer --json --keep-data --keep-files --key --key-env --lan
 		--last --levels --limit --lines --local --max-chars --max-output --mirror
@@ -35,7 +35,7 @@ func init() {
 		--no-sign-ins --no-skills --no-tls --no-usage --no-web --off --only-picked
 		--out --output --over --owner --path --provider-picks --proxy --quiet
 		--read-only --reasoning --reasoning-override --ref --refill --replace-edits
-		--repo --reset --seconds --sessions --settings --show-new --sign-ins --stdin
+		--repo --reset --root --root-ref --scope --seconds --sessions --settings --show-new --sign-ins --stdin
 		--stop --stop-at --text --tier --timeout --title --tls-cert --tls-key --to
 		--tokens --ttl --unlisted --version --vision --wait --web --window --workspace
 		--yes
