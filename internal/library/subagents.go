@@ -449,6 +449,10 @@ func (l *Library) renderSubagent(sp *subagentSpec, s *Subagent) []byte {
 }
 
 func (l *Library) subagentOutputs(t *Target, a *Applied, res *Result) []ownFile {
+	// Subagents are planned together, outside the per-target sync step.
+	if claudeCode(t) {
+		defer l.claudeAside()()
+	}
 	id := t.Agent.ID
 	var want []*Subagent
 	for _, s := range l.Subagents {

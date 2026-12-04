@@ -41,6 +41,8 @@ func TestClaudeNativePluginNotGivenTwice(t *testing.T) {
 	writePlugin(t, src)
 	ok(t)(InstallPlugins(src, nil, []string{"claude", "codex"}))
 	settings := filepath.Join(h, ".claude/settings.json")
+	reviewer := filepath.Join(h, ".claude/agents/reviewer.md")
+	there(t, reviewer)
 	if got := read(t, settings); !strings.Contains(got, "echo done") {
 		t.Fatalf("not native yet, claude gets the hooks:\n%s", got)
 	}
@@ -57,7 +59,7 @@ func TestClaudeNativePluginNotGivenTwice(t *testing.T) {
 		t.Errorf("the user's own settings changed:\n%s", got)
 	}
 	gone(t, filepath.Join(h, ".claude/skills/tdd"))
-	gone(t, filepath.Join(h, ".claude/agents/reviewer.md"))
+	gone(t, reviewer)
 	if cj := read(t, filepath.Join(h, ".claude.json")); strings.Contains(cj, "acme-db") {
 		t.Errorf("claude still has the plugin's server:\n%s", cj)
 	}
@@ -102,8 +104,17 @@ func TestClaudeNativePluginNotGivenTwice(t *testing.T) {
 		t.Errorf("off in Claude Code, claude should get the hooks again:\n%s", got)
 	}
 	there(t, filepath.Join(h, ".claude/skills/tdd"))
+	there(t, reviewer)
 	if v := View0(t); v.Plugins[0].ClaudeNative != "" {
 		t.Errorf("off in Claude Code, still noted: %q", v.Plugins[0].ClaudeNative)
+	}
+
+	edited := read(t, reviewer) + "\nMy own review instructions.\n"
+	write(t, reviewer, edited)
+	claudeOn(t, settings, "acme-kit@acme")
+	ok(t)(Sync())
+	if got := read(t, reviewer); got != edited {
+		t.Errorf("native plugin changed the user-edited reviewer: %q", got)
 	}
 }
 
