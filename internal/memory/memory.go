@@ -86,6 +86,24 @@ type Source = sdk.MemorySource
 type Project = sdk.MemoryProject
 type Input = sdk.MemoryInput
 
+// Automated is the tag of a memory found in what a program wrote, not the
+// user (Source.By), so the Memory tab's search finds every one (#9006).
+const Automated = "automated"
+
+// Driven says every source of m that says who wrote it was a program:
+// one the user said too, or with no source, isn't.
+func Driven(m *Memory) bool {
+	if len(m.Sources) == 0 {
+		return false
+	}
+	for _, s := range m.Sources {
+		if s.By == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // file is all of memory as read from Dir (store.go).
 type file struct {
 	Version  int                 `json:"version"`
@@ -388,6 +406,7 @@ func saveRecord(ctx context.Context, in Input, origin string, src *Source, proj 
 				reinforce(o, t)
 			}
 			o.Sources = keepSources(append(o.Sources, m.Sources...))
+			tagDriven(o)
 			if origin == FromInferred && o.Origin == FromInferred && o.Status == Candidate && sessionsOf(o.Sources) >= Confirms {
 				o.Status = Active
 			}
@@ -400,6 +419,7 @@ func saveRecord(ctx context.Context, in Input, origin string, src *Source, proj 
 			return nil
 		}
 		m.ID = newID()
+		tagDriven(m)
 		f.Memories = append(f.Memories, m)
 		f.tally().created(origin)
 		added = true
@@ -596,4 +616,50 @@ func Remove(ids ...string) error {
 		}
 		return nil
 	})
+}
+
+// tagDriven tags m Automated when a program wrote every source of it
+// (Driven), and says whether it did now.
+func tagDriven(m *Memory) bool {
+	if !Driven(m) || slices.Contains(m.Tags, Automated) {
+		return false
+	}
+	m.Tags = append(m.Tags, Automated)
+	return true
+}
+
+// MarkDriven gives the sources of memories found before a program's words
+// were told from the user's (#9006) what by says wrote them, in one write,
+// and tags Automated each memory every source of which a program wrote
+// (Driven), so the Memory tab's search lists them for the user to look
+// over. by is a lookup, not a read: it is called under memory's lock. It
+// changes nothing else: no scope, status or text, and not when the memory
+// was last changed, so what the user kept stays where they kept it. n is
+// how many were tagged.
+func MarkDriven(by func(Source) string) (n int, err error) {
+	err = change(func(f *file) error {
+		changed := false
+		for _, m := range f.Memories {
+			if m.Origin != FromInferred {
+				continue
+			}
+			for i := range m.Sources {
+				if m.Sources[i].By == "" {
+					m.Sources[i].By = by(m.Sources[i])
+					changed = changed || m.Sources[i].By != ""
+				}
+			}
+			if tagDriven(m) {
+				n++
+			}
+		}
+		if !changed && n == 0 {
+			return errSkip
+		}
+		return nil
+	})
+	if errors.Is(err, errSkip) {
+		err = nil
+	}
+	return n, err
 }

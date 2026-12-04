@@ -19,7 +19,7 @@ func SelfRSS() (int64, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "pid=,ppid=,rss=").Output()
+	out, err := Ask(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "pid=,ppid=,rss=")
 	if err != nil {
 		return 0, false
 	}

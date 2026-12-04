@@ -1196,6 +1196,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		bg.Go("provider.KeepQoderCheckedIn", func() { provider.KeepQoderCheckedIn(ctx) })
 		// and the accounts of the plugins that check in themselves
 		bg.Go("provider.KeepPluginsCheckedIn", func() { provider.KeepPluginsCheckedIn(ctx) })
+		// and the relays' accounts whose daily check-in the user turned on
+		bg.Go("provider.KeepRelaysCheckedIn", func() { provider.KeepRelaysCheckedIn(ctx) })
 		// and counts the calls those plugins' accounts made outside magpie
 		// (Cursor's editor and cursor-agent) on the Usage page
 		bg.Go("usage.KeepOutsideCallsRead", func() { usage.KeepOutsideCallsRead(ctx) })
@@ -8210,9 +8212,8 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// so it is billed to the Vibe month (mistral_vibe.go); after the user's
 	// own fields, whose metadata it joins
 	target := base + path
-	// one of Zen's free models an OpenCode Go key lists is asked at Zen's
-	// free tier, signed with the public key, as OpenCode asks it, never at
-	// Go, which doesn't serve it (opencode_go_zen.go)
+	// one of Zen's free models an OpenCode Go key lists goes straight to
+	// Zen's free tier, as OpenCode asks it (opencode_go_zen.go)
 	publicZen := false
 	if zenFree {
 		if u := p.ZenFreeOnGoTarget(target, to, topGet(body, "model").String()); u != "" {
@@ -8532,10 +8533,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		res, err = provider.RetryZenFreePublic(p, to, req, res, again)
 	}
 	if err == nil && provider.OpenCodeURL(req.URL.String()) {
-		// a model OpenCode Go answers "Model is unavailable": one of Zen's
-		// free models asked at Zen's free tier with public authentication.
-		// Otherwise the refusal says where it is
-		// served (51bit.eth on Discord)
+		// one of Zen's free models Go turns away is asked at Zen's free
+		// tier. Otherwise the refusal says where the model is served
+		// (51bit.eth on Discord)
 		res, err = provider.RetryOpenCodeFreeOnZen(p, to, req, res, again)
 		if err == nil {
 			// a 410 for a deprecated model names its replacement as

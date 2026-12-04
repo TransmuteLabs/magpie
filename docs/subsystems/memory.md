@@ -530,6 +530,45 @@ linked `MemoryOwner`.
   again (`memory.Dismissed`, `TestDeletedNotProposedAgain`). The
   instructions ask to keep the user's hedging ("for now", "maybe", "I
   think") instead of making a firm rule of a tentative remark.
+- A turn a program wrote is not the user's (#9006, ApocalypseYun:
+  automation platforms' prompts became the user's profile and global
+  facts). The agent's own file says what wrote each user turn
+  (`sessions.Part.By` in the linked [Claude Code](../../internal/extension/builtin/claude/transcript.go)
+  and [Codex](../../internal/extension/builtin/codex/transcript.go) readers), and only where it says so: Claude Code's `turnOrigin` (`human` a person; `scheduled`,
+  `peer`, `task_notification`, `auto_continuation`, `host_synthetic`,
+  `system` a program), its `origin.kind`, `promptSource: system`, and,
+  for `sdk` turns and lines older than `turnOrigin`, its `entrypoint`
+  (`sdk-cli`, which `claude -p` writes, `mcp` and
+  `claude-code-github-action` a program; `cli`, the desktop app and
+  `sdk-ts`/`sdk-py` a person, as SDK apps such as Zed's external agent
+  start Claude Code as `sdk-ts`); Codex's `session_meta` `source`
+  (`exec`, `mcp` and a subagent a program, `cli` and `vscode` a person)
+  and `originator: codex_exec`. Every other agent's turns are read as a
+  person's, as before (`TestClaudeTurnsSayWhoWroteThem`,
+  `TestCodexTurnsSayWhoWroteThem`). `transcript` labels a program's turn
+  `Operator:`, and the instructions say an operator's turns never show
+  who the user is, their preferences or rules. A proposal whose quote is
+  in a single program turn (`words.whose`; the user's words win where
+  both wrote them) is kept only as a fact, reference, procedure or
+  episode, always in the session's project, and dropped with no project;
+  its source records what wrote it (`Source.By`) and memory tags it
+  `automated` while every source of it is a program's (`memory.Driven`,
+  `tagDriven`). Promotion never suggests such a memory for everywhere
+  (`TestProgramTurnsAreTheOperators`,
+  `TestProgramWithoutProjectKeepsNothing`, `TestDrivenNotSuggestedGlobal`).
+- Memories from before #9006 are marked once, distilling on or off, by
+  the magpie serving the gateway (`memdistill.Mark`, `State.Marked`):
+  for each inferred memory from a Claude Code or Codex session among the
+  latest 5000 on this computer, the session is read again and a source
+  whose quote is in a program's turn and in none of the user's, or with
+  no quote found in a session where no user wrote, gets `By`; a memory
+  every source of which is a program's is tagged `automated`
+  (`memory.MarkDriven`). Nothing is moved, archived or deleted, and
+  `Updated` is left as it was: the user searches `automated` in the
+  Memory tab and archives what they don't want (Select, then select
+  all). A memory saved by an agent or the user, a claude-mem import, a
+  session not found here or one of another agent is left as it is
+  (`TestMarkOldMemories`, `TestMarkDriven`).
 - A second conversation confirms (#8712, ApocalypseYun on X: every
   finding waited for the user's hand). The memories shown to the model as
   already known are the ones in use only (`known`); a candidate isn't
@@ -810,8 +849,8 @@ imported when the Memory tab first draws) over 7 or 30 days:
 | --- | --- |
 | Creation rate | memories made ÷ days, each day's own made |
 | Recall rate | agent searches that found something ÷ agent searches |
-| Update rate | updates ÷ memories in use now |
-| Cleanup rate | memories cleaned ÷ memories in use now |
+| Update rate | updates ÷ days counted, a day's average (updates are changes, one memory changed often counted each time, so no count of memories is their whole) |
+| Cleanup rate | memories cleaned ÷ (in use and to review now + cleaned), the memories in use or to review in these days, so never over 100% |
 
 A tile picked opens its daily chart, the day's numbers on hover or the
 arrow keys. A count's 0 is a value: what was made counts every day (a day

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 
@@ -50,8 +51,32 @@ func WindowFromData(target string, b []byte) (*WindowSpec, bool) {
 	window, only := windowmeta.WindowFromData(target, b)
 	if window != nil {
 		window.Hooks = hooks != ""
+		if window.Page != nil {
+			var pkg struct {
+				Keywords any `json:"keywords"`
+			}
+			window.PagePlugin = json.Unmarshal(b, &pkg) == nil && keyword(pkg.Keywords, pageKeyword)
+		}
 	}
 	return window, only
+}
+
+// pageKeyword is the keyword a page plugin's package.json gives itself.
+// Every page in the plugins repository says it, and a provider or
+// middleware with a page of settings beside it says it nowhere
+// (plugins#1226).
+const pageKeyword = "magpie-page"
+
+// SaysPage is whether the plugin at target is a page plugin, as Discover
+// reads a tagged repository (readTagged): it adds a page, and says
+// "magpie-page" in its keywords. A module of its own (main, exports) is
+// then the service its page talks to, not a provider, so its row on the
+// Plugins page is a page's (NG_shiyu on X: a page with a local service
+// was listed as a provider that signs in to nothing). The host still
+// loads that module; this only says what the plugin is.
+func SaysPage(target string) bool {
+	w, _ := Window(target)
+	return w != nil && w.PagePlugin
 }
 
 // FileIn is a file at rel inside dir, never a directory or a link outside it.

@@ -613,7 +613,7 @@ func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, ef
 		}
 		r.Read++
 		r.done[key(s)] = s.Last
-		r.Added += keep(codec.DistillationReply(reply), s, proj, userTurns(tr), active)
+		r.Added += keep(codec.DistillationReply(reply), s, proj, said(tr), active)
 	}
 	return r, nil
 }
@@ -628,7 +628,9 @@ func interruptedTranscript(err error) bool {
 
 // transcript is what was said, user and assistant text alone (no tool
 // calls, results or thinking), each turn named, within budget: the start
-// and the end kept when it is longer. turns counts the user's.
+// and the end kept when it is longer. A user turn a program wrote
+// (sessions.Part.By) is the Operator's, never the User's (#9006). turns
+// counts the user turns, either's.
 func transcript(t sessions.Transcript) (string, int) {
 	var lines []string
 	turns := 0
@@ -637,9 +639,13 @@ func transcript(t sessions.Transcript) (string, int) {
 			continue
 		}
 		who, max := "User", 4000
-		if p.Role == "assistant" {
+		switch {
+		case p.Role == "assistant":
 			who, max = "Assistant", 1200
-		} else {
+		case p.By != "":
+			who = "Operator"
+			turns++
+		default:
 			turns++
 		}
 		lines = append(lines, who+": "+cut(p.Text, max))
@@ -685,16 +691,56 @@ func known(proj *memory.Project) []string {
 	return out
 }
 
-// userTurns normalizes each user text separately so a quote cannot span messages.
-func userTurns(t sessions.Transcript) []string {
-	var turns []string
+// words keeps normalized quote evidence by turn and its original speaker.
+// User evidence wins if both a user and a program said the same words.
+type words struct {
+	user, program []spokenWords
+}
+
+type spokenWords struct {
+	text, by string
+}
+
+func said(t sessions.Transcript) words {
+	var w words
 	for _, p := range t.Parts {
-		if p.Kind == "text" && p.Role == "user" {
-			turns = append(turns, bare(p.Text))
+		if p.Kind != "text" || p.Role != "user" {
+			continue
+		}
+		text := bare(p.Text)
+		if text == "" {
+			continue
+		}
+		turn := spokenWords{text: text, by: p.By}
+		if p.By == "" {
+			w.user = append(w.user, turn)
+		} else {
+			w.program = append(w.program, turn)
 		}
 	}
-	return turns
+	return w
 }
+
+// whose is who wrote quote q (bare), "" the user; ok is false when no
+// one in the session did. The user's words win where both wrote them.
+func (w words) whose(q string) (by string, ok bool) {
+	if q == "" {
+		return "", false
+	}
+	for _, turns := range [][]spokenWords{w.user, w.program} {
+		for _, turn := range turns {
+			if strings.Contains(turn.text, q) {
+				return turn.by, true
+			}
+		}
+	}
+	return "", false
+}
+
+// programKinds are what a program's words may give: what was learned or
+// decided about the project. Who the user is, what they prefer and the
+// rules they set come from the user alone (#9006).
+var programKinds = []string{memory.Fact, memory.Reference, memory.Procedure, memory.Episode}
 
 // bare is s lower-cased with everything but letters and digits taken out.
 func bare(s string) string {
@@ -707,11 +753,12 @@ func bare(s string) string {
 }
 
 // keep counts the new proposals saved from s. With Keep enabled they
-// are active, otherwise candidates. Each quote must occur in the user's
-// words after normalization by bare. A kind not known is a fact; a project scope
+// are active, otherwise candidates. Each quote must occur within a single turn.
+// Program evidence is limited to facts, references, procedures and episodes
+// scoped to the session's project. A kind not known is a fact; a project scope
 // without a project is everyone's, and a scope not said is the kind's
 // (memory.DefaultScope).
-func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.Project, turns []string, active bool) int {
+func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.Project, their words, active bool) int {
 	n := 0
 	for i, f := range fs {
 		if i >= MaxPerSession {
@@ -721,13 +768,19 @@ func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.
 		if text == "" || utf8.RuneCountInString(text) > 400 {
 			continue
 		}
-		quote := bare(f.Quote)
-		if quote == "" || !slices.ContainsFunc(turns, func(turn string) bool { return strings.Contains(turn, quote) }) {
+		by, ok := their.whose(bare(f.Quote))
+		if !ok {
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(f.Kind))
 		if !slices.Contains(memory.Kinds, kind) {
 			kind = memory.Fact
+		}
+		if by != "" {
+			if !slices.Contains(programKinds, kind) || proj == nil {
+				continue
+			}
+			f.Scope = "project"
 		}
 		scope, p := memory.Global, (*memory.Project)(nil)
 		switch strings.ToLower(strings.TrimSpace(f.Scope)) {
@@ -747,7 +800,7 @@ func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.
 		if active {
 			status = memory.Active
 		}
-		src := &memory.Source{Agent: s.Agent, Session: s.ID, Dir: s.Cwd, Quote: cut(strings.TrimSpace(f.Quote), 300)}
+		src := &memory.Source{Agent: s.Agent, Session: s.ID, Dir: s.Cwd, Quote: cut(strings.TrimSpace(f.Quote), 300), By: by}
 		_, added, err := memory.Owner().Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Why: &why, Status: &status}, memory.FromInferred, src, p)
 		if err == nil && added {
 			n++
@@ -781,6 +834,15 @@ func Keep(ctx context.Context, first, interval time.Duration, auto func() string
 		}
 		if serves != nil && !serves() {
 			continue
+		}
+		// once, distilling on or off: what was found before is marked
+		// for the user to look over (mark.go)
+		if st, err := Load(); err == nil && st.Marked < marks {
+			if n, err := Mark(ctx); err != nil {
+				log.Println("memory: marking what programs wrote:", err)
+			} else if n > 0 {
+				log.Printf("memory: %d memories found in what a program wrote, tagged %q", n, memory.Automated)
+			}
 		}
 		// switched off (the default): nothing to read, nor a model to
 		// ask. auto picks one from every provider's models, and that

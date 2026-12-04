@@ -339,7 +339,9 @@ func TestExtensionProviderRefreshesEnabledAccountCatalogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCalls(first)
-	if !slices.Contains(RefreshLists(ctx), Listed{id, 2}) {
+	if !slices.ContainsFunc(RefreshLists(ctx), func(list Listed) bool {
+		return list.ID == id && list.Models == 2
+	}) {
 		t.Fatal("RefreshLists missed the combined public provider")
 	}
 	requireCalls(first, second)

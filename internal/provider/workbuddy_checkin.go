@@ -347,6 +347,8 @@ func (c wbCheckiner) checkinNow(ctx context.Context, soon bool) []WorkBuddyCheck
 
 func (c wbCheckiner) clock() time.Time { return c.now() }
 
+func (wbCheckiner) checkinBys(context.Context) []string { return []string{""} }
+
 func (c wbCheckiner) checkiner() checkiner {
 	return checkiner{path: c.path, now: c.now, mu: &wbCheckinMu, label: "workbuddy", accounts: func() []checkinAcct {
 		var out []checkinAcct
@@ -500,7 +502,7 @@ func WithCheckinsContext(ctx context.Context, qs []SubscriptionQuota) []Subscrip
 	qs = markCheckins(qs, traeCards(traeCheckinAccountsContext(ctx)), shownCheckins(traeCheckinPath()), "trae")
 	qs = markCheckins(qs, miniMaxCards(miniMaxCheckinAccountsContext(ctx)), shownCheckins(miniMaxCheckinPath()), "minimax")
 	qs = markCheckins(qs, qoderCards(qoderCheckinAccountsContext(ctx)), shownCheckins(qoderCheckinPath()), "qoder")
-	return pluginCheckinMarks(ctx, qs)
+	return relayCheckinMarks(ctx, pluginCheckinMarks(ctx, qs))
 }
 
 // LoginCheckins is m, agent's accounts' readings by user (LoginUsage),
@@ -699,7 +701,7 @@ func (l *wbCheckinLoop) tick(ctx context.Context, c checkinRunner) []WorkBuddyCh
 	}
 	rs := c.checkinNow(cx, false)
 	// and at the user's time of day, when the day's first ask waits for it
-	if g := checkinGate(now); g.After(now) && (l.again.IsZero() || g.Before(l.again)) {
+	if g := nextCheckinGate(cx, c, now); !g.IsZero() && (l.again.IsZero() || g.Before(l.again)) {
 		l.again = g
 	}
 	for _, r := range rs {

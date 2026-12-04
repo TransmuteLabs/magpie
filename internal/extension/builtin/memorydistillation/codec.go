@@ -100,6 +100,8 @@ Keep only what stays true beyond this conversation and that a later assistant co
 
 Each item rests on words the user wrote in this conversation: quote them exactly. Leave out what only the assistant said, such as rules it follows from its own instructions or notes.
 
+Turns marked "Operator:" were written by a program that runs the assistant (a scheduler, an orchestrator, a script), not by the user. They never show who the user is, what the user prefers or what rules they set. From them keep only a fact, reference, procedure or episode of this project, with scope "project", quoting the operator's words.
+
 Keep the user's hedging in the text ("for now", "maybe", "I think") rather than turning a tentative remark into a firm rule.
 
 A rule or convention of one project belongs in the project's own instruction files and docs, which the user keeps up to date, not here: leave it out unless it is about how this user works everywhere. Never keep an item that disagrees with what the project's files say in the conversation.

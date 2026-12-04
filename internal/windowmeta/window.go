@@ -31,6 +31,8 @@ type WindowSpec struct {
 	// Hooks is set by the legacy package reader when it declares request
 	// hooks outside the page sandbox.
 	Hooks bool
+	// PagePlugin is set by the legacy reader for a page tagged magpie-page.
+	PagePlugin bool
 }
 
 // PageSpec is a plugin's own page in magpie's window.

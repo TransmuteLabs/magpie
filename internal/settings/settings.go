@@ -598,6 +598,17 @@ type Settings struct {
 	// (a plugin's until) and the tries after it are kept, so no day is
 	// skipped (provider.checkinGate).
 	CheckinAt string `json:"checkinAt,omitempty"`
+	// CheckinAtOf is one provider's own check-in time of day, in the zone
+	// it was set in (ClockIn of ClockCheckinOf), by its check-in's key
+	// (CheckinKey): it takes CheckinAt's place for that check-in alone
+	// (dsl_492 on X: 给指定的供应商手动设置自动签到时间). One with none
+	// follows CheckinAt and isn't kept.
+	CheckinAtOf map[string]string `json:"checkinAtOf,omitempty"`
+	// RelayCheckins turns a relay's daily check-in on, by provider id: a
+	// New API site's own 签到, asked with the account's access token the
+	// provider keeps for its balance (provider/relay_checkin.go). Off
+	// unless the user turns it on.
+	RelayCheckins map[string]bool `json:"relayCheckins,omitempty"`
 	// ReplyModel is what a reply's model name says when the request went
 	// out under another name than the one asked for (a group's member, a
 	// model's own id, a provider/model id): "" the model the agent asked
@@ -777,6 +788,13 @@ type Settings struct {
 	// it reads, else Image recognition's, else the automatic one
 	// (gui.translateModel).
 	Translate string `json:"translate,omitempty"`
+	// GroupDraft is the model Smart create and Smart edit draft a routing
+	// group with (YALLFM on X: a cheap Image recognition pick drafted
+	// them, with no way to ask a stronger one): a model's id
+	// (provider/model, group/<id>), or empty for magpie's choice, the one
+	// the listings are translated with by default (gui.draftModel). A
+	// pick magpie can't find any more is kept, and said.
+	GroupDraft string `json:"groupDraft,omitempty"`
 	// ImageGen is the model magpie's generate_image tool draws with (the
 	// gateway's /v1/images/generations when a request names no model): a
 	// model's id, "off", or empty for one magpie picks (gateway.drawer).
@@ -3240,6 +3258,11 @@ func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check fun
 	if _, _, ok := Clock(s.CheckinAt); s.CheckinAt != "" && !ok {
 		return fmt.Errorf("the check-in's time of day must look like 09:00, not %q", s.CheckinAt)
 	}
+	for k, at := range s.CheckinAtOf {
+		if _, _, ok := Clock(at); !ok {
+			return fmt.Errorf("%s's check-in time of day must look like 09:00, not %q", k, at)
+		}
+	}
 	if !slices.Contains(TrayEvery, s.TrayUsageEvery) {
 		return fmt.Errorf("the menu bar's usage is refreshed every %v minutes, not %d", TrayEvery, s.TrayUsageEvery)
 	}
@@ -3378,6 +3401,10 @@ func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check fun
 	s.Translate = strings.TrimSpace(s.Translate)
 	if s.Translate != "" && s.Translate != "off" && !strings.Contains(s.Translate, "/") {
 		return fmt.Errorf("the translation model must be a model's id such as openai/gpt-5-mini, or off, not %q", s.Translate)
+	}
+	s.GroupDraft = strings.TrimSpace(s.GroupDraft)
+	if s.GroupDraft != "" && !strings.Contains(s.GroupDraft, "/") {
+		return fmt.Errorf("the model routing groups are drafted with must be a model's id such as openai/gpt-5-mini, not %q", s.GroupDraft)
 	}
 	s.CodexTitles = strings.TrimSpace(s.CodexTitles)
 	if s.CodexTitles != "" && s.CodexTitles != "off" && !strings.Contains(s.CodexTitles, "/") {
@@ -3688,6 +3715,23 @@ func (s Settings) normal() Settings {
 	s.CheckinAt = strings.TrimSpace(s.CheckinAt)
 	if h, m, ok := Clock(s.CheckinAt); ok {
 		s.CheckinAt = fmt.Sprintf("%02d:%02d", h, m)
+	}
+	// a check-in's own, by its key; one with none isn't kept
+	if s.CheckinAtOf != nil {
+		of := map[string]string{}
+		for k, at := range s.CheckinAtOf {
+			k, at = strings.TrimSpace(k), strings.TrimSpace(at)
+			if h, m, ok := Clock(at); ok {
+				at = fmt.Sprintf("%02d:%02d", h, m)
+			}
+			if k != "" && at != "" {
+				of[k] = at
+			}
+		}
+		s.CheckinAtOf = of
+		if len(of) == 0 {
+			s.CheckinAtOf = nil
+		}
 	}
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
 	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)

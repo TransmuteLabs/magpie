@@ -12,6 +12,7 @@ import (
 
 type TranscriptDecoder struct {
 	model string
+	by    string
 }
 
 type transcriptMessage struct {
@@ -35,7 +36,18 @@ func (message transcriptMessage) add(emit func(bool, sdk.SessionSourcePart) bool
 
 func (decoder *TranscriptDecoder) Record(line []byte, keep func([]byte) bool, spokenOnly bool, add func(bool, sdk.SessionSourcePart) bool) bool {
 	if !bytes.Contains(line, []byte(`"type":"response_item"`)) {
-		if bytes.Contains(line, []byte(`"type":"turn_context"`)) {
+		if bytes.Contains(line, []byte(`"type":"session_meta"`)) {
+			var entry struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Source     json.RawMessage `json:"source"`
+					Originator string          `json:"originator"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &entry) == nil && entry.Type == "session_meta" {
+				decoder.by = cxBy(entry.Payload.Source, entry.Payload.Originator)
+			}
+		} else if bytes.Contains(line, []byte(`"type":"turn_context"`)) {
 			var entry struct {
 				Type    string `json:"type"`
 				Payload struct {
@@ -52,8 +64,11 @@ func (decoder *TranscriptDecoder) Record(line []byte, keep func([]byte) bool, sp
 		return true
 	}
 	emit := func(input bool, part sdk.SessionSourcePart) bool {
-		if part.Role == "assistant" {
+		switch part.Role {
+		case "assistant":
 			part.Model = decoder.model
+		case "user":
+			part.By = decoder.by
 		}
 		return add(input, part)
 	}
@@ -107,4 +122,68 @@ func (decoder *TranscriptDecoder) Record(line []byte, keep func([]byte) bool, sp
 		return emit(true, sdk.SessionSourcePart{Role: "tool", Kind: "tool_result", Text: sessionformat.CodexOutput(payload.Output)})
 	}
 	return true
+}
+
+// cxBy is what wrote a Codex session's user turns, from its session_meta
+// line: `codex exec` (source exec, originator codex_exec), Codex served
+// as an MCP server to another agent (mcp) and a subagent are programs;
+// the CLI, the IDE extension and the app (cli, vscode) are read as a
+// person, as is a source not known.
+func cxBy(source json.RawMessage, originator string) string {
+	var name string
+	if json.Unmarshal(source, &name) == nil {
+		switch name {
+		case "exec", "mcp":
+			return name
+		}
+	} else if role, _ := SourceIdentity(source); role == "subagent" {
+		return "subagent"
+	}
+	if originator == "codex_exec" {
+		return "exec"
+	}
+	return ""
+}
+
+// SourceIdentity reads the session role and parent from a Codex source.
+func SourceIdentity(source json.RawMessage) (string, string) {
+	var name string
+	if json.Unmarshal(source, &name) == nil {
+		switch name {
+		case "cli", "vscode", "exec", "mcp":
+			return "main", ""
+		default:
+			return "unknown", ""
+		}
+	}
+	var variants map[string]json.RawMessage
+	if json.Unmarshal(source, &variants) != nil || len(variants) != 1 {
+		return "unknown", ""
+	}
+	if raw, ok := variants["custom"]; ok {
+		var custom string
+		if json.Unmarshal(raw, &custom) == nil && custom != "" {
+			return "main", ""
+		}
+		return "unknown", ""
+	}
+	raw, ok := variants["subagent"]
+	if !ok {
+		return "unknown", ""
+	}
+	var kind map[string]json.RawMessage
+	if json.Unmarshal(raw, &kind) != nil || len(kind) != 1 {
+		return "subagent", ""
+	}
+	raw, ok = kind["thread_spawn"]
+	if !ok {
+		return "subagent", ""
+	}
+	var thread struct {
+		Parent string `json:"parent_thread_id"`
+	}
+	if json.Unmarshal(raw, &thread) != nil {
+		return "subagent", ""
+	}
+	return "subagent", thread.Parent
 }

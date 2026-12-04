@@ -222,7 +222,7 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 			t.Errorf("%s: %+v (asked %+v)", m, r, a)
 			continue
 		}
-		if len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" || a[0].auth != "Bearer "+OpenCodeAnonymousKey ||
+		if len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" || a[0].auth != "Bearer sk-go-users-own" ||
 			a[0].apiKey != "" || a[0].model != m {
 			t.Errorf("%s asked %+v", m, a)
 		}
@@ -249,7 +249,7 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 	r = q.TestModels(context.Background(), []string{"hy4-flash-free"})[0]
 	a := take()
 	if !r.OK || len(a) != 2 || a[0].url != "opencode.ai/inference/go/openai/v1/chat/completions" || a[0].auth != "Bearer sk-go-users-own" ||
-		a[1].url != "opencode.ai/inference/openai/v1/chat/completions" || a[1].auth != "Bearer "+OpenCodeAnonymousKey {
+		a[1].url != "opencode.ai/inference/openai/v1/chat/completions" || a[1].auth != "Bearer sk-go-users-own" {
 		t.Errorf("hy4-flash-free on a stale list: %+v asked %+v", r, a)
 	}
 
@@ -260,6 +260,18 @@ func TestOpenCodeGoModelTestAsksZenFreeAtZen(t *testing.T) {
 		if a := take(); !r.OK || len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" ||
 			a[0].auth != "Bearer sk-go-users-own" {
 			t.Errorf("configured paid route: %+v asked %+v", r, a)
+		}
+	})
+
+	t.Run("configured custom inference endpoint", func(t *testing.T) {
+		mixed := *p
+		mixed.Chat = "https://opencode.ai/inference/custom/acme/v1"
+		mixed.Responses, mixed.Anthropic, mixed.Gemini = "", "", ""
+		mixed.Headers = map[string]string{"Authorization": "Bearer fixture-custom"}
+		r := mixed.TestModels(context.Background(), []string{"deepseek-v4.1-flash-free"})[0]
+		if a := take(); !r.OK || len(a) != 1 || a[0].url != "opencode.ai/inference/custom/acme/v1/chat/completions" ||
+			a[0].auth != "Bearer fixture-custom" || a[0].model != "deepseek-v4.1-flash-free" {
+			t.Errorf("configured custom route: %+v asked %+v", r, a)
 		}
 	})
 

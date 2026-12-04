@@ -103,6 +103,9 @@ func TestOpenCodeGoFreeModelAskedAtZen(t *testing.T) {
 	if len(a) != 2 || want[a[0].url] == "" || a[1].url != want[a[0].url] {
 		t.Fatalf("asked %+v", a)
 	}
+	if a[1].body != a[0].body {
+		t.Fatal("the Zen retry changed the translated request body")
+	}
 	z := a[1]
 	if z.auth != "Bearer sk-go-users-own" || z.apiKey != "" && z.apiKey != "sk-go-users-own" {
 		t.Fatalf("Zen asked with %+v", z)

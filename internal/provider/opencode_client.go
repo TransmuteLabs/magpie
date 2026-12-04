@@ -339,7 +339,8 @@ func OpenCodeFreeURL(u string, proto Protocol) string {
 		rest, ok = strings.CutPrefix(pu.Path, "/inference")
 	}
 	under := func(dir string) bool { return rest == dir || strings.HasPrefix(rest, dir+"/") }
-	if !ok || rest != "" && rest[0] != '/' || under("/go") || under("/openai") || under("/anthropic") || under("/google") || under("/systemone") {
+	if !ok || rest != "" && rest[0] != '/' || under("/go") || under("/custom") ||
+		under("/openai") || under("/anthropic") || under("/google") || under("/systemone") {
 		return u
 	}
 	switch proto {

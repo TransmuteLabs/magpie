@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/tidwall/gjson"
+	"github.com/yetone/magpie/internal/extension/builtin/codex"
 )
 
 // Codex writes a rollout file per session (a session picked up again later
@@ -277,45 +278,7 @@ func codexIdentityFromMeta(id string, source json.RawMessage, topParent string) 
 }
 
 func codexSource(source json.RawMessage) (string, string) {
-	var name string
-	if json.Unmarshal(source, &name) == nil {
-		switch name {
-		case "cli", "vscode", "exec", "mcp":
-			return codexRoleMain, ""
-		default:
-			return codexRoleUnknown, ""
-		}
-	}
-	var variants map[string]json.RawMessage
-	if json.Unmarshal(source, &variants) != nil || len(variants) != 1 {
-		return codexRoleUnknown, ""
-	}
-	if raw, ok := variants["custom"]; ok {
-		var custom string
-		if json.Unmarshal(raw, &custom) == nil && custom != "" {
-			return codexRoleMain, ""
-		}
-		return codexRoleUnknown, ""
-	}
-	raw, ok := variants["subagent"]
-	if !ok {
-		return codexRoleUnknown, ""
-	}
-	var kind map[string]json.RawMessage
-	if json.Unmarshal(raw, &kind) != nil || len(kind) != 1 {
-		return codexRoleSubagent, ""
-	}
-	raw, ok = kind["thread_spawn"]
-	if !ok {
-		return codexRoleSubagent, ""
-	}
-	var thread struct {
-		Parent string `json:"parent_thread_id"`
-	}
-	if json.Unmarshal(raw, &thread) != nil {
-		return codexRoleSubagent, ""
-	}
-	return codexRoleSubagent, thread.Parent
+	return codex.SourceIdentity(source)
 }
 
 func mergeCodexIdentity(old, next CodexIdentity) (CodexIdentity, bool) {

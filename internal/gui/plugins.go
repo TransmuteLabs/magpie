@@ -186,6 +186,10 @@ type pluginEntryJSON struct {
 	Agent        *pluginAgentJSON `json:"agent,omitempty"`
 	IsAgent      bool             `json:"isAgent,omitempty"`
 	InMagpieOnly bool             `json:"inMagpieOnly,omitempty"`
+	// IsPage is whether it is a page plugin as Discover reads one
+	// (plugin.SaysPage): a page whose module of its own, if any, is its
+	// page's service, so its row is a page's and not a provider's
+	IsPage bool `json:"isPage,omitempty"`
 	// Page is the page it adds to the window (magpie.page), said of one
 	// switched off too: what the row shows before it is turned on, with
 	// what the page may read of magpie's
@@ -452,6 +456,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 				j.Page.Service = w.Page.Service != nil
 			}
 			j.InMagpieOnly = plugin.InMagpieOnly(plugin.Target(e.Spec))
+			j.IsPage = w.PagePlugin
 		}
 		for _, c := range clashes[e.Spec] {
 			n := idName[c.ID]

@@ -2,9 +2,11 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/yetone/magpie/internal/catalog"
 )
@@ -71,9 +73,9 @@ func (p Provider) ZenFreeOnGoTarget(u string, proto Protocol, model string) stri
 	return openCodeGoToZenFree(u, proto)
 }
 
-// SignOpenCodeZenFree signs a request that was switched from Go to public
-// Zen. Keep protocol and routing headers across the switch, with public
-// authentication independent of Go's custom headers.
+// SignOpenCodeZenFree signs a request switched from Go to Zen's free tier.
+// Keep protocol and routing headers across the switch and select Zen's
+// credential independently of Go's custom signer.
 func (p Provider) SignOpenCodeZenFree(req *http.Request, proto Protocol) error {
 	if err := p.CheckExecutor(req.Context()); err != nil {
 		return err
@@ -89,13 +91,31 @@ func (p Provider) SignOpenCodeZenFree(req *http.Request, proto Protocol) error {
 			headers[name] = values
 		}
 	}
-	headers.Set("Authorization", "Bearer "+OpenCodeAnonymousKey)
+	key := p.openCodeZenKey(req.Context())
+	headers.Set("Authorization", "Bearer "+key)
 	if proto == Anthropic {
-		headers.Set("X-Api-Key", OpenCodeAnonymousKey)
+		headers.Set("X-Api-Key", key)
 	}
 	OpenCodeSession(headers, req.URL.String())
 	req.Header = headers
+	OpenCodeFreeAuth(req)
 	return nil
+}
+
+// openCodeZenKey reuses a plain Go API key. A key superseded by an
+// endpoint-specific signer or authorization header stays scoped to Go.
+func (p Provider) openCodeZenKey(ctx context.Context) string {
+	key := strings.TrimSpace(p.Key)
+	if key == "" || p.IsExtension() || p.Account != nil && p.Account.sign != nil {
+		return OpenCodeAnonymousKey
+	}
+	for name := range p.SentHeaders(ctx) {
+		switch http.CanonicalHeaderKey(name) {
+		case "Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "Cookie":
+			return OpenCodeAnonymousKey
+		}
+	}
+	return key
 }
 
 // zenPublicRefusal is an answer from Zen's free tier that turns the key

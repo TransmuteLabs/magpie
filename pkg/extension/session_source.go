@@ -113,6 +113,8 @@ type SessionSourcePart struct {
 	Name  string `json:"name,omitempty"`
 	Model string `json:"model,omitempty"`
 	Cut   int    `json:"cut,omitempty"`
+	// By names the program that wrote a user turn, when the transcript says.
+	By string `json:"by,omitempty"`
 }
 
 func SessionSourcePath(name string) bool {

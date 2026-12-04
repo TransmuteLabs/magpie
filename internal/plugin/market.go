@@ -709,13 +709,14 @@ func npmAsk(ctx context.Context, name string) (NPM, error) {
 
 // npmAskOf is npmAsk, its download counts asked only when weekly is set.
 func npmAskOf(ctx context.Context, name string, askWeekly bool) (NPM, error) {
+	base, token, official := npmBase(name)
 	var info NPM
 	var wg sync.WaitGroup
 	var latestErr error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		b, err := fetchLatest(ctx, name, 1<<20)
+		b, err := fetchLatest(ctx, name, base, token, official, 1<<20)
 		if err != nil {
 			latestErr = err
 			return
@@ -733,7 +734,7 @@ func npmAskOf(ctx context.Context, name string, askWeekly bool) (NPM, error) {
 		// npm's download counts are npm's own (api.npmjs.org): a registry
 		// the user named has none, and a network that allows only it
 		// warns of every request to npm (#8233), so they go unsaid
-		if _, _, official := npmBase(name); !official || !askWeekly {
+		if !official || !askWeekly {
 			return
 		}
 		b, err := fetchJSON(ctx, npmDownloads+"/downloads/point/last-week/"+npmPath(name), 64<<10)
@@ -784,15 +785,14 @@ var (
 // up to date with a newer version out. So npm's own is asked beside it,
 // and the newer of the two is the answer; npm's is waited for no longer
 // than npmGrace after the mirror's has come, where npm can't be reached.
-func fetchLatest(ctx context.Context, name string, limit int64) ([]byte, error) {
+func fetchLatest(ctx context.Context, name, base, token string, official bool, limit int64) ([]byte, error) {
 	suffix := "/" + npmPath(name) + "/latest"
-	base, _, official := npmBase(name)
 	m := ""
 	if official {
 		m = npmMirrorOf(base + suffix)
 	}
 	if m == "" {
-		return fetchNPM(ctx, name, suffix, limit)
+		return fetchNPMAt(ctx, base, token, official, suffix, limit)
 	}
 	type read struct {
 		b   []byte

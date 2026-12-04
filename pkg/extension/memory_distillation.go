@@ -66,6 +66,8 @@ type MemoryDistillationState struct {
 	Tidied map[string]time.Time `json:"tidied,omitempty"`
 	// SweepChunks is the configured nightly request cap. Zero uses the default.
 	SweepChunks int `json:"sweepChunks,omitempty"`
+	// Marked records the latest pass that identified program-authored sources.
+	Marked int `json:"marked,omitempty"`
 }
 
 // MemoryDistillationCodec is a linked Go module for formatting model
