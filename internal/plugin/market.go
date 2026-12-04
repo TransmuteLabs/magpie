@@ -994,9 +994,7 @@ type Page struct {
 	Updated time.Time `json:"updated"`
 }
 
-// Readme is the package's README, as npm has it, or — for a plugin added
-// from a folder on this computer or a git repository — the one its folder
-// carries.
+// Readme is the package's default README at its source or in its local folder.
 func Readme(ctx context.Context, name string) (Page, error) { return ReadmeIn(ctx, name, "") }
 
 // ReadmeIn is Readme in the reader's language (the UI's, "zh-CN", "ja"):
@@ -1044,16 +1042,25 @@ func ReadmeIn(ctx context.Context, name, lang string) (page Page, err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	if p, ok := folderLangReadme(Target(name), lang); ok {
+	target := Target(name)
+	if p, ok := folderLangReadme(target, lang); ok {
 		return p, nil // installed: its own file, as it was installed
 	}
-	// the copy the community repo keeps, before npm, which a human check
-	// can stand in front of
-	if r, ok := cachedReadme(ctx, name); ok {
-		return Page{Readme: r}, nil
+	base, token, official := npmBase(name)
+	if official {
+		// the copy the community repo keeps, before npm, which a human
+		// check can stand in front of
+		if r, ok := cachedReadme(ctx, name); ok {
+			return Page{Readme: r}, nil
+		}
+	} else if p, err := folderReadme(target); err == nil {
+		return p, nil
 	}
-	b, err := fetchNPM(ctx, name, "/"+npmPath(name), 32<<20)
+	b, err := fetchNPMAt(ctx, base, token, official, "/"+npmPath(name), 32<<20)
 	if err != nil {
+		if !official {
+			return Page{}, err
+		}
 		// one npm doesn't have (yet): the README the community repo's
 		// dist branch packed with it
 		d, derr := distPkg(ctx, name)
@@ -1081,7 +1088,7 @@ func ReadmeIn(ctx context.Context, name, lang string) (page Page, err error) {
 	// the registry's entry holds the README.md alone; one named for the
 	// reader's language is in the package's files, which only the public
 	// registry's copy is asked of jsDelivr for
-	if _, _, official := npmBase(name); official {
+	if official {
 		if r, ok := npmLangReadme(ctx, name, d.DistTags["latest"], lang); ok {
 			d.Readme = r
 		}

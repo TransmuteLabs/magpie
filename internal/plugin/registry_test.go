@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,6 +152,11 @@ func TestBunTakesTheUsersRegistry(t *testing.T) {
 // packages. npm's own is never asked, with the switch on or off.
 func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	home, _ := registryHome(t)
+	const (
+		scopedReadme  = "@magpie-community/opencode-private-auth"
+		scopedMissing = "@magpie-community/opencode-missing-auth"
+		scopedDown    = "@magpie-community/opencode-down-auth"
+	)
 	var registryReads atomic.Int32
 	loginEnv = func(key string) string {
 		if key == registryVars[0] {
@@ -160,6 +166,7 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	}
 	source.China = func() bool { return true }
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("MAGPIE_PLUGIN_CATALOG", "")
 	var mu sync.Mutex
 	var seen []string
 	serve := func(name string) *httptest.Server {
@@ -168,14 +175,24 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 			seen = append(seen, name+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
 			mu.Unlock()
 			switch {
-			case strings.HasPrefix(r.URL.Path, "/down"):
+			case r.URL.Path == "/"+scopedMissing:
+				http.NotFound(w, r)
+			case r.URL.Path == "/"+scopedDown || strings.HasPrefix(r.URL.Path, "/down"):
 				http.Error(w, "down", http.StatusBadGateway)
+			case r.URL.Path == "/readmes/"+scopedReadme:
+				w.Write([]byte("# public namesake"))
+			case strings.HasPrefix(r.URL.Path, "/readmes/"):
+				http.NotFound(w, r)
+			case strings.HasPrefix(r.URL.Path, "/data/"):
+				w.Write([]byte(`{"files":[{"name":"/README.ja.md"}]}`))
+			case strings.HasPrefix(r.URL.Path, "/cdn/"):
+				w.Write([]byte("# public localized namesake"))
 			case strings.HasSuffix(r.URL.Path, "/latest"):
 				w.Write([]byte(`{"version":"1.2.3","description":"from ` + name + `"}`))
 			case strings.HasPrefix(r.URL.Path, "/-/v1/search"):
 				w.Write([]byte(`{"objects":[]}`))
 			default:
-				w.Write([]byte(`{"readme":"readme from ` + name + `"}`))
+				w.Write([]byte(`{"readme":"readme from ` + name + `","dist-tags":{"latest":"1.2.3"}}`))
 			}
 		}))
 		t.Cleanup(srv.Close)
@@ -194,10 +211,25 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	was, wasDL := npmRegistry, npmDownloads
 	npmRegistry, npmDownloads = npm.URL, counts.URL
 	t.Cleanup(func() { npmRegistry, npmDownloads = was, wasDL })
+	bases, data, cdn := readmeBases, jsdelivrData, jsdelivrCDN
+	readmeBases, jsdelivrData, jsdelivrCDN = []string{npm.URL + "/readmes/%s"}, npm.URL+"/data", npm.URL+"/cdn"
+	t.Cleanup(func() { readmeBases, jsdelivrData, jsdelivrCDN = bases, data, cdn })
+	fakeDist(t, map[string][]string{scopedMissing: {"1.2.3"}, scopedDown: {"1.2.3"}}, false)
+	var distReads atomic.Int32
+	mirror := distMirror
+	distMirror = func(string) string {
+		distReads.Add(1)
+		return ""
+	}
+	t.Cleanup(func() {
+		distSettled(t)
+		distMirror = mirror
+	})
 	t.Setenv("MY_TOKEN", "s3cret")
 	writeFile(t, filepath.Join(home, ".npmrc"), strings.Join([]string{
 		"registry=" + mine.URL + "/",
 		"@corp:registry=" + scoped.URL,
+		"@magpie-community:registry=" + scoped.URL,
 		"//" + strings.TrimPrefix(mine.URL, "http://") + "/:_authToken=${MY_TOKEN}",
 	}, "\n"))
 	ctx := context.Background()
@@ -211,6 +243,31 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	}
 	if p, err := Readme(ctx, "opencode-x-auth"); err != nil || !strings.Contains(p.Readme, "from mine") {
 		t.Fatalf("Readme: %+v %v", p, err)
+	}
+	before := registryReads.Load()
+	if p, err := ReadmeIn(ctx, scopedReadme, "ja"); err != nil || p.Readme != "readme from scoped" {
+		t.Errorf("scoped README: %+v, %v", p, err)
+	}
+	if reads := registryReads.Load() - before; reads != 1 {
+		t.Errorf("ReadmeIn resolved the registry %d times, want once", reads)
+	}
+	if p, err := ReadmeIn(ctx, scopedMissing, "ja"); !errors.Is(err, errNotFound) || p != (Page{}) {
+		t.Errorf("missing scoped README: %+v, %v", p, err)
+	}
+	var status *statusError
+	if p, err := ReadmeIn(ctx, scopedDown, "ja"); !errors.As(err, &status) || status.Code != http.StatusBadGateway || p != (Page{}) {
+		t.Errorf("unavailable scoped README: %+v, %v", p, err)
+	}
+	if distReads.Load() != 0 {
+		t.Errorf("public dist was asked %d times", distReads.Load())
+	}
+	writeFile(t, filepath.Join(Target(scopedReadme), "README.md"), "# installed")
+	before = registryReads.Load()
+	if p, err := ReadmeIn(ctx, scopedReadme, "ja"); err != nil || p.Readme != "# installed" {
+		t.Errorf("installed scoped README: %+v, %v", p, err)
+	}
+	if reads := registryReads.Load() - before; reads != 1 {
+		t.Errorf("installed README resolved the registry %d times, want once", reads)
 	}
 	if _, err := npmAsk(ctx, "@corp/opencode-y-auth"); err != nil {
 		t.Fatal(err)
@@ -235,6 +292,7 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	var scopedReadmeFetches int
 	for _, s := range seen {
 		switch {
 		case strings.HasPrefix(s, "npmjs "):
@@ -243,9 +301,23 @@ func TestLookupsAskTheUsersRegistry(t *testing.T) {
 			t.Errorf("the user's registry was asked without their token: %s", s)
 		case strings.HasPrefix(s, "scoped ") && strings.Contains(s, "Bearer"):
 			t.Errorf("another host's token went to the scope's registry: %s", s)
+		case strings.EqualFold(s, "scoped /"+scopedReadme+" "):
+			scopedReadmeFetches++
 		}
 	}
-	for _, w := range []string{"mine /opencode-x-auth/latest Bearer s3cret", "mine /opencode-x-auth Bearer s3cret", "scoped /@corp/opencode-y-auth/latest ", "mine /-/v1/search Bearer s3cret", "mine /@openai/codex/latest Bearer s3cret", "mine /down-cli/latest Bearer s3cret"} {
+	if scopedReadmeFetches != 1 {
+		t.Errorf("the scoped registry was asked for the README %d times, want once before install", scopedReadmeFetches)
+	}
+	for _, w := range []string{
+		"mine /opencode-x-auth/latest Bearer s3cret",
+		"mine /opencode-x-auth Bearer s3cret",
+		"scoped /" + scopedMissing + " ",
+		"scoped /" + scopedDown + " ",
+		"scoped /@corp/opencode-y-auth/latest ",
+		"mine /-/v1/search Bearer s3cret",
+		"mine /@openai/codex/latest Bearer s3cret",
+		"mine /down-cli/latest Bearer s3cret",
+	} {
 		if !slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, w) }) {
 			t.Errorf("not asked: %q (asked %q)", w, seen)
 		}

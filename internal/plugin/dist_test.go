@@ -122,9 +122,13 @@ func TestDistInstallsAPackageNPMDoesntHave(t *testing.T) {
 	if info := Info(ctx, []string{pkg})[pkg]; info.Version != "0.1.4" || info.Description != "from dist" || info.Publisher != "dbydd" {
 		t.Fatalf("the market says %+v, want the dist branch's 0.1.4", info)
 	}
-	if p, err := Readme(ctx, pkg); err != nil || !strings.Contains(p.Readme, "from dist") {
-		t.Fatalf("README: %+v, %v", p, err)
-	}
+	t.Run("public README", func(t *testing.T) {
+		registryHome(t)
+		t.Setenv("MAGPIE_PLUGIN_CATALOG", "off")
+		if p, err := Readme(ctx, pkg); err != nil || !strings.Contains(p.Readme, "from dist") {
+			t.Fatalf("README: %+v, %v", p, err)
+		}
+	})
 	if _, err := Add(ctx, pkg); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
