@@ -98,30 +98,33 @@ func readAutoPicks() (autoPicksFile, bool) {
 
 // writeAutoPicks writes f through a temp file, only for this user to read.
 // Called with heldPicks held.
-func writeAutoPicks(f autoPicksFile) {
+func writeAutoPicks(f autoPicksFile) error {
 	b, err := json.Marshal(f)
 	if err != nil {
-		return
+		return err
 	}
 	path := autoPicksPath()
-	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-		return
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
 	}
 	target, err := edit.Target(path) // a symlink stays, its target written
 	if err != nil {
-		return
+		return err
 	}
 	tmp := target + ".magpie-tmp"
-	if os.WriteFile(tmp, b, 0o600) != nil {
-		return
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
-	if steady.Rename(tmp, target) != nil {
+	if err := steady.Rename(tmp, target); err != nil {
 		os.Remove(tmp)
-		return
+		return err
 	}
 	if fi, err := os.Stat(path); err == nil {
 		heldPicks.from, heldPicks.mod, heldPicks.f = path, fi.ModTime(), f
+	} else {
+		heldPicks.from = "" // reread the published file on the next lookup
 	}
+	return nil
 }
 
 // heldPick is the provider slot is held to, "" for none: nothing held
@@ -151,7 +154,7 @@ func settlePick(slot, held string, heldServes bool, pid string) {
 		return
 	}
 	*f.slot(slot) = pid
-	writeAutoPicks(f)
+	_ = writeAutoPicks(f)
 }
 
 // providerOfRef is the provider of a "<provider>/<model>" ref.
@@ -233,7 +236,7 @@ func seedAutoPicks(ctx context.Context) {
 	heldPicks.Lock()
 	defer heldPicks.Unlock()
 	if f, ok := readAutoPicks(); ok && !f.Seeded && ctx.Err() == nil {
-		writeAutoPicks(seed)
+		_ = writeAutoPicks(seed)
 	}
 }
 
@@ -285,7 +288,7 @@ func moveAutoPicks(from, to string) error {
 		}
 	}
 	if moved {
-		writeAutoPicks(f)
+		return writeAutoPicks(f)
 	}
 	return nil
 }

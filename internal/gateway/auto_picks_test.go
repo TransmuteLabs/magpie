@@ -43,6 +43,33 @@ func heldFile(t *testing.T) autoPicksFile {
 	return f
 }
 
+func TestMoveAutoPicksReportsWriteFailureAndCanRetry(t *testing.T) {
+	fresh(t)
+	path := autoPicksPath()
+	tmp := path + ".magpie-tmp"
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"vision":"old","searcher":"other","seeded":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveAutoPicks("old", "new"); err == nil {
+		t.Fatal("move succeeded while the replacement could not be written")
+	}
+	if got := heldFile(t).Vision; got != "old" {
+		t.Fatalf("held vision after failed move = %q, want old", got)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveAutoPicks("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := heldFile(t); got.Vision != "new" || got.Searcher != "other" || !got.Seeded {
+		t.Fatalf("held picks after retry = %+v", got)
+	}
+}
+
 func autoSearcherID() string {
 	p, _, ok := autoSearcher()
 	if !ok {
