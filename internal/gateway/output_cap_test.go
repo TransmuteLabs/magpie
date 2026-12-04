@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // ebaoCap is a custom provider's gateway turning away a reply limit over
@@ -112,6 +114,34 @@ func TestReplyLimitOverVendorsAskedAgainWithinIt(t *testing.T) {
 	}
 	if got := askedMax(t, calls[3]); got != 384000 {
 		t.Fatalf("the sibling asked %d, not 384000", got)
+	}
+}
+
+func TestReplyLimitOverVendorsHonorsRetryBudget(t *testing.T) {
+	fresh(t)
+	current := settings.Load()
+	zero := 0
+	current.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &zero}}
+	if err := settings.Save(current); err != nil {
+		t.Fatal(err)
+	}
+	up := &replyCapped{most: ebaoMost}
+	srv := httptest.NewServer(up)
+	t.Cleanup(srv.Close)
+	if err := provider.Save(provider.Provider{ID: "ebao", Name: "ebao", Key: "k", Models: []string{"glm-5.3"}, Chat: srv.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	const body = `{"model":"ebao/glm-5.3","messages":[{"role":"user","content":"hi"}],"max_tokens":384000}`
+	code, _ := postJSON(t, s, "/v1/chat/completions", body)
+	if calls := up.calls(); code != http.StatusUnprocessableEntity || len(calls) != 1 {
+		t.Fatalf("exhausted budget: HTTP %d with %d upstream calls", code, len(calls))
+	}
+
+	code, _ = postJSON(t, s, "/v1/chat/completions", body)
+	calls := up.calls()
+	if code != http.StatusOK || len(calls) != 2 || askedMax(t, calls[1]) != ebaoMost {
+		t.Fatalf("next request did not use the learned limit: HTTP %d with %d total calls", code, len(calls))
 	}
 }
 

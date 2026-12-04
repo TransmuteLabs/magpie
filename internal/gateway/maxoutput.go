@@ -487,6 +487,10 @@ func (s *Server) refitOverOutput(ctx context.Context, p provider.Provider, to pr
 		if n = s.outputCaps.learn(p.ID, model, n); n >= asked {
 			return res, nil
 		}
+		ctx = withRequestPolicy(ctx)
+		if !admitRequestRetry(ctx, p.ID, 0) {
+			return res, nil
+		}
 		log.Printf("%s: %s takes a reply of at most %d tokens, and %d was asked; asking again within it", p.Name, model, n, asked)
 		body = withMaxOutput(to, body, n)
 		res.Body.Close()

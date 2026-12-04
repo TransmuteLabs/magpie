@@ -116,6 +116,11 @@ and operation. A permitted nested SDK dispatch receives one fresh route permit,
 so it consumes that admission once. The individual repair still decides whether
 replay is safe; budget admission does not authorize a new business operation.
 
+When an upstream refusal states a smaller reply limit, the gateway records the
+limit for that model. Refitting and sending the current request again requires
+one permit from the same budget. At exhaustion the current refusal stands and
+the next request can use the learned limit on its first dispatch.
+
 Responses compaction uses one budget for its summary request. Role repair
 and text fallback share the initial dispatch's operation and consume the
 same retry limits, including when the gateway enters routing again. A local
