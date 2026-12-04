@@ -2599,7 +2599,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	// clients read alone (models_told.go)
 	toldModels(r, data...)
 	// the names the calling key gives models, where the models were
-	aliasNames(r, data)
+	data = aliasNames(r, data)
 	// ?format=text: the ids one a line, to paste into a client that takes
 	// its models typed by hand, one a line, and asks no list of its own
 	// (ZCode's custom provider), from a browser on another computer with

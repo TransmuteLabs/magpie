@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // A gateway key may give models names of its own (access.Key.Aliases,
@@ -50,6 +52,38 @@ func aliasRequest(r *http.Request, who access.Identity) *http.Request {
 		return aliasBody(r, who)
 	}
 	return r
+}
+
+// publicAliases is who with each name that stands for a found group
+// standing for it as it is listed, auto/<model>. The model picker gives
+// a found group by the id magpie keeps it by, group/auto-<slug>, which no
+// list or model URL shows, so a name for it (anthropic/claude-opus-5.5,
+// randymjones on X) was listed nowhere and the group kept its auto/ id. A
+// request by either id reaches the group (validateModel), so the name
+// keeps its model; what the key keeps is left as it was saved.
+func publicAliases(who access.Identity) access.Identity {
+	var spell func(string) string
+	var out map[string]string
+	for name, target := range who.Aliases {
+		if !strings.HasPrefix(target, provider.AutoPrefix) && !strings.HasPrefix(target, provider.GroupPrefix+"auto-") {
+			continue
+		}
+		if spell == nil {
+			if spell = provider.PublicRefs(); spell == nil {
+				return who // no found group is listed by auto/<model>
+			}
+		}
+		if pub := spell(target); pub != target {
+			if out == nil {
+				out = maps.Clone(who.Aliases)
+			}
+			out[name] = pub
+		}
+	}
+	if out != nil {
+		who.Aliases = out
+	}
+	return who
 }
 
 func withPath(r *http.Request, path string) *http.Request {
@@ -96,18 +130,22 @@ func aliasBody(r *http.Request, who access.Identity) *http.Request {
 	return r
 }
 
-// aliasNames puts the names a key gives models where the models were in a
-// list /v1/models gives it.
-func aliasNames(r *http.Request, data []map[string]any) {
+// aliasNames gives the key its model names and drops rows whose IDs the
+// key's aliases have taken over.
+func aliasNames(r *http.Request, data []map[string]any) []map[string]any {
 	who := access.Caller(r.Context())
 	if len(who.Aliases) == 0 {
-		return
+		return data
 	}
+	shown := data[:0]
 	for _, m := range data {
-		if id, _ := m["id"].(string); id != "" {
-			if name, ok := who.AliasOf(id); ok {
-				m["id"] = name
-			}
+		id, _ := m["id"].(string)
+		if name, ok := who.AliasOf(id); ok {
+			m["id"] = name
+		} else if _, shadowed := who.AliasFor(id); shadowed {
+			continue
 		}
+		shown = append(shown, m)
 	}
+	return shown
 }
