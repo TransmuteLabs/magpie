@@ -97,6 +97,25 @@ func TestGroupHistoryRestoreClearsAbsentOverrides(t *testing.T) {
 	}
 }
 
+func TestGroupHistoryRestoreKeepsPickMatchedByPattern(t *testing.T) {
+	historySandbox(t)
+	g := Group{ID: "top", Name: "Top", Members: []string{"a/x"}, Match: []string{"a/*"}, Routing: Manual}
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	g.Members, g.Match, g.Pick = []string{"a/y", "a/z"}, nil, "a/y"
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroup(g.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, ok := FindGroup("group/top")
+	if !ok || restored.Pick != "a/y" {
+		t.Fatalf("restore lost the pick matched by its pattern: %q", restored.Pick)
+	}
+}
+
 func TestGroupHistoryRecordsFromRecoveredSource(t *testing.T) {
 	historySandbox(t)
 	g := Group{ID: "top", Name: "Top", Members: []string{"a/x"}}
@@ -228,6 +247,11 @@ func TestGroupHistoryFollowsARename(t *testing.T) {
 	if err := SaveGroup(Group{ID: "one", Name: "One", Members: []string{"a/x", "a/y"}}); err != nil {
 		t.Fatal(err)
 	}
+	versions, err := GroupHistory("one")
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("history before rename: %v, %v", versions, err)
+	}
+	selected := versions[0]
 	if err := RenameGroup("one", "two"); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +260,12 @@ func TestGroupHistoryFollowsARename(t *testing.T) {
 	}
 	if got := kinds(t, "one"); len(got) != 0 {
 		t.Fatalf("the old id kept %v", got)
+	}
+	if err := saveGroup(selected.Group, groupRestore{id: "one", version: selected.V, at: selected.At}); err == nil {
+		t.Fatal("a historical selection made before the rename recreated the old group")
+	}
+	if gs := load().Groups; len(gs) != 1 || gs[0].ID != "two" || !slices.Contains(gs[0].Former, "one") {
+		t.Fatalf("stale restore changed renamed group or its alias: %+v", gs)
 	}
 	if err := RestoreGroup("two", 1); err != nil {
 		t.Fatal(err)

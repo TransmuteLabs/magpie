@@ -55,6 +55,25 @@ type historyFile struct {
 type groupRestore struct {
 	id      string
 	version int
+	at      time.Time
+}
+
+// check runs under the providers lock, which also protects history writes.
+// A group may have been renamed or the selected version aged out.
+func (r groupRestore) check() error {
+	if r.version == 0 {
+		return nil
+	}
+	vs, err := GroupHistory(r.id)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(vs, func(v GroupVersion) bool {
+		return v.V == r.version && v.At.Equal(r.at)
+	}) {
+		return fmt.Errorf("%s: history version %d changed before restore", r.id, r.version)
+	}
+	return nil
 }
 
 // readHistory is the history file; missing is empty. One that can't be
@@ -184,7 +203,7 @@ func recordGroups(was, now []Group, restore groupRestore) {
 			}
 		}
 		from := 0
-		if id == restore.id {
+		if restore.version > 0 && id == restore.id {
 			kind = "restored"
 			from = restore.version
 		}
@@ -264,5 +283,5 @@ func RestoreGroup(id string, v int) error {
 	if g.Redact == "" {
 		g.Redact = RedactFollow
 	}
-	return saveGroup(g, v)
+	return saveGroup(g, groupRestore{id: id, version: v, at: vs[i].At})
 }

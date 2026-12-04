@@ -1164,6 +1164,9 @@ func publishProvidersWith(f file, publish func(providerWrite) error) error {
 	if current != f.source {
 		return fmt.Errorf("%s: %w", p, errProvidersChanged)
 	}
+	if err := f.groupRestore.check(); err != nil {
+		return err
+	}
 	// a file edited by hand that doesn't parse is the user's, left as it
 	// is: read gave its last good generation, and writing that with this
 	// change over it lost the edit (sarosaka1023 on X)
