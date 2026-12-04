@@ -203,7 +203,7 @@ function modelEffortByFill(at, m, changed) {
   const box = el("div", "msame meffortby");
   const b = el("button", "sess-pick");
   b.type = "button";
-  menuOpener(b);
+  menuOf(b);
   b.setAttribute("aria-label", t("Effort"));
   box.title = t("How hard {id} reasons: the level the agent asks for, or one a decision model picks as each turn begins, where the agent asks for reasoning", { id });
   const draw = () => {

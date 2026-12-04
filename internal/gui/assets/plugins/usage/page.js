@@ -2616,7 +2616,7 @@ function renderLedReq() {
   const head = el("div", "led-req-head");
   const title = el("h2", "led-req-title", ledNamed(r, r.served || r.model) || r.req_name || r.req || t(r.agentName || r.agent || "—"));
   const bad = ledFailed_(r);
-  head.classList.toggle("bad", bad);
+  head.classList.toggle("led-bad", bad);
   head.classList.toggle("gone", !bad && !!r.canceled);
   const st = el("span", "st");
   st.append(el("i", "dot"), document.createTextNode(r.status ? String(r.status) : bad ? t("Failed") : t("Succeeded")));
@@ -2698,8 +2698,8 @@ function ledDetail(r, signal) {
   add("Effort", r.effort);
   add("Service tier", ledTierText(r));
   if (ledFailed_(r)) {
-    add("Status", r.status ? String(r.status) : "—", "bad");
-    add("Error type", r.err_type, "bad");
+    add("Status", r.status ? String(r.status) : "—", "led-bad");
+    add("Error type", r.err_type, "led-bad");
     add(r.source === "log" ? "Error" : "Upstream said", r.err, "said");
   } else {
     // how it went, here as well as in the row's last column, which a narrow
@@ -3321,7 +3321,7 @@ function renderLedgerDash(l) {
   // is not a failure, and is counted beside them as answered on a retry
   // (小一 on Discord). Each count is a button for its requests in the list.
   const jump = (text, to, title) => {
-    const b = el("button", "led-jump" + (to === "failed" ? " bad" : "") + (ledStatusOf() === to ? " on" : ""), text);
+    const b = el("button", "led-jump" + (to === "failed" ? " led-bad" : "") + (ledStatusOf() === to ? " on" : ""), text);
     b.type = "button";
     b.title = title;
     b.setAttribute("aria-pressed", ledStatusOf() === to ? "true" : "false");

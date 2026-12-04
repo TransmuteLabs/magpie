@@ -48,7 +48,7 @@ function pmDevice(m, act) {
   if (m.runOn && m.runOn !== "cpu" && !gpu && !m.listing) who.append(el("div", "sub wraps bad pm-device-gone", t("{device} isn't on this computer now", { device: m.runOn })));
   const b = el("button", "sess-pick pm-device-pick");
   b.type = "button";
-  menuOpener(b);
+  menuOf(b);
   b.title = t("Runs the model on");
   b.append(el("span", "", cur === "auto" ? t("Automatic") : cur === "cpu" ? "CPU" : gpu?.description || m.runOn), svg(CHEV, 11, 1.6));
   b.onclick = (e) => {

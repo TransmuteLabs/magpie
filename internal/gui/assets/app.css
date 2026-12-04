@@ -1725,7 +1725,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* not the tile's label: .kpi span is its small capitals */
 .kpi small.parts > span { margin-top: 0; font: inherit; letter-spacing: normal; text-transform: none; color: inherit; }
 .led-strip .led-jump { text-align: start; font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
-.led-strip .led-jump.bad { color: var(--red); }
+.led-strip .led-jump.led-bad { color: var(--red); }
 .led-strip .led-jump:hover, .led-strip .led-jump.on { text-decoration-style: solid; }
 .led-strip .meter { height: var(--px5); margin-top: 8px; border-radius: 3px; background: var(--pill); overflow: hidden; }
 .led-strip .meter i { display: block; height: 100%; border-radius: 3px; background: var(--green); }
@@ -2069,8 +2069,8 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-req-title { margin: 0; min-width: 0; font-size: 17px; font-weight: calc(650 + var(--ui-shift, 0)); color: var(--fg); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .led-req-head .st { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
 .led-req-head .st .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
-.led-req-head.bad .st { color: var(--red); font-weight: calc(600 + var(--ui-shift, 0)); }
-.led-req-head.bad .st .dot { background: var(--red); -webkit-mask: var(--x-mark) center / contain no-repeat; mask: var(--x-mark) center / contain no-repeat; border-radius: 0; transform: scale(1.5); }
+.led-req-head.led-bad .st { color: var(--red); font-weight: calc(600 + var(--ui-shift, 0)); }
+.led-req-head.led-bad .st .dot { background: var(--red); -webkit-mask: var(--x-mark) center / contain no-repeat; mask: var(--x-mark) center / contain no-repeat; border-radius: 0; transform: scale(1.5); }
 .led-req-head.gone .st .dot { background: var(--muted); }
 .led-req .led-box { box-sizing: border-box; max-width: 900px; padding: 14px 18px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); }
 .led-req .who { display: inline-flex; align-items: center; gap: 6px; }
@@ -2081,7 +2081,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 12px; }
 .led-dl dt { color: var(--muted); }
 .led-dl dd { margin: 0; min-width: 0; color: var(--fg); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-.led-dl dd.bad { color: var(--red); font-weight: calc(600 + var(--ui-shift, 0)); }
+.led-dl dd.led-bad { color: var(--red); font-weight: calc(600 + var(--ui-shift, 0)); }
 .led-dl dd.said { color: var(--fg); white-space: pre-wrap; }
 .led-dl dd.muted { color: var(--muted); }
 .led-dl .led-route-link { padding: 0; font: inherit; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }

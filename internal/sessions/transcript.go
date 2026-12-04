@@ -458,7 +458,7 @@ func readNativeHistoryParts(ctx context.Context, s Session, read historyRead, ad
 		return openCodeTranscript(ctx, s, spokenOnly, add)
 	case "cursor":
 		return cursorTranscript(ctx, s.Path, spokenOnly, add)
-	case "pi", "raft", "cindy", "omp":
+	case "pi", "raft", "cindy", "stepcode", "omp":
 		return piTranscript(ctx, s.Path, spokenOnly, add)
 	case "kimi":
 		return kimiTranscript(ctx, s.Path, keep, spokenOnly, add)

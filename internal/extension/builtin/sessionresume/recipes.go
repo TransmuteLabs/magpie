@@ -17,6 +17,7 @@ func Recipes() map[string]sdk.SessionResumeRecipe {
 		"codex":     codex.ResumeSession(""),
 		"omp":       omp.ResumeSession(""),
 		"pi":        pisession.ResumeSession(),
+		"stepcode":  withID("step", "--session"),
 		"opencode":  withID("opencode", "--session"),
 		"cline":     withID("cline", "--id"),
 		"qoder":     withID("qodercli", "--resume"),

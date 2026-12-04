@@ -195,7 +195,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual((await values()).slice(9, 11).map((v) => v.match(/^\d+/)?.[0]), ["40", "660"]);
         await back();
         await open(2);
-        assert(!(await p.locator("#ledReqPane dd.bad").count()), "a session file's success has nothing in red");
+        assert(!(await p.locator("#ledReqPane dd.led-bad").count()), "a session file's success has nothing in red");
         assert.equal(await p.locator("#ledReqPane .led-dl dd").last().textContent(), w.noStatus);
         assert(!(await head()).some(([k]) => k === w.summary[2]), "a session file's call has no address to show");
         await back();
