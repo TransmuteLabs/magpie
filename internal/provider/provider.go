@@ -1154,7 +1154,7 @@ func publishProvidersWith(f file, publish func(providerWrite) error) error {
 		return fmt.Errorf("%s: providers lock unavailable", p)
 	}
 	defer unlock()
-	_, current, err := readProviderSource(p)
+	previous, current, err := readProviderSource(p)
 	if err != nil {
 		return &unreadableError{p, err}
 	}
@@ -1171,8 +1171,18 @@ func publishProvidersWith(f file, publish func(providerWrite) error) error {
 		return err
 	}
 	b = append(b, '\n')
+	// The providers lock keeps the snapshot, the write and its history in
+	// order across processes, including writes through a publication guard.
+	written := false
+	defer func() {
+		if written {
+			recordStoredGroups(previous, f.Groups)
+		}
+	}()
 	if publish == nil {
-		return writeStored(p, b)
+		err := writeStored(p, b)
+		written = err == nil
+		return err
 	}
 	return publish(func(check func() error) error {
 		defer filememo.Forget()
@@ -1182,6 +1192,7 @@ func publishProvidersWith(f file, publish func(providerWrite) error) error {
 			return err
 		}
 		ownWrite.last = &storedWrite{p, sha256.Sum256(b)}
+		written = true
 		return nil
 	})
 }

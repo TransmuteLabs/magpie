@@ -23,7 +23,7 @@ magpie.plugin("routing", (ctx) => {
     <div class="row-head"><span class="label" data-t>Routing</span><span class="rt-livedot" aria-hidden="true"></span><span class="note" data-t>live, as the gateway decides</span><span class="grow"></span>
       <button class="text rt-togroups" type="button" id="rtToGroups" data-feature="groups"><span data-t>Routing groups</span> ›</button>
       <button class="text rt-toset" type="button" id="rtToSet"><span data-t>Settings</span> ›</button>
-      <button class="text rt-mask" id="rtMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses and account names — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
+      <button class="text rt-mask" id="rtMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the names and addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
     <section class="rt" id="rt"></section>
     <div class="rt-more" id="rtMore"></div>
 `,
@@ -2185,6 +2185,12 @@ function routingPage(part) {
   let openTo = "";
   try { openTo = localStorage.getItem("magpie.routingDepth") || ""; } catch {}
   if (!DEPTHS.some(([v]) => v === openTo)) openTo = "";
+  // a member's bar is its plan's shortest window, not its longest
+  // (barWindow), ticked in the same menu, kept in localStorage
+  // magpie.routingBarWindow; the groups page's lines follow it
+  let barShort = false;
+  try { barShort = localStorage.getItem("magpie.routingBarWindow") === "short"; } catch {}
+  const BAR_SHORT = "\u0001short";
   // a stage fold of n accounts (acct) or keys starts open?
   const foldStartsOpen = (acct, n) => openTo === "accounts" || !openTo && acct && n < LONG;
   // how many side by side fold: two already when only models are shown
@@ -2193,7 +2199,15 @@ function routingPage(part) {
     depthPick.onclick = (e) => {
       e.stopPropagation();
       if (depthPick.classList.contains("open")) return closeProtoMenu();
-      openProtoMenu(depthPick, DEPTHS.map(([v, name, title]) => ({ v, name, note: "", title: t(title) })), openTo, (v) => {
+      openProtoMenu(depthPick, [...DEPTHS.map(([v, name, title]) => ({ v, name, note: "", title: t(title) })),
+        { v: BAR_SHORT, name: "Bars show the shortest window", note: "", ticked: barShort, title: t("An account's bar is its 5 hours, not its week, month or credits") }], openTo, (v) => {
+        if (v === BAR_SHORT) {
+          barShort = !barShort;
+          try { if (barShort) localStorage.setItem("magpie.routingBarWindow", "short"); else localStorage.removeItem("magpie.routingBarWindow"); } catch {}
+          groupsQuotas = null; // the groups page's lines, drawn again when next read
+          render();
+          return;
+        }
         openTo = v;
         try { if (v) localStorage.setItem("magpie.routingDepth", v); else localStorage.removeItem("magpie.routingDepth"); } catch {}
         // the stage's own: Accounts and keys' sums (provider/@, provider/*) stay
@@ -3704,7 +3718,7 @@ function routingPage(part) {
       // named, with when it is back (chen on Discord: the bar is the
       // month's, the 5 hours used up holds it now), and not listed again
       const cw = !resting && !w.unlisted && w.known && !w.free && card ? familyWindows(stopping(card).windows) || [] : [];
-      const said1 = f.usedWindow || planWindow(cw)?.name, gone = cw.filter((x) => usedUp(x) && x.name !== said1);
+      const said1 = f.usedWindow || barWindow(cw)?.name, gone = cw.filter((x) => usedUp(x) && x.name !== said1);
       if (gone.length) s += " · " + gone.map(spentSay).join(" · ");
       if (!resting && !w.unlisted && w.known && !w.free) {
         const soon = usedRenews(f), renew = soon > n ? t("renews in {d}", { d: dur(soon - n) }) : "";
@@ -5661,6 +5675,21 @@ function routingPage(part) {
       return hb > ha || (hb === ha && b.used > a.used) ? b : a;
     }) : null;
   }
+  // barWindow: the window a member's bar is, planWindow's (its longest)
+  // unless the reader picked the shortest in the stage head's Expand menu
+  // (barShort): ferock on X (v0.1.5620), a bar went from its 5 hours
+  // to its week, which hardly moves a request to the next, while the 5
+  // hours had all of it left. The longest stays the
+  // default, as the owner decided for chen (one kind of bar a group).
+  // The shortest of those that say a share, the fuller of two alike
+  function barWindow(ws) {
+    if (!barShort) return planWindow(ws);
+    const has = ws.filter((w) => !w.unlimited && !quotaNoShare(w));
+    return has.length ? has.reduce((a, b) => {
+      const ha = windowHours(a), hb = windowHours(b);
+      return hb < ha || (hb === ha && b.used > a.used) ? b : a;
+    }) : null;
+  }
   // leftOf: the share of w left, 0 to 1, of its credits when it has a
   // limit; usedUp: a window with a share that has none left
   function leftOf(w) { return w.limit > 0 ? Math.max(0, w.limit - Math.max(0, w.amount || 0)) / w.limit : 1 - to100(w.used) / 100; }
@@ -5694,7 +5723,7 @@ function routingPage(part) {
   function planSeat(w) {
     const q = day || w.free || w.balance != null ? null : seatCard(w);
     const ws = q ? familyWindows(stopping(q).windows) || [] : [];
-    const x = planWindow(ws);
+    const x = barWindow(ws);
     if (!x || x.name === (w.usedWindow || (ws.length === 1 ? x.name : ""))) return w;
     const count = x.limit > 0 ? { amount: x.amount, limit: x.limit, unit: x.unit } : { amount: undefined, limit: undefined, unit: undefined };
     return { ...w, used: x.used, usedWindow: (familyWindows(q.windows) || []).length > 1 ? x.name : "", ...count, usedRenews: x.resetsAt || "", renews: [] };
@@ -5742,7 +5771,7 @@ function routingPage(part) {
     const stops = (familyWindows(mergeQuotas(cards.map(stopping)).windows) || []).filter((w) => hasShare(w) && alike(w));
     // the bar is the plan's window of them (planWindow), its credits added
     // up over the accounts, not a 5 hours one of them used up (chen)
-    const bar = planWindow(stops.length ? stops : shares);
+    const bar = barWindow(stops.length ? stops : shares);
     const top = bar || ws[0];
     const same = (w) => w.name === top.name && (w.pool || "") === (top.pool || "");
     const line = (w) => winName(w) + " " + quotaText(w);
@@ -7604,12 +7633,12 @@ function routingPage(part) {
   // models; classifierName says one as a picked chip does
   const classifierOptions = (self) => {
     const opt = (x) => ({ value: x.id, label: x.name || x.id, note: x.providerName, icon: x.icon, group: x.providerName, ref: x.id, context: x.context, free: x.free, zero: x.zero });
-    const subs = groups.groups.filter((x) => !x.hidden && x.id !== self)
+    const subs = (groups?.groups || []).filter((x) => !x.hidden && x.id !== self)
       .map((x) => ({ value: "group/" + x.id, label: x.name, note: "group/" + x.id, icons: groupIcons(x), group: ROUTING_GROUPS, ref: "group/" + x.id }));
-    return [...newestFirst(groups.deciders || []).map(opt), ...subs, ...newestFirst(groups.models).map(opt)];
+    return [...newestFirst(groups?.deciders || []).map(opt), ...subs, ...newestFirst(groups?.models || []).map(opt)];
   };
   const classifierName = (id) => {
-    const s = subOf(id), x = [...(groups.deciders || []), ...groups.models].find((y) => y.id === id);
+    const s = subOf(id), x = [...(groups?.deciders || []), ...(groups?.models || [])].find((y) => y.id === id);
     return s ? `${s.name} · ${t("routing group")}` : x ? `${x.name || x.id} · ${x.providerName}` : id;
   };
   // offOf: a member whose provider takes no request (groupsState's
@@ -7867,7 +7896,8 @@ function routingPage(part) {
     if (has.length) {
       // planWindow's pick, credits read with no share yet (one account's)
       // counted by their limit
-      const w = has.reduce((a, b) => { const ha = windowHours(a), hb = windowHours(b); return hb > ha || (hb === ha && leftOf(b) < leftOf(a)) ? b : a; });
+      // (or the shortest, barShort, as barWindow)
+      const w = has.reduce((a, b) => { const ha = windowHours(a), hb = windowHours(b); return (barShort ? hb < ha : hb > ha) || (hb === ha && leftOf(b) < leftOf(a)) ? b : a; });
       const out = has.filter((x) => x !== w && usedUp(x));
       const text = [...out.map(spentSay), winsSay(has.filter((x) => !out.includes(x)))].filter(Boolean).join(" · ");
       return { w, fill: Math.round(100 * leftOf(w)), text };
@@ -8319,6 +8349,172 @@ function routingPage(part) {
     openModal(ed, !!mine && !$("#modal").hidden);
     $("#modal").classList.add("lib");
   }
+  // History: each version of a group magpie kept as it was saved
+  // (provider.GroupHistory), newest first, as git keeps a file's. The one
+  // picked is told apart from another field by field — from Now, or from
+  // the version before it when it is Now, or from any picked under
+  // Compare — and Restore saves it as a new version, so going back can be
+  // undone too.
+  const HIST_ICON = "M2.6 8a5.4 5.4 0 1 0 1.6-3.8M2.6 2.6v2.6h2.6M8 5.2v3l2 1.3";
+  const HIST_KIND = { before: "Before the first change", created: "Created", changed: "Changed", renamed: "Renamed", restored: "Restored v{n}", removed: "Removed" };
+  // each field as the editor labels it; a list is told apart item by item
+  const HIST_FIELDS = [["name", "Name"], ["note", "Note"], ["members", "Models", "list"], ["match", "Patterns", "list"], ["rules", "Rules", "list"],
+    ["routing", "Routing"], ["affinity", "Stays"], ["unlists", "Model lists"], ["sink", "Rate limited"], ["firstToken", "Slow to start"], ["patience", "Every member busy"],
+    ["context", "Context window"], ["compact", "Compact at"], ["effort", "Effort"], ["levels", "Levels", "list"], ["classifier", "Classifier"], ["classifierMore", "Classifier", "list"],
+    ["classifyPrompt", "Classifier prompt"], ["classifyImage", "Images"], ["review", "Review"], ["accounts", "Accounts", "list"], ["keys", "Gateway keys", "list"],
+    ["redact", "Masking"], ["fast", "Fast", "list"], ["ultra", "Ultra", "list"], ["off", "Turned off", "list"], ["weights", "Weights"], ["effortMaps", "Reasoning maps"],
+    ["family", "Family"], ["template", "Template"]];
+  // a field of a version as words; "" is not set
+  function histVal(g, k) {
+    const v = g[k];
+    // a member by its provider and model, its own reasoning and account
+    // too: the same model on two accounts is two members
+    const ml = (id) => memberLabel({}, id);
+    if (k === "members" || k === "off" || k === "fast" || k === "ultra" || k === "classifierMore") return (v || []).map(ml);
+    if (k === "classifier") return v ? ml(v) : "";
+    if (k === "rules") return (v || []).map((r) => ruleLine(r, ml));
+    if (k === "routing") return t((GROUP_ROUTE_OPTS.find(([id]) => id === (v || "")) || ["", v])[1]);
+    if (k === "affinity") return t((AFF_OPTS.find(([id]) => id === (v || "")) || ["", v])[1]);
+    if (k === "sink") return g.sink ? t("On") : g.noSink ? t("Off") : "";
+    if (k === "unlists" || k === "classifyImage") return v ? t("On") : "";
+    if (Array.isArray(v)) return v.map(String);
+    if (v && typeof v === "object") return Object.keys(v).length ? JSON.stringify(v) : "";
+    return v ? String(v) : "";
+  }
+  // what changed from a to b: [{label, before, after} | {label, added, removed, moved}]
+  function histDiff(a, b) {
+    const out = [];
+    for (const [k, label, list] of HIST_FIELDS) {
+      const x = histVal(a, k), y = histVal(b, k);
+      if (JSON.stringify(x) === JSON.stringify(y)) continue;
+      if (list) {
+        const added = y.filter((v) => !x.includes(v)), removed = x.filter((v) => !y.includes(v));
+        const kept = y.filter((v) => x.includes(v));
+        const moved = !added.length && !removed.length || kept.join("\n") !== x.filter((v) => y.includes(v)).join("\n");
+        out.push({ label: t(label), k, added, removed, moved: moved ? y : null });
+      } else out.push({ label: t(label), k, before: x, after: y });
+    }
+    return out;
+  }
+  const histKind = (v) => t(HIST_KIND[v.kind] || v.kind, { n: v.from });
+  function historySheet(g, vs, pick, against) {
+    const ed = el("div", "editor rt-ghist wide");
+    const head = el("div", "ehead");
+    head.append(el("b", "", t("History of {name}", { name: g.name })));
+    ed.append(head);
+    const bar = el("div", "bar");
+    bar.append(el("span", "grow"));
+    const done = el("button", "text", t("Done"));
+    done.type = "button";
+    done.onclick = cancelAsk;
+    if (!vs.length) {
+      ed.append(el("div", "hint expl rt-ghist-none", t("Nothing changed yet. From now on each save of {name} is kept here, to compare and go back to.", { name: g.name })));
+      bar.append(done);
+      ed.append(bar);
+      confirmAsk = ed;
+      openModal(ed);
+      $("#modal").classList.add("lib");
+      return;
+    }
+    const newest = vs.length - 1;
+    let at = pick ?? newest, vsOther = against;
+    const body = el("div", "rt-ghist-body");
+    const list = el("ol", "rt-ghist-list");
+    const pane = el("div", "rt-ghist-diff");
+    body.append(list, pane);
+    ed.append(body);
+    const restore = el("button", "text primary rt-ghist-go");
+    restore.type = "button";
+    // the other side: Now, or the version before Now
+    const otherOf = () => vsOther ?? (at === newest ? newest - 1 : newest);
+    const vName = (i) => i === newest ? t("Now") : "v" + vs[i].v;
+    const draw = () => {
+      list.textContent = "";
+      for (let i = newest; i >= 0; i--) {
+        const v = vs[i], li = el("li"), b = el("button", "rt-ghist-v" + (i === at ? " on" : ""));
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(i === at));
+        const top = el("span", "rt-ghist-top");
+        top.append(el("b", "", histKind(v)), el("span", "n", "v" + v.v + (i === newest ? " · " + t("Now") : "")));
+        const when = el("small", "", ago(v.at));
+        when.title = new Date(v.at).toLocaleString(intlLang());
+        b.append(top, when);
+        const what = i > 0 && histDiff(vs[i - 1].group, v.group).map((r) => r.label);
+        if (what?.length) b.append(el("small", "what", [...new Set(what)].join(t(", "))));
+        b.onclick = (e) => { e.stopPropagation(); at = i; vsOther = undefined; draw(); };
+        li.append(b);
+        list.append(li);
+      }
+      const o = otherOf();
+      pane.textContent = "";
+      const ph = el("div", "rt-ghist-head");
+      ph.append(el("span", "", o < 0 ? vName(at) : t("{from} → {to}", { from: vName(o), to: vName(at) })));
+      if (vs.length > 1) {
+        const cmp = el("button", "text rt-ghist-cmp", t("Compare with…"));
+        cmp.type = "button";
+        cmp.onclick = (e) => {
+          e.stopPropagation();
+          openRowMenu(cmp, vs.map((v, i) => i).reverse().filter((i) => i !== at).map((i) => ({
+            name: vName(i) + " · " + histKind(vs[i]), literal: true, icon: i === o ? CHECK : "", run: () => { vsOther = i; draw(); },
+          })));
+        };
+        ph.append(cmp);
+      }
+      pane.append(ph);
+      const rows = o < 0 ? [] : histDiff(vs[o].group, vs[at].group);
+      if (o < 0) pane.append(el("div", "hint", t("The first version kept")));
+      else if (!rows.length) pane.append(el("div", "hint", t("The same as {v}", { v: vName(o) })));
+      for (const r of rows) {
+        const row = el("div", "rt-ghist-row");
+        row.append(el("span", "k", r.label));
+        const val = el("div", "val");
+        if (r.added) {
+          for (const x of r.removed) val.append(el("div", "minus", "− " + x));
+          for (const x of r.added) val.append(el("div", "plus", "+ " + x));
+          if (r.moved) val.append(el("div", "moved", t("Order: {list}", { list: r.moved.join(t(", ")) })));
+        } else {
+          val.append(el("span", "minus", r.before || t("not set")), el("span", "arrow", " → "), el("span", "plus", r.after || t("not set")));
+        }
+        row.append(val);
+        pane.append(row);
+      }
+      restore.textContent = at === newest ? t("Restore") : t("Restore {v}", { v: vName(at) });
+      restore.disabled = at === newest;
+      restore.title = at === newest ? t("This is {name} now", { name: g.name }) : t("{name} goes back to {v}, saved as a new version you can undo", { name: g.name, v: vName(at) });
+    };
+    restore.onclick = async (e) => {
+      e.stopPropagation();
+      if (groupDirty() && !await confirmDiscard()) return;
+      restore.disabled = true;
+      restore.classList.add("busy");
+      const v = vs[at];
+      try {
+        groups = groupsFrom(await api("groups/restore", { group: { id: g.id }, version: v.v }));
+        gEdit = null;
+        renderGroups();
+        status(t("{name} is back to v{n}", { name: g.name, n: v.v }), "ok");
+        load();
+        const now = await api("groups/history", { group: { id: g.id } });
+        historySheet(groups.groups.find((x) => x.id === g.id) || g, now.versions || []);
+      } catch (err) {
+        restore.disabled = false;
+        restore.classList.remove("busy");
+        status(err.message, "err");
+      }
+    };
+    bar.append(done, restore);
+    ed.append(bar);
+    draw();
+    confirmAsk = ed;
+    openModal(ed, !$("#modal").hidden);
+    $("#modal").classList.add("lib");
+  }
+  async function openHistory(g) {
+    try {
+      const r = await api("groups/history", { group: { id: g.id } });
+      historySheet(g, r.versions || []);
+    } catch (e) { status(e.message, "err"); }
+  }
   // openImport: Import's box, empty, or the preview of a group shared on
   // usemagpie.ai (from: { source, into }: a magpie://group link, a card
   // of the gallery, or a newer version of a group imported from it). From
@@ -8733,7 +8929,7 @@ function routingPage(part) {
           ideas.append(b);
         }
         parts.push(ideas);
-        acts.append(el("span", "grow"), button("Cancel", "", closeSmart), button("Draft it", "primary", () => askSmart(smartText.value)));
+        acts.append(drafterPick(), el("span", "grow"), button("Cancel", "", closeSmart), button("Draft it", "primary", () => askSmart(smartText.value)));
         parts.push(acts);
       }
       for (const p of parts) if (box.contains(p)) had.kept.add(p);
@@ -8801,8 +8997,8 @@ function routingPage(part) {
       }
       parts.push(ideas);
     }
-    if (d.model) acts.append(draftBy(g, d));
-    acts.append(el("span", "grow"), button("Cancel", "", closeSmart));
+    // the model it was drafted with, else (Smart edit's group as it is) the one that will draft it
+    acts.append(d.model ? draftBy(g, d) : drafterPick(), el("span", "grow"), button("Cancel", "", closeSmart));
     // the group as it is has nothing to allow yet
     if (!d.current) acts.append(button("Edit", "", editSmart), button(s.of ? "Allow and save" : "Allow and create", "primary rt-gsmart-ok", createSmart));
     if (d.model && d.missing && !s.busy) parts.push(el("div", "note err rt-gsmart-missing", t("{model}, picked to draft groups, isn't set up any more: its provider was removed or turned off, or no longer has it. {auto}, the automatic choice, drafted this one. Pick another model below.", { model: d.picked, auto: memberLabel(g, d.model) })));
@@ -8818,23 +9014,61 @@ function routingPage(part) {
   // Advanced's Group drafting (settings.GroupDraft), kept for every draft
   // after, and the last ask is drafted again with it
   function draftBy(g, d) {
+    return drafterButton(t("Drafted by {m}", { m: memberLabel(g, d.model) }), d.missing ? "" : d.picked || "", d.auto, (v) => pickDrafter(v, d));
+  }
+  // drafterPick: before anything is drafted, the model that will draft
+  // it, which the same picker changes (YALLFM on X: Drafted by showed
+  // only once a first draft was in). It is read from Settings
+  // (groupDraft, else Automatic's translateAuto, as draftModel chooses),
+  // so it comes into its place once they are read; nothing to draft
+  // with, nothing shown. Its holder (no box of its own) is filled again
+  // in place: the box isn't drawn again, which would take the focus
+  // from the words being typed
+  let gDrafterRead = null;
+  function drafterPick() {
+    const at = el("span", "rt-gsmart-pick");
+    at.style.display = "contents";
+    if (!prefs) {
+      gDrafterRead ||= loadSettings().catch(() => {}).finally(() => {
+        gDrafterRead = null;
+        drafterAgain();
+      });
+      return at;
+    }
+    const pick = prefs.groupDraft || "", gone = !!pick && pick === prefs.groupDraftMissing, auto = prefs.translateAuto || "";
+    const m = pick && !gone ? pick : auto;
+    if (m) at.append(drafterButton(t("Drafts with {m}", { m: memberLabel({}, m) }), gone ? "" : pick, auto, (v) => pickDrafter(v, null)));
+    return at;
+  }
+  function drafterAgain() {
+    const at = prefs && gSmartBox?.querySelector(".acts > .rt-gsmart-pick");
+    if (!at) return;
+    const had = at.contains(document.activeElement), now = drafterPick();
+    at.replaceWith(now);
+    if (had) now.querySelector("button")?.focus({ preventScroll: true });
+  }
+  function drafterButton(label, value, auto, onPick) {
     const b = el("button", "text rt-gsmart-by");
     b.type = "button";
     b.setAttribute("aria-haspopup", "menu");
-    b.append(el("span", "", t("Drafted by {m}", { m: memberLabel(g, d.model) })), svg(CHEV, 11, 1.6));
+    b.append(el("span", "", label), svg(CHEV, 11, 1.6));
     const opt = (x) => ({ value: x.id, label: x.name || x.id, note: x.providerName, icon: x.icon, group: x.providerName, ref: x.id, context: x.context, free: x.free, zero: x.zero });
     const subs = groups.groups.filter((x) => !x.hidden)
       .map((x) => ({ value: "group/" + x.id, label: x.name, note: "group/" + x.id, icons: groupIcons(x), group: ROUTING_GROUPS, ref: "group/" + x.id }));
-    b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key: "groupDraft", label: "model", value: d.missing ? "" : d.picked || "",
-      options: [{ value: "", label: t("Automatic"), note: d.auto ? memberLabel(g, d.auto) : "", reset: true }, ...subs, ...newestFirst(groups.models).map(opt)],
-      onPick: (v) => pickDrafter(v, d) }, b, ev);
+    b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key: "groupDraft", label: "model", value,
+      options: [{ value: "", label: t("Automatic"), note: auto ? memberLabel({}, auto) : "", reset: true }, ...subs, ...newestFirst(groups.models).map(opt)],
+      onPick }, b, ev);
     return b;
   }
+  // pickDrafter saves a pick (settings.GroupDraft). Made in a draft (d),
+  // the last ask is drafted again with it; made before one, the box says
+  // the model the first draft will be made with
   async function pickDrafter(v, d) {
-    if (v === (d.picked || "") && !d.missing) return;
+    if (d ? v === (d.picked || "") && !d.missing : prefs && v === (prefs.groupDraft || "") && prefs.groupDraft !== prefs.groupDraftMissing) return;
     try { if (!prefs) await loadSettings(); } catch (e) { return status(e.message, "err"); }
     await savePrefs({ ...prefsKeep(prefs), groupDraft: v });
     if ((prefs.groupDraft || "") !== v) return; // the save failed, and said so
+    if (!d) return drafterAgain();
     // drafted again with it, if nothing else was asked meanwhile
     const again = gSmart?.draft === d && !gSmart.busy ? gSmart.again : null;
     if (again) askSmart(again.text, again.before);
@@ -8845,7 +9079,7 @@ function routingPage(part) {
     gImport = from?.gallery ? { gallery: true } : {};
     gImportText.value = "";
     renderGroups();
-    if (from) return previewImport({ source: from.source, into: from.into });
+    if (from) return previewImport({ source: from.source, into: from.into, use: from.use });
     gImportText.focus({ preventScroll: true });
   }
   function closeImport() {
@@ -8994,9 +9228,18 @@ function routingPage(part) {
   // gallery's group named one this magpie couldn't ask, with no way to
   // change it, and its import failed)
   function planClassifier(pv, at) {
-    const plan = pv.plan, rules = pv.shared?.group?.rules || [];
+    const row = classifierRow(pv.plan, (v) => previewImport({ ...at, use: { ...(at.use || {}), classifier: v } }));
+    row.prepend(el("i", "dot"));
+    return [el("div", "rt-gal-sub rt-gimp-sub", classifierSays(pv.shared?.group)), row];
+  }
+  // classifierRow: the plan's classifier said as a member is: the shared
+  // one → what it is here, a click picks another or none (onPick), and
+  // "picked by magpie" while magpie's pick stands in for one it can't ask.
+  // The import's preview and a gallery group's own view both show it
+  // (canlee886 on X: the gallery showed it only on the group's web page)
+  const classifierSays = (g) => t((Array.isArray(g?.rules) ? g.rules : []).some((r) => typeof r?.intent === "string" && r.intent.trim()) ? "Intent told by" : "Decided by");
+  function classifierRow(plan, onPick) {
     const row = el("div", "rt-gimp-m rt-gimp-cls" + (plan.classifier ? "" : " out"));
-    row.append(el("i", "dot"));
     if (plan.classifierShared && plan.classifierShared !== plan.classifier) row.append(el("code", "from", plan.classifierShared), el("span", "to-arrow", "→"));
     const b = el("button", "text rt-gimp-pick", "");
     b.type = "button";
@@ -9004,11 +9247,10 @@ function routingPage(part) {
     b.append(el("span", "", plan.classifier ? classifierName(plan.classifier) : t("Left out")), svg(CHEV, 11, 1.6));
     b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key: "classifier", label: "model", value: plan.classifier || "",
       options: [{ value: "", label: t("Leave out"), reset: true }, ...classifierOptions(plan.replaces || "")],
-      onPick: (v) => previewImport({ ...at, use: { ...(at.use || {}), classifier: v } }) }, b, ev);
+      onPick }, b, ev);
     row.append(b);
     if (plan.classifierPicked) row.append(el("span", "note", t("picked by magpie")));
-    const intents = rules.some((r) => typeof r.intent === "string" && r.intent.trim());
-    return [el("div", "rt-gal-sub rt-gimp-sub", t(intents ? "Intent told by" : "Decided by")), row];
+    return row;
   }
   // planMember: one member of the shared group, and what it is here: a
   // click picks another provider's same model, or leaves it out. One this
@@ -9080,6 +9322,7 @@ function routingPage(part) {
   galSec.append(galHead, galBody);
   const gComm = { sort: "top", q: "", page: 0, list: null, more: false, busy: null, err: "", at: 0 };
   let galShown = null, galPlan = null, galGroup = null, galTop = 0, galModels = false; // the group opened, its plan and the group itself, where the list was, the models shown
+  let galUse = {}, galAsk = null; // the user's picks for the group opened (its classifier), and the plan asked last
   const galView = () => $("#view-gallery");
   const galQ = el("input", "sess-filter rt-gal-q");
   galQ.type = "search";
@@ -9252,14 +9495,23 @@ function routingPage(part) {
     galPlan = null;
     galGroup = null;
     galModels = false;
+    galUse = {};
     renderGallery();
     if (galView()) galView().scrollTop = 0;
     galSec.querySelector(".rt-gal-back")?.focus({ preventScroll: true });
+    return askShared(c);
+  }
+  // askShared: the opened group's plan with the user's picks; the last
+  // asked is the one shown
+  async function askShared(c) {
+    const ask = galAsk = {};
     try {
-      const p = await api("groups/preview", { source: c.id, into: c.imported || "", use: {} });
-      if (galShown === c) { galPlan = p.plan; galGroup = p.shared?.group || null; renderGallery(); }
+      const p = await api("groups/preview", { source: c.id, into: c.imported || "", use: galUse });
+      if (galShown === c && galAsk === ask) { galPlan = p.plan; galGroup = p.shared?.group || null; renderGallery(); }
     } catch (e) {
-      if (galShown === c) { galPlan = { err: e.message }; renderGallery(); }
+      if (galShown !== c || galAsk !== ask) return;
+      if (galPlan?.members) status(e.message, "err"); // a pick's plan: the one shown stays
+      else { galPlan = { err: e.message }; renderGallery(); }
     }
   }
   function closeShared() {
@@ -9278,10 +9530,12 @@ function routingPage(part) {
   // as its routing does: one rate limited passes the request on, one used
   // up hands over. It rests out of sight and stops once the page lets it
   // go; a rule clicked opens, and is played next. Kept while the same
-  // group and plan are open: drawn again, it would start over.
+  // group and its members here are open: drawn again, it would start over.
   let galFlowKept = null;
   function galFlow(c, g, plan) {
-    if (galFlowKept?.c !== c || galFlowKept.plan !== plan || galFlowKept.node?.dataset.gone) galFlowKept = { c, plan, node: flowOf(g, plan) };
+    // a classifier picked asks the plan again, its members as they were
+    const here = JSON.stringify(plan.members.map((m) => m.here || ""));
+    if (galFlowKept?.c !== c || galFlowKept.here !== here || galFlowKept.node?.dataset.gone) galFlowKept = { c, here, node: flowOf(g, plan) };
     return galFlowKept.node;
   }
   // a rule's intent as its first sentence
@@ -9656,8 +9910,15 @@ function routingPage(part) {
     // its rules counted; once the group is read, each is played below
     // (ApocalypseYun on X: seen only on its page before)
     if (c.rules) how.append(el("dt", "", t("Rules")), el("dd", "", t(c.rules === 1 ? "1 rule" : "{n} rules", { n: c.rules })));
-    card.append(how);
     const plan = galPlan?.members ? galPlan : null;
+    // the model that tells a turn's intent, as importing makes it here,
+    // picked again before Import takes it along
+    if (plan?.asks) {
+      const dd = el("dd");
+      dd.append(classifierRow(plan, (v) => { galUse = { ...galUse, classifier: v }; askShared(c); }));
+      how.append(el("dt", "", classifierSays(galGroup)), dd);
+    }
+    card.append(how);
     const flow = plan && galGroup ? galFlow(c, galGroup, plan) : null;
     if (flow) card.append(flow);
     // its models, each as it would be here once the plan is in; under the
@@ -9686,7 +9947,7 @@ function routingPage(part) {
     go.disabled = !!plan?.empty;
     go.onclick = async () => {
       jumpFrom("groups");
-      if (await window.show("groups")) openImport({ source: c.id, into: c.imported || "", gallery: true });
+      if (await window.show("groups")) openImport({ source: c.id, into: c.imported || "", gallery: true, use: galUse });
     };
     acts.append(go);
     if (c.url) {
@@ -10285,6 +10546,8 @@ function routingPage(part) {
     const up = nextTo(g.id, -1), down = nextTo(g.id, 1);
     openRowMenu(anchor, [
       { name: "Smart edit", icon: SPARK, tip: t("Say what to change and magpie drafts it from your models"), run: () => openSmart(g) },
+      // each version kept, to compare and go back to
+      { name: "History…", icon: HIST_ICON, tip: t("Each version of {name} saved, to compare and go back to", { name: g.name }), run: () => openHistory(g) },
       { name: "Move up", icon: MOVE_UP, sep: true, key: ALT + "↑", off: up < 0, run: () => moveGroup(g.id, up, true) },
       { name: "Move down", icon: MOVE_DOWN, key: ALT + "↓", off: down < 0, run: () => moveGroup(g.id, down, true) },
       // the group as it is, models, routing and rules, listed after it, to
@@ -10433,7 +10696,14 @@ function routingPage(part) {
       smart.setAttribute("aria-label", t("Smart edit"));
       smart.onclick = (e) => { e.stopPropagation(); openSmart(g); };
       smart.onkeydown = (e) => e.stopPropagation();
-      h.append(smart);
+      // History: the versions kept, to compare and go back to
+      const hist = el("button", "text rt-gsmartbtn rt-ghistbtn");
+      hist.type = "button";
+      hist.append(svg(HIST_ICON, 13, 1.4), el("span", "", t("History")));
+      hist.title = t("Each version of {name} saved, to compare and go back to", { name: g.name });
+      hist.onclick = (e) => { e.stopPropagation(); openHistory(g); };
+      hist.onkeydown = (e) => e.stopPropagation();
+      h.append(hist, smart);
     }
     const idIn = g ? keys(input(d.id, g.id)) : null;
     const idOf = () => {

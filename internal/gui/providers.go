@@ -226,6 +226,9 @@ type providerJSON struct {
 	PassHeaders []string `json:"passHeaders,omitempty"`
 	// the API the user gave a custom provider's Base URL as (BaseAPI)
 	BaseAPI string `json:"baseAPI,omitempty"`
+	// the name the user wrote and the addresses they gave it, which Hide
+	// accounts hides with the accounts (hideWords)
+	HideWords []string `json:"hideWords,omitempty"`
 	// the vendor searches the web by itself (provider.Searches)
 	Searches bool `json:"searches"`
 	// on the Cline API: its DeepSeek models are served by DeepSeek's own
@@ -1304,6 +1307,7 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 	if out.Chosen == nil {
 		out.Chosen = []string{}
 	}
+	out.HideWords = hideWords(p)
 	if pr := provider.Preset(p.Preset); pr != nil {
 		out.Sponsored = pr.Sponsored
 		out.Key.Optional = pr.NoKey
