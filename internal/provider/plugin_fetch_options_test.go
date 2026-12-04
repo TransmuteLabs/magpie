@@ -124,7 +124,7 @@ func TestPluginFetchFollowsDurableProviderOptions(t *testing.T) {
 }
 
 func TestPluginAccountRoutesFollowDurableProviderOptions(t *testing.T) {
-	for _, entry := range []string{"Do", "Origin", "Refetch", "Gemini", "Changed API", "Image generation API", "Image edit API", "Multipart edit API", "Multipart edit", "Removed model", "Unavailable list"} {
+	for _, entry := range []string{"Do", "Origin", "Refetch", "Gemini", "Changed API", "Image generation API", "Image edit API", "Multipart edit API", "Multipart edit", "Removed model", "Unavailable list", "Former model", "Removed former model"} {
 		t.Run(entry, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 			defer cancel()
@@ -158,6 +158,11 @@ func TestPluginAccountRoutesFollowDurableProviderOptions(t *testing.T) {
 				t.Setenv("DESTINATION_REMOVE_MODEL", "yes")
 			} else if entry == "Unavailable list" {
 				t.Setenv("DESTINATION_REMOVE_MODEL", "fallback")
+			}
+			if entry == "Former model" {
+				t.Setenv("DESTINATION_FORMER_MODEL", "keep")
+			} else if entry == "Removed former model" {
+				t.Setenv("DESTINATION_FORMER_MODEL", "drop")
 			}
 			p := destinationProvider(t, ctx, old, signIn)
 			const payload = `{"messages":[{"role":"user","content":"модель 💡"}], "model" : "chat", "unknown":1.23000}`
@@ -204,6 +209,29 @@ func TestPluginAccountRoutesFollowDurableProviderOptions(t *testing.T) {
 				model, _ := pluginModel(listed, "chat")
 				if !ok || model.APIID != "chat-new" || model.URL != current+"/tenant-new/v1" {
 					t.Errorf("refetched API ID and URL = %q, %q, want the saved destination", model.APIID, model.URL)
+				}
+			case "Former model", "Removed former model":
+				body := strings.Replace(payload, `"chat"`, `"legacy-chat"`, 1)
+				status, err := doDestinationRequest(ctx, p, fixturePluginChatURL, "", body)
+				if entry == "Removed former model" {
+					if err == nil || !strings.Contains(err.Error(), "no longer lists model legacy-chat") {
+						t.Errorf("request for a removed former model gave %d, %v", status, err)
+					}
+					if len(sent) != 0 {
+						t.Fatal("request reached a retired route")
+					}
+					break
+				}
+				if err != nil || status != http.StatusNoContent {
+					t.Fatalf("request for a former model gave %d, %v", status, err)
+				}
+				select {
+				case got := <-sent:
+					if got.origin != "new" || got.path != "/tenant-new/v1/chat/completions" || got.model != "legacy-chat" || got.body != body {
+						t.Errorf("former model used %s %s as %s with %s", got.origin, got.path, got.model, got.body)
+					}
+				default:
+					t.Fatal("former model did not reach the fixture")
 				}
 			case "Gemini", "Removed model", "Unavailable list":
 				const request = `{"contents":[{"role":"user","parts":[{"text":"fixture"}]}]}`

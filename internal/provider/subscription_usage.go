@@ -222,13 +222,13 @@ type QuotaWindow struct {
 type SubscriptionQuota struct {
 	extensionUsage *extensionUsageProof
 	pluginUsage    *pluginUsageSelection
-	Provider  string        `json:"provider"`
-	Name      string        `json:"name"`
-	Icon      string        `json:"icon"`
-	Plan      string        `json:"plan,omitempty"`
-	AccessSKU string        `json:"accessSku,omitempty"`
-	User      string        `json:"user,omitempty"` // the account, so two of one vendor tell apart
-	Windows   []QuotaWindow `json:"windows"`
+	Provider       string        `json:"provider"`
+	Name           string        `json:"name"`
+	Icon           string        `json:"icon"`
+	Plan           string        `json:"plan,omitempty"`
+	AccessSKU      string        `json:"accessSku,omitempty"`
+	User           string        `json:"user,omitempty"` // the account, so two of one vendor tell apart
+	Windows        []QuotaWindow `json:"windows"`
 	// Models is, for the GUI only (WithModelScope), what a window's
 	// ForModels are out of: the models the account is listed with.
 	Models  []string `json:"models,omitempty"`

@@ -4101,10 +4101,20 @@ async function fetchAs(id, record, key, params) {
     local.saved = saved
     checkFetch(record)
     const currentModels = route?.model && p && !p.fellBack ? p.models : undefined
-    if (currentModels && !Object.hasOwn(currentModels, route.model)) {
-      throw new Error(`${route.name}'s selected account no longer lists model ${route.model}`)
+    let listed
+    if (currentModels) {
+      const id = route.model
+      const exact = Object.hasOwn(currentModels, id) ? currentModels[id] : undefined
+      if (exact && exact.status !== "deprecated") {
+        listed = exact
+      } else {
+        const former = Object.values(currentModels).find((m) =>
+          m.status !== "deprecated" && Array.isArray(m.former) && m.former.includes(id))
+        if (!former) throw new Error(`${route.name}'s selected account no longer lists model ${id}`)
+        // Use this account's current route and give the plugin the old ID for its variant.
+        listed = { ...former, id, api: { ...former.api, id } }
+      }
     }
-    const listed = currentModels?.[route.model]
     const endpoint = listed ? { ...modelEndpoint(listed, p), providerURL: p.api } : undefined
     const f = typeof o.fetch === "function" ? o.fetch : fetch
     const h = new Headers()

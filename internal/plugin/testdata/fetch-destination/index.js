@@ -89,6 +89,16 @@ export const Destination = async (input) => ({
           delete provider.models.gem
           provider.models[Symbol.for("magpie.fellBack")] = true
         }
+        if (process.env.DESTINATION_FORMER_MODEL) {
+          const chat = provider.models.chat
+          const former = ["legacy-chat"]
+          if (route === "old" || process.env.DESTINATION_FORMER_MODEL === "keep") chat.former = former
+          const retired = {
+            ...chat, id: "retired-chat", status: "deprecated", former,
+            api: { ...chat.api, url: new URL("/retired/v1", origin).href },
+          }
+          return { "retired-chat": retired, ...provider.models }
+        }
       }
       return provider.models
     },
