@@ -966,6 +966,7 @@ type file struct {
 	PendingFoldSettings  map[string]string `json:"pendingFoldSettings,omitempty"`
 	PendingFoldHistories map[string]string `json:"pendingFoldHistories,omitempty"`
 	source               providerSource
+	groupRestore         groupRestore
 }
 
 type providerSource struct {
@@ -1176,7 +1177,7 @@ func publishProvidersWith(f file, publish func(providerWrite) error) error {
 	written := false
 	defer func() {
 		if written {
-			recordStoredGroups(previous, f.Groups)
+			recordStoredGroups(previous, f.Groups, f.groupRestore)
 		}
 	}()
 	if publish == nil {

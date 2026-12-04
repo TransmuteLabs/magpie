@@ -36,6 +36,32 @@ func TestGroupHistoryFollowsGuardedPublication(t *testing.T) {
 	}
 }
 
+func TestGroupHistoryRestoreBelongsToItsWrite(t *testing.T) {
+	historySandbox(t)
+	g := Group{ID: "top", Name: "Top", Members: []string{"a/x"}}
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.groupRestore = groupRestore{id: g.ID, version: 1}
+	g.Members = []string{"a/y"}
+	if err := SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	if err := store(pending); !errors.Is(err, errProvidersChanged) {
+		t.Fatalf("stale restore returned %v", err)
+	}
+	if err := RestoreGroup(g.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(t, g.ID); !slices.Equal(got, []string{"created", "changed", "restored"}) {
+		t.Fatalf("history attributed an edit to the wrong write: %v", got)
+	}
+}
+
 func historySandbox(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())

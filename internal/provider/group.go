@@ -2280,9 +2280,22 @@ func CleanNote(s string) string {
 // SaveGroup adds or replaces a group of the user's. Changing one magpie
 // found makes it the user's.
 func SaveGroup(g Group) error {
+	return saveGroup(g, 0)
+}
+
+func saveGroup(g Group, restoreVersion int) error {
 	f, err := read()
 	if err != nil {
 		return err
+	}
+	if restoreVersion > 0 {
+		for _, cur := range f.Groups {
+			if cur.ID == g.ID && !cur.Hidden && slices.Contains(g.Members, cur.Pick) {
+				g.Pick = cur.Pick
+				break
+			}
+		}
+		f.groupRestore = groupRestore{id: g.ID, version: restoreVersion}
 	}
 	if g, err = cleanGroup(g, f); err != nil {
 		return err

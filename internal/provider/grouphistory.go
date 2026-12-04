@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
@@ -52,12 +51,11 @@ type historyFile struct {
 	Groups map[string][]GroupVersion `json:"groups"`
 }
 
-// restoring are the groups RestoreGroup is saving, to the version each
-// goes back to: the version recorded for it is "restored".
-var restoring = struct {
-	sync.Mutex
-	to map[string]int
-}{to: map[string]int{}}
+// groupRestore travels with the write that restores a version.
+type groupRestore struct {
+	id      string
+	version int
+}
 
 // readHistory is the history file; missing is empty. One that can't be
 // read is an error, never an empty history to write over.
@@ -81,14 +79,14 @@ func readHistory() (historyFile, error) {
 
 // recordStoredGroups compares the exact source snapshot with the groups
 // just written. A missing source represents an empty list.
-func recordStoredGroups(previous []byte, now []Group) {
+func recordStoredGroups(previous []byte, now []Group, restore groupRestore) {
 	var f struct {
 		Groups []Group `json:"groups"`
 	}
 	if previous != nil && json.Unmarshal(bytes.TrimPrefix(previous, utf8BOM), &f) != nil {
 		return
 	}
-	recordGroups(f.Groups, now)
+	recordGroups(f.Groups, now, restore)
 }
 
 // sameVersion is whether two versions of a group are one: what the
@@ -116,7 +114,7 @@ func asVersion(g Group) Group {
 // recordGroups adds a version for each group whose write (was → now,
 // both as stored) changed it. A history that can't be read or written
 // leaves the save as it is: the history is a help, the group the user's.
-func recordGroups(was, now []Group) {
+func recordGroups(was, now []Group, restore groupRestore) {
 	before, after := map[string]Group{}, map[string]Group{}
 	for _, g := range was {
 		if !g.Hidden {
@@ -185,20 +183,15 @@ func recordGroups(was, now []Group) {
 				}
 			}
 		}
-		restoring.Lock()
-		to, back := restoring.to[id]
-		restoring.Unlock()
-		if back {
+		from := 0
+		if id == restore.id {
 			kind = "restored"
+			from = restore.version
 		}
 		if had && len(h.Groups[id]) == 0 {
 			add(id, "before", 0, o)
 		}
-		if back {
-			add(id, kind, to, g)
-		} else {
-			add(id, kind, 0, g)
-		}
+		add(id, kind, from, g)
 	}
 	for id, o := range before {
 		if _, ok := after[id]; !ok && !renamedFrom[id] {
@@ -263,18 +256,5 @@ func RestoreGroup(id string, v int) error {
 	}
 	g := cloneGroup(vs[i].Group)
 	g.ID = id
-	for _, cur := range load().Groups {
-		if cur.ID == id && !cur.Hidden && slices.Contains(g.Members, cur.Pick) {
-			g.Pick = cur.Pick
-		}
-	}
-	restoring.Lock()
-	restoring.to[id] = v
-	restoring.Unlock()
-	defer func() {
-		restoring.Lock()
-		delete(restoring.to, id)
-		restoring.Unlock()
-	}()
-	return SaveGroup(g)
+	return saveGroup(g, v)
 }
