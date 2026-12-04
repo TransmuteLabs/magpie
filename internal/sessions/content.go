@@ -89,7 +89,7 @@ func keep(p Part) (Part, bool) {
 
 // ContentOf reads what was said in a call from its file.
 func ContentOf(c Call) (Content, error) {
-	return LocatedCall{Call: c, source: c.Agent, agent: c.Agent}.Content()
+	return LocatedCall{Call: c, source: contentFormat(c), agent: c.Agent}.Content()
 }
 
 type LocatedCall struct {
@@ -101,6 +101,9 @@ func (located LocatedCall) Content() (Content, error) {
 	c := located.Call
 	ctx := context.Background()
 	out := Content{Input: []Part{}, Output: []Part{}}
+	if !CallHasContent(c) {
+		return out, errNoPlace
+	}
 	if located.source != located.agent {
 		if err := checkNativeHistoryOwner(ctx, located.agent); err != nil {
 			return out, err
@@ -110,8 +113,9 @@ func (located LocatedCall) Content() (Content, error) {
 	if err != nil {
 		return out, err
 	}
+	format := contentFormat(c)
 	switch {
-	case c.Agent == "agy":
+	case format == "agy":
 		if err = owner.check(ctx); err == nil {
 			err = errors.Join(agyContent(ctx, c, out.add), owner.check(ctx))
 		}
@@ -155,6 +159,22 @@ func FindCall(agent, session string, from, to, at time.Time) (LocatedCall, bool)
 		files = distinctOf(ccFiles(agent, QoderDir(agent)), wslCallFiles(agent))
 	case "agy":
 		files = distinctOf(agyCallFiles(), wslCallFiles(agent))
+	case "cindy":
+		roots := cindyRoots()
+		files = cindyFiles()
+		if checkNativeHistoryOwner(ctx, "codex") == nil {
+			for _, rollouts := range cindyCodexFiles() {
+				files = append(files, rollouts...)
+			}
+		}
+		if checkNativeHistoryOwner(ctx, "agy") == nil {
+			agy := agyCallFiles()
+			for _, f := range agy {
+				if cindyRan(roots, f.agent, f.path) {
+					files = append(files, f)
+				}
+			}
+		}
 	}
 	var best, desktopFallback LocatedCall
 	dist := func(t time.Time) time.Duration { return max(t.Sub(at), at.Sub(t)) }

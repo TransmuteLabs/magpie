@@ -381,10 +381,15 @@ magpie provider refresh-every relay 6h  # the gateway fetches its list every 6h 
 magpie provider auto-include relay 'gpt-*' 're:claude-.*'  # a newly listed model these match is exposed (none clears)
 magpie provider test deepseek           # one tiny request per API, with latency
 magpie provider key deepseek sk-…       # replace the key
+pbpaste | magpie provider key deepseek -   # read it from stdin, out of the shell's history (--stdin too; add takes - as well)
 magpie provider rm deepseek
 magpie models                           # the catalog agents see
 magpie claude deepseek/deepseek-chat    # use it
 ```
+
+A word that starts with `-` and is no flag of magpie's is refused with the
+command's usage, and nothing is written; a flag typed where a name, a key
+or a value goes (`magpie save --force`) is refused too (#8932).
 
 Custom providers take `url=` (an OpenAI-compatible base), `anthropic=` (an
 Anthropic-compatible base), or both, plus `responses=` when the vendor has a
@@ -4107,6 +4112,14 @@ Termux uses the Android terminal build: the installer puts it in
 `$PREFIX/bin`, and `make build` selects it automatically. With plain
 `go build` or `go install`, pass `-tags nogui`; use `magpie web` or
 `magpie tui` for the interface. `magpie autostart on` requires Termux:Boot.
+
+Android has no `/etc/resolv.conf`, where this build's resolver looks for
+name servers. On Android (Termux or not, and the Linux build run there
+too) magpie asks netd instead, as every app on the device does, so a VPN,
+Private DNS or a network that drops plain DNS to public servers resolves
+the same as it does for the rest of the phone. When netd can't be asked,
+the servers in Termux's `$PREFIX/etc/resolv.conf` are tried next. A device
+with an `/etc/resolv.conf` of its own keeps it.
 
 ### As a background service
 

@@ -570,8 +570,13 @@ func (p Provider) Jev() string {
 // list when fetched, else Jev's aliases (a gateway's one Jev), each with
 // its window and whether it takes images where its vendor's docs say.
 func (p Provider) decideModels() []catalog.Model {
+	return p.decideModelsContext(context.Background())
+}
+
+func (p Provider) decideModelsContext(ctx context.Context) []catalog.Model {
 	if p.IsExtension() {
-		return p.extensionDecisionModels()
+		models, _ := p.extensionDecisionModelsKnownContext(ctx)
+		return models
 	}
 	ms := p.decideListed()
 	// and the ones the user set to be asked on System One, first
@@ -859,6 +864,33 @@ func offeredDecidersContext(ctx context.Context, keep func(id string) bool) []En
 	return decidersContext(ctx, keep)
 }
 
+// PickerDeciders are the OfferedDeciders a picker of a decision model
+// offers: a routing group's, and a model's Effort in its Model settings
+// (ModelEffortBy). One a group names already, as a member or a
+// classifier, or that decides a model's effort, is offered whatever the
+// picks, so what was picked before still reads as a decision model. It is
+// the one list both pickers take (GoldenLoaf12h on X: Effort made its own
+// in the page and missed a Jev the routing groups offered).
+func PickerDeciders() []Entry {
+	return PickerDecidersContext(context.Background())
+}
+
+func PickerDecidersContext(ctx context.Context) []Entry {
+	named := map[string]bool{}
+	for _, g := range sharedGroupsInContext(ctx, providerEntriesContext(ctx)) {
+		for _, m := range g.Members {
+			named[m] = true
+		}
+		for _, c := range g.Classifiers() {
+			named[c] = true
+		}
+	}
+	for _, by := range heldSettings().ModelEffortDeciders {
+		named[by] = true
+	}
+	return offeredDecidersContext(ctx, func(id string) bool { return named[id] })
+}
+
 // deciders are Deciders, less the unpicked ones keep doesn't name when
 // keep is given.
 func deciders(keep func(id string) bool) []Entry {
@@ -870,12 +902,15 @@ func decidersContext(ctx context.Context, keep func(id string) bool) []Entry {
 	s := settings.Load()
 	off := disabledNow()
 	for _, p := range AllContext(ctx) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if !p.Decides() || !p.On() || p.ServesNone() && !p.DecideOnly() {
 			continue
 		}
-		ms := p.Exposed()
+		var ms []catalog.Model
 		if !p.DecideOnly() && (len(p.Models) == 0 || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
-			ms = p.decideModels() // the conversation picker's limit does not hide Jev
+			ms = p.decideModelsContext(ctx) // the conversation picker's limit does not hide Jev
 			// a vendor's own one decision model (Bailian's, Ark's) is no
 			// list to pick from: its chat models picked, it is offered
 			// still, as nothing in the picks says it isn't wanted
@@ -884,6 +919,8 @@ func decidersContext(ctx context.Context, keep func(id string) bool) []Entry {
 					return !slices.Contains(p.Models, m.ID) && !keep(p.ID+"/"+m.ID)
 				})
 			}
+		} else {
+			ms = p.exposedContext(ctx)
 		}
 		for _, m := range ms {
 			if p.isDecisionContext(ctx, m) && !off(p.ID, m.ID) { // a disabled one isn't offered (#1867)

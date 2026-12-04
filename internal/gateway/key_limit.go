@@ -101,6 +101,11 @@ func keyLimited(next http.Handler) http.Handler {
 				size, model = int64(len(b)), budget.ModelOf(b)
 			}
 		}
+		// a Gemini call names its model in its path, not its body: held
+		// at that model's price, and to a limit of it (#8933)
+		if m, ok := geminiPathModel(r.URL.Path); ok && model == "" {
+			model = m
+		}
 		now := limitClock()
 		if scoped {
 			// before the request's own reservation, which would count it
@@ -197,6 +202,21 @@ func reserveFor(ctx context.Context, who access.Identity, size int64, model stri
 		return nil, err
 	}
 	return release, nil
+}
+
+// geminiPathModel is the model of a call to /v1beta/models/{model}:{method},
+// as gemini reads it: up to the last colon, since a model's id may hold one
+// (an ollama tag) and a method never does.
+func geminiPathModel(path string) (string, bool) {
+	call, ok := strings.CutPrefix(path, "/v1beta/models/")
+	if !ok {
+		return "", false
+	}
+	i := strings.LastIndex(call, ":")
+	if i <= 0 {
+		return "", false
+	}
+	return call[:i], true
 }
 
 // protoOfPath is the API a path is of, for an error said its way.

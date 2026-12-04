@@ -273,7 +273,7 @@ func callsFor(history CallHistory, since time.Time, agent string) []Call {
 	all := history.callFiles(nil, history.codexCallFiles())
 	pruneCallsForHistory(history, all)
 	files := all
-	if agent != "" {
+	if agent != "" && agent != "cindy" {
 		files = slices.DeleteFunc(slices.Clone(all), func(f file) bool { return f.agent != agent })
 	}
 	capacity := 0
@@ -286,7 +286,7 @@ func callsFor(history CallHistory, since time.Time, agent string) []Call {
 	callsMu.Unlock()
 	out := make([]Call, 0, capacity)
 	visitCalls(files, since, func(_ string, call Call) {
-		if history.allows(call.Agent) {
+		if (agent == "" || agent == call.Agent) && history.allows(call.Agent) {
 			out = append(out, call)
 		}
 	})
@@ -303,12 +303,17 @@ func visitCalls(files []file, since time.Time, visit func(source string, call Ca
 		return files[i].path < files[j].path
 	})
 	seen := map[string]bool{}
+	cindy := cindyRoots()
 	for _, f := range files {
 		if !since.IsZero() && f.mod.Before(modOf(since)) {
 			continue
 		}
 		st := readCalls(f)
+		ran := cindyRan(cindy, f.agent, f.path)
 		for _, c := range st.Calls {
+			if ran {
+				c.Agent = "cindy"
+			}
 			if c.Msg != "" {
 				if seen[c.Msg] {
 					continue
@@ -1575,6 +1580,10 @@ func (history CallHistory) ReadSource(s CallSource) []Call {
 	if !history.allows(s.Agent) {
 		return nil
 	}
+	roots := cindyRoots()
+	if cindyRan(roots, s.Agent, s.Path) && !history.allows("cindy") {
+		return nil
+	}
 	if isKeptPath(s.Path) {
 		return readKeptSource(s)
 	}
@@ -1598,7 +1607,7 @@ func (history CallHistory) ReadSource(s CallSource) []Call {
 	}
 	callsMu.Unlock()
 	if s.Agent != "claude" || history.DesktopCalls() {
-		return st.Calls
+		return cindyCalls(roots, s.Agent, s.Path, st.Calls)
 	}
 	first := slices.IndexFunc(st.Calls, func(call Call) bool { return call.Agent == "claude-desktop" })
 	if first < 0 {

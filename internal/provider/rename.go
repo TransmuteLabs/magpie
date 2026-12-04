@@ -115,6 +115,9 @@ func Rename(from, to string) error {
 	}
 	s := settings.Load()
 	changed := renameModelPrefs(&s, from, to)
+	if !sub {
+		changed = moveProviderRefs(&s, from, to) || changed
+	}
 	for a, names := range s.Visible {
 		for k, n := range names {
 			if strings.EqualFold(n, from) {
@@ -123,9 +126,15 @@ func Rename(from, to string) error {
 		}
 	}
 	if changed {
-		return settings.Save(s)
+		if err := settings.Save(s); err != nil {
+			return err
+		}
 	}
-	return nil
+	// and the gateway keys, the memory reader and the automatic picks
+	if sub {
+		return nil // the subscription still owns the old public id
+	}
+	return renamedElsewhere(from, to)
 }
 
 // mapModelRefs gives every model ref the file keeps for routing — the

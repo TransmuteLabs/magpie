@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"github.com/yetone/magpie/internal/edit"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -40,7 +38,7 @@ func ReadStatusLine(raw []byte) StatusLineState {
 			Provider any `toml:"status_line_provider"`
 		} `toml:"tui"`
 	}
-	if err := toml.Unmarshal(raw, &doc); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &doc); err != nil {
 		return StatusLineState{}
 	}
 	state := StatusLineState{readable: true}

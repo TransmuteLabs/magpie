@@ -566,6 +566,9 @@ func foldSettings(current *settings.Settings, gone map[string]string) (bool, err
 		rewrite(lists, ref)
 	}
 	changed = mapEffortDeciders(current, ref) || changed
+	for _, id := range slices.Sorted(maps.Keys(gone)) {
+		changed = moveProviderRefs(current, id, gone[id]) || changed
+	}
 	rewrite(current.Visible, func(name string) string {
 		if into, ok := gone[strings.ToLower(name)]; ok {
 			return into
@@ -590,6 +593,11 @@ func settleFold(f file) error {
 			if into != "" && !active[old] && (entry.ID == into || slices.Contains(entry.Was, into)) {
 				gone[old] = entry.ID
 			}
+		}
+	}
+	for _, old := range slices.Sorted(maps.Keys(gone)) {
+		if err := renamedElsewhere(old, gone[old]); err != nil {
+			return err
 		}
 	}
 	moves := make(map[string]string)
