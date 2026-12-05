@@ -472,12 +472,17 @@ func (t *chatTurn) round() chatRound {
 	body, _ := json.Marshal(t.req)
 	in := chatInner(t.r, "/v1/messages", "application/json", body)
 	in.Header.Set("Accept", "text/event-stream")
+	revealMember := ownCaller(t.r)
+	if revealMember {
+		// Member names in the body still work when a keepalive has
+		// already committed headers before a group chooses its winner.
+		in.Header.Set(responseModelHeader, settings.ReplyMember)
+	}
 	var res chatRound
 	blocks := map[int]*chatBlock{}
 	var order []*chatBlock
 	var errMsg string
-	replyHeader := make(http.Header)
-	tap := &sseTap{h: replyHeader, on: func(name string, data []byte) bool {
+	tap := &sseTap{h: make(http.Header), on: func(name string, data []byte) bool {
 		var ev map[string]any
 		if json.Unmarshal(data, &ev) != nil {
 			return true
@@ -488,12 +493,10 @@ func (t *chatTurn) round() chatRound {
 		}
 		switch name {
 		case "message_start":
-			// Apply the same disclosure rule as the gateway's routing
-			// headers. A subsequent tool round can pick another member.
-			if model := replyHeader.Get(modelHeader); model != "" && ownCaller(t.r) {
+			msg, _ := ev["message"].(map[string]any)
+			if model, _ := msg["model"].(string); revealMember && model != "" {
 				t.model = model
 			}
-			msg, _ := ev["message"].(map[string]any)
 			t.addUsage(msg["usage"], true)
 		case "content_block_start":
 			cb, _ := ev["content_block"].(map[string]any)

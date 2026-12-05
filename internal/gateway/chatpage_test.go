@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -229,37 +230,54 @@ func TestChatPageRepliesSayTheirModel(t *testing.T) {
 }
 
 func TestChatPageAttributesFallbackToLocalCaller(t *testing.T) {
-	fresh(t)
-	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"error":{"message":"overloaded"}}`, 529)
-	}))
-	defer down.Close()
-	up := httptest.NewServer(servedBy(provider.Chat, "hi"))
-	defer up.Close()
-	for _, p := range []provider.Provider{
-		{ID: "a", Name: "A", Key: "k", Chat: down.URL + "/v1", Models: []string{"m1"}},
-		{ID: "b", Name: "B", Key: "k", Chat: up.URL + "/v1", Models: []string{"m2"}},
-	} {
-		if err := provider.Save(p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := provider.SaveGroup(provider.Group{Name: "chat", Routing: provider.Ordered, Members: []string{"a/m1", "b/m2"}}); err != nil {
-		t.Fatal(err)
-	}
-	_, secrets := newCaller(t, "Chat")
 	for _, test := range []struct {
-		name, token, want string
+		name, want   string
+		keyed, quiet bool
 	}{
-		{"local", "", "b/m2"},
-		{"gateway key", secrets[0], "group/chat"},
+		{name: "local", want: "b/m2"},
+		{name: "local after a keepalive", want: "b/m2", quiet: true},
+		{name: "gateway key after a keepalive", want: "group/chat", keyed: true, quiet: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			fresh(t)
+			if test.quiet {
+				quietFast(t)
+			}
+			down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !test.quiet {
+					http.Error(w, `{"error":{"message":"overloaded"}}`, 529)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(500 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+				io.WriteString(w, "data: {\"error\":{\"type\":\"overloaded_error\",\"code\":503,\"message\":\"overloaded\"}}\n\n")
+			}))
+			defer down.Close()
+			up := httptest.NewServer(servedBy(provider.Chat, "hi"))
+			defer up.Close()
+			for _, p := range []provider.Provider{
+				{ID: "a", Name: "A", Key: "k", Chat: down.URL + "/v1", Models: []string{"m1"}},
+				{ID: "b", Name: "B", Key: "k", Chat: up.URL + "/v1", Models: []string{"m2"}},
+			} {
+				if err := provider.Save(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := provider.SaveGroup(provider.Group{Name: "chat", Routing: provider.Ordered, Members: []string{"a/m1", "b/m2"}}); err != nil {
+				t.Fatal(err)
+			}
 			req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages",
 				strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
 			req.Header.Set("Content-Type", "application/json")
-			if test.token != "" {
-				req.Header.Set("Authorization", "Bearer "+test.token)
+			if test.keyed {
+				_, secrets := newCaller(t, "Chat")
+				req.Header.Set("Authorization", "Bearer "+secrets[0])
 			}
 			req.AddCookie(&http.Cookie{Name: chatModelCookie, Value: "group%2Fchat"})
 			rec := httptest.NewRecorder()
@@ -268,7 +286,7 @@ func TestChatPageAttributesFallbackToLocalCaller(t *testing.T) {
 			if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"text":"hi"`) {
 				t.Fatalf("chat reply: %d %s", rec.Code, rec.Body)
 			}
-			if route := lastRoute(s); len(route.Tries) == 0 || route.Tries[len(route.Tries)-1].Model != "m2" {
+			if route := lastRoute(s); len(route.Tries) < 2 || route.Tries[0].Model != "m1" || route.Tries[len(route.Tries)-1].Model != "m2" {
 				t.Fatalf("reply did not come from fallback: %+v", route.Tries)
 			}
 			names := modelsNamed(rec.Body.String(), true)
@@ -280,7 +298,7 @@ func TestChatPageAttributesFallbackToLocalCaller(t *testing.T) {
 			if last["model"] != test.want {
 				t.Errorf("final model %q, want %q", last["model"], test.want)
 			}
-			if test.token != "" && strings.Contains(rec.Body.String(), "b/m2") {
+			if test.keyed && strings.Contains(rec.Body.String(), "b/m2") {
 				t.Error("shared reply disclosed its internal route")
 			}
 		})
