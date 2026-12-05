@@ -63,8 +63,10 @@ function serve(lang, wall) {
     const m = url.pathname.match(/^\/_magpie\/plugin\/([0-9a-f]{32})\/(.+)$/);
     if (m) {
       const rel = m[2];
-      const body = rel === "_magpie/bridge.js" ? await fs.readFile(bridge) : await fs.readFile(path.join(example, rel)).catch(() => null);
+      let body = rel === "_magpie/bridge.js" ? await fs.readFile(bridge) : await fs.readFile(path.join(example, rel)).catch(() => null);
       if (body == null) return r.fulfill({ status: 404, body: "" });
+      if (rel === "index.html") body = String(body).replace("<body>", '<body style="background: #123456">')
+        .replace('<p id="cost">', '<p id="cost" style="background: #654321">');
       const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" }[path.extname(rel)];
       return r.fulfill({ status: 200, headers: { "Content-Type": type, "Cache-Control": "no-cache" }, body });
     }
@@ -160,6 +162,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             for (let i = 0; i < 100 && !(frame = page.frames().find((f) => f.url().includes(TOK))); i++) await page.waitForTimeout(50);
             await frame.waitForFunction(() => document.getElementById("cost")?.textContent === "$0.50");
             await frame.waitForFunction((wall) => document.documentElement.hasAttribute("data-magpie-wall") === wall, wall);
+            assert.equal(await frame.locator("#cost").evaluate((el) => getComputedStyle(el).backgroundColor), "rgb(101, 67, 33)");
             // low in the frame, under all the page draws
             const pts = await page.evaluate(() => {
               const f = [...document.querySelectorAll("iframe.plugin-frame")].find((e) => e.offsetParent).getBoundingClientRect();
@@ -173,9 +176,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
               // the picture taken away: the page has its own ground again
               await page.evaluate(() => { document.getElementById("lookCSS").textContent = ""; });
               await frame.waitForFunction(() => !document.documentElement.hasAttribute("data-magpie-wall"));
-              assert.equal(await frame.evaluate(() => getComputedStyle(document.body).backgroundColor !== "rgba(0, 0, 0, 0)"), true, `${where}: its own ground back`);
+              assert.equal(await frame.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(18, 52, 86)", `${where}: its own ground back`);
+              await page.evaluate((css) => { document.getElementById("lookCSS").textContent = css; }, WALL[32]);
+              await frame.waitForFunction(() => document.documentElement.hasAttribute("data-magpie-wall"));
+              assert.equal(await frame.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgba(0, 0, 0, 0)");
             } else {
-              assert.equal(await frame.evaluate(() => getComputedStyle(document.body).backgroundColor !== "rgba(0, 0, 0, 0)"), true, `${where}: its own ground with no picture`);
+              assert.equal(await frame.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(18, 52, 86)", `${where}: its own ground with no picture`);
             }
             assert.deepEqual(errors, [], where);
             await ctx.close();

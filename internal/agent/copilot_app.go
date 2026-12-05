@@ -241,11 +241,8 @@ func copilotAppWired(path string) bool {
 		return false
 	}
 	defer closeDB()
-	var account sql.NullString
-	if err := db.QueryRow(`SELECT account_id FROM model_providers WHERE id = ?`, copilotAppRow).Scan(&account); err != nil {
-		return false
-	}
-	return !account.Valid
+	have, err := copilotAppRead(context.Background(), db)
+	return err == nil && have != nil
 }
 
 // copilotAppPart is what of magpie's row a running GitHub Copilot may hold
@@ -260,12 +257,12 @@ func copilotAppPart(path string) string {
 		return ""
 	}
 	defer closeDB()
-	var settings string
-	if err := db.QueryRow(`SELECT coalesce(settings_json, '') FROM model_providers WHERE id = ? AND account_id IS NULL`, copilotAppRow).Scan(&settings); err != nil {
+	have, err := copilotAppRead(context.Background(), db)
+	if err != nil || have == nil {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(settings)
+	b.WriteString(have.Settings)
 	rows, err := db.Query(`SELECT model_id, display_name, coalesce(max_prompt_tokens, -1), coalesce(max_output_tokens, -1), coalesce(supported_reasoning_efforts, ''), supports_vision FROM provider_models WHERE provider_id = ? ORDER BY id`, copilotAppRow)
 	if err != nil {
 		return ""
@@ -326,21 +323,58 @@ func copilotAppEdit(path string, fn func(e *copilotAppTx, have *copilotAppHave) 
 		return fmt.Errorf("GitHub Copilot's settings: %w", err)
 	}
 	defer tx.Rollback()
-	var have copilotAppHave
-	var account sql.NullString
-	h := &have
-	switch err := tx.QueryRowContext(ctx, `SELECT type, settings_json, account_id FROM model_providers WHERE id = ?`, copilotAppRow).Scan(&have.Type, &have.Settings, &account); {
-	case errors.Is(err, sql.ErrNoRows):
-		h = nil
-	case err != nil:
-		return fmt.Errorf("GitHub Copilot's settings: %w", err)
-	case account.Valid:
-		return errCopilotAppAccount
+	h, err := copilotAppRead(ctx, tx)
+	if err != nil {
+		return err
 	}
 	if err := fn(&copilotAppTx{ctx: ctx, tx: tx}, h); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// copilotAppRead checks ownership in the same transaction as a write or
+// disconnect. The saved endpoint may predate a gateway port change.
+func copilotAppRead(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (*copilotAppHave, error) {
+	var have copilotAppHave
+	var account sql.NullString
+	switch err := db.QueryRowContext(ctx, `SELECT type, settings_json, account_id FROM model_providers WHERE id = ?`, copilotAppRow).Scan(&have.Type, &have.Settings, &account); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("GitHub Copilot's settings: %w", err)
+	case account.Valid:
+		return nil, errCopilotAppAccount
+	}
+	if _, err := copilotAppSettings(have.Settings, "", ""); err != nil {
+		return nil, err
+	}
+	settings := gjson.Parse(have.Settings)
+	base, v1 := strings.CutSuffix(settings.Get("baseUrl").String(), "/v1")
+	if have.Type != "custom" || !v1 || !ownGateway(base) ||
+		settings.Get("wireApi").String() != "completions" || settings.Get("authKind").String() != "none" {
+		return nil, errCopilotAppUnknown
+	}
+	auth := "Bearer " + agentKeyAt("copilot-app", base)
+	var ours bool
+	gjson.Parse(settings.Get("headersJson").String()).ForEach(func(k, v gjson.Result) bool {
+		ours = strings.EqualFold(k.String(), "Authorization") && v.String() == auth
+		return !ours
+	})
+	if !ours {
+		// The app can edit the header. A model ID written by Magpie
+		// still identifies this row, as the app's IDs are UUIDs.
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provider_models WHERE provider_id = ? AND id = ? || model_id AND model_id <> '')`, copilotAppRow, copilotAppModel).Scan(&ours)
+		if err != nil {
+			return nil, fmt.Errorf("GitHub Copilot's settings: %w", err)
+		}
+	}
+	if !ours {
+		return nil, errCopilotAppUnknown
+	}
+	return &have, nil
 }
 
 // copilotAppColumns are the columns of each table magpie reads or writes;

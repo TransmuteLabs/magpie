@@ -394,11 +394,17 @@ func TestCopilotAppUnknownIsLeftAlone(t *testing.T) {
 		{"settings not JSON", `INSERT INTO model_providers (id, name, type, settings_json) VALUES ('magpie', 'magpie', 'custom', '{baseUrl')`, errCopilotAppUnknown},
 		{"headers not a string", `INSERT INTO model_providers (id, name, type, settings_json) VALUES ('magpie', 'magpie', 'custom', '{"headersJson":{"a":"b"}}')`, errCopilotAppUnknown},
 		{"headers not an object", `INSERT INTO model_providers (id, name, type, settings_json) VALUES ('magpie', 'magpie', 'custom', '{"headersJson":"[1]"}')`, errCopilotAppUnknown},
+		{"unrecognized provider", `INSERT INTO model_providers (id, name, type, settings_json) VALUES ('magpie', 'user router', 'custom', '{"baseUrl":"https://example.com/v1","wireApi":"completions","authKind":"none","headersJson":"{}"}')`, errCopilotAppUnknown},
+		{"local provider with no ownership proof", `INSERT INTO model_providers (id, name, type, settings_json) VALUES ('magpie', 'user router', 'custom', '{"baseUrl":"http://127.0.0.1:3999/v1","wireApi":"completions","authKind":"none","headersJson":"{}"}')`, errCopilotAppUnknown},
 		{"a column gone", `ALTER TABLE provider_models DROP COLUMN supported_reasoning_efforts`, errCopilotAppUnknown},
 	} {
 		os.RemoveAll(dir)
 		copilotAppMake(t, dir)
 		copilotAppExec(t, dir, c.q)
+		if c.name != "a column gone" {
+			copilotAppExec(t, dir, `INSERT INTO provider_models (id, provider_id, model_id, display_name) VALUES ('keep-model', 'magpie', 'keep', 'Keep')`)
+			copilotAppExec(t, dir, `INSERT INTO sessions (id, title, provider_id) VALUES ('keep-chat', 'Keep', 'magpie')`)
+		}
 		was := copilotAppDump(t, dir, "1")
 		if err := a.Field("provider").Set(magpieID); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
@@ -406,13 +412,11 @@ func TestCopilotAppUnknownIsLeftAlone(t *testing.T) {
 		if err := a.Sync(); err != nil && !errors.Is(err, c.want) {
 			t.Errorf("%s: sync %v", c.name, err)
 		}
-		if c.want == errCopilotAppAccount {
-			if a.Field("provider").Get() != "" {
-				t.Errorf("%s: an account's row read as magpie's", c.name)
-			}
-			if err := a.Field("provider").Set(""); !errors.Is(err, c.want) {
-				t.Errorf("%s: turning off: %v", c.name, err)
-			}
+		if a.Field("provider").Get() != "" {
+			t.Errorf("%s: an unrecognized row read as magpie's", c.name)
+		}
+		if err := a.Field("provider").Set(""); !errors.Is(err, c.want) {
+			t.Errorf("%s: turning off: %v", c.name, err)
 		}
 		if got := copilotAppDump(t, dir, "1"); got != was {
 			t.Errorf("%s: changed:\n%s\nwas\n%s", c.name, got, was)

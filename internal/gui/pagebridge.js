@@ -60,7 +60,8 @@
 // --magpie-<token> variables. One rule has weight: while the window draws
 // a picture behind its pages (theme.wall), the page's html and body are
 // clear, so the picture shows under the page as under a built-in one,
-// whatever ground the page gave itself (Antony Starr on Discord). What
+// over ordinary page background rules, including inline backgrounds
+// (Antony Starr on Discord). What
 // the page draws on that ground (a card, a menu) is its own.
 //
 // The page can't reach the network or magpie's API itself: everything goes
@@ -307,7 +308,7 @@
 :where(pre) { background: var(--magpie-card, Canvas); border: 1px solid var(--magpie-line, ButtonBorder); border-radius: 8px; padding: 8px 10px; overflow: auto; }
 :where(hr) { border: 0; border-top: 1px solid var(--magpie-line, ButtonBorder); margin: 12px 0; }
 :where(::selection) { background: var(--magpie-accent-soft, Highlight); }
-html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
+html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent !important; }
 `;
   (document.head || document.documentElement).prepend(base);
   window.magpie = api;

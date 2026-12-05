@@ -7508,7 +7508,7 @@ function routingPage(part) {
       .map(([id, m]) => [id, Object.fromEntries(Object.entries(m).filter(([a, b]) => words.includes(a) && words.includes(b)))]));
     const group = (g) => ({ ...g, id: String(g.id ?? ""), name: typeof g.name === "string" && g.name ? g.name : String(g.id ?? ""),
       members: ids(g.members), memberInfo: objs(g.memberInfo), holds: ids(g.holds), offers: ids(g.offers), shared: ids(g.shared), patterns: objs(g.patterns),
-      match: opt(g.match, ids), matched: opt(g.matched, ids), off: opt(g.off, ids), fast: opt(g.fast, ids), ultra: opt(g.ultra, ids), levels: opt(g.levels, ids), weights: opt(g.weights, weightsOf), effortMaps: opt(g.effortMaps, effortMapsOf), keys: opt(g.keys, ids),
+      match: opt(g.match, ids), matched: opt(g.matched, ids), off: opt(g.off, ids), fast: opt(g.fast, ids), ultra: opt(g.ultra, ids), levels: opt(g.levels, ids), accounts: opt(g.accounts, ids), weights: opt(g.weights, weightsOf), effortMaps: opt(g.effortMaps, effortMapsOf), keys: opt(g.keys, ids),
       rules: opt(g.rules, (rs) => objs(rs).map((r) => ({ ...r, agents: opt(r.agents, ids), folders: opt(r.folders, ids), exceptFolders: opt(r.exceptFolders, ids), where: opt(r.where, objs) }))) });
     const refs = (v) => objs(v).filter((m) => typeof m.id === "string");
     return { ...x, groups: objs(x.groups).filter((g) => typeof g.id === "string" && g.id).map(group),
@@ -8048,31 +8048,39 @@ function routingPage(part) {
     return whole > 0 ? { whole, left: Math.round(whole * leftOf(w)) } : null;
   }
   // planTokens: the tokens the group's members' plans hold and have
-  // left, together: each account's window that is its bar on the card
-  // (barWindow), as windowTokens has it, added up over the accounts the
-  // group can send through, a provider once (as groupQuota's bars).
+  // left, together: each eligible account's bar window counted once.
   // Pay-as-you-go members hold no figure; an account not reckoned yet is
   // counted apart (unknown), so the sum says how much of it is known
   function planTokens(g) {
     const out = { whole: 0, left: 0, unknown: 0, by: [] };
     if (!Array.isArray(quotas) || g.decides) return out;
-    const shown = shownMembers(g), seen = new Set();
+    const shown = shownMembers(g), seen = new Set(), by = new Map();
+    const lc = (s) => String(s || "").toLowerCase();
     for (const i of g.memberInfo || []) {
       if (!shown.includes(i.id) || i.group || i.providerOff || !i.provider) continue;
       const { key, subs } = memberCards(i);
-      if (seen.has(key) || !subs.length) continue;
-      seen.add(key);
-      const p = { name: i.cards ? subs[0].name || key : i.name || i.provider, whole: 0, left: 0, unknown: 0 };
+      const accounts = [...(groupIndexOf().accounts.get(i.provider)?.values() || [])];
+      const pin = lc(i.account);
+      const scoped = pin || (g.accounts || []).some((a) => lc(a).startsWith(lc(i.provider) + "/"));
       for (const q of subs) {
-        // its windows as its plan bar has them: a model family's one
-        // window (familyWindows), a balance alone no plan
+        if (seen.has(q)) continue;
+        if (scoped) {
+          // Remote cards do not identify accounts of the local relay.
+          const refs = i.cards ? [] : accounts.filter((a) => a.key
+            ? (q.key ? lc(a.id) === lc(i.provider + "/" + q.key) : accounts.length === 1)
+            : a.quotaUser && lc(a.quotaUser) === lc(q.user));
+          if (refs.length !== 1 || (pin && pin !== lc(refs[0].id)) || !groupAllows(g.accounts, refs[0].id)) continue;
+        }
+        seen.add(q);
         const ws = (familyWindows(stopping(q).windows || []) || []).filter((w) => !w.text);
-        if (!q.error && !ws.length) continue;
-        if (!q.error && ws.every((w) => w.unlimited)) continue; // nothing to count
+        if (!q.error && (!ws.length || ws.every((w) => w.unlimited))) continue;
+        const p = by.get(key) || { name: i.cards ? q.name || key : i.name || i.provider, whole: 0, left: 0, unknown: 0 };
+        by.set(key, p);
         const got = q.error ? null : windowTokens(barWindow(ws));
         if (got) { p.whole += got.whole; p.left += got.left; } else p.unknown++;
       }
-      if (!p.whole && !p.unknown) continue;
+    }
+    for (const p of by.values()) {
       out.whole += p.whole;
       out.left += p.left;
       out.unknown += p.unknown;

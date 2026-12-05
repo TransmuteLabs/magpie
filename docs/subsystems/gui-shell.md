@@ -870,10 +870,10 @@ Over its saving line, a group's row has a Tokens line (`tokenLine` in
 left, used, and their trend at a glance):
 
 - what the group's plans hold and have left, added up (`planTokens`):
-  for each account the group can send through, a provider once as the
-  plan bars count them, its bar's window (`barWindow`) in tokens
-  (`windowTokens`): its own limit when the vendor counts in tokens,
-  else its whole as the Usage page reckons it (`holds.tokens`,
+  for each distinct account the group can send through, its bar's window
+  (`barWindow`) in tokens. Member pins and group account restrictions
+  limit the sum to matching quota cards. `windowTokens` uses the vendor’s
+  limit when it counts in tokens, else its whole as the Usage page reckons it (`holds.tokens`,
   `usage.WithWindowHolds`) times the share left. An account not
   reckoned yet (under 5% used, no clock) is left out of the sum and
   named in the tooltip; pay-as-you-go members hold no figure. The bar

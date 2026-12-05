@@ -31,10 +31,17 @@ const acct = { provider: AC, name: names[AC], user: "a@example.com", plan: "Plus
 // one too little used to reckon
 const fresh = { provider: NEW, name: names[NEW], user: "", plan: "Andante", readAt: iso(now),
   windows: [{ name: "Weekly", used: 2, resetsAt: iso(now + 5 * 864e5), holdsWhy: "low" }] };
+const pinnedAccount = AC + "/account-a";
+const otherAccount = AC + "/account-b";
+const other = { ...acct, user: "b@example.com",
+  windows: [{ ...acct.windows[0], holds: { ...acct.windows[0].holds, tokens: 90_000_000 } }] };
+const pinnedMembers = ["glm-5", "other-model"].map((model) => AC + "/" + model + "#account-a");
 const models = [KEY, AC, NEW, "solo"].map((p) => ({ id: `${p}/${M}`, name: "GLM-5", providerName: names[p] || p, icon: "generic" }));
 const info = (p) => ({ id: `${p}/${M}`, ready: true, provider: p, name: names[p] || p });
 const groups = [
-  { id: "g", name: "Pool", members: [KEY, AC, NEW].map((p) => `${p}/${M}`), ready: true, memberInfo: [KEY, AC, NEW].map(info) },
+  { id: "g", name: "Pool", accounts: [pinnedAccount], members: [KEY, AC, NEW].map((p) => `${p}/${M}`), ready: true, memberInfo: [KEY, AC, NEW].map(info) },
+  { id: "pinned", name: "Pinned", ready: true, members: pinnedMembers,
+    memberInfo: pinnedMembers.map((id) => ({ ...info(AC), id, account: pinnedAccount })) },
   // pay as you go and never asked for: no line
   { id: "quiet", name: "Quiet", members: [`solo/${M}`], ready: true, memberInfo: [info("solo")] },
 ];
@@ -55,10 +62,13 @@ function serve(lang, quotaLeft) {
       if (url.searchParams.get("wait")) return new Promise(() => {}); // nothing more comes
       return json({ mine: true, now: new Date().toISOString(), seq: 0, totals: { requests: 0, rerouted: 0, errors: 0 }, routes: [] });
     }
-    if (url.pathname === "/api/usage/quotas") return json([key, acct, fresh]);
+    if (url.pathname === "/api/usage/quotas") return json([key, acct, other, fresh]);
     if (url.pathname === "/api/usage/quotas/history") return json([]);
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
-    if (url.pathname === "/api/groups") return json({ models, pools: [], deciders: [], found: true, groups, templates: [] });
+    if (url.pathname === "/api/groups") return json({ models, accounts: { [AC]: [
+      { id: pinnedAccount, name: "Renamed A", account: true, quotaUser: acct.user },
+      { id: otherAccount, name: "Renamed B", account: true, quotaUser: other.user },
+    ] }, pools: [], deciders: [], found: true, groups, templates: [] });
     if (url.pathname === "/api/usage/groups") return json(tokens);
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
     if (url.pathname.startsWith("/api/")) return json({});
@@ -98,6 +108,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           // 10M + 50M whole, 6M + 30M left; Kimi Code not reckoned
           const want = quotaLeft ? await say("≈ {n} / {whole} left", { n: await n(36e6), whole: await n(60e6) })
             : await say("≈ {n} / {whole} used", { n: await n(24e6), whole: await n(60e6) });
+          const pinLine = page.locator('#view-groups .rt-group[data-id="pinned"] .rt-gtok .say');
+          await pinLine.waitFor({ timeout: boot });
+          assert.equal(await pinLine.textContent(), await say(quotaLeft ? "≈ {n} / {whole} left" : "≈ {n} / {whole} used",
+            { n: await n(quotaLeft ? 30e6 : 20e6), whole: await n(50e6) }));
           const text = await line.locator(".say").textContent();
           assert.ok(text.startsWith(want), `${lang}: "${text}" starts "${want}"`);
           assert.ok(text.includes(await say("{n} in 7 days", { n: await n(7e6) })), `${lang}: "${text}" says the 7 days`);

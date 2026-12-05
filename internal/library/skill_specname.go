@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,10 +167,26 @@ func hasFront(p string) bool {
 	return strings.TrimRight(first, "\r") == "---"
 }
 
-// nameLine sets the top-level name line of a SKILL.md's front matter to
-// line: put in place of the one there, put in first when there is none,
-// taken out when line is "". It gives the line it replaced ("" for none)
-// and false when the file has no front matter.
+// nameBlockIndent returns a block scalar’s explicit indentation, or zero
+// when its first content line determines the indentation.
+func nameBlockIndent(entry string) (int, bool) {
+	value := strings.TrimSpace(strings.TrimPrefix(entry, "name:"))
+	if value == "" || (value[0] != '|' && value[0] != '>') {
+		return 0, false
+	}
+	header, _, _ := strings.Cut(value, "\n")
+	for _, c := range header[1:] {
+		switch {
+		case c >= '1' && c <= '9':
+			return int(c - '0'), true
+		case c != '+' && c != '-':
+			return 0, true
+		}
+	}
+	return 0, true
+}
+
+// nameLine replaces the top-level name entry and saves its original bytes for unname.
 func nameLine(s, line string) (string, string, bool) {
 	lines := strings.SplitAfter(s, "\n")
 	if len(lines) == 0 || strings.TrimRight(lines[0], "\r\n") != "---" {
@@ -181,19 +198,63 @@ func nameLine(s, line string) (string, string, bool) {
 		if l == "---" {
 			break
 		}
-		if strings.HasPrefix(l, "name:") {
-			if line == "" {
-				return strings.Join(append(lines[:i:i], lines[i+1:]...), ""), l, true
-			}
-			lines[i] = line + lines[i][len(l):]
-			return strings.Join(lines, ""), l, true
+		if !strings.HasPrefix(l, "name:") {
+			continue
 		}
+		indent, block := nameBlockIndent(l)
+		end := i + 1
+		for j := end; j < len(lines); j++ {
+			value := strings.TrimRight(lines[j], "\r\n")
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			spaces := len(value) - len(strings.TrimLeft(value, " "))
+			if spaces == 0 || (!block && strings.HasPrefix(strings.TrimSpace(value), "#")) {
+				break
+			}
+			if block {
+				if indent == 0 {
+					indent = spaces
+				}
+				if spaces < indent {
+					break
+				}
+			}
+			end = j + 1
+		}
+		raw := strings.Join(lines[i:end], "")
+		was := strings.TrimRight(raw, "\r\n")
+		replacement := ""
+		if line != "" {
+			replacement = line + raw[len(was):]
+		}
+		// A standalone comment after the generated name would become
+		// scalar text if the original block were restored before it.
+		before := strings.Join(lines[:i], "")
+		if restoredIndent, restoringBlock := nameBlockIndent(line); !block && restoringBlock {
+			if restoredIndent == 0 {
+				_, content, _ := strings.Cut(line, "\n")
+				content = strings.TrimLeft(content, "\r\n")
+				restoredIndent = max(1, len(content)-len(strings.TrimLeft(content, " ")))
+			}
+			for j := end; j < len(lines); j++ {
+				text := strings.TrimSpace(lines[j])
+				if text == "" {
+					continue
+				}
+				if !strings.HasPrefix(text, "#") || len(lines[j])-len(strings.TrimLeft(lines[j], " ")) < restoredIndent {
+					break
+				}
+				before += strings.Join(lines[end:j+1], "")
+				end = j + 1
+			}
+		}
+		return before + replacement + strings.Join(lines[end:], ""), was, true
 	}
 	if line == "" {
 		return s, "", true
 	}
-	out := append([]string{lines[0], line + eol}, lines[1:]...)
-	return strings.Join(out, ""), "", true
+	return lines[0] + line + eol + strings.Join(lines[1:], ""), "", true
 }
 
 // giveName writes name into the SKILL.md of magpie's copy at dir, in
@@ -208,8 +269,8 @@ func giveName(dir, name string) (string, error) {
 		return "", err
 	}
 	out, was, ok := nameLine(string(b), "name: "+name)
-	if !ok {
-		return "", nil
+	if m := parseMeta([]byte(out)); !ok || m.FrontmatterError != "" || m.Name != name {
+		return "", fmt.Errorf("cannot rewrite skill name in %s", p)
 	}
 	if fi, err := os.Lstat(p); err == nil && !fi.Mode().IsRegular() {
 		if err := os.Remove(p); err != nil {

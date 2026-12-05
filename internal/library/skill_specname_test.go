@@ -42,6 +42,8 @@ func TestNameLine(t *testing.T) {
 		{"---\r\nname: \"A_B\"\r\ndescription: d\r\n---\r\n", "name: a-b", "---\r\nname: a-b\r\ndescription: d\r\n---\r\n", "name: \"A_B\""},
 		{"---\ndescription: d\n---\n", "name: x", "---\nname: x\ndescription: d\n---\n", ""},
 		{"---\nname: x\ndescription: d\n---\n", "", "---\ndescription: d\n---\n", "name: x"},
+		{"---\nname: >-\n  Mixed Case\ndescription: d\n---\n", "name: mixed-case", "---\nname: mixed-case\ndescription: d\n---\n", "name: >-\n  Mixed Case"},
+		{"---\r\nname: |-\r\n  Mixed\r\n\r\n  Case\r\ndescription: d\r\n---\r\n", "name: mixed-case", "---\r\nname: mixed-case\r\ndescription: d\r\n---\r\n", "name: |-\r\n  Mixed\r\n\r\n  Case"},
 		// a name under another key is no skill's name
 		{"---\nmetadata:\n  name: Y\ndescription: d\n---\n", "name: y", "---\nname: y\nmetadata:\n  name: Y\ndescription: d\n---\n", ""},
 	} {
@@ -56,6 +58,36 @@ func TestNameLine(t *testing.T) {
 	}
 	if _, _, ok := nameLine("# no front matter\n", "name: x"); ok {
 		t.Error("a SKILL.md with no front matter was named")
+	}
+}
+
+func TestRenamedSkillBlockScalar(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "SKILL.md")
+	original := "---\nname: >-\n  Mixed Case\n  # literal name content\ndescription: Keep this\n---\n\n# Body\n"
+	write(t, p, original)
+	was, err := giveName(dir, "mixed-case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := readMeta(dir)
+	if !ok || m.FrontmatterError != "" || m.Name != "mixed-case" || m.Description != "Keep this" {
+		t.Fatalf("rewritten skill: %+v", m)
+	}
+	edited := strings.Replace(read(t, p), "name: mixed-case\n", "name: mixed-case\n  # added to the installed copy\n", 1)
+	edited = strings.Replace(edited, "# Body", "# Edited body", 1)
+	write(t, p, edited)
+	if err := unname(dir, was); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(original, "name: >-", "  # added to the installed copy\nname: >-", 1)
+	want = strings.Replace(want, "# Body", "# Edited body", 1)
+	if got := read(t, p); got != want {
+		t.Fatalf("restored skill = %q, want %q", got, want)
+	}
+	m, ok = readMeta(dir)
+	if !ok || m.FrontmatterError != "" || m.Name != "Mixed Case # literal name content" {
+		t.Fatalf("restored skill metadata: %+v", m)
 	}
 }
 

@@ -40,12 +40,13 @@ type keyModelJSON struct {
 	ProviderName string `json:"providerName,omitempty"`
 	// Icon and Icons: its provider's logo, a group's providers' stacked,
 	// for the model picker a key's model names are picked in
-	Icon    string   `json:"icon,omitempty"`
-	Icons   []string `json:"icons,omitempty"`
-	Group   bool     `json:"group,omitempty"`   // a routing group (Magic_zero on Discord)
-	Account bool     `json:"account,omitempty"` // a signed-in account the key may be held to (#905)
-	Key     bool     `json:"key,omitempty"`     // one of a provider's keys, by its KeyID
-	Plan    string   `json:"plan,omitempty"`    // the account's subscription, for the menu's note
+	Icon      string   `json:"icon,omitempty"`
+	Icons     []string `json:"icons,omitempty"`
+	Group     bool     `json:"group,omitempty"`     // a routing group (Magic_zero on Discord)
+	Account   bool     `json:"account,omitempty"`   // a signed-in account the key may be held to (#905)
+	Key       bool     `json:"key,omitempty"`       // one of a provider's keys, by its KeyID
+	QuotaUser string   `json:"quotaUser,omitempty"` // account identity on the local quota card, for routing groups
+	Plan      string   `json:"plan,omitempty"`      // the account's subscription, for the menu's note
 	// Decides marks a decision model (Jev, Clef…), which no agent lists:
 	// a key held to some models reaches it at /v1/systemone, and another
 	// magpie lists it, only when it is picked (Kautism on Discord)
