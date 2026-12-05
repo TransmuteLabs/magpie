@@ -9893,6 +9893,8 @@ function routingPage(part) {
   // galAgain: a group shared or taken down here is in the gallery, or
   // gone from it, at once when it is open, else when it is next opened
   function galAgain() {
+    gComm.busy = null; // supersede a pre-mutation response even while the gallery is closed
+    gComm.list = null;
     gComm.at = 0;
     if (view === "gallery" && !galShown) askGallery(0);
   }
@@ -10093,7 +10095,8 @@ function routingPage(part) {
   function closeShared() {
     const id = galShown?.id;
     galShown = null;
-    renderGallery();
+    if (!gComm.list && !gComm.busy) askGallery(0);
+    else renderGallery();
     if (galView()) galView().scrollTop = galTop;
     galBody.querySelector(`.rt-gal-card[data-id="${CSS.escape(id || "")}"]`)?.focus({ preventScroll: true });
   }

@@ -7621,6 +7621,13 @@ magpie.plugin("library", (ctx) => {
     page.scrollTop = m.top;
   }
 
+  function libMarketChanged(kind) {
+    const m = libMkt[kind];
+    m.busy = null; // a response begun before the mutation must no longer install its list
+    m.list = null;
+    if (m.open && tab === kind && !page.hidden) askLibMarket(kind, 0);
+  }
+
   async function askLibMarket(kind, pg) {
     const m = libMkt[kind], ask = { kind, sort: m.sort, q: m.q, page: pg };
     m.busy = ask;
@@ -7679,7 +7686,7 @@ magpie.plugin("library", (ctx) => {
     box.append(find, el("div", "mk-grid"));
     body.append(box);
     drawLibMarket(kind, box);
-    if (!m.list && !m.busy) queueMicrotask(() => askLibMarket(kind, 0));
+    if (!m.list && !m.busy) queueMicrotask(() => { if (!m.list && !m.busy && box.isConnected) askLibMarket(kind, 0); });
   }
 
   function drawLibMarket(kind, box = page.querySelector(`.lib-mkt[data-libmkt="${kind}"]`)) {
@@ -7930,6 +7937,7 @@ magpie.plugin("library", (ctx) => {
         stop.disabled = true;
         try {
           libShared = (await api("library/share/unpublish", { kind, name })).state;
+          libMarketChanged(kind);
           status(t("{name} is no longer shared", { name: label }), "ok");
           closeLibModal(true);
           render();
@@ -7945,7 +7953,7 @@ magpie.plugin("library", (ctx) => {
       try {
         const st = await api("library/share/publish", { kind, name, meta: { title: title.value.trim() || label, description: about.value.trim(), author: by.value.trim(), public: pcb.checked } });
         libShared = st.state;
-        libMkt[kind].list = null; // read again when next opened, with it
+        libMarketChanged(kind);
         const url = st.published.url;
         if (mine) status(t("{name} updated at {url}", { name: label, url }), "ok");
         else await copy(url, label, null, t("{name} is shared: its link is copied", { name: label }));

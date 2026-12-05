@@ -80,7 +80,9 @@ function server(lang, st, posts) {
       posts.push({ what, body });
       if (what === "share/list") {
         const q = (body.q || "").toLowerCase();
-        let items = cards[body.kind].filter((c) => !q || c.title.toLowerCase().includes(q)).map((c) => ({ ...c, liked: st.liked.has(c.id), likes: (c.likes || 0) + (st.liked.has(c.id) ? 1 : 0) }));
+        const list = [...cards[body.kind]];
+        if (body.kind === "rules" && st.shared["rules:style"]?.public) list.push({ ...st.shared["rules:style"], name: "style" });
+        let items = list.filter((c) => !q || c.title.toLowerCase().includes(q)).map((c) => ({ ...c, liked: st.liked.has(c.id), likes: (c.likes || 0) + (st.liked.has(c.id) ? 1 : 0) }));
         if (body.sort === "new" || body.sort === "hot") items = items.slice().reverse();
         return json({ items });
       }
@@ -252,6 +254,32 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await msheet.waitFor({ state: "detached" });
           assert.equal(await mkt.count(), 1, "the market closed under the share sheet");
           assert.deepEqual(asked("share/publish"), []);
+
+          // Hold a pre-publication snapshot until after the refreshed list is drawn.
+          let capture;
+          const pending = new Promise((resolve) => { capture = resolve; });
+          await page.route("**/api/library/share/list", (route) => capture(route), { times: 1 });
+          await q.press("Enter");
+          const stale = await pending;
+          await mshare.click();
+          await smenu.locator(".pm-item", { hasText: "style" }).click();
+          await msheet.locator(".lib-sharego").click();
+          const published = mkt.locator(`.lib-mktcard[data-id="${STYLE_ID}"]`);
+          await published.waitFor({ state: "attached" });
+          const refreshed = { kind: "rules", sort: "new", q: "", page: 0 };
+          assert.deepEqual(asked("share/list").at(-1).body, refreshed);
+          const response = page.waitForResponse((r) => r.request() === stale.request());
+          await stale.fulfill({ json: { items: cards.rules } });
+          await (await response).finished();
+          await msheet.locator(".lib-sharestop").waitFor();
+          assert.equal(await published.count(), 1);
+          const beforeStop = asked("share/list").length;
+          await msheet.locator(".lib-sharestop").click();
+          await msheet.waitFor({ state: "detached" });
+          await card("Go tests").waitFor();
+          assert.equal(await published.count(), 0);
+          assert.equal(asked("share/list").length, beforeStop + 1);
+          assert.deepEqual(asked("share/list").at(-1).body, refreshed);
 
           // a like counts at once, and posts
           const like = card("Go tests").locator(".lib-like");
