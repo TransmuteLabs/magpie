@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -397,6 +398,56 @@ func TestChatPageKeepsAnswerModelAfterImageDescription(t *testing.T) {
 	last, _ := evs[len(evs)-2]["delta"].(map[string]any)
 	if last["model"] != "probe/text" {
 		t.Errorf("final model %q, want probe/text", last["model"])
+	}
+}
+
+func TestChatPageKeepsAnswerModelAfterReview(t *testing.T) {
+	s, answer, reviewer := reviewGroup(t)
+	st := settings.Load()
+	st.ReplyModel = settings.ReplyVendor
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	// A long turn reaches the stall review through the chat page's
+	// ordinary history, which preserves the assistant's text messages.
+	messages := []map[string]any{{"role": "user", "content": "Check the work."}}
+	for step := range reviewStall {
+		messages = append(messages, map[string]any{
+			"role": "assistant",
+			"content": []map[string]string{
+				{"type": "text", "text": fmt.Sprintf("Finished step %d.", step+1)},
+			},
+		})
+	}
+	body, err := json.Marshal(map[string]any{"messages": messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: chatModelCookie, Value: "group%2Fr"})
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	reply := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(reply, `"text":"from ka"`) {
+		t.Fatalf("chat reply: %d %s", rec.Code, reply)
+	}
+	if answers, asks := answer.counts(); answers != 1 || asks != 0 {
+		t.Fatalf("answer member answered %d times and reviewed %d times", answers, asks)
+	}
+	if answers, asks := reviewer.counts(); answers != 0 || asks != 1 {
+		t.Fatalf("review member answered %d times and reviewed %d times", answers, asks)
+	}
+	if route := groupRoute(t, s); len(route.Tries) != 1 || route.Tries[0].Reviewed != "approved" {
+		t.Fatalf("chat answer was not approved: %+v", route.Tries)
+	}
+	evs := events(reply)
+	if len(evs) < 2 || evs[len(evs)-2]["type"] != "message_delta" || evs[len(evs)-1]["type"] != "message_stop" {
+		t.Fatalf("chat did not complete: %s", reply)
+	}
+	last, _ := evs[len(evs)-2]["delta"].(map[string]any)
+	if last["model"] != "a/small" {
+		t.Errorf("final model %q, want a/small", last["model"])
 	}
 }
 

@@ -113,12 +113,20 @@ func replyNamingOf(r *http.Request) replyNaming {
 // the handler is done.
 func withMemberNames(w http.ResponseWriter, r *http.Request, from provider.Protocol, asked string) (http.ResponseWriter, *http.Request, func()) {
 	naming := replyNamingOf(r)
+	ctx := r.Context()
+	read, _ := ctx.Value(memberReaderKey{}).(func(*memberWriter))
 	if naming == nameVendor || naming == nameAsked && (asked == "" || magpieAliasAsked(asked)) {
+		// A side request without a wrapper still calls noteMember. Keep
+		// its notes and any descendants off the enclosing reply's writer.
+		if read != nil || ctx.Value(memberKey{}) != nil {
+			ctx = context.WithValue(ctx, memberKey{}, nil)
+			ctx = context.WithValue(ctx, memberReaderKey{}, nil)
+			r = r.WithContext(ctx)
+		}
 		return w, r, func() {}
 	}
 	mw := &memberWriter{w: w, naming: naming, asked: asked, paths: memberPathsOf(from)}
-	ctx := r.Context()
-	if read, _ := ctx.Value(memberReaderKey{}).(func(*memberWriter)); read != nil {
+	if read != nil {
 		// This callback owns one reply. Side requests such as image
 		// descriptions inherit ctx but have their own member writers.
 		ctx = context.WithValue(ctx, memberReaderKey{}, nil)
