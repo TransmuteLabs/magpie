@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -284,28 +283,33 @@ func TestQuotaSurfacesColdStoreHonorDeadline(t *testing.T) {
 			if !held {
 				t.Fatal("could not hold the current SDK Store")
 			}
-			synctest.Test(t, func(t *testing.T) {
-				done := make(chan *httptest.ResponseRecorder, 1)
-				go func() {
-					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-					defer cancel()
-					done <- call(ctx, scenario.method, scenario.path, scenario.held)
-				}()
-				synctest.Wait()
-				time.Sleep(2 * time.Second)
-				synctest.Wait()
-				select {
-				case response := <-done:
-					unlock()
-					if response.Body.Len() != 0 {
-						t.Errorf("an expired quota request published a response: %s", response.Body)
-					}
-				default:
-					unlock()
-					<-done
-					t.Error("quota request still blocked on cold discovery after its deadline")
+			// Shared inventory reads wait on a real mutex. While it is held,
+			// synctest cannot advance the clock to the request's deadline.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			type result struct {
+				response *httptest.ResponseRecorder
+				err      error
+			}
+			done := make(chan result, 1)
+			go func() {
+				response := call(ctx, scenario.method, scenario.path, scenario.held)
+				done <- result{response, ctx.Err()}
+			}()
+			select {
+			case got := <-done:
+				unlock()
+				if got.err != context.DeadlineExceeded {
+					t.Errorf("quota request returned before its deadline: %v", got.err)
 				}
-			})
+				if got.response.Body.Len() != 0 {
+					t.Errorf("an expired quota request published a response: %s", got.response.Body)
+				}
+			case <-time.After(5 * time.Second):
+				unlock()
+				<-done
+				t.Fatal("quota request still blocked on cold discovery after its deadline")
+			}
 			remoteRefreshes.Lock()
 			attempts := len(remoteRefreshes.at)
 			remoteRefreshes.Unlock()
@@ -313,11 +317,11 @@ func TestQuotaSurfacesColdStoreHonorDeadline(t *testing.T) {
 				t.Errorf("an expired quota request started a refresh: %d", attempts)
 			}
 			response := call(t.Context(), http.MethodGet, provider.RemoteCardsPath, true)
-			var result struct {
+			var scoped struct {
 				Data []struct{ Provider, User string }
 			}
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
-				len(result.Data) != 1 || result.Data[0].Provider != "alpha" || result.Data[0].User != "Two" {
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &scoped) != nil ||
+				len(scoped.Data) != 1 || scoped.Data[0].Provider != "alpha" || scoped.Data[0].User != "Two" {
 				t.Fatalf("the held key lost its exact account scope after discovery canceled: %d %s", response.Code, response.Body)
 			}
 		})
