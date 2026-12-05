@@ -332,6 +332,74 @@ func TestChatPageAttributesAnswerAfterThinkingHandover(t *testing.T) {
 	}
 }
 
+func TestChatPageKeepsAnswerModelAfterImageDescription(t *testing.T) {
+	s, up := eyed(t)
+	st := settings.Load()
+	st.Vision = "probe/eye"
+	st.ReplyModel = settings.ReplyMember
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+	image, err := base64.StdEncoding.DecodeString(png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	part, err := mw.CreateFormFile("file", "red.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(image); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files := ChatPagePath + "/anthropic/v1/files"
+	upload := httptest.NewRequest("POST", files, &form)
+	upload.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, upload)
+	var file struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &file); err != nil || rec.Code != http.StatusOK || file.ID == "" {
+		t.Fatalf("upload: %d %s (%v)", rec.Code, rec.Body, err)
+	}
+	t.Cleanup(func() {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("DELETE", files+"/"+file.ID, nil))
+	})
+
+	req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", strings.NewReader(
+		`{"messages":[{"role":"user","content":[{"type":"text","text":"Read this."},{"type":"image","source":{"type":"file","file_id":"`+file.ID+`"}}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: chatModelCookie, Value: "probe%2Ftext"})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"text":"ok"`) {
+		t.Fatalf("chat reply: %d %s", rec.Code, body)
+	}
+	if sent := up.sent("eye"); len(sent) != 1 || !strings.Contains(sent[0], "data:image/png;base64,"+png) {
+		t.Fatalf("describer requests: %q", sent)
+	}
+	if sent := up.sent("text"); len(sent) != 1 || !strings.Contains(sent[0], "HELLO") {
+		t.Fatalf("answer model requests: %q", sent)
+	}
+	evs := events(body)
+	if len(evs) < 2 || evs[len(evs)-2]["type"] != "message_delta" || evs[len(evs)-1]["type"] != "message_stop" {
+		t.Fatalf("chat did not complete: %s", body)
+	}
+	last, _ := evs[len(evs)-2]["delta"].(map[string]any)
+	if last["model"] != "probe/text" {
+		t.Errorf("final model %q, want probe/text", last["model"])
+	}
+}
+
 // On this computer magpie.js hides Settings › Data's API key cell
 // (canlee886 on X): the cell is a .cell-_85c1b whose child is the
 // .apiKey-_85c1b block, and the cell after it draws the line between

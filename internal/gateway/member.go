@@ -117,10 +117,14 @@ func withMemberNames(w http.ResponseWriter, r *http.Request, from provider.Proto
 		return w, r, func() {}
 	}
 	mw := &memberWriter{w: w, naming: naming, asked: asked, paths: memberPathsOf(from)}
-	if read, _ := r.Context().Value(memberReaderKey{}).(func(*memberWriter)); read != nil {
+	ctx := r.Context()
+	if read, _ := ctx.Value(memberReaderKey{}).(func(*memberWriter)); read != nil {
+		// This callback owns one reply. Side requests such as image
+		// descriptions inherit ctx but have their own member writers.
+		ctx = context.WithValue(ctx, memberReaderKey{}, nil)
 		read(mw)
 	}
-	return mw, r.WithContext(context.WithValue(r.Context(), memberKey{}, mw)), mw.finish
+	return mw, r.WithContext(context.WithValue(ctx, memberKey{}, mw)), mw.finish
 }
 
 // memberWriter puts the name the reply should say (target) for the model
