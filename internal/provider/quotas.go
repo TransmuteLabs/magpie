@@ -199,6 +199,10 @@ type QuotaSpan struct {
 	// set, else left out.
 	Holds    *WindowHolds `json:"holds,omitempty"`
 	HoldsWhy string       `json:"holdsWhy,omitempty"`
+	// Spend and SpendWhy are its whole in money from magpie's spend
+	// against the share's fall (QuotaWindow.Spend)
+	Spend    *WindowSpend `json:"spend,omitempty"`
+	SpendWhy string       `json:"spendWhy,omitempty"`
 	// Aside: using the window up doesn't stop the account
 	// (QuotaWindow.Aside): WorkBuddy's plan and extra credits beside its
 	// Total credits, which does
@@ -339,9 +343,9 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 				AsOf: w.AsOf, Error: w.Error, Unknown: w.Unknown, NotReadSince: w.NotReadSince,
 				Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Balance: w.Balance,
 				amountPresence: w.amountPresence,
-				Spent:          w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Aside: w.Aside, Credits: w.Credits, Group: w.Group}
+				Spent:          w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Spend: w.Spend, SpendWhy: w.SpendWhy, Aside: w.Aside, Credits: w.Credits, Group: w.Group}
 			if allows != nil {
-				span.Holds, span.HoldsWhy = nil, ""
+				span.Holds, span.HoldsWhy, span.Spend, span.SpendWhy = nil, "", nil, ""
 			}
 			if span.ResetsAt == nil && w.ResetSecs > 0 {
 				at := now.Add(time.Duration(w.ResetSecs) * time.Second)

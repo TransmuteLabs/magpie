@@ -439,7 +439,8 @@ func TestHeldKeyToldNoWindowHolds(t *testing.T) {
 	t.Setenv("MAGPIE_ADDR", "")
 	windows := []provider.QuotaWindow{
 		{Name: "5 hours", Used: 40, Holds: &provider.WindowHolds{Tokens: 900000, Priced: true}},
-		{Name: "7 days", Used: 2, HoldsWhy: provider.HoldsLow},
+		{Name: "7 days", Used: 2, HoldsWhy: provider.HoldsLow, Spend: &provider.WindowSpend{Cost: 16}},
+		{Name: "30 days", Used: 3, SpendWhy: provider.SpendOutside},
 	}
 	seedKeptBalances(t, windows...)
 	previous := provider.ReckonHolds
@@ -476,18 +477,18 @@ func TestHeldKeyToldNoWindowHolds(t *testing.T) {
 		t.Fatalf("the caller wasn't told the card and its windows: %+v", response.Data)
 		return nil
 	}
-	if got := readWindows(secrets[0]); got[0].Holds == nil || got[1].HoldsWhy != provider.HoldsLow {
+	if got := readWindows(secrets[0]); got[0].Holds == nil || got[1].HoldsWhy != provider.HoldsLow || got[1].Spend == nil || got[1].Spend.Cost != 16 || got[2].SpendWhy != provider.SpendOutside {
 		t.Fatalf("the owner wasn't told the whole: %+v", got)
 	}
 	for index, w := range readWindows(secrets[1]) {
-		if w.Name != windows[index].Name || w.Used != windows[index].Used || w.Holds != nil || w.HoldsWhy != "" {
+		if w.Name != windows[index].Name || w.Used != windows[index].Used || w.Holds != nil || w.HoldsWhy != "" || w.Spend != nil || w.SpendWhy != "" {
 			t.Errorf("a held key should see only the allowance window: %+v", w)
 		}
 	}
 	if reads != 1 {
 		t.Errorf("Usage history read %d times, want once for the owner", reads)
 	}
-	if windows[0].Holds == nil || windows[1].HoldsWhy != provider.HoldsLow {
+	if windows[0].Holds == nil || windows[1].HoldsWhy != provider.HoldsLow || windows[1].Spend == nil || windows[2].SpendWhy != provider.SpendOutside {
 		t.Errorf("the source windows were written to: %+v", windows)
 	}
 }
