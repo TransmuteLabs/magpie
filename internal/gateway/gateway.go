@@ -318,11 +318,13 @@ func withWires(r *http.Request) *http.Request {
 }
 
 // briefHandoverProvider holds model ids from the same settings view as the
-// request's wire names. Accounts with a live stored-picks limit, and
-// adapters that look up local model ids on their own, use ordinary dispatch.
+// request's wire names. Accounts subject to an account hook or a live
+// stored-picks limit use ordinary dispatch, as do adapters that look up
+// local model ids on their own.
 func briefHandoverProvider(ctx context.Context, p provider.Provider) (provider.Provider, bool) {
 	names, ok := ctx.Value(wiresKey{}).(requestModelNames)
-	if !ok || (p.Account != nil && p.MaxSessions == 0) || p.IsPlugin() ||
+	runs, _ := ctx.Value(triedKey{}).(mwRuns)
+	if !ok || (p.Account != nil && (p.MaxSessions == 0 || len(runs.accounts) > 0)) || p.IsPlugin() ||
 		accountAgent(p) == "antigravity" {
 		return p, false
 	}

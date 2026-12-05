@@ -7,15 +7,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
-	"github.com/yetone/magpie/internal/settings"
 )
 
 // stallVendor is a vendor over TLS whose replies begin with the
@@ -430,15 +431,23 @@ func TestLastOneSlowCarriesBriefSessionClaimAcrossDispatch(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			cfg := settings.Load()
-			cfg.ModelIDs = map[string]string{"b/m": "old"}
-			if err := settings.Save(cfg); err != nil {
-				t.Fatal(err)
+			if _, changed, err := provider.SetModelID("b/old", "m"); err != nil || !changed {
+				t.Fatalf("set initial alias: changed %v, error %v", changed, err)
 			}
 			if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered}); err != nil {
 				t.Fatal(err)
 			}
 			s := New()
+			group, members, ok := provider.FindGroup("group/g")
+			if !ok {
+				t.Fatal("fixture group is unavailable")
+			}
+			planned, _ := s.planGroup(group.Live(), members, provider.Chat)
+			if !slices.ContainsFunc(planned, func(c candidate) bool {
+				return c.p.ID == "b" && c.model == "m" && c.p.OwnModelID(c.model) == "old"
+			}) {
+				t.Fatal("fixture did not plan the alternate with the initial alias")
+			}
 			restFor(t, s, "g", map[string]time.Time{"a": time.Now().Add(time.Minute)})
 			restAs(t, failRate, "b")
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -484,10 +493,8 @@ func TestLastOneSlowCarriesBriefSessionClaimAcrossDispatch(t *testing.T) {
 				if abandon {
 					cancel()
 				} else {
-					cfg := settings.Load()
-					cfg.ModelIDs = map[string]string{"b/m": "new"}
-					if err := settings.Save(cfg); err != nil {
-						t.Error(err)
+					if _, changed, err := provider.SetModelID("b/new", "m"); err != nil || !changed {
+						t.Errorf("replace alias at cutoff: changed %v, error %v", changed, err)
 					}
 				}
 				return nil, r.Context().Err()
@@ -575,7 +582,7 @@ func TestLastOneSlowRechecksBriefRestAtCutoff(t *testing.T) {
 	}
 }
 
-func TestLastOneSlowBriefRequiresStableSessionLimit(t *testing.T) {
+func TestLastOneSlowBriefRequiresStableAccountAdmission(t *testing.T) {
 	fresh(t)
 	req := withWires(httptest.NewRequest(http.MethodPost, "/", nil))
 	account := provider.Provider{ID: "account", Account: &provider.Account{Agent: "codex"}}
@@ -585,6 +592,14 @@ func TestLastOneSlowBriefRequiresStableSessionLimit(t *testing.T) {
 	account.MaxSessions = 1
 	if got, ok := briefHandoverProvider(req.Context(), account); !ok || got.SessionLimit() != 1 {
 		t.Fatalf("account with explicit cap: eligible %v, cap %d", ok, got.SessionLimit())
+	}
+	withHooks := context.WithValue(req.Context(), triedKey{}, mwRuns{accounts: []gwmw.Accounts{nil}})
+	if _, ok := briefHandoverProvider(withHooks, account); ok {
+		t.Fatal("account subject to a middleware veto was eligible for cutoff")
+	}
+	key := provider.Provider{ID: "key"}
+	if _, ok := briefHandoverProvider(withHooks, key); !ok {
+		t.Fatal("account hooks prevented cutoff for an API key")
 	}
 }
 
