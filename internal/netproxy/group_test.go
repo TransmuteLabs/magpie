@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -438,5 +439,39 @@ func TestHeldRequestDoesNotResolveProxyGroup(t *testing.T) {
 				t.Fatalf("held request: err=%v, group resolutions=%d, hits=%d/%d", err, lookups, a.hits.Load(), b.hits.Load())
 			}
 		})
+	}
+}
+
+func TestGroupKeepsProvedEndpointAcrossMemberEdit(t *testing.T) {
+	a, b := newGroupProxy(t, "original", 0), newGroupProxy(t, "replacement", 0)
+	w := newGroupWorld(t, settings.ProxyInOrder, a, b)
+	const root = "http://remote.example"
+	ctx := WithFailover(With(t.Context(), "@pxgrp"), root, "http://alternate.example")
+	ctx = WithVouch(ctx, func(ctx context.Context, u *url.URL, ask func(*http.Request) (*http.Response, error)) (string, bool) {
+		probe, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String()+"/probe", nil)
+		res, err := ask(probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		// The edit completes while the proof callback still owns the request.
+		s := settings.Load()
+		s.Proxies[0].URL = b.URL
+		if err := settings.Save(s); err != nil {
+			t.Fatal(err)
+		}
+		return "", true
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, root+"/models", nil)
+	res, err := w.tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if a.hits.Load() != 2 || b.hits.Load() != 0 {
+		t.Fatalf("probe and request should both use the original endpoint: hits %d/%d", a.hits.Load(), b.hits.Load())
+	}
+	if got, _, err := w.get(t); err != nil || !strings.HasPrefix(got, "replacement carried") {
+		t.Fatalf("next request should use the edit: %q, %v", got, err)
 	}
 }

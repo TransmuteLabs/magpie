@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -473,10 +474,14 @@ func (t *chatTurn) round() chatRound {
 	in := chatInner(t.r, "/v1/messages", "application/json", body)
 	in.Header.Set("Accept", "text/event-stream")
 	revealMember := ownCaller(t.r)
+	var member *memberWriter
 	if revealMember {
 		// Member names in the body still work when a keepalive has
 		// already committed headers before a group chooses its winner.
 		in.Header.Set(responseModelHeader, settings.ReplyMember)
+		in = in.WithContext(context.WithValue(in.Context(), memberReaderKey{}, func(w *memberWriter) {
+			member = w
+		}))
 	}
 	var res chatRound
 	blocks := map[int]*chatBlock{}
@@ -602,6 +607,13 @@ func (t *chatTurn) round() chatRound {
 	if errMsg != "" {
 		t.fail(errMsg)
 		return res
+	}
+	if member != nil {
+		// A handover after visible thinking drops the new member's start
+		// event. The final delta still names the member that answered.
+		if model := member.memberID(); model != "" {
+			t.model = model
+		}
 	}
 	// the answer as it goes back to the model with the calls' results
 	for _, b := range order {

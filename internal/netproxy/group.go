@@ -303,7 +303,7 @@ func throughGroup(req *http.Request, g settings.NamedProxy, ms []settings.NamedP
 			break
 		}
 		var got atomic.Bool
-		ctx := context.WithValue(req.Context(), choiceKey{}, settings.ProxyRef(m.ID))
+		ctx := req.Context()
 		if n < len(order)-1 {
 			ctx = context.WithValue(ctx, tryCapKey{}, failoverTry)
 		}
@@ -316,7 +316,18 @@ func throughGroup(req *http.Request, g settings.NamedProxy, ms []settings.NamedP
 			}
 			r.Body = b
 		}
-		res, err = send(r, trace)
+		// Resolve the saved member once. A remote proof and the request
+		// it admits must use the same endpoint across a Settings edit.
+		addr, addrErr := m.Address()
+		if addrErr != nil {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			res, err = nil, addrErr
+		} else {
+			r = r.WithContext(context.WithValue(ctx, choiceKey{}, addr))
+			res, err = send(r, trace)
+		}
 		if err == nil {
 			memberWorked(g, m)
 			return res, nil

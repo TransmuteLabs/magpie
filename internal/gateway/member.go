@@ -51,6 +51,7 @@ const (
 )
 
 type memberKey struct{}
+type memberReaderKey struct{}
 
 // noteMember says on the try's reply which provider and model answer it,
 // and tells the request's memberWriter, if it has one, with the name the
@@ -116,6 +117,9 @@ func withMemberNames(w http.ResponseWriter, r *http.Request, from provider.Proto
 		return w, r, func() {}
 	}
 	mw := &memberWriter{w: w, naming: naming, asked: asked, paths: memberPathsOf(from)}
+	if read, _ := r.Context().Value(memberReaderKey{}).(func(*memberWriter)); read != nil {
+		read(mw)
+	}
 	return mw, r.WithContext(context.WithValue(r.Context(), memberKey{}, mw)), mw.finish
 }
 

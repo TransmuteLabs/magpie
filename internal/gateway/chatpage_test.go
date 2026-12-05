@@ -305,6 +305,33 @@ func TestChatPageAttributesFallbackToLocalCaller(t *testing.T) {
 	}
 }
 
+func TestChatPageAttributesAnswerAfterThinkingHandover(t *testing.T) {
+	fresh(t)
+	a := &scripted{replies: []reply{{200, "text/event-stream", glmAnthropicThoughtThenRefused}}}
+	b := &scripted{replies: []reply{{200, "text/event-stream", anthropicAnswer}}}
+	scriptedOn(t, "a", provider.Anthropic, a)
+	scriptedOn(t, "b", provider.Anthropic, b)
+	refusalGroup(t, "a/m", "b/m")
+	req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages",
+		strings.NewReader(`{"thinking":{"type":"enabled"},"messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: chatModelCookie, Value: "group%2Fg"})
+	rec := httptest.NewRecorder()
+	New().Handler().ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != 200 || a.n != 1 || b.n != 1 || !strings.Contains(body, "first thought") || !strings.Contains(body, "from b") {
+		t.Fatalf("chat handover: %d (a %d, b %d): %s", rec.Code, a.n, b.n, body)
+	}
+	if names := modelsNamed(body, true); !slices.Equal(names, []string{"a/m"}) {
+		t.Fatalf("chat should have one start from A, got %q: %s", names, body)
+	}
+	evs := events(body)
+	last, _ := evs[len(evs)-2]["delta"].(map[string]any)
+	if last["model"] != "b/m" {
+		t.Errorf("final model %q, want b/m", last["model"])
+	}
+}
+
 // On this computer magpie.js hides Settings › Data's API key cell
 // (canlee886 on X): the cell is a .cell-_85c1b whose child is the
 // .apiKey-_85c1b block, and the cell after it draws the line between

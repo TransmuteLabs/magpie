@@ -1565,7 +1565,7 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gimp-sub { margin: 2px 0 -6px; }
 /* the groups others shared on usemagpie.ai, a page of their own (galSec) */
 .rt-gal { display: grid; gap: 10px; min-width: 0; }
-.rt-gal-head { gap: 8px; }
+.rt-gal-head { flex-wrap: wrap; height: auto; min-height: 26px; gap: 8px; }
 .rt-gal-head .rt-gal-q { flex: 0 1 240px; width: auto; min-width: 0; margin: 0; }
 /* back to the groups (galUp), at the toolbar's leading edge */
 .rt-gal-head .rt-gal-up { flex: none; }
@@ -1573,7 +1573,6 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .proto-menu.rt-sharemenu .pm-note:empty { display: none; }
 .rt-gal.open .rt-gal-head { display: none; }
 /* narrow: back, Sort and Share… on one line, the search the whole width under them */
-.rt-galpage.max520 .rt-gal-head { flex-wrap: wrap; height: auto; min-height: 26px; row-gap: 8px; }
 .rt-galpage.max520 .rt-gal-head .rt-gal-q { order: 1; flex: 1 1 100%; }
 .rt-galpage.max520 .rt-gal-detail { padding: 14px; }
 .rt-gal-body { display: grid; gap: 10px; min-width: 0; transition: opacity .15s ease; }
