@@ -74,8 +74,10 @@ func syncAdoptedServersSoon() {
 		return
 	}
 	adoptedServersSync.running = true
+	resyncs.Add(1)
 	adoptedServersSync.Unlock()
 	go func() {
+		defer resyncs.Done()
 		for {
 			if _, err := syncSavedLibrary(); err != nil {
 				log.Printf("library: syncing adopted servers: %v", err)

@@ -83,6 +83,11 @@ type Library struct {
 	// a magpie in Docker has none of its own. This computer's own:
 	// Collect doesn't carry it
 	RemoteAgents []string `json:"remoteAgents,omitempty"`
+	// RemoteSeen is when each of RemoteAgents last connected, RFC 3339
+	// (remote_agents.go): one not seen for remoteFor is no longer
+	// listed. A string, so a stamp that can't be read is one value
+	// unknown, not a library that can't be. This computer's own
+	RemoteSeen map[string]string `json:"remoteSeen,omitempty"`
 	// SkillRouter gives each agent that can take it magpie's one skill,
 	// magpie-skills, listing the library's skills ticked for it, in place
 	// of a link of each (skill_router.go). This computer's own: Collect
@@ -130,6 +135,9 @@ type Library struct {
 	// hashes are the library's skills' hashes as this change read them
 	// (libHash); one taken from an agent's edit is read again
 	hashes map[string]string
+	// specNames are the names skills are given under in an agent that
+	// takes only the spec's (agentNames), read once for a change
+	specNames map[string]string
 	// untouched are the agents' copies takeEdits found unchanged since
 	// magpie made them, for the sync not to look through them again
 	untouched map[string]bool
@@ -330,6 +338,7 @@ func load() (*Library, error) {
 	l.strayPiBack()    // a project's Pi sources v0.1.4702 read as "package" and "extension" (project_shapes.go)
 	l.leaveUsersOut()  // a token typed as an address's user name (skill_from.go, #8178)
 	l.liftModels()     // a subagent's model its front matter named (subagent_import.go)
+	l.stampRemote()    // a remote agent recorded before RemoteSeen, seen now (remote_agents.go)
 	for _, p := range l.Projects {
 		l.pruneSkillsOff(p) // a project's off of a skill no longer on for that agent (project_scope.go, #8592)
 	}
@@ -591,6 +600,7 @@ func (l *Library) beyondMCP() []byte {
 	c := *l
 	c.MCP, c.Away, c.Projects, c.Applied, c.Icons = nil, nil, nil, nil, nil
 	c.MCPHub, c.BridgesOn, c.BridgesOffered, c.PluginsOffered = false, nil, nil, nil
+	c.RemoteAgents, c.RemoteSeen = nil, nil // magpie writes nothing for them (remote_agents.go)
 	c.ArtifactsOffered, c.ArtifactsWithdrawn = false, false
 	b, err := json.Marshal(&c)
 	if err != nil {

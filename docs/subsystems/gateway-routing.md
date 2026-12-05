@@ -435,6 +435,26 @@ not an error) and keeps the thread's as it was. Title Off does not turn
 descriptions off, nor the other way round (cybercaius on Discord asked for
 the description's).
 
+Codex sends each side turn with the thread's whole tool set. A side turn
+magpie answers by a model of its choosing (`codexTitle`, `codexShaped`,
+`codexPrediction`) is marked in its context (`withSideTools`), and each
+try of it (`attempt`) is sent with none of those tools (`codexSideBody`):
+`tools: []` with `tool_choice: "auto"` as a compaction's request, and Lite's
+`additional_tools` item removed, since `fromLite` would lift its tools back.
+Offered them, models answered a title with `exec_command`, `stop:
+tool_calls` (#6910: Qwen Token Plan, WorkBuddy), or finished with
+`output: []` and only reasoning (#9096: OpenCode Go's
+deepseek-v4.1-flash), and Codex kept the first prompt as the name. A title
+turn keeps `set_thread_title` alone, the tool a Codex title hook offers
+(#4942), plain or in Lite's `functions` namespace; a call of it goes back
+to Codex as a normal turn's `function_call` item (`titleCallItems`), and a
+call of any other tool is no title. A try to a ChatGPT account, OpenAI's
+API, a `codex=as-sent` relay or another magpie's codex model goes with the
+tools as Codex sent them (`sideToolsKept`, the places `liteKept` keeps
+Codex's shape), and a turn of the conversation itself is never changed
+(`TestCodexSideToolsOnlyOnMagpiesSideTurns`). Codex's auto-review and
+memory turns, which have no such wrapper, go as sent.
+
 A model asked in another language may answer under a label in it:
 `标题：…`, `{"标题": "…"}`, `摘要：…`. The title, description and
 summary parsers (`titleJSON`, `descriptionJSON`, `summaryJSON`, and
@@ -2598,6 +2618,51 @@ served by the realtime route as other DashScope hosts are. Covered by
 `TestTokenPlanTranscribes`, `TestTokenPlanMakesVideos` and
 `TestDashScopeVideoBody`.
 
+Volcengine Ark's Agent Plan (the `volcengine` preset's `agent` region)
+names its speech models the same way: `doubao-seed-tts-2.0` in
+`Speakers`, `doubao-seed-asr-2.0` in `Transcribers` (Hank on Discord).
+The plan serves them at `openspeech.bytedance.com` (`openSpeechRoot`), not at
+Ark, and its page warns that `ark.cn-beijing.volces.com/api/v3` bills
+them separately. So a key whose base is an Ark host's `/api/plan/…`
+(`volcAgentPlan`) is sent there for these two models
+([`speech_volcengine.go`](../../internal/gateway/speech_volcengine.go),
+`volcSpeechResource`, both `nativeAt`s). Both requests are signed with
+`X-Api-Key` (the plan's key), `X-Api-Resource-Id` (`seed-tts-2.0`,
+`volc.seedasr.sauc.duration`) and `X-Api-Request-Id`, with no Bearer
+(`vendorAsk.sign`, used in place of `p.Sign`):
+
+- **Text to speech** (`speechRequest.volcSpeech`): `POST
+  /api/v3/plan/tts/unidirectional` with `req_params`:
+  - `text`;
+  - `speaker`: the caller's voice, or `zh_female_vv_uranus_bigtts` for an
+    OpenAI name or none;
+  - `audio_params.format` (mp3 by default, ogg_opus for opus, pcm for pcm
+    and wav) at 24 kHz, with `speed` as `speech_rate` (-50 to 100);
+  - `instructions` as `additions`' `context_texts`.
+
+  The answer is one JSON object a line. Each `data` piece is decoded and
+  joined; `20000000` ends it; any other code above 0 is the error. A WAV
+  is the PCM with its header added. aac, flac and `stream_format: sse` are
+  refused with a 400 before openspeech is asked.
+- **Speech to text** (`audioForm.volcTranscription`, `sauExchange`, over
+  `vendorAsk.exchange`): a websocket to `/api/v3/plan/sauc/bigmodel_nostream`,
+  also with `X-Api-Connect-Id` and `X-Api-Sequence: -1`. It uses the binary
+  frames of the plan page's sample (`sauFrame`, `sauRead`):
+  - first the full request, with the format (wav, pcm, ogg or mp3, from
+    the file's name or type), the WAV header's rate, bits and channels, and
+    `language` when it is a locale;
+  - then the file in 6400-byte pieces, numbered from 2, the last with flags
+    3 and its number negated, sent without the sample's 200 ms pause.
+
+  The server's last answer (`result.text`, `audio_info.duration` in ms) is
+  given back as OpenAI's json, text or verbose_json. An error frame (type
+  15) is a 502 with its code and message. srt, vtt, another format and
+  `/v1/audio/translations` are refused with a 400.
+
+Covered by `TestAgentPlanNamesItsSpeech`, `TestAgentPlanSpeaks` and
+`TestAgentPlanTranscribes`. The tests run against a fake openspeech server
+and check that nothing reaches Ark.
+
 Vertex AI's Gemini embedding models (`gemini-embedding-001`,
 `gemini-embedding-2`…, `google/` taken off) have no OpenAI-style
 `/embeddings` there, so `/v1/embeddings` for one is asked on the model's
@@ -2937,9 +3002,19 @@ The page ([`plugins/routing/client.js`](../../internal/gui/assets/plugins/routin
 `liveParts`, `paintLive`) shows the numbers on a request in flight's row
 and beside the account answering it, changed in place each second; after
 15 s with no content the account's dot stops pulsing. Nothing stays once
-the request is done. `TestLiveCountsARealStream` and the other tests in
-[`live_test.go`](../../internal/gateway/live_test.go), and
-`routing-live-bytes.test.cjs`.
+the request is done. Since every write bumps the route's `Seq`, each
+trace answer under load carries every request in flight again; an answer
+in which only those numbers moved (`liveOnly`: `seq`, `bytes`,
+`contentAt`, `estTok`, no number grown a digit or a unit, `liveShape`,
+the same totals, no route new or gone) paints them in place
+(`paintNumbers`) instead of drawing the page whole, so the cost stays
+flat as requests in flight grow (9Unscientific on X). Past the 60 routes
+the page keeps, the oldest in flight are sent again and dropped at once
+each answer; they are neither new nor played. `TestLiveCountsARealStream`
+and the other tests in
+[`live_test.go`](../../internal/gateway/live_test.go),
+`routing-live-bytes.test.cjs`, `routing-live-numbers-only.test.cjs` and
+`routing-past-sixty.test.cjs`.
 
 ### A session's output speed
 

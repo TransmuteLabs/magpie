@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/mcpauth"
@@ -255,6 +256,22 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 // change: held for the whole sync, through every agent's skills, the
 // first operations after opening magpie took seconds (#1624, Hipple).
 // It lets go after each agent's part, for whatever waits to go first.
+// resyncs are the background library syncs that haven't ended: a test waits
+// them out before its folder and environment go, or one still writing
+// into .config/magpie fails its TempDir's removal (#9117)
+var resyncs sync.WaitGroup
+
+// resync syncs in the background, after what why names
+func resync(why string) {
+	resyncs.Add(1)
+	go func() {
+		defer resyncs.Done()
+		if _, err := Sync(); err != nil {
+			log.Printf("library: syncing after %s: %v", why, err)
+		}
+	}()
+}
+
 func Sync() (*Result, error) {
 	// a plugin's tools, a server of their own (plugin_tools.go)
 	if _, err := adoptPluginTools(); err != nil {
@@ -1333,8 +1350,9 @@ func reachNow(l *Library) reach {
 			}
 		}
 	}
+	remotes := l.remotes()
 	for _, a := range awayAgents(func(id string) bool {
-		return r.mcp[id] != nil || r.shapes[id] != nil || slices.Contains(l.RemoteAgents, id)
+		return r.mcp[id] != nil || r.shapes[id] != nil || slices.Contains(remotes, id)
 	}) {
 		id := a.ID
 		r.shapes[id] = a.Shape
@@ -1344,7 +1362,7 @@ func reachNow(l *Library) reach {
 			r.hubReady[id] = l.server(HubEntry) == nil
 		}
 	}
-	for _, id := range l.RemoteAgents {
+	for _, id := range remotes {
 		if r.mcp[id] == nil && r.shapes[id] == nil {
 			r.remote = append(r.remote, id)
 			r.order = append(r.order, id)

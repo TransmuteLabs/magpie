@@ -9,7 +9,8 @@ export function pluginTheme() {
   for (const key of THEME_TOKENS) tokens[key] = css.getPropertyValue("--" + key).trim();
   const dark = root.dataset.theme === "dark"
     || (root.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
-  return { dark, lang: locale, tokens };
+  const wall = getComputedStyle(document.body).getPropertyValue("--wall-veil").trim() !== "";
+  return { dark, lang: locale, tokens, wall };
 }
 
 export async function answerPluginPage(p, m, theme, titled) {
@@ -179,6 +180,12 @@ export function watchPluginFrames(pages, panels, refresh, dispose, post) {
   };
   const themeObserver = new MutationObserver(pushTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang", "class", "style"] });
+  const looked = (node) => node?.id === "lookCSS";
+  const lookObserver = new MutationObserver((changes) => {
+    if (changes.some((change) => looked(change.target) ||
+      [...change.addedNodes, ...change.removedNodes].some(looked))) pushTheme();
+  });
+  lookObserver.observe(document.head, { childList: true, subtree: true });
   const colorScheme = matchMedia("(prefers-color-scheme: dark)");
   colorScheme.addEventListener?.("change", pushTheme);
   const resize = () => { for (const p of all()) refresh(p); };
@@ -193,6 +200,7 @@ export function watchPluginFrames(pages, panels, refresh, dispose, post) {
   resize();
   return () => {
     themeObserver.disconnect();
+    lookObserver.disconnect();
     colorScheme.removeEventListener?.("change", pushTheme);
     observer.disconnect();
     removeEventListener("resize", resize);
