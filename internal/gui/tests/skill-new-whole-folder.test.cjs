@@ -32,11 +32,11 @@ function server(lang, posts, st) {
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme: "light" } } });
     if (url.pathname === "/api/library") return route.fulfill({ json: lib(st) });
-    if (url.pathname === "/api/library/skills/add-new") {
+    if (url.pathname === "/api/library/skills/update-new") {
       const { names } = req.postDataJSON();
-      posts.push({ what: "add-new", names });
-      const hit = st.newSkills.filter((n) => names.includes(n.id));
-      st.newSkills = st.newSkills.filter((n) => !names.includes(n.id));
+      posts.push({ what: "update-new", names });
+      const hit = st.newSkills.filter((n) => n.auto && names.includes(n.id));
+      st.newSkills = st.newSkills.filter((n) => !hit.includes(n));
       st.skills = [...st.skills, ...hit.map((n) => sk(n.name))];
       return route.fulfill({ json: { ...lib(st), result: { changed: ["claude", "codex"], installed: hit.map((n) => n.name) } } });
     }
@@ -99,7 +99,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         await press(page, up);
         await page.waitForTimeout(300);
-        assert.deepEqual(posts, [{ what: "add-new", names: [fresh("no-prose").id] }]);
+        assert.deepEqual(posts, [{ what: "update-new", names: [fresh("no-prose").id] }]);
         assert.equal((await page.locator("#status").textContent()).trim(), w.installed);
         assert.deepEqual(await v.locator(".lib-newskill .name").allTextContents(), ["picked-out"], "the one picked out stays offered");
         assert.equal(await v.locator(".lib-skillshead button.lib-updall:not(.lib-select):not(.lib-barmore):not(.lib-updallnow)").count(), 0, "nothing left to update");

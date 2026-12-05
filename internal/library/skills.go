@@ -2244,7 +2244,7 @@ func updateSkills(names []string) (*Result, error) {
 		}
 		// one that can't be added is said, and the updates are kept
 		if adds != nil {
-			if err := adds.install(l, in); err != nil {
+			if err := adds.installAutomatic(l, in); err != nil {
 				for _, n := range take {
 					if !slices.Contains(in.added, n.Name) {
 						failed = append(failed, Problem{What: "skill:" + n.Name, Error: err.Error()})

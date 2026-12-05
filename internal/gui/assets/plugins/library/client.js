@@ -8317,7 +8317,10 @@ magpie.plugin("library", (ctx) => {
           b.classList.add("busy");
           b.textContent = t("Updating…");
           if (stale.length) await updateAllSkills(stale.map((s) => s.name));
-          else await change("skills/add-new", { names: autoNew.map((m) => m.id) }, autoNew.length === 1 ? t("1 skill installed") : t("{n} skills installed", { n: autoNew.length }));
+          else await change("skills/update-new", { names: autoNew.map((m) => m.id) }, (res) => {
+            const n = res.installed?.length || 0;
+            return n === 1 ? t("1 skill installed") : n > 0 ? t("{n} skills installed", { n }) : "";
+          });
           b.classList.remove("busy");
         });
         u.title = !stale.length

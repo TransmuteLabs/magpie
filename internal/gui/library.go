@@ -1323,6 +1323,8 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "skills/remove-gone":
 			res, err = library.RemoveGoneSkillsHow(in.Names, !in.NoBackup)
+		case "skills/update-new":
+			res, err = library.UpdateNewSkills(in.Names)
 		case "skills/update-all":
 			res, err = library.UpdateSkills()
 		case "skills/update-some":

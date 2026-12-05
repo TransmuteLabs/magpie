@@ -111,6 +111,55 @@ func TestUpdateTakesInWhatAWholeFolderAdds(t *testing.T) {
 	}
 }
 
+func TestAutomaticNewSkillsRecheckCurrentChoice(t *testing.T) {
+	for _, action := range []string{"ignore", "remove sibling"} {
+		t.Run(action, func(t *testing.T) {
+			sandbox(t)
+			forgetFound()
+			t.Cleanup(forgetFound)
+			forgetProbes()
+			files := pstackFiles()
+			_, fmu := fakeSkillRepo(t, files)
+			ok(t)(InstallSkills(pstackURL, []string{"pstack/skills/architect", "pstack/skills/arena", "pstack/skills/no-comments"}, []string{"claude"}))
+			fmu.Lock()
+			files["pstack/skills/no-prose/SKILL.md"] = "---\nname: no-prose\n---\n"
+			fmu.Unlock()
+			check(t)
+			v, err := Read(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(v.NewSkills) != 1 || !v.NewSkills[0].Auto {
+				t.Fatalf("new: %+v", v.NewSkills)
+			}
+			ids := []string{v.NewSkills[0].ID}
+			adds, err := prepareNew(v.NewSkills)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Commit the user's action after preparation and before installation.
+			if action == "ignore" {
+				if err := IgnoreNewSkills(ids); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				ok(t)(RemoveSkills([]string{"no-comments"}))
+			}
+			committed := ok(t)(installChange(adds.installAutomatic))
+			rendered := ok(t)(UpdateNewSkills(ids))
+			if len(committed.Installed) != 0 || len(rendered.Installed) != 0 || libSkill(t, "no-prose") != nil {
+				t.Fatalf("stale automatic adds: prepared %v, rendered %v", committed.Installed, rendered.Installed)
+			}
+			if action == "remove sibling" {
+				explicit := ok(t)(AddNewSkills(ids))
+				if !slices.Equal(explicit.Installed, []string{"no-prose"}) {
+					t.Fatalf("explicit Add installed %v", explicit.Installed)
+				}
+			}
+		})
+	}
+}
+
 // What the user chose of a folder stays their choice: a folder they
 // picked some of, one they set a skill of aside, and one they removed a
 // skill from have the new skill offered, to Add or Ignore, and an update

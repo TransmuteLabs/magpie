@@ -586,6 +586,28 @@ func AddNewSkills(ids []string) (*Result, error) {
 	return installChange(adds.install)
 }
 
+// UpdateNewSkills adds the candidates shown by the heading's Update
+// button that still qualify as automatic additions.
+func UpdateNewSkills(ids []string) (*Result, error) {
+	mu.Lock()
+	l, err := load()
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	hit := slices.DeleteFunc(newSkills(l), func(n NewSkill) bool {
+		return !n.Auto || !slices.Contains(ids, n.ID)
+	})
+	if len(hit) == 0 {
+		return &Result{}, nil
+	}
+	adds, err := prepareNew(hit)
+	if err != nil {
+		return nil, err
+	}
+	return installChange(adds.installAutomatic)
+}
+
 // newAdds are new skills ready to be added: each place's probe, read
 // before the library's change begins, and the paths and agents of it.
 type newAdds struct {
@@ -633,9 +655,35 @@ func prepareNew(hit []NewSkill) (*newAdds, error) {
 
 // install adds them, in a change of the library.
 func (a *newAdds) install(l *Library, in *installed) error {
+	return a.installEligible(l, in, nil)
+}
+
+// installAutomatic rechecks the entire batch under the Library change lock
+// before installing any of it. An Ignore or removal may have saved while
+// the source was being read.
+func (a *newAdds) installAutomatic(l *Library, in *installed) error {
+	eligible := make(map[[2]string]bool)
+	for _, n := range newSkills(l) {
+		if n.Auto {
+			eligible[[2]string{n.From, n.Path}] = true
+		}
+	}
+	return a.installEligible(l, in, eligible)
+}
+
+func (a *newAdds) installEligible(l *Library, in *installed, eligible map[[2]string]bool) error {
 	for _, from := range a.order {
 		g := a.groups[from]
-		if err := installFrom(l, g.p, g.paths, g.agents, false, in); err != nil {
+		paths := g.paths
+		if eligible != nil {
+			paths = slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
+				return !eligible[[2]string{from, path}]
+			})
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		if err := installFrom(l, g.p, paths, g.agents, false, in); err != nil {
 			return err
 		}
 	}
