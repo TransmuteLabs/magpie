@@ -17,20 +17,21 @@ func TestRenamedAccountShownOnCardActions(t *testing.T) {
 	var asked []string
 	was := runCardAction
 	t.Cleanup(func() { runCardAction = was })
-	runCardAction = func(_ context.Context, p, user, id string) (plugin.ActionResult, error) {
-		asked = append(asked, p+"/"+user)
+	runCardAction = func(_ context.Context, p, user, id, ref string) (plugin.ActionResult, error) {
+		asked = append(asked, p+"/"+user+"/"+id+"/"+ref)
 		return plugin.ActionResult{}, errors.New("refused")
 	}
 	q := provider.SubscriptionQuota{Provider: "fakeco", Name: "FakeCo", User: "31****36@qq.com", Alias: "work"}
-	r, ok := cardActionCmd(q, "top-up", "Top up").(cardActionMsg)
+	action := plugin.UsageAction{ID: "top-up", Label: "Top up", Ref: "offer-1"}
+	r, ok := cardActionCmd(q, action).(cardActionMsg)
 	if !ok || !strings.HasPrefix(r.text, "FakeCo · work: Top up") {
 		t.Fatalf("named: %#v", r)
 	}
-	if len(asked) != 1 || asked[0] != "fakeco/31****36@qq.com" {
+	if len(asked) != 1 || asked[0] != "fakeco/31****36@qq.com/top-up/offer-1" {
 		t.Fatalf("the action went to %q", asked)
 	}
 	q.Alias = ""
-	if r, _ := cardActionCmd(q, "top-up", "Top up").(cardActionMsg); !strings.HasPrefix(r.text, "FakeCo · 31****36@qq.com: Top up") {
+	if r, _ := cardActionCmd(q, action).(cardActionMsg); !strings.HasPrefix(r.text, "FakeCo · 31****36@qq.com: Top up") {
 		t.Fatalf("unnamed: %#v", r)
 	}
 	c := provider.WorkBuddyCheckin{User: "arno", Name: "work", By: "plugin:qoder", Vendor: "Qoder", Outcome: provider.CheckinInactive}

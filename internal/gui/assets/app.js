@@ -6482,11 +6482,11 @@ function drawProviders(quiet) {
   $("#modal .editor")?.previewOwner?.suspend();
   providersBehind = false;
   // a rebuild clamps the scroll to the top: put it back
-  const view = $("#view-providers"), top = view.scrollTop;
+  const panel = $("#view-providers"), top = panel.scrollTop;
   markNewPartners();
   keepIcons($("#providers"), $("#offProviders"), $("#addSheet"), $("#excluded"), $("#pvGroups"));
-  view.classList.remove("loading");
-  view.removeAttribute("aria-busy");
+  panel.classList.remove("loading");
+  panel.removeAttribute("aria-busy");
   closeProtoMenu();
   syncURL();
   const onList = $("#providers"), offList = $("#offProviders");
@@ -6598,7 +6598,7 @@ function drawProviders(quiet) {
   keptIcons = null;
   markUpstream();
   globalThis.markBalances?.(); // plugins/usage/page.js
-  view.scrollTop = top; // first: a closing dialog folds into its row where it is
+  panel.scrollTop = top; // first: a closing dialog folds into its row where it is
   // an ask open over the page (a plugin link's sheet, a sign-out) is the
   // reader's to answer: a redraw closes only what Providers drew. Every
   // ask opens in #modal, which empties once shut, so connected is open

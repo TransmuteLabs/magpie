@@ -281,6 +281,12 @@ func TestQuotaReportKeepsCardsWhileStillReading(t *testing.T) {
 	}
 	endReadsOut(t, "after the first read")
 
+	stopped, cancel := context.WithCancel(Asked(ctx))
+	cancel()
+	if got := QuotaReport(stopped, time.Now()); len(got) != 0 {
+		t.Fatalf("pre-canceled quota report returned %d cards", len(got))
+	}
+
 	// agy's next read doesn't answer till the test lets it
 	entered, release := make(chan struct{}), make(chan struct{})
 	var in, out sync.Once
@@ -331,6 +337,10 @@ func TestQuotaReportKeepsCardsWhileStillReading(t *testing.T) {
 	if got := reads(); len(got) != 2 {
 		t.Fatalf("reads %q, want the first and the one still under way", got)
 	}
+	if got := ScopedQuotaReport(asked, time.Now(), false, nil); len(got) != 0 {
+		t.Fatalf("canceled scoped quota report returned %d cards", len(got))
+	}
+
 	// what the status line and other magpies are given, nothing read yet
 	// in this process, keeps it too
 	card = nil

@@ -14,6 +14,7 @@ import (
 
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/provider"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // ombHeld says whether OpenMausBot runs, for its bots' files, for the
@@ -377,5 +378,56 @@ func TestOpenMausBotBotsKeepConcurrentEdit(t *testing.T) {
 	}
 	if got := readFile(bots); got != newer {
 		t.Fatalf("concurrent edit was lost: %s", got)
+	}
+}
+
+func TestOpenMausBotStandaloneBotRepairRespectsSDKOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"periodic repair", ombListedOnce},
+		{"restart hook", func() error { appQuitDone("openmausbot"); return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := syncHome(t)
+			stashHome(t)
+			ombHasClaude(t, true)
+			ombHeld(t, false)
+			ombRelay(t)
+			a := openMausBot(home)
+			if err := a.Field("provider").Set(magpieID); err != nil {
+				t.Fatal(err)
+			}
+			if ombDriver(a.Path) != "claudeAgent" || ombListStale(a.Path, a.Dir) {
+				t.Fatal("fixture needs an up-to-date Claude catalog")
+			}
+			bots := filepath.Join(a.Dir, "bots.json")
+			const before = `[{"id":"b1","modelSelection":{"instanceId":"magpie","model":"relay/gpt-5.5","variant":"high"},"resumeCursors":{}}]`
+			const after = `[{"id":"b1","modelSelection":{"instanceId":"magpie","model":"relay/gpt-5.5","effort":"high"},"resumeCursors":{}}]`
+			writeFile(t, bots, before)
+			if !ombBotsPending(a.Path, a.Dir) {
+				t.Fatal("fixture needs a pending bot rewrite")
+			}
+			desc := sdk.AgentDescriptor{
+				ID: "omb-sdk", Name: "OpenMausBot SDK",
+				ConfigFiles: []string{".openmausbot/config.json"},
+				Profile:     &sdk.AgentProfile{Target: a.ID},
+			}
+			writeDisabledOwnerBinding(t, home, "owned", desc)
+			if err := tc.run(); err != nil && !strings.Contains(err.Error(), "owned by SDK profile "+desc.ID) {
+				t.Fatal(err)
+			}
+			if got := readFile(bots); got != before {
+				t.Fatalf("rewrote SDK-owned bot choices: %s", got)
+			}
+			writeDisabledOwnerBinding(t, home, "disconnected", desc)
+			if err := tc.run(); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(bots); got != after {
+				t.Fatalf("did not repair bot choices after SDK released ownership: %s", got)
+			}
+		})
 	}
 }

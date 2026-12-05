@@ -146,7 +146,7 @@ export function providerPreview(root, owner, provider, live, replace) {
       const key = source.keyList.find((key) => key.id === ref);
       const previous = source.keyList.map((key) => key.id), slot = previous.indexOf(ref);
       let accepted = false;
-      saving = Promise.resolve(replace(body, t("{key} now uses its new value", { key: key?.name || key?.masked }), (current) => {
+      saving = Promise.resolve(replace(body, t("{key} now uses its new value", { key: keyShown(key) }), (current) => {
         const next = current?.keyList?.[slot]?.id;
         if (retired || !live() || current?.id !== source.id || !next || current.keyList.length !== previous.length ||
           previous.some((id, index) => index !== slot && current.keyList[index].id !== id)) return;

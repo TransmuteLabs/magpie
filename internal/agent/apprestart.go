@@ -645,7 +645,10 @@ var appQuitDone = func(id string) {
 	case "openmausbot": // its bots' choices, which it writes back while it runs (openmausbot_bots.go)
 		home, _ := homes()
 		o := openMausBot(home)
-		if err := ombMoveBots(o.Path, o.Dir); err != nil {
+		err := extensionBaseMutation(home, o.ID, func() error {
+			return ombMoveBots(o.Path, o.Dir)
+		})
+		if err != nil {
 			log.Printf("openmausbot: bots: %v", err)
 		}
 	}

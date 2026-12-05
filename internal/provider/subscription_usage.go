@@ -442,8 +442,20 @@ var subscriptionTimeout = 20 * time.Second
 // cached it comes back at once, and a stale copy is refreshed in the
 // background; only the very first call waits, for as long as ctx allows.
 func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
+	cards, waiting := readSubscriptionUsage(ctx)
+	if !waiting {
+		return cards
+	}
+	proof, stop := keptQuotaProof(ctx)
+	defer stop()
+	return withDailyCredits(visibleQuotasContext(proof, stillReading(keptCards(proof))), time.Now())
+}
+
+// readSubscriptionUsage reports when the first refresh was still pending
+// when the caller stopped waiting. The caller can then choose a cache-only view.
+func readSubscriptionUsage(ctx context.Context) ([]SubscriptionQuota, bool) {
 	if ctx.Err() != nil || settings.AccountDiscoveryOff() {
-		return nil
+		return nil, false
 	}
 	held := heldRead(ctx)
 	c := &subscriptionUsageCache
@@ -498,16 +510,7 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		select {
 		case <-pending:
 		case <-ctx.Done():
-			// the caller stopped waiting before the first read since
-			// magpie started landed: a new `magpie quota` process, whose
-			// 15 seconds ran out while an account was still being read.
-			// Nothing said meant every account's card was gone, and the
-			// CLI then called the provider a key with no balance endpoint
-			// (#9061). What was kept stands, saying it wasn't read now.
-			proof, stop := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
-			defer stop()
-			out := visibleQuotasContext(proof, stillReading(keptCards(proof)))
-			return withDailyCredits(out, time.Now())
+			return nil, true
 		}
 	}
 	c.Lock()
@@ -515,9 +518,9 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	c.Unlock()
 	out := visibleQuotasContext(ctx, data)
 	if ctx.Err() != nil {
-		return out
+		return out, false
 	}
-	return withDailyCredits(out, time.Now())
+	return withDailyCredits(out, time.Now()), false
 }
 
 // errStillReading is a card's ReadError when its reading kept stands in
@@ -559,7 +562,7 @@ func keptCards(ctx context.Context) []SubscriptionQuota {
 // the reading kept stands.
 func stillReading(cards []SubscriptionQuota) []SubscriptionQuota {
 	for i, q := range cards {
-		if q.AsOf != nil && q.Error == "" && q.ReadError == "" {
+		if q.From == "" && q.AsOf != nil && q.Error == "" && q.ReadError == "" {
 			cards[i].ReadError = errStillReading
 		}
 	}

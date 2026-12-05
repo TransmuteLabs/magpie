@@ -61,13 +61,22 @@ func Allotted(ctx context.Context) []SubscriptionQuota {
 }
 
 func quotas(ctx context.Context) (subs, plans, balances []SubscriptionQuota) {
+	subs, plans, balances, _ = readQuotaCards(ctx)
+	return
+}
+
+func readQuotaCards(ctx context.Context) (subs, plans, balances []SubscriptionQuota, waiting bool) {
+	if ctx.Err() != nil {
+		return nil, nil, nil, false
+	}
 	b := make(chan []SubscriptionQuota, 1)
 	p := make(chan []SubscriptionQuota, 1)
 	r := make(chan []SubscriptionQuota, 1)
 	go func() { b <- KeyBalances(ctx) }()
 	go func() { p <- PlanQuotas(ctx) }()
 	go func() { r <- RemoteCards(ctx) }()
-	plans, subs = seatCards(<-p, SubscriptionUsage(ctx))
+	subs, waiting = readSubscriptionUsage(ctx)
+	plans, subs = seatCards(<-p, subs)
 	subs, balances = WithImageLane(withAccountNamesContext(ctx, subs), time.Now()), withKeyNames(<-b)
 	plans = withKeyNames(plans)
 	// a remote magpie's cards, each after this computer's of its kind
@@ -81,7 +90,7 @@ func quotas(ctx context.Context) (subs, plans, balances []SubscriptionQuota) {
 			subs = append(subs, q)
 		}
 	}
-	return subs, plans, balances
+	return subs, plans, balances, waiting
 }
 
 // Quota is one account's or key's allowance as magpie quota --json and
@@ -213,7 +222,22 @@ var ReckonHolds func(ctx context.Context, qs []SubscriptionQuota, now time.Time)
 
 // QuotaReport is Quotas as Quota, the reset times made absolute from now.
 func QuotaReport(ctx context.Context, now time.Time) []Quota {
-	return ScopedQuotaReport(ctx, now, false, nil)
+	if ctx.Err() != nil {
+		return nil
+	}
+	subs, plans, balances, waiting := readQuotaCards(ctx)
+	if waiting {
+		proof, stop := keptQuotaProof(ctx)
+		defer stop()
+		return keptQuotaReport(proof, now, nil, true)
+	}
+	return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, nil)
+}
+
+// keptQuotaProof gives a caller that stopped waiting a short budget to
+// check ownership of saved readings, without starting another refresh.
+func keptQuotaProof(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 }
 
 // KeptQuotaReport is QuotaReport from what was last read (CachedCards),
@@ -235,6 +259,10 @@ func ScopedQuotaReport(ctx context.Context, now time.Time, kept bool, allows fun
 		subs, plans, balances := quotas(ctx)
 		return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, allows)
 	}
+	return keptQuotaReport(ctx, now, allows, false)
+}
+
+func keptQuotaReport(ctx context.Context, now time.Time, allows func(context.Context, string, string) bool, waiting bool) []Quota {
 	cards := CachedCardsContext(ctx, now)
 	if ctx.Err() != nil {
 		return nil
@@ -249,6 +277,9 @@ func ScopedQuotaReport(ctx context.Context, now time.Time, kept bool, allows fun
 		default:
 			subs = append(subs, q)
 		}
+	}
+	if waiting {
+		stillReading(subs)
 	}
 	return buildQuotaReport(ctx, subs, plans, balances, now, allows)
 }

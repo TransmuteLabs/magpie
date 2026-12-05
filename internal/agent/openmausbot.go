@@ -456,7 +456,9 @@ func ombListedOnce() error {
 	if ombListStale(a.Path, a.Dir) {
 		return synced(a.Sync)
 	}
-	return ombMoveBotsIdle(a.Path, a.Dir)
+	return extensionBaseMutation(home, a.ID, func() error {
+		return ombMoveBotsIdle(a.Path, a.Dir)
+	})
 }
 
 func ombChange(path, dir string, intent builtinomb.SettingsIntent) error {
