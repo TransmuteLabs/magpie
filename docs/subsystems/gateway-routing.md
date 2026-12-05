@@ -2659,9 +2659,18 @@ them separately. So a key whose base is an Ark host's `/api/plan/…`
   15) is a 502 with its code and message. srt, vtt, another format and
   `/v1/audio/translations` are refused with a 400.
 
-Covered by `TestAgentPlanNamesItsSpeech`, `TestAgentPlanSpeaks` and
-`TestAgentPlanTranscribes`. The tests run against a fake openspeech server
-and check that nothing reaches Ark.
+An explicit HTTP refusal such as 429 or a refused ASR upgrade lets the
+group try another candidate. If the signed TTS POST loses its response
+after sending headers, gets a 5xx reply, or cannot decode a successful
+response, the gateway stops fallback because synthesis may have run.
+For ASR the same rule applies once the audio write starts. A saved Speech
+or Transcription type supersedes fetched and preset metadata when choosing
+automatic audio group members.
+
+`TestAgentPlanNamesItsSpeech`, `TestAgentPlanSpeaks`,
+`TestAgentPlanTranscribes` and `TestAgentPlanFallbackBeforeAudioDispatchOnly`
+exercise a fake openspeech server. `TestFetchedAudioTypeOverridesAutomaticGroupKind`
+covers changing a fetched audio model's type.
 
 Vertex AI's Gemini embedding models (`gemini-embedding-001`,
 `gemini-embedding-2`…, `google/` taken off) have no OpenAI-style

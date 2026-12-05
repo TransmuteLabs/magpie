@@ -59,3 +59,25 @@ func TestCustomProviderAudioTheUserMarks(t *testing.T) {
 		t.Fatalf("unmarked: %v", got)
 	}
 }
+
+func TestFetchedAudioTypeOverridesAutomaticGroupKind(t *testing.T) {
+	fresh(t)
+	up := newOpenAIVideos(t)
+	p := saveFetched(t, provider.Provider{ID: "studio", Name: "Studio", Chat: up.URL + "/v1", Key: "sk-studio"})
+	const model = "voice-9"
+	if err := catalog.SaveLive(p.ID, p.Chat, []catalog.Model{{ID: model, Serves: catalog.ServesTranscription}}); err != nil {
+		t.Fatal(err)
+	}
+	asr, tts := servesKind(catalog.ServesTranscription), servesKind(catalog.ServesSpeech)
+	if !asr(p, model) || tts(p, model) {
+		t.Fatal("the fetched transcription must belong only to its automatic group")
+	}
+	for _, kind := range []string{provider.KindSpeech, provider.KindImage} {
+		if err := provider.SetModelKind("studio/"+model, kind); err != nil {
+			t.Fatal(err)
+		}
+		if asr(p, model) || tts(p, model) != (kind == provider.KindSpeech) {
+			t.Fatalf("saved %s type did not replace the fetched transcription type", kind)
+		}
+	}
+}

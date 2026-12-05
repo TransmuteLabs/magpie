@@ -493,26 +493,34 @@ func sauExchange(ctx context.Context, client *http.Client, at string, sign func(
 	seq := int32(1)
 	send := func(f []byte) error { return c.Write(ctx, websocket.MessageBinary, f) }
 	err = send(sauFrame(sauFull, sauSeq, seq, full, true))
+	sentAudio := false
 	for i := 0; err == nil && i < len(audio); i += sauPieceSize {
 		seq++
 		piece, flags, n := audio[i:min(i+sauPieceSize, len(audio))], byte(sauSeq), seq
 		if i+sauPieceSize >= len(audio) {
 			flags, n = sauSeq|sauLast, -seq
 		}
+		sentAudio = true // even a failed socket write may have reached the vendor
 		err = send(sauFrame(sauAudio, flags, n, piece, false))
 	}
 	if err != nil {
 		select {
 		case g := <-done:
 			if g.err != nil {
-				return nil, 502, g.err
+				err = g.err
 			}
 		default:
+		}
+		if sentAudio {
+			err = dispatchedRetrievalError{err}
 		}
 		return nil, 502, err
 	}
 	g := <-done
 	if g.err != nil {
+		if sentAudio {
+			g.err = dispatchedRetrievalError{g.err}
+		}
 		if ctx.Err() != nil {
 			return nil, 504, g.err
 		}

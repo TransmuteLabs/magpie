@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -21,6 +23,11 @@ import (
 // retrieveTimeout bounds an embeddings or rerank call: a vendor answers
 // one in seconds, a long batch in a minute or two.
 const retrieveTimeout = 3 * time.Minute
+
+// dispatchedRetrievalError means the vendor may have performed the request.
+type dispatchedRetrievalError struct{ error }
+
+func (e dispatchedRetrievalError) Unwrap() error { return e.error }
 
 // retrieve serves the retrieval APIs (#765): POST /v1/embeddings in
 // OpenAI's shape and POST /v1/rerank in the shape Cohere, Jina and Voyage
@@ -333,6 +340,9 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			if err == nil {
 				if b, got, natIn, natOut, err = nat.answer(ctx, b); err != nil {
 					code, err = 502, fmt.Errorf("%s: %v", provider.HostOf(nat.url), err)
+					if nat.sign != nil || nat.exchange != nil {
+						err = dispatchedRetrievalError{err}
+					}
 				}
 			}
 		} else {
@@ -373,7 +383,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			}
 			noReplay = err
 		}
-		if err != nil && noReplay == nil && !last && r.Context().Err() == nil {
+		var dispatched dispatchedRetrievalError
+		if err != nil && noReplay == nil && !errors.As(err, &dispatched) && !last && r.Context().Err() == nil {
 			tried(code, err)
 			skipped = append(skipped, c.label()+": "+err.Error())
 			continue
@@ -498,6 +509,9 @@ func (s *Server) retrieveSigned(ctx context.Context, p provider.Provider, proto 
 	defer res.Body.Close()
 	b, err = io.ReadAll(io.LimitReader(res.Body, 256<<20))
 	if err != nil {
+		if sign != nil {
+			err = dispatchedRetrievalError{err}
+		}
 		return nil, "", 502, err
 	}
 	return b, got, code, nil
@@ -537,28 +551,45 @@ func (s *Server) retrieveOpenSigned(ctx context.Context, p provider.Provider, pr
 			return nil, nil, "", http.StatusForbidden, err
 		}
 	}
+	var wroteHeaders atomic.Bool
+	if sign != nil {
+		trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	res, err := p.Do(s.client, req)
 	heardReply(ctx, p, res)
 	if err != nil {
+		code := http.StatusBadGateway
 		if ctx.Err() != nil {
-			return nil, nil, "", 504, fmt.Errorf("%s didn't answer in %s", p.Name, retrieveTimeout)
+			code, err = http.StatusGatewayTimeout, fmt.Errorf("%s didn't answer in %s", p.Name, retrieveTimeout)
 		}
-		return nil, nil, "", 502, err
+		if wroteHeaders.Load() {
+			err = dispatchedRetrievalError{err}
+		}
+		return nil, nil, "", code, err
 	}
 	got := res.Header.Get("Content-Type")
 	if res.StatusCode < 300 {
 		return res, nil, got, res.StatusCode, nil
 	}
 	defer res.Body.Close()
+	ambiguous := sign != nil && res.StatusCode >= http.StatusInternalServerError
 	b, err := io.ReadAll(io.LimitReader(res.Body, 256<<20))
 	if err != nil {
+		if ambiguous {
+			err = dispatchedRetrievalError{err}
+		}
 		return nil, nil, "", 502, err
 	}
 	hint := ""
 	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed {
 		hint = " — " + p.Name + " may not serve this API"
 	}
-	return nil, b, got, res.StatusCode, fmt.Errorf("%s: %d %s%s%s", provider.HostOf(url), res.StatusCode, http.StatusText(res.StatusCode), errorSaid(b), hint)
+	err = fmt.Errorf("%s: %d %s%s%s", provider.HostOf(url), res.StatusCode, http.StatusText(res.StatusCode), errorSaid(b), hint)
+	if ambiguous {
+		err = dispatchedRetrievalError{err}
+	}
+	return nil, b, got, res.StatusCode, err
 }
 
 // retrievedTokens is what an answer says it counted: OpenAI's

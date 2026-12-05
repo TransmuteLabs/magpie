@@ -89,6 +89,11 @@ func servesKind(kind string) func(p provider.Provider, model string) bool {
 		if p.IsExtension() {
 			return slices.ContainsFunc(extensionServing(p, kind), func(m catalog.Model) bool { return is(m, model) })
 		}
+		if kind == catalog.ServesSpeech || kind == catalog.ServesTranscription {
+			if marked := p.ModelKind(model); marked != "" {
+				return marked == kind && slices.Contains(p.KindModels(kind), model)
+			}
+		}
 		if slices.ContainsFunc(catalog.LiveServing(p.ID, kind), func(m catalog.Model) bool { return is(m, model) }) {
 			return true
 		}

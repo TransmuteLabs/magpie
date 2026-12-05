@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -37,7 +38,9 @@ type fakeOpenSpeech struct {
 	audio   [][]byte         // each ASR's audio, its pieces joined
 	pieces  []int
 	ttsLine string // a line to answer the next TTS with, its documented answer if ""
+	ttsCode int    // an HTTP refusal for the next TTS
 	asrFail bool   // the next ASR is answered with an error frame
+	asrDrop bool   // the next ASR closes after receiving the last audio piece
 }
 
 const volcPlanKey = "ark-plan-key"
@@ -75,10 +78,13 @@ func (f *fakeOpenSpeech) tts(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.bodies = append(f.bodies, string(body))
-	line := f.ttsLine
-	f.ttsLine = ""
+	line, status := f.ttsLine, f.ttsCode
+	f.ttsLine, f.ttsCode = "", 0
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if status != 0 {
+		w.WriteHeader(status)
+	}
 	if line != "" {
 		io.WriteString(w, line+"\n")
 		return
@@ -138,8 +144,8 @@ func (f *fakeOpenSpeech) asr(t *testing.T, w http.ResponseWriter, r *http.Reques
 	}
 	defer c.CloseNow()
 	f.mu.Lock()
-	fail := f.asrFail
-	f.asrFail = false
+	fail, drop := f.asrFail, f.asrDrop
+	f.asrFail, f.asrDrop = false, false
 	f.mu.Unlock()
 	ctx := r.Context()
 	_, b, err := c.Read(ctx)
@@ -180,6 +186,9 @@ func (f *fakeOpenSpeech) asr(t *testing.T, w http.ResponseWriter, r *http.Reques
 	f.mu.Lock()
 	f.full, f.audio, f.pieces = append(f.full, full), append(f.audio, audio), append(f.pieces, pieces)
 	f.mu.Unlock()
+	if drop {
+		return
+	}
 	if fail {
 		c.Write(ctx, websocket.MessageBinary, serverFrame(sauError, 0, 0, 45000081, `{"error":"[Invalid audio format] wav header"}`))
 		return
@@ -367,6 +376,70 @@ func planAudioForm(t *testing.T, name string, audio []byte, fields ...string) ([
 	}
 	mw.Close()
 	return b.Bytes(), mw.FormDataContentType()
+}
+
+func TestAgentPlanFallbackBeforeAudioDispatchOnly(t *testing.T) {
+	for _, mode := range []string{"tts-bad-answer", "tts-timeout", "tts-rate-limited", "asr-after-audio", "asr-before-upgrade"} {
+		t.Run(mode, func(t *testing.T) {
+			s, up, _ := agentPlan(t)
+			var backupCalls atomic.Int32
+			fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				backupCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"text":"backup transcription"}`)
+			}))
+			t.Cleanup(fallback.Close)
+			if err := provider.Save(provider.Provider{ID: "fallback", Name: "Fallback",
+				Key: "sk-fixture", Chat: fallback.URL, Models: []string{"fixture-tts", "fixture-asr"}}); err != nil {
+				t.Fatal(err)
+			}
+			model, backup := "doubao-seed-asr-2.0", "fixture-asr"
+			tts := strings.HasPrefix(mode, "tts-")
+			if tts {
+				model, backup = "doubao-seed-tts-2.0", "fixture-tts"
+			}
+			if err := provider.SaveGroup(provider.Group{ID: "audio", Name: "Audio", Routing: "ordered",
+				Members: []string{"volcengine/" + model, "fallback/" + backup}}); err != nil {
+				t.Fatal(err)
+			}
+			up.mu.Lock()
+			up.ttsLine = `{"code":0,"data":"???"}`
+			switch mode {
+			case "tts-timeout":
+				up.ttsCode = http.StatusGatewayTimeout
+			case "tts-rate-limited":
+				up.ttsCode = http.StatusTooManyRequests
+			}
+			up.asrDrop = true
+			up.mu.Unlock()
+			if mode == "asr-before-upgrade" {
+				reject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusTooManyRequests)
+				}))
+				t.Cleanup(reject.Close)
+				openSpeechRoot = reject.URL
+			}
+			var status int
+			var response string
+			if tts {
+				code, _, body := postSpeech(t, s, "/v1/audio/speech", `{"model":"group/audio","input":"hi"}`)
+				status, response = code, string(body)
+			} else {
+				body, contentType := planAudioForm(t, "test.wav", pcmWAV([]byte{1, 2}, 16000), "model", "group/audio")
+				status, _, response = postAudio(t, s, "/v1/audio/transcriptions", contentType, body)
+			}
+			wantHits, wantStatus := int32(0), http.StatusBadGateway
+			switch mode {
+			case "asr-before-upgrade", "tts-rate-limited":
+				wantHits, wantStatus = 1, http.StatusOK
+			case "tts-timeout":
+				wantStatus = http.StatusGatewayTimeout
+			}
+			if hits := backupCalls.Load(); hits != wantHits || status != wantStatus {
+				t.Fatalf("status %d (%s), backup calls %d, want status %d and %d calls", status, response, hits, wantStatus, wantHits)
+			}
+		})
+	}
 }
 
 // /v1/audio/transcriptions with the Agent Plan's ASR model goes over
