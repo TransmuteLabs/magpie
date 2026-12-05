@@ -3,6 +3,7 @@ package gateway
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -142,11 +143,16 @@ var chatPageFiles = sync.OnceValues(func() (map[string][]byte, error) {
 		files[e.file] = bytes.Replace(files[e.file], []byte(e.from), []byte(e.to), 1)
 	}
 	index := files["index.html"]
-	at := bytes.Index(index, []byte(`<script defer src="`+chatDemoMain))
+	at := bytes.Index(index, []byte(`<script defer src="`+chatDemoMain+`"`))
 	if at < 0 {
 		return nil, errors.New("the page's index.html loads no " + chatDemoMain)
 	}
-	files["index.html"] = slices.Concat(index[:at], []byte(`<script defer src="magpie.js"></script>`), index[at:])
+	// Cache the patched bytes under their own URL, independent of the
+	// immutable name the embedded release gives the original bundle.
+	digest := sha256.Sum256(files[chatDemoMain])
+	main := fmt.Sprintf(`<script defer src="magpie.js"></script><script defer src="%s?v=%x"`, chatDemoMain, digest[:8])
+	end := at + len(`<script defer src="`+chatDemoMain+`"`)
+	files["index.html"] = slices.Concat(index[:at], []byte(main), index[end:])
 	files["magpie.js"] = chatPageJS
 	return files, nil
 })

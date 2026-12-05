@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
 function server(lang, posts) {
@@ -99,20 +100,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(posts.filter((p) => p.save).length, 0);
         assert.equal(await form.getByLabel(l.name, { exact: true }).inputValue(), "Either", "the name is kept as it redraws");
 
-        // its proxies come from the app's menu, one not in it yet each time
-        // a button is clicked once the page under it has stopped moving
-        // (the page's late parts draw in under load)
-        const steady = async (loc) => {
-          await loc.scrollIntoViewIfNeeded();
-          await page.waitForFunction((e) => new Promise((ok) => {
-            const y = e.getBoundingClientRect().top;
-            requestAnimationFrame(() => requestAnimationFrame(() => ok(e.getBoundingClientRect().top === y && y < innerHeight - 40)));
-          }), await loc.elementHandle(), { polling: 50 });
-        };
+        // Bring the button into view with a reader scroll. On a narrow
+        // window Settings restores a scroll made only by Playwright.
+        const addProxy = form.locator(".proxy-group-add");
         const pick = async (name) => {
           await page.waitForLoadState("networkidle");
-          await steady(form.locator(".proxy-group-add"));
-          await form.locator(".proxy-group-add").click();
+          await reach(page, addProxy);
+          await addProxy.click();
           const menu = page.locator(".proto-menu");
           await menu.waitFor();
           await menu.getByText(name, { exact: true }).click();
@@ -122,7 +116,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await pick("Home");
         const members = form.locator(".proxy-member");
         assert.deepEqual(await members.locator(".n").allTextContents(), ["Office", "Home"]);
-        await form.locator(".proxy-group-add").click();
+        await reach(page, addProxy);
+        await addProxy.click();
         const opts = await page.locator(".proto-menu .pm-item").allTextContents();
         assert(opts.length === 1 && opts[0].includes("Lab"), `the menu offers ${opts}`);
         await page.keyboard.press("Escape");

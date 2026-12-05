@@ -91,9 +91,11 @@ func TestChatPageIsTheRelease(t *testing.T) {
 		t.Fatal("the release's MIT license isn't served with it")
 	}
 	index := string(files["index.html"])
-	js, page := strings.Index(index, `src="magpie.js"`), strings.Index(index, `src="`+chatDemoMain+`"`)
+	mainDigest := sha256.Sum256(files[chatDemoMain])
+	mainURL := `src="` + chatDemoMain + `?v=` + hex.EncodeToString(mainDigest[:8]) + `"`
+	js, page := strings.Index(index, `src="magpie.js"`), strings.Index(index, mainURL)
 	if js < 0 || page < 0 || js > page {
-		t.Fatalf("magpie.js isn't loaded before the page's script: %s", index)
+		t.Fatal("magpie.js isn't loaded before the content-versioned page script")
 	}
 }
 
