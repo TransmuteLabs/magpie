@@ -365,8 +365,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 // extra ones is told by its Total credits, whose limit is every extra
 // package it was ever given, so "13M / 36M" had 24M in it that no window
 // gives back. Its whole is now the plan's limit and what is left of the
-// extra credits (1,000 + 2,000 of the 6,000), told at the group's price,
-// 500 a million: 5.2M of 6M left, not of 12M, each. The hover says how
+// extra credits, told at the group's price of 500 a million. Account A
+// omits both amounts, so its shares yield 5.2M of 6M left. Account B
+// explicitly reports zero for both amounts, so it has 12M of 12M left
+// even with the same percentages as A. The hover says how
 // the extra credits count, and what of them ends before the plan starts
 // again: a's soonest 250 credits in 3 days, 500k tokens; b's 900 end
 // after the reset and aren't said.
@@ -377,7 +379,10 @@ const split = (user, extra = {}) => ({ provider: WB, name: "WorkBuddy", user, pl
     { name: "Total credits", used: 100 * 3400 / 6000, amount: 3400, limit: 6000, unit: "credits", resetsAt: iso(now + 20 * 864e5), ...extra },
   ] });
 const extraFx = {
-  quotas: [split("a@example.com", { runsOutAt: iso(now + 3 * 864e5), runsOut: 250 }), split("b@example.com", { runsOutAt: iso(now + 25 * 864e5), runsOut: 900 })],
+  quotas: [
+    split("a@example.com", { amount: undefined, runsOutAt: iso(now + 3 * 864e5), runsOut: 250 }),
+    split("b@example.com", { amount: 0, runsOutAt: iso(now + 25 * 864e5), runsOut: 900 }),
+  ],
   models: [chen.models[0]],
   groups: [{ id: "m4", name: "M4", members: [`${WB}/minimax-m4`], ready: true, memberInfo: [{ id: `${WB}/minimax-m4`, ready: true, provider: WB, name: "WorkBuddy" }] }],
   tokens: { days: tokens.days, groups: {}, rates: { m4: { [WB]: { perM: 500, models: ["minimax-m4"], byUse: true, calls: 12 } } } },
@@ -402,7 +407,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await line.waitFor({ timeout: boot });
           const say = (key, vars) => page.evaluate(([k, v]) => t(k, v), [key, vars]);
           const n = (x) => page.evaluate((x) => fmtN(x), x);
-          const want = await say("≈ {n} / {whole} left", { n: await n(10.4e6), whole: await n(12e6) });
+          const want = await say("≈ {n} / {whole} left", { n: await n(17.2e6), whole: await n(18e6) });
           await page.waitForFunction((a) => document.querySelector('#view-groups .rt-group[data-id="m4"] .rt-gtok .say')?.textContent.startsWith(a), want, { timeout: boot })
             .catch(async () => assert.fail(`${lang}: "${await line.locator(".say").textContent().catch(() => "")}" wants "${want}"`));
           const tip = await line.getAttribute("title");

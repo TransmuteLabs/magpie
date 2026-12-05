@@ -5762,10 +5762,13 @@ function routingPage(part) {
       return hb < ha || (hb === ha && b.used > a.used) ? b : a;
     }) : null;
   }
-  // leftOf: the share of w left, 0 to 1, of its credits when it has a
-  // limit; usedUp: a window with a share that has none left
-  function leftOf(w) { return w.limit > 0 ? Math.max(0, w.limit - Math.max(0, w.amount || 0)) / w.limit : 1 - to100(w.used) / 100; }
-  function usedUp(w) { return !w.unlimited && !w.text && w.balance == null && (w.limit > 0 || w.used != null) && leftOf(w) <= 0; }
+  // leftOf: the share left, using a measured amount (including zero)
+  // when available, else the reported percent.
+  function leftOf(w) {
+    if (w.limit > 0 && Number.isFinite(w.amount)) return Math.max(0, w.limit - Math.max(0, w.amount)) / w.limit;
+    return Number.isFinite(w.used) ? 1 - to100(w.used) / 100 : null;
+  }
+  function usedUp(w) { return !w.unlimited && !w.text && w.balance == null && leftOf(w) === 0; }
   // spentSay: a window used up, named with when it is back ("5h used up
   // · back in 3 h"), where the bar is the plan's longer window: the bar
   // alone would hide what holds the member now (chen on Discord)
@@ -5778,8 +5781,8 @@ function routingPage(part) {
   // as a percentage, credits as an amount of their limit
   function winsSay(ws, left = true) {
     const parts = [...ws].sort((a, b) => windowHours(a) - windowHours(b)).map((w) => {
-      if (w.limit > 0) {
-        const a = left ? w.limit - Math.max(0, w.amount || 0) : w.amount || 0;
+      if (w.limit > 0 && Number.isFinite(w.amount)) {
+        const a = left ? w.limit - Math.max(0, w.amount) : w.amount;
         return (windowHours(w) < Infinity ? shortWindow(w.name) + " " : "") + countFormat.format(Math.max(0, a)) + " / " + countFormat.format(w.limit) + (w.unit ? " " + t(w.unit) : "");
       }
       const p = left ? 100 - to100(w.used) : to100(w.used);
@@ -8013,7 +8016,7 @@ function routingPage(part) {
   // figure. A wallet says its balance with no bar. Null with nothing to
   // say.
   function planFigure(ws) {
-    const has = ws.filter((w) => !w.text && !w.unlimited && (w.limit > 0 || w.used != null));
+    const has = ws.filter((w) => !w.text && !w.unlimited && leftOf(w) != null);
     if (has.length) {
       // planWindow's pick, credits read with no share yet (one account's)
       // counted by their limit
@@ -8062,7 +8065,13 @@ function routingPage(part) {
   function wholeCredits(q, w) {
     const p = creditParts(q, w);
     if (!p) return w.limit;
-    return p.renew.reduce((a, x) => a + x.limit, 0) + p.keep.reduce((a, x) => a + Math.max(0, x.limit - Math.max(0, x.amount || 0)), 0);
+    let whole = p.renew.reduce((a, x) => a + x.limit, 0);
+    for (const x of p.keep) {
+      const share = leftOf(x);
+      if (share == null) return w.limit;
+      whole += x.limit * share;
+    }
+    return whole;
   }
   // lapsing: what of left ends before w starts again, in tokens at per
   // a unit, and when the first of it does (runsOutAt, runsOut: WorkBuddy's
@@ -8092,10 +8101,15 @@ function routingPage(part) {
   const CREDIT_UNIT = /credit|积分|^pts$|^points?$/i;
   function windowTokens(w, rate, cost, q) {
     if (!w || w.notReadSince) return null;
-    const unit = String(w.unit || "").trim(), used = Math.max(0, w.amount || 0);
-    if (w.limit > 0 && /^tokens?$/i.test(unit)) { const left = Math.max(0, w.limit - used); return { whole: w.limit, left, how: "tokens", ...lapsing(w, left, 1) }; }
+    const share = leftOf(w);
+    if (share == null) return null;
+    const unit = String(w.unit || "").trim();
+    if (w.limit > 0 && /^tokens?$/i.test(unit)) {
+      const left = Math.round(w.limit * share);
+      return { whole: w.limit, left, how: "tokens", ...lapsing(w, left, 1) };
+    }
     if (w.limit > 0 && rate?.perM > 0 && CREDIT_UNIT.test(unit)) {
-      const per = 1e6 / rate.perM, left = Math.max(0, w.limit - used), whole = wholeCredits(q, w);
+      const per = 1e6 / rate.perM, left = w.limit * share, whole = wholeCredits(q, w);
       return { whole: Math.round(Math.max(left, whole) * per), left: Math.round(left * per), how: "credits", split: whole !== w.limit, ...lapsing(w, left, per) };
     }
     // a provider whose calls price themselves in credits is told by them
@@ -8104,10 +8118,10 @@ function routingPage(part) {
     const perM = cost?.perM > 0 ? cost.perM : w.spend?.perM;
     if (w.spend?.cost > 0 && perM > 0) {
       const per = 1e6 / perM;
-      return { whole: Math.round(w.spend.cost * per), left: Math.round(w.spend.cost * leftOf(w) * per), how: "spend" };
+      return { whole: Math.round(w.spend.cost * per), left: Math.round(w.spend.cost * share * per), how: "spend" };
     }
     const whole = w.holds?.tokens;
-    return whole > 0 ? { whole, left: Math.round(whole * leftOf(w)), how: "holds" } : null;
+    return whole > 0 ? { whole, left: Math.round(whole * share), how: "holds" } : null;
   }
   // notCounted: why an account's window holds no figure, in a few words,
   // each of the Usage page's reasons (holdsWhy) its own, and first why

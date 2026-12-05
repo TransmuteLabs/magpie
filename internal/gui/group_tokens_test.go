@@ -227,6 +227,7 @@ func TestGroupTokenCosts(t *testing.T) {
 	for _, body := range []string{
 		`{"id":"dear","name":"Dear","members":["oc/claude-opus-4-7"]}`,
 		`{"id":"mixed","name":"Mixed","members":["oc/claude-opus-4-7","oc/claude-sonnet-4-6","oc/house-model-1"]}`,
+		`{"id":"unpriced","name":"Unpriced","members":["oc/house-model-1"]}`,
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/groups/save", strings.NewReader(body)))
@@ -273,6 +274,9 @@ func TestGroupTokenCosts(t *testing.T) {
 	if c := got.Costs["mixed"]["oc"]; !near(c.PerM, want) || !slices.Equal(c.Models, []string{sonnet, opus}) || c.Calls != 6 {
 		t.Errorf("mixed: %+v, want %v a million", c, want)
 	}
+	if c, ok := got.Costs["unpriced"]["oc"]; ok {
+		t.Errorf("unpriced: %+v, want no group rate so the card uses its own spend rate", c)
+	}
 	if len(got.Rates) != 0 {
 		t.Errorf("no call said its credits: %+v", got.Rates)
 	}
@@ -312,18 +316,22 @@ func TestGroupTokenRatesFromCycle(t *testing.T) {
 	now := time.Now()
 	day := 24 * time.Hour
 	at := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
-	card := func(prov, user string, w provider.QuotaWindow) provider.SubscriptionQuota {
-		return provider.SubscriptionQuota{Provider: prov, User: user, Windows: []provider.QuotaWindow{w}}
+	card := func(prov, user string, windows ...provider.QuotaWindow) provider.SubscriptionQuota {
+		return provider.SubscriptionQuota{Provider: prov, User: user, Windows: windows}
 	}
 	cards := []provider.SubscriptionQuota{
 		// wb's a@ began 5 days ago, by its start; b@ has no card
 		card("wb", "a@example.com", provider.QuotaWindow{Name: "Total credits", Unit: "credits", Limit: 6000, StartsAt: at(5 * day)}),
+		// b@'s fallback must also ignore windows for another model.
+		card("wb", "other@example.com", provider.QuotaWindow{Name: "Flash credits", Unit: "credits", Limit: 6000, StartsAt: at(12 * day), Model: "flash"}),
 		// an aside window and one not in credits say nothing
 		card("wb", "z@example.com", provider.QuotaWindow{Name: "Extra credits", Unit: "credits", Limit: 6000, StartsAt: at(1 * day), Aside: true}),
 		// wbai's began 5 days ago, by its reset and span
 		card("wbai", "a@example.com", provider.QuotaWindow{Name: "Credits", Unit: "credits", Limit: 3000, ResetsAt: func() *time.Time { t := now.Add(25 * day); return &t }(), Span: 30 * day}),
-		// wbm's month began 20 days ago, before the 14 days
-		card("wbm", "a@example.com", provider.QuotaWindow{Name: "Credits", Unit: "credits", Limit: 3000, StartsAt: at(20 * day)}),
+		// M4's month began before the 14 days, independently of Flash.
+		card("wbm", "a@example.com",
+			provider.QuotaWindow{Name: "Credits", Unit: "credits", Limit: 3000, StartsAt: at(20 * day)},
+			provider.QuotaWindow{Name: "Flash credits", Unit: "credits", Limit: 3000, StartsAt: at(2 * day), Model: "flash"}),
 	}
 	was := creditCards
 	creditCards = func(time.Time) []provider.SubscriptionQuota { return cards }
@@ -391,7 +399,9 @@ func TestGroupTokenRatesFromKeyCycle(t *testing.T) {
 	}
 	was := creditCards
 	creditCards = func(time.Time) []provider.SubscriptionQuota {
-		return []provider.SubscriptionQuota{card("key-a", "A", 8), card("key-b", "old B", 2)}
+		b := card("key-b", "old B", 2)
+		b.Windows = append(b.Windows, provider.QuotaWindow{Unit: "credits", Limit: 1000, Model: "model-a", StartsAt: new(now.Add(-12 * time.Hour))})
+		return []provider.SubscriptionQuota{card("key-a", "A", 8), b}
 	}
 	t.Cleanup(func() { creditCards = was })
 	for _, batch := range []struct {
@@ -424,24 +434,24 @@ func TestCreditStarts(t *testing.T) {
 		// A key's display name can also be a subscriber's account name.
 		{Provider: "wb", Key: provider.KeyID("key-b"), User: "a@example.com", Windows: []provider.QuotaWindow{{Unit: "credits", Limit: 10, StartsAt: at(12 * time.Hour)}}},
 	}, now)
-	if k, ok := got.since("wb", provider.KeyID("key-b"), ""); !ok || !k.Equal(*at(12 * time.Hour)) {
+	if k, ok := got.since("wb", provider.KeyID("key-b"), "", "minimax-m4"); !ok || !k.Equal(*at(12 * time.Hour)) {
 		t.Errorf("key B: %v %v, want its own start", k, ok)
 	}
-	if k, ok := got.since("wb", provider.KeyID("unknown"), "a@example.com"); !ok || !k.Equal(*at(72 * time.Hour)) {
+	if k, ok := got.since("wb", provider.KeyID("unknown"), "a@example.com", "minimax-m4"); !ok || !k.Equal(*at(72 * time.Hour)) {
 		t.Errorf("unknown key: %v %v, want the provider's earliest", k, ok)
 	}
-	if a, ok := got.since("wb", "", "a@EXAMPLE.com"); !ok || !a.Equal(*at(48 * time.Hour)) {
+	if a, ok := got.since("wb", "", "a@EXAMPLE.com", "minimax-m4"); !ok || !a.Equal(*at(48 * time.Hour)) {
 		t.Errorf("a@: %v %v, want its Total credits' start", a, ok)
 	}
-	if b, ok := got.since("wb", "", "b@example.com"); !ok || !b.Equal(*at(72 * time.Hour)) {
+	if b, ok := got.since("wb", "", "b@example.com", "minimax-m4"); !ok || !b.Equal(*at(72 * time.Hour)) {
 		t.Errorf("b@: %v %v", b, ok)
 	}
 	// unknown accounts go by the provider's earliest; an errored card and
 	// a start ahead of now count for nothing
-	if x, ok := got.since("wb", "", "x@example.com"); !ok || !x.Equal(*at(72 * time.Hour)) {
+	if x, ok := got.since("wb", "", "x@example.com", "minimax-m4"); !ok || !x.Equal(*at(72 * time.Hour)) {
 		t.Errorf("x@: %v %v, want the provider's earliest", x, ok)
 	}
-	if _, ok := got.since("other", "", "a@example.com"); ok {
+	if _, ok := got.since("other", "", "a@example.com", "minimax-m4"); ok {
 		t.Error("a provider with no card has no start")
 	}
 }
@@ -580,6 +590,20 @@ func TestSpentFit(t *testing.T) {
 		return s
 	}
 	none := func(int) float64 { return 0 }
+	t.Run("API rate without provider averaging", func(t *testing.T) {
+		pm := [2]string{"p", "m"}
+		api := [3]float64{2, 8, 0.2}
+		mix := tokenMix{in: 750_000, out: 250_000, read: 500_000}
+		got := groupRates(
+			map[string]map[string][]string{"g": {"p": {"m"}}},
+			map[[2]string]*spent{pm: calls(10, api, none)},
+			map[string]map[[2]string]tokenMix{"g": {pm: mix}},
+			false,
+		)["g"]["p"]
+		if want := creditsAt(api, mix); !got.Fit || math.Abs(got.PerM-want) > 1e-6 {
+			t.Errorf("API rate %+v, want a fitted rate of %v per million", got, want)
+		}
+	})
 	for name, a := range map[string][3]float64{"m4": chenM4, "kimi": chenKimi, "glm": chenGLM} {
 		got, ok := calls(10, a, none).fit()
 		if !ok {

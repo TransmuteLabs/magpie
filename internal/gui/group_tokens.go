@@ -268,41 +268,73 @@ func (s *spent) priced() bool {
 // (CREDIT_UNIT in plugins/routing/client.js).
 var creditUnit = lazyre.New(`(?i)credit|积分|^pts$|^points?$`)
 
-// cycleStarts is when each account's and each provider's credit window
-// began this cycle (creditStarts): by provider and key ID or lower-case user, and
-// by provider the earliest of its accounts'.
+// cycleStarts keeps the credit windows of each card and their starts.
+// A card's complete window list supplies the scope of pooled windows.
 type cycleStarts struct {
-	key      map[[2]string]time.Time
-	account  map[[2]string]time.Time
-	provider map[string]time.Time
+	cards    map[string][]creditCard
+	models   map[[2]string]modelCycleStarts
+	earliest time.Time
 }
 
-// since is when a call on prov answered by account began its account's
-// cycle: its own account's start, else its provider's earliest; false
-// when neither is known.
-func (c cycleStarts) since(prov, key, account string) (time.Time, bool) {
+type creditCard struct {
+	quota  provider.SubscriptionQuota
+	starts []time.Time // parallel to quota.Windows
+}
+
+type modelCycleStarts struct {
+	key, account map[string]time.Time
+	earliest     time.Time
+}
+
+// since selects the latest applicable start on the answering account or
+// key, else the earliest such start among this provider's cards.
+func (c cycleStarts) since(prov, key, account, model string) (time.Time, bool) {
+	pm := [2]string{prov, model}
+	starts, ok := c.models[pm]
+	if !ok {
+		cards := c.cards[prov]
+		if len(cards) == 0 {
+			return time.Time{}, false
+		}
+		starts = modelCycleStarts{key: map[string]time.Time{}, account: map[string]time.Time{}}
+		for _, card := range cards {
+			q := card.quota
+			var start time.Time
+			for i, at := range card.starts {
+				if at.After(start) && q.Windows[i].CountsIn(q.Windows, model) {
+					start = at
+				}
+			}
+			if start.IsZero() {
+				continue
+			}
+			if q.Key != "" {
+				starts.key[q.Key] = start
+			} else {
+				starts.account[strings.ToLower(q.User)] = start
+			}
+			if starts.earliest.IsZero() || start.Before(starts.earliest) {
+				starts.earliest = start
+			}
+		}
+		c.models[pm] = starts
+	}
 	if key != "" {
-		if t, ok := c.key[[2]string{prov, key}]; ok {
+		if t, ok := starts.key[key]; ok {
 			return t, true
 		}
-	} else if t, ok := c.account[[2]string{prov, strings.ToLower(account)}]; ok {
+	} else if t, ok := starts.account[strings.ToLower(account)]; ok {
 		return t, true
 	}
-	t, ok := c.provider[prov]
-	return t, ok
+	return starts.earliest, !starts.earliest.IsZero()
 }
 
-// creditStarts is when each account's window counted in credits began,
-// from its card: the window that stops the account (not set aside,
-// WorkBuddy's Total credits or Credits), with a limit, its start told
-// (StartsAt, else Bounds from its reset and span) and before now. Of
-// several, the latest. chen in #help: a price read from this cycle
-// alone follows what the vendor charges now, not two weeks ago.
+// creditStarts records the start of each limiting credit window with a
+// known start before now (StartsAt, else Bounds from its reset and span).
 func creditStarts(qs []provider.SubscriptionQuota, now time.Time) cycleStarts {
 	out := cycleStarts{
-		key:      map[[2]string]time.Time{},
-		account:  map[[2]string]time.Time{},
-		provider: map[string]time.Time{},
+		cards:  map[string][]creditCard{},
+		models: map[[2]string]modelCycleStarts{},
 	}
 	for _, q := range qs {
 		if q.Error != "" || (q.User == "" && q.Key == "") || q.Provider == "" {
@@ -312,8 +344,8 @@ func creditStarts(qs []provider.SubscriptionQuota, now time.Time) cycleStarts {
 		if q.ReadAt != nil && !q.ReadAt.After(now) {
 			readAt = *q.ReadAt
 		}
-		var start time.Time
-		for _, w := range q.Windows {
+		var starts []time.Time
+		for i, w := range q.Windows {
 			if w.Aside || w.Unlimited || w.Limit <= 0 || !creditUnit.MatchString(strings.TrimSpace(w.Unit)) {
 				continue
 			}
@@ -323,20 +355,19 @@ func creditStarts(qs []provider.SubscriptionQuota, now time.Time) cycleStarts {
 			} else if b, _, ok := w.Bounds(readAt); ok {
 				at = b
 			}
-			if !at.IsZero() && at.Before(now) && at.After(start) {
-				start = at
+			if at.IsZero() || !at.Before(now) {
+				continue
+			}
+			if starts == nil {
+				starts = make([]time.Time, len(q.Windows))
+			}
+			starts[i] = at
+			if out.earliest.IsZero() || at.Before(out.earliest) {
+				out.earliest = at
 			}
 		}
-		if start.IsZero() {
-			continue
-		}
-		if q.Key != "" {
-			out.key[[2]string{q.Provider, q.Key}] = start
-		} else {
-			out.account[[2]string{q.Provider, strings.ToLower(q.User)}] = start
-		}
-		if p, ok := out.provider[q.Provider]; !ok || start.Before(p) {
-			out.provider[q.Provider] = start
+		if starts != nil {
+			out.cards[q.Provider] = append(out.cards[q.Provider], creditCard{quota: q, starts: starts})
 		}
 	}
 	return out
@@ -380,10 +411,8 @@ func sumGroupTokens(now time.Time) groupTokens {
 	starts := creditStarts(creditCards(now), now)
 	// read back to the earliest cycle's start, at most priceDays
 	from := first
-	for _, at := range starts.provider {
-		if at.Before(from) {
-			from = at
-		}
+	if !starts.earliest.IsZero() && starts.earliest.Before(from) {
+		from = starts.earliest
 	}
 	if floor := now.AddDate(0, 0, -priceDays); from.Before(floor) {
 		from = floor
@@ -404,7 +433,7 @@ func sumGroupTokens(now time.Time) groupTokens {
 			if !r.Time.Before(first) {
 				addSpent(days14, pm, *r.Credits, mixOf(r))
 			}
-			if at, ok := starts.since(pm[0], r.ProviderKeyID, r.Account()); ok && !r.Time.Before(at) {
+			if at, ok := starts.since(pm[0], r.ProviderKeyID, r.Account(), r.Model); ok && !r.Time.Before(at) {
 				addSpent(cycle, pm, *r.Credits, mixOf(r))
 			}
 		}
@@ -438,8 +467,8 @@ func sumGroupTokens(now time.Time) groupTokens {
 		days[i] += n
 	})
 	models := groupModels()
-	out.Rates = groupRates(models, pricesOf(cycle, days14), mix)
-	out.Costs = groupRates(models, costs, mix)
+	out.Rates = groupRates(models, pricesOf(cycle, days14), mix, true)
+	out.Costs = groupRates(models, costs, mix, false)
 	return out
 }
 
@@ -490,15 +519,20 @@ func groupModels() map[string]map[string][]string {
 
 // groupRates is groupRate for each group and provider with a model of
 // a measured price (priceCalls or more calls that said theirs, of more
-// than nothing), else, on a provider some of whose calls said a price,
-// the provider's average (or 0, too few): models is each group's models
-// by provider, prices what each provider's model's calls said they
-// cost, mix each group's own tokens by provider and model. A model whose
-// calls fit a price to each kind of token (spent.fit) is told at the
-// group's own mix of them (Fit).
-func groupRates(models map[string]map[string][]string, prices map[[2]string]*spent, mix map[string]map[[2]string]tokenMix) map[string]map[string]groupRate {
+// than nothing). With providerAverage, providers that reported credits
+// can fall back to their average (or 0 for too few calls). A model whose
+// calls fit prices by token kind is told at the group's own mix.
+func groupRates(
+	models map[string]map[string][]string,
+	prices map[[2]string]*spent,
+	mix map[string]map[[2]string]tokenMix,
+	providerAverage bool,
+) map[string]map[string]groupRate {
 	out := map[string]map[string]groupRate{}
-	whole := spentOn(prices)
+	var whole map[string]*spent
+	if providerAverage {
+		whole = spentOn(prices)
+	}
 	for id, by := range models {
 		for prov, ms := range by {
 			type one struct {

@@ -879,7 +879,10 @@ left, used, and their trend at a glance):
     (`rates`, below). Two groups on the same WorkBuddy accounts, one of
     MiniMax M4 and one of DeepSeek Flash, are told different figures
     (chen on Discord: they were told the same). Since it reads the
-    vendor's own count of credits, use outside magpie counts too. A
+    vendor's own count of credits, use outside magpie counts too.
+    A reported amount, including zero, takes precedence over the
+    percentage used. The percentage supplies the share left when the
+    amount is omitted, for the main window and its extra credits. A
     whole made of windows set aside (`creditParts`: WorkBuddy's Total
     credits over its Credits, which renew, and Extra credits, which
     don't) is the limit of what renews and only what is left of the
@@ -950,10 +953,11 @@ model's price is its calls' credits over their input and output tokens
 on that provider (`usage.Record.Credits`, WorkBuddy's `usage.credit`)
 since the account that answered it began its credit window this cycle
 (`creditStarts`, from the cards as last read, `provider.CachedCards`
-with `WithWindowStarts`: the window that stops the account, its
-`startsAt`; keyed calls match the answering key fingerprint, and subscriber
-calls match the account name case-insensitively. A call without a matching
-card goes by its provider's earliest),
+with `WithWindowStarts`: the latest start of a limiting credit window
+that counts the model, as determined by `CountsIn`. Keyed calls match
+the answering key fingerprint. Subscriber calls match the account
+name case-insensitively. When the answering card has no matching
+start, the call uses the earliest applicable start among the provider's cards),
 read back at most `priceDays` (35); in those 14 days when no start is
 known or fewer than `priceCalls` calls since it said a price (chen in
 #help: this cycle's price is what the vendor charges now). Any call
@@ -983,7 +987,8 @@ tooltip names the price, the models and how they were weighed.
 Beside it, `costs` is the same mix in US dollars at API prices (each
 answered call priced as the Usage page prices it, `usage.APICoster`),
 which turns a share-used plan's whole in money into tokens. It reads
-the 14 days only, and is fitted to the group's mix the same way.
+the 14 days only and fits the group's mix the same way. A window uses
+its own recorded spend rate when the group has no measured API rate.
 
 The page asks for it as it asks for the savings (`askTokens`), with the
 same rule for drawing again. A group with neither line has none; Hide
