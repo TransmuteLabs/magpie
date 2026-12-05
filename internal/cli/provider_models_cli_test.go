@@ -125,7 +125,9 @@ func TestProviderModelsWarnsWhenGroupMembersStopRouting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			groupsHome(t)
-			catalog.Changed = nil
+			previousHook := catalog.ChangedHook()
+			catalog.SetChanged(nil)
+			t.Cleanup(func() { catalog.SetChanged(previousHook) })
 			p := provider.Provider{ID: "og", Name: "OG", Key: "k", Chat: "http://127.0.0.1:1/v1",
 				Models: []string{"gpt-6.1-sol", "gpt-6-sol", "vendor/paid", "qwen/qwen3.8-27b:free"}}
 			if tc.name == "default list" {
