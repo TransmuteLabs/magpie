@@ -173,7 +173,7 @@ func neverConnected(err error) bool {
 // failingOver sends req through send, at each of its remote's addresses
 // in turn while none takes the connection (WithFailover); ok false when
 // req is for no such remote.
-func failingOver(req *http.Request, send func(*http.Request) (*http.Response, error)) (*http.Response, bool, error) {
+func failingOver(req *http.Request, send, ask func(*http.Request) (*http.Response, error)) (*http.Response, bool, error) {
 	f, has := req.Context().Value(failoverKey{}).(failover)
 	if !has || req.URL == nil {
 		return nil, false, nil
@@ -220,7 +220,7 @@ func failingOver(req *http.Request, send func(*http.Request) (*http.Response, er
 			r = req.WithContext(context.WithValue(req.Context(), tryCapKey{}, failoverTry))
 		}
 		if vouch != nil {
-			at, ok := vouch(r.Context(), f.roots[i], send)
+			at, ok := vouch(r.Context(), f.roots[i], ask)
 			if !ok {
 				res, err = nil, errUnvouched{f.roots[i].Redacted()}
 				continue

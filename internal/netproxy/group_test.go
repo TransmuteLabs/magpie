@@ -406,3 +406,37 @@ func TestGroupNoSecondSendAfterTheConnection(t *testing.T) {
 		t.Fatalf("the request was sent again: first took %d, B carried %d", took.Load(), b.hits.Load())
 	}
 }
+
+func TestHeldRequestDoesNotResolveProxyGroup(t *testing.T) {
+	for _, choice := range []string{"@pxgrp", ""} {
+		name := "explicit"
+		if choice == "" {
+			name = "global"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, b := newGroupProxy(t, "A", 0), newGroupProxy(t, "B", 0)
+			w := newGroupWorld(t, settings.ProxyInOrder, a, b)
+			if choice == "" {
+				s := settings.Load()
+				s.Proxy = "@pxgrp"
+				if err := settings.Save(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// GroupMember is where resolving an address schedules its background probe.
+			old := settings.GroupMember
+			lookups := 0
+			settings.GroupMember = func(_ settings.NamedProxy, ms []settings.NamedProxy) settings.NamedProxy {
+				lookups++
+				return ms[0]
+			}
+			t.Cleanup(func() { settings.GroupMember = old })
+			held := context.Canceled
+			ctx := Hold(With(t.Context(), choice), held)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://vendor.example/models", nil)
+			if _, err := w.tr.RoundTrip(req); err != held || lookups != 0 || a.hits.Load()+b.hits.Load() != 0 {
+				t.Fatalf("held request: err=%v, group resolutions=%d, hits=%d/%d", err, lookups, a.hits.Load(), b.hits.Load())
+			}
+		})
+	}
+}

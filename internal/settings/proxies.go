@@ -367,6 +367,10 @@ func MergeProxies(cur, in []NamedProxy, keys bool) []NamedProxy {
 			old := out[i]
 			if !keys {
 				n.Pass, n.Key = old.Pass, old.Key
+				if old.IsGroup() && !n.IsGroup() && n.URL != old.URL {
+					// The old credentials belong to the mirrored member.
+					n.Pass, n.Key = "", ""
+				}
 			}
 			if !strings.EqualFold(old.Name, n.Name) && taken[strings.ToLower(n.Name)] {
 				n.Name = old.Name

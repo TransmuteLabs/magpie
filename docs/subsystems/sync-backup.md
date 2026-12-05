@@ -587,7 +587,9 @@ clock.
   A failover group comes with its proxies and their order; one sent by a
   magpie before groups (its first proxy's address, no members) leaves a
   group here a group while the address is the same (`TestSyncBringsAFailoverGroup`,
-  `TestFailoverGroupInABackup`).
+  `TestFailoverGroupInABackup`). A keyless import that replaces the group
+  with a different address leaves the original member's password and SSH
+  key with that member (`TestKeylessLegacyProxyRestoreKeepsSecretsWithMember`).
   Before #8634 `bring` left them out (ManTouMT), so a computer that joined
   then has the providers naming a proxy it lacks (`provider.ProxyGone`).
   A state from then has no `proxies` mark (`state.Proxies`); its next sync

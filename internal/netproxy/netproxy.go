@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
@@ -276,6 +277,12 @@ type route struct {
 }
 
 func (d *dispatch) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := Held(req.Context()); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 	if f := Elsewhere; f != nil {
 		if res, ok, err := f(req); ok {
 			return res, err
@@ -284,16 +291,25 @@ func (d *dispatch) RoundTrip(req *http.Request) (*http.Response, error) {
 	if g, ms, ok := groupFor(req); ok {
 		return throughGroup(req, g, ms, d.sendAt)
 	}
-	return d.sendAt(req)
+	return d.sendAt(req, nil)
 }
 
 // sendAt is send at each of a remote's addresses in turn (failingOver),
 // or at its one.
-func (d *dispatch) sendAt(req *http.Request) (*http.Response, error) {
-	if res, ok, err := failingOver(req, d.send); ok {
+func (d *dispatch) sendAt(req *http.Request, trace *httptrace.ClientTrace) (*http.Response, error) {
+	send := d.send
+	if trace != nil {
+		send = func(r *http.Request) (*http.Response, error) {
+			attempt := *trace
+			return d.send(r.WithContext(httptrace.WithClientTrace(r.Context(), &attempt)))
+		}
+	}
+	// A proof has its own connection. Only the application request can spend
+	// the group member's chance to retry before a connection was obtained.
+	if res, ok, err := failingOver(req, send, d.send); ok {
 		return res, err
 	}
-	return d.send(req)
+	return send(req)
 }
 
 // send is RoundTrip at one address.

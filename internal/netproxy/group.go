@@ -289,7 +289,7 @@ func groupFor(req *http.Request) (settings.NamedProxy, []settings.NamedProxy, bo
 
 // throughGroup sends req through g's members in turn (groupOrder), each
 // as its own saved proxy, while none takes the connection.
-func throughGroup(req *http.Request, g settings.NamedProxy, ms []settings.NamedProxy, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+func throughGroup(req *http.Request, g settings.NamedProxy, ms []settings.NamedProxy, send func(*http.Request, *httptrace.ClientTrace) (*http.Response, error)) (*http.Response, error) {
 	probeDue(g, ms)
 	order := groupOrder(g, ms)
 	// a body read once can't be sent again: one try
@@ -307,7 +307,7 @@ func throughGroup(req *http.Request, g settings.NamedProxy, ms []settings.NamedP
 		if n < len(order)-1 {
 			ctx = context.WithValue(ctx, tryCapKey{}, failoverTry)
 		}
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { got.Store(true) }})
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { got.Store(true) }}
 		r := req.Clone(ctx)
 		if n > 0 && req.GetBody != nil {
 			b, berr := req.GetBody()
@@ -316,7 +316,7 @@ func throughGroup(req *http.Request, g settings.NamedProxy, ms []settings.NamedP
 			}
 			r.Body = b
 		}
-		res, err = send(r)
+		res, err = send(r, trace)
 		if err == nil {
 			memberWorked(g, m)
 			return res, nil

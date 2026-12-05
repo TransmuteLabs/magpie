@@ -21,6 +21,8 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/url"
@@ -101,6 +103,12 @@ func (p Provider) vouch() netproxy.Vouch {
 			port = "80"
 		}
 		seen := root.String() + "\n" + RemoteKeyID(key) + "\n" + vouchNets()
+		// Each group attempt carries its member's choice. An edited member
+		// or another member must prove the remote through its own endpoint.
+		if choice := netproxy.Choice(ctx); choice != "" {
+			route := sha256.Sum256([]byte(choice + "\x00" + netproxy.Resolve(choice)))
+			seen += "\n" + hex.EncodeToString(route[:])
+		}
 		vouchSeen.Lock()
 		v, had := vouchSeen.m[seen]
 		vouchSeen.Unlock()

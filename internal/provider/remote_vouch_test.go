@@ -9,7 +9,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // keyedSeen is a server that records the keys it was sent; one that
@@ -133,5 +136,65 @@ func TestRemoteMagpieNameProvesAtItsAddress(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "did not prove") {
 		t.Fatalf("err %v; want it to say the address didn't prove", err)
+	}
+}
+
+func TestRemoteMagpieProxyGroupProvesBeforeFailoverSend(t *testing.T) {
+	azureHome(t)
+	outside := dialsOut(t)
+	vouchOnLoopback(t)
+	const key = "test-group-proof"
+	var proofs, sends [2]atomic.Int32
+	proxy := func(member int) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == RemoteProvePath {
+				proofs[member].Add(1)
+				if r.Header.Get("X-Api-Key") != "" {
+					t.Error("proof carried the application key")
+				}
+				var challenge struct{ Nonce string }
+				if err := json.NewDecoder(r.Body).Decode(&challenge); err != nil {
+					t.Error(err)
+					return
+				}
+				proof := "00"
+				if member == 1 {
+					proof = hex.EncodeToString(RemoteProof(key, challenge.Nonce, r.URL.Host))
+				}
+				json.NewEncoder(w).Encode(map[string]string{"proof": proof})
+				return
+			}
+			sends[member].Add(1)
+			if member != 1 || r.Header.Get("X-Api-Key") != key {
+				t.Error("application request sent through the wrong member or without its key")
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	a, b := proxy(0), proxy(1)
+	s := settings.Load()
+	s.Proxies = []settings.NamedProxy{
+		{ID: "a", Name: "A", URL: a.URL}, {ID: "b", Name: "B", URL: b.URL},
+		{ID: "g", Name: "Group", Members: []string{"a", "b"}},
+	}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	const root = "http://192.0.2.1:8080"
+	p := Provider{ID: "office", Preset: RemoteMagpiePreset, Key: key, Anthropic: root, Addresses: []string{"http://192.0.2.2:8080"}, Proxy: "@g"}
+	req, err := http.NewRequestWithContext(p.Via(t.Context()), http.MethodPost, root+"/v1/messages", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Api-Key", key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if proofs[0].Load() != 2 || proofs[1].Load() != 1 || sends[0].Load() != 0 || sends[1].Load() != 1 || len(outside()) != 0 {
+		t.Fatalf("proofs=%d/%d, application sends=%d/%d, outside dials=%v",
+			proofs[0].Load(), proofs[1].Load(), sends[0].Load(), sends[1].Load(), outside())
 	}
 }

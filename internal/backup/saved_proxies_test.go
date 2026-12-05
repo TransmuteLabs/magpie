@@ -197,3 +197,38 @@ func TestFailoverGroupInABackup(t *testing.T) {
 		t.Fatalf("an older magpie's edit is lost: %+v", g)
 	}
 }
+
+func TestKeylessLegacyProxyRestoreKeepsSecretsWithMember(t *testing.T) {
+	home(t)
+	s := settings.Load()
+	s.Proxies = []settings.NamedProxy{
+		{ID: "a", Name: "A", URL: "ssh://127.0.0.1:2201", User: "owner", Pass: "local password", Key: "local private key"},
+		{ID: "b", Name: "B", URL: "http://127.0.0.1:2202"},
+		{ID: "g", Name: "Group", Members: []string{"a", "b"}},
+	}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	g := settings.Load().Proxies[2]
+	if g.Pass == "" || g.Key == "" {
+		t.Fatal("group did not mirror the member's credentials")
+	}
+	legacy := settings.NamedProxy{ID: g.ID, Name: g.Name, URL: g.URL, User: g.User}
+	if err := settings.RestoreProxies([]settings.NamedProxy{legacy}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := settings.Load().Proxies[2]; !got.Equal(g) {
+		t.Fatal("same-endpoint legacy restore changed the group")
+	}
+	legacy.URL = "ssh://127.0.0.1:2203"
+	if err := settings.RestoreProxies([]settings.NamedProxy{legacy}, false); err != nil {
+		t.Fatal(err)
+	}
+	ps := settings.Load().Proxies
+	if ps[2].IsGroup() || ps[2].URL != legacy.URL || ps[2].Pass != "" || ps[2].Key != "" {
+		t.Fatal("changed legacy endpoint retained group state or credentials")
+	}
+	if ps[0].Pass != g.Pass || ps[0].Key != g.Key {
+		t.Fatal("restore changed the original member's credentials")
+	}
+}
