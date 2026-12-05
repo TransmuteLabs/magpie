@@ -118,12 +118,17 @@ func planSpends(qs []provider.SubscriptionQuota, now, first time.Time, hist func
 			cards[q.Provider]++
 		}
 	}
+	postRead := Clock()
 	lines := map[string]map[string][]provider.QuotaPoint{} // provider → account and window → readings
 	for i, q := range qs {
 		if q.User == "" && cards[q.Provider] != 1 {
 			continue // which key's calls are its own isn't known
 		}
 		at := readAtOf(q, now)
+		// A fresh fetch can finish after the caller captured its report time.
+		if q.ReadAt != nil && q.ReadAt.After(now) && !q.ReadAt.After(postRead) {
+			at = *q.ReadAt
+		}
 		for j, w := range q.Windows {
 			if !spendCandidate(q, w, at, first) {
 				continue
@@ -163,22 +168,20 @@ func planSpends(qs []provider.SubscriptionQuota, now, first time.Time, hist func
 func cycleReadings(pts []provider.QuotaPoint, w provider.QuotaWindow, at time.Time) []provider.QuotaPoint {
 	var out []provider.QuotaPoint
 	for _, p := range pts {
-		if p.At.After(at) {
-			break // history is chronological; this card predates the remaining readings
+		if p.At.Unix() >= at.Unix() {
+			break // stored times are whole seconds; the card owns its second
 		}
 		if p.ResetsAt != nil && !p.ResetsAt.After(p.At) {
 			continue
 		}
 		out = append(out, p)
 	}
-	if n := len(out); n == 0 || out[n-1].At.Before(at) {
-		p := provider.QuotaPoint{At: at, Left: max(0, 100-w.Used), ResetsAt: w.ResetsAt}
-		if p.ResetsAt == nil && w.ResetSecs > 0 {
-			end := at.Add(time.Duration(w.ResetSecs) * time.Second)
-			p.ResetsAt = &end
-		}
-		out = append(out, p)
+	p := provider.QuotaPoint{At: at, Left: max(0, 100-w.Used), ResetsAt: w.ResetsAt}
+	if p.ResetsAt == nil && w.ResetSecs > 0 {
+		end := at.Add(time.Duration(w.ResetSecs) * time.Second)
+		p.ResetsAt = &end
 	}
+	out = append(out, p)
 	start := 0
 	for i := 1; i < len(out); i++ {
 		if out[i].StartsCycleAfter(out[i-1]) {

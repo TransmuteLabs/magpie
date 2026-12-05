@@ -230,3 +230,48 @@ func TestWindowSpendStopsAtCardReadAt(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowSpendIncludesCallsDuringQuotaFetch(t *testing.T) {
+	holdsHome(t)
+	post := holdClock(t, time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
+	read := post.Add(-time.Second)
+	before := read.Add(-2 * time.Second)
+	start := read.Add(-4 * time.Hour)
+	pts, calls := spendSeries(start, []float64{100, 90, 80, 70}, []float64{2, 2, 2})
+	b, err := json.Marshal(map[string]map[string][]provider.QuotaPoint{"opencode|": {"Monthly": pts}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.MergeQuotaHistory(b, post); err != nil {
+		t.Fatal(err)
+	}
+	record := func(at time.Time) {
+		Append(Record{Time: at, Provider: "opencode", Model: "claude-opus-4-7", Output: 80000, Status: 200})
+	}
+	record(start.Add(-time.Hour))
+	for _, c := range calls {
+		record(c.at)
+	}
+	record(read.Add(-time.Second))
+	record(post)
+	card := provider.SubscriptionQuota{Provider: "opencode", ReadAt: &read, Windows: []provider.QuotaWindow{
+		{Name: "Monthly", Used: 40, ResetsAt: pts[0].ResetsAt, Span: 30 * 24 * time.Hour},
+	}}
+	window := WithWindowHolds([]provider.SubscriptionQuota{card}, before)[0].Windows[0]
+	if window.Spend == nil || window.Spend.Calls != 4 || !near(window.Spend.Cost, 20) {
+		t.Fatalf("calls through the fresh card reading: %+v (%s)", window.Spend, window.SpendWhy)
+	}
+}
+
+func TestWindowSpendCardOwnsItsHistorySecond(t *testing.T) {
+	start := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	pts, _ := spendSeries(start, []float64{100, 90, 80, 70, 65}, nil)
+	stored := pts[4].At
+	for _, at := range []time.Time{stored, stored.Add(750 * time.Millisecond)} {
+		w := provider.QuotaWindow{Used: 40, ResetsAt: pts[4].ResetsAt}
+		got := cycleReadings(pts, w, at)
+		if len(got) != len(pts) || !got[4].At.Equal(at) || got[4].Left != 60 {
+			t.Errorf("card read at %v: got %+v", at, got)
+		}
+	}
+}
