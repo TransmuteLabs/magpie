@@ -163,6 +163,9 @@ func planSpends(qs []provider.SubscriptionQuota, now, first time.Time, hist func
 func cycleReadings(pts []provider.QuotaPoint, w provider.QuotaWindow, at time.Time) []provider.QuotaPoint {
 	var out []provider.QuotaPoint
 	for _, p := range pts {
+		if p.At.After(at) {
+			break // history is chronological; this card predates the remaining readings
+		}
 		if p.ResetsAt != nil && !p.ResetsAt.After(p.At) {
 			continue
 		}

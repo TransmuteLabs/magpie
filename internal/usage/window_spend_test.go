@@ -172,3 +172,61 @@ func TestWithWindowHoldsTellsASoleKeysSpend(t *testing.T) {
 		t.Errorf("with a second card: %+v", w)
 	}
 }
+
+func TestWindowSpendIndependentOfOtherHolds(t *testing.T) {
+	holdsHome(t)
+	now := holdClock(t, time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
+	start := now.Add(-4 * time.Hour)
+	reset := now.Add(24 * time.Hour)
+	pts, calls := spendSeries(start, []float64{100, 90, 80, 70, 60}, []float64{2, 2, 2, 2})
+	for i := range pts {
+		pts[i].ResetsAt = &reset
+	}
+	b, err := json.Marshal(map[string]map[string][]provider.QuotaPoint{"opencode|main": {"Weekly": pts}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.MergeQuotaHistory(b, now); err != nil {
+		t.Fatal(err)
+	}
+	// The weekly window predates this ledger, but every measured stretch is covered.
+	Append(Record{Time: start.Add(-time.Hour), Provider: "opencode", ProviderKeyName: "main", Model: "claude-opus-4-7", Output: 10, Status: 200})
+	for _, c := range calls {
+		Append(Record{Time: c.at, Provider: "opencode", ProviderKeyName: "main", Model: "claude-opus-4-7", Output: 80000, Status: 200})
+	}
+	cards := []provider.SubscriptionQuota{{Provider: "opencode", User: "main", Windows: []provider.QuotaWindow{
+		{Name: "Weekly", Used: 40, ResetsAt: &reset, Span: 7 * 24 * time.Hour},
+	}}}
+	alone := WithWindowHolds(cards, now)[0].Windows[0]
+	if alone.Holds != nil || alone.HoldsWhy != provider.HoldsBeforeLog || alone.Spend == nil ||
+		!near(alone.Spend.Cost, 20) || alone.Spend.Calls != 4 {
+		t.Fatalf("weekly window alone: %+v", alone)
+	}
+	otherReset := now.Add(time.Hour)
+	cards = append(cards, provider.SubscriptionQuota{Provider: "other", User: "other", Windows: []provider.QuotaWindow{
+		{Name: "5 hours", Used: 50, ResetsAt: &otherReset, Span: 5 * time.Hour},
+	}})
+	withOther := WithWindowHolds(cards, now)[0].Windows[0]
+	if withOther.Spend == nil || *withOther.Spend != *alone.Spend {
+		t.Fatalf("adding a Holds-eligible card changed spend: %+v vs %+v", withOther.Spend, alone.Spend)
+	}
+}
+
+func TestWindowSpendStopsAtCardReadAt(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	pts, calls := spendSeries(start, []float64{100, 90, 80, 70, 60, 50}, []float64{2, 2, 2, 2, 2})
+	at := pts[4].At
+	w := provider.QuotaWindow{Used: 40, ResetsAt: pts[4].ResetsAt}
+	want, why := reckonSpend(pts[:5], calls[:4], start)
+	if want == nil || why != "" || want.Calls != 4 {
+		t.Fatalf("reference estimate: %+v, %q", want, why)
+	}
+	for _, newerLeft := range []float64{50, 100} {
+		pts[5].Left = newerLeft
+		cycle := cycleReadings(pts, w, at)
+		got, why := reckonSpend(cycle, calls, start)
+		if len(cycle) != 5 || got == nil || *got != *want {
+			t.Errorf("later reading %v: %d readings, %+v, %q; want %+v", newerLeft, len(cycle), got, why, want)
+		}
+	}
+}

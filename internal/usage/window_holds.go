@@ -63,10 +63,12 @@ func WithWindowHoldsContext(ctx context.Context, qs []provider.SubscriptionQuota
 	spends := planSpends(started, now, s.firstOwn, hist)
 	priceOf, renamed, same := apiPricer(ctx), provider.UsageRenames(), provider.SamePlanAccounts()
 	from := since
-	if t, wait := spends.since(); wait && t.Before(from) {
-		from = t
+	spendFrom, needSpend := spends.since()
+	if needSpend && spendFrom.Before(from) {
+		from = spendFrom
 	}
 	out := windowHolds(started, now, s.firstOwn, priceOf, renamed, same, dry, func(fn func(Record)) {
+		needSpend = false // this pass serves both estimators
 		s.visit(from, func(r Record) {
 			spends.see(started, r, priceOf, renamed, same)
 			if !r.Time.Before(since) { // holds reads what it always read
@@ -74,6 +76,9 @@ func WithWindowHoldsContext(ctx context.Context, qs []provider.SubscriptionQuota
 			}
 		})
 	})
+	if needSpend { // Holds skipped its scan, but Spend has usable readings.
+		s.visit(spendFrom, func(r Record) { spends.see(started, r, priceOf, renamed, same) })
+	}
 	return spends.apply(carryHolds(withSpansOf(out, qs), now), s.firstOwn)
 }
 
