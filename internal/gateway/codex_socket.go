@@ -776,6 +776,14 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		// again on a later one they would put back what a reply since
 		// changed (codex_cookies.go)
 		header.Del("Set-Cookie")
+		// Only this turn's frames can report its usage on a kept socket.
+		// The handshake limits predate the turns sent on it.
+		for key := range header {
+			name := strings.ToLower(key)
+			if name == "x-codex-active-limit" || strings.HasPrefix(name, "x-codex-primary-") || strings.HasPrefix(name, "x-codex-secondary-") {
+				delete(header, key)
+			}
+		}
 	}
 	body := &codexSocketBody{ctx: ioCtx, release: releaseIO, k: k, shape: shape}
 	for i := range codexSocketPrelude {

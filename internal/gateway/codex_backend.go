@@ -304,7 +304,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 				// account's usage cap as its turns are in serve: relayed
 				// past serve, a conversation's compactions went on
 				// spending a capped account to 100% (yalifesign on X)
-				if msg, back, held := s.compactCapped(on, model, body, writer != nil); held {
+				if msg, back, held := s.compactCapped(r.Context(), on, model, body, writer != nil); held {
 					if d := time.Until(back); d > 0 {
 						w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
 					}
@@ -1016,14 +1016,25 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 // as serve holds a turn there (nearCapHeld): at the cap, or short of it
 // by what a turn there is taken to spend. sealed: only on can read the
 // compaction, so the words say no other account is asked.
-func (s *Server) compactCapped(on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
+func (s *Server) compactCapped(ctx context.Context, on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
 	c := candidate{p: *on, model: model, rest: on.ID}
-	now := time.Now()
 	// Native compaction has no handed-off account lane at this point.
-	h := s.nearCapHeld(c, now, 0)
+	h := s.nearCapHeld(c, time.Now(), 0)
+	if h != nil && h.ahead > 0 {
+		// A completed turn without a reply reading may already be in the
+		// allowance. Capture the completed count before asking again so
+		// turns still out during the reading keep their projected spend.
+		who := c.who()
+		_, _, back := s.lanes.out(who)
+		if back > s.lanes.inReading(who) && refreshCapUsage(ctx, on.Account) {
+			s.lanes.readThrough(who, back)
+			h = s.nearCapHeld(c, time.Now(), 0)
+		}
+	}
 	if h == nil {
 		return "", time.Time{}, false
 	}
+	now := time.Now()
 	c.capped = h
 	ws := s.barredOf([]candidate{c}, c.p, false, provider.Responses, nil)
 	if cp, ok := checkpointOf(body); ok && sealed {

@@ -306,17 +306,19 @@ func nearCapAgain(ctx context.Context, c candidate, used, ahead float64, waited 
 	if !spent && !(waited && now == used) {
 		return false
 	}
+	return refreshCapUsage(ctx, a)
+}
+
+// refreshCapUsage waits for a successful reading of this account. A failed
+// refresh can return the previous allowance, which covers no additional turns.
+func refreshCapUsage(ctx context.Context, a *provider.Account) bool {
 	ctx, cancel := context.WithTimeout(ctx, carefulWait)
 	defer cancel()
 	if !readUsageNow(ctx, a.UsageAgent(), a.User) {
 		return false
 	}
-	// a read that came back failed kept the reading before it, which
-	// hasn't the turns come back since: counted as read, they were taken
-	// to have spent nothing, and an eighth four-point turn went at 88% of
-	// a 90% cap (#9137)
-	_, failed, _ := usageRead(a.UsageAgent(), a.User)
-	return !failed
+	_, failed, read := usageRead(a.UsageAgent(), a.User)
+	return read && !failed
 }
 
 // nearCapHeld is how c's account is held as its turn goes, near its cap

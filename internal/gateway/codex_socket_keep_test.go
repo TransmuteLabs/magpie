@@ -280,6 +280,58 @@ func TestCodexKeptSocketSendsTheDelta(t *testing.T) {
 	}
 }
 
+func TestCodexKeptSocketClaimsOnlyTurnLocalLimits(t *testing.T) {
+	f := &fakeSocketBackend{keep: true}
+	reply := keptReply(f)
+	f.frames = func(turn socketTurn) []string {
+		frames := reply(turn)
+		if _, n := f.counts(); n == 3 {
+			return append([]string{`{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":84,"window_minutes":300}}}`}, frames...)
+		}
+		return frames
+	}
+	chatgpt(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			w.Header().Set("X-Codex-Primary-Used-Percent", "76")
+			w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
+		}
+		f.ServeHTTP(w, r)
+	})
+	codexSignedIn(t)
+	socketOn(t)
+	capUsage(t, nil)
+	srv := New()
+	post := func(items ...string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(keptTurn("quota-claim", "codex/gpt-5.5", items...)))
+		req.Header.Set("Authorization", "Bearer magpie")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "response.completed") {
+			t.Fatalf("routed turn: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	who := sealedBy("me@example.com").who()
+	post(userPing)
+	post(userPing, asstPong, userAgain)
+	if posts, turns := f.counts(); posts != 0 || turns != 2 || f.opened() != 1 {
+		t.Fatalf("want two turns on one upstream socket, got %d HTTP posts, %d socket turns, %d sockets", posts, turns, f.opened())
+	}
+	if _, _, back := srv.lanes.out(who); back != 2 {
+		t.Fatalf("want two completed routed turns, got %d", back)
+	}
+	if got := srv.lanes.inReading(who); got != 0 {
+		t.Errorf("reused handshake limits covered %d turns, want 0", got)
+	}
+	post(userPing, asstPong, userAgain, asstPong, userPing)
+	if posts, turns := f.counts(); posts != 0 || turns != 3 || f.opened() != 1 {
+		t.Fatalf("want three turns on one upstream socket, got %d HTTP posts, %d socket turns, %d sockets", posts, turns, f.opened())
+	}
+	if got := srv.lanes.inReading(who); got != 2 {
+		t.Fatalf("current turn's rate-limit frame covered %d turns, want 2", got)
+	}
+}
+
 func TestCodexKeptSocketSendsAmbiguousInputWhole(t *testing.T) {
 	history := strings.Join([]string{userPing, asstPong, userAgain}, ",")
 	for _, test := range []struct {
