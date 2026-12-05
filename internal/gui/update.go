@@ -619,6 +619,10 @@ func (u *updater) refreshLatest(s settings.Settings) {
 func (u *updater) begin() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	return u.beginLocked()
+}
+
+func (u *updater) beginLocked() bool {
 	if u.state == "checking" || u.state == "downloading" {
 		return false
 	}
@@ -638,6 +642,10 @@ func (u *updater) run() {
 }
 
 func (u *updater) runIn(ctx context.Context) {
+	u.runInAtLeast(ctx, "", "")
+}
+
+func (u *updater) runInAtLeast(ctx context.Context, minimum, urgentChannel string) {
 	installedVersion := Version
 	cctx, cancel := context.WithTimeout(ctx, checkWait)
 	defer cancel()
@@ -669,9 +677,18 @@ func (u *updater) runIn(ctx context.Context) {
 		}
 	}
 	fetchedAt := update.FetchedAt()
+	autoHeld := false
+	if minimum != "" {
+		current := settings.Load()
+		autoHeld = current.NoAutoUpdate || current.NoAutoDownload || current.UpdateChannel != urgentChannel
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.newest = newest
+	if minimum != "" && (ctx.Err() != nil || autoHeld || u.waiting || err != nil || update.Newer(minimum, rel.Version)) {
+		u.state = "ready"
+		return
+	}
 	if err == nil && u.latest != nil && update.Newer(u.latest.Version, rel.Version) {
 		if channel != u.channel {
 			// an older version than the one found before, on another
@@ -716,6 +733,30 @@ func (u *updater) runIn(ctx context.Context) {
 	wait := err == nil && !u.fetch && !u.clicked && !u.restarting &&
 		!fetchOpen(u.urgentOut() || update.UrgentIn(rel.Notes), fetchedAt, updateNow())
 	if u.staged != "" && u.latest != nil && (err != nil || !update.Newer(rel.Version, u.latest.Version) || hold || wait || u.keep || u.waiting && !u.restarting) {
+		if wait && !hold && !u.keep && !u.waiting && update.Released(installedVersion) && update.Newer(rel.Version, u.latest.Version) {
+			// Keep the ready payload while looking for urgent releases it lacks.
+			staged, latest, asked := u.latest, rel.Version, u.asked
+			u.lookUpNotes(func(ctx context.Context) {
+				urgent := urgentReleaseBetween(ctx, staged.Version, latest, lang)
+				if urgent == "" {
+					return
+				}
+				current := settings.Load()
+				u.mu.Lock()
+				if ctx.Err() != nil || Version != installedVersion || u.asked != asked ||
+					u.state != "ready" || u.staged == "" || u.latest != staged ||
+					u.keep || u.waiting || u.restarting || current.UpdateChannel != s.UpdateChannel ||
+					current.NoAutoUpdate || current.NoAutoDownload {
+					u.mu.Unlock()
+					return
+				}
+				u.behind = update.NoteUrgent(installedVersion, urgent)
+				u.beginLocked()
+				u.byClock = true
+				u.mu.Unlock()
+				u.runInAtLeast(ctx, urgent, s.UpdateChannel)
+			})
+		}
 		u.state = "ready" // what was downloaded is still the latest
 		if u.restarting {
 			// a restart's answer, in after the restart stopped waiting for
@@ -1027,21 +1068,29 @@ func hookIn(h update.Hook, latest string) *hookJSON {
 // urgentBetween notes it when a release after this one up to latest is
 // urgent: a security fix a few releases back isn't in the latest's notes.
 func (u *updater) urgentBetween(ctx context.Context, installedVersion, latest, lang string) {
+	if urgent := urgentReleaseBetween(ctx, installedVersion, latest, lang); urgent != "" {
+		b := update.NoteUrgent(installedVersion, urgent)
+		u.mu.Lock()
+		if u.behind.Urgent == "" || update.Newer(b.Urgent, u.behind.Urgent) {
+			u.behind = b
+		}
+		u.mu.Unlock()
+	}
+}
+
+func urgentReleaseBetween(ctx context.Context, after, latest, lang string) string {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	notes, err := update.NotesBetween(ctx, installedVersion, latest, lang)
+	notes, err := update.NotesBetween(ctx, after, latest, lang)
 	if err != nil {
-		return
+		return ""
 	}
 	for _, n := range notes {
 		if update.UrgentIn(n.Notes) {
-			b := update.NoteUrgent(installedVersion, n.Version)
-			u.mu.Lock()
-			u.behind = b
-			u.mu.Unlock()
-			return
+			return n.Version
 		}
 	}
+	return ""
 }
 
 // lookUpNotes registers the work before launching it, so its owner can cancel

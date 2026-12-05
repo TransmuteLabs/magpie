@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,6 +54,10 @@ func TestUpdateDownloadsOnceADay(t *testing.T) {
 	notes.Store("- faster")
 	var downloads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/notes" {
+			w.Write([]byte(`{"releases":[]}`))
+			return
+		}
 		if r.URL.Path == "/asset" {
 			downloads.Add(1)
 			w.Write(body)
@@ -62,8 +67,9 @@ func TestUpdateDownloadsOnceADay(t *testing.T) {
 			update.BinaryAsset(): {URL: "http://" + r.Host + "/asset", Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])},
 		}})
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	t.Setenv("MAGPIE_UPDATE_FEED", srv.URL)
+	t.Setenv("MAGPIE_NOTES_FEED", srv.URL+"/notes")
 	old := Version
 	Version = "0.1.10"
 	defer func() { Version = old }()
@@ -75,6 +81,7 @@ func TestUpdateDownloadsOnceADay(t *testing.T) {
 	fresh := func() *updater {
 		u := &updater{exe: exe}
 		u.self, _ = os.Stat(exe)
+		t.Cleanup(u.notes.Wait)
 		return u
 	}
 	u := fresh()
@@ -136,4 +143,91 @@ func TestUpdateDownloadsOnceADay(t *testing.T) {
 	later(time.Hour)
 	u.checkByClock()
 	expect("an urgent release", "ready", "0.1.15", 4)
+}
+
+func TestDailyThrottleChecksUrgencyBeyondStagedPayload(t *testing.T) {
+	for _, mode := range []string{"download", "hold while reading notes", "stale follow-up feed"} {
+		t.Run(mode, func(t *testing.T) {
+			sandboxHome(t)
+			holdUpdateClock(t)
+			old := Version
+			Version = "0.1.10"
+			t.Cleanup(func() { Version = old })
+			update.NoteFetched(updateNow())
+			payload := filepath.Join(t.TempDir(), "staged")
+			if err := os.WriteFile(payload, []byte("safe staged payload"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			body := []byte("new staged payload")
+			sum := sha256.Sum256(body)
+			var feeds, notes, downloads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/notes":
+					notes.Add(1)
+					if q := r.URL.Query(); q.Get("after") != "0.1.11" || q.Get("upto") != "0.1.13" {
+						t.Errorf("notes range: %v", q)
+					}
+					if kept, err := os.ReadFile(payload); err != nil || string(kept) != "safe staged payload" {
+						t.Errorf("payload while reading notes: %q, %v", kept, err)
+					}
+					if mode == "hold while reading notes" {
+						s := settings.Load()
+						s.NoAutoDownload = true
+						if err := settings.Save(s); err != nil {
+							t.Error(err)
+						}
+					}
+					json.NewEncoder(w).Encode(map[string]any{"releases": []update.Note{
+						{Version: "0.1.13", Notes: "- faster"},
+						{Version: "0.1.12", Notes: "**Urgent release:** a fix for lost data"},
+					}})
+				case "/asset":
+					downloads.Add(1)
+					w.Write(body)
+				default:
+					version := "0.1.13"
+					if feeds.Add(1) > 1 && mode == "stale follow-up feed" {
+						version = "0.1.11"
+					}
+					json.NewEncoder(w).Encode(update.Release{Version: version, Notes: "- faster", Assets: map[string]update.Asset{
+						update.BinaryAsset(): {URL: "http://" + r.Host + "/asset", Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])},
+					}})
+				}
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("MAGPIE_UPDATE_FEED", srv.URL)
+			t.Setenv("MAGPIE_NOTES_FEED", srv.URL+"/notes")
+			exe, err := update.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := &updater{exe: exe, staged: payload, state: "ready", latest: &update.Release{Version: "0.1.11"}}
+			u.self, err = os.Stat(exe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.checkByClock()
+			u.notes.Wait()
+			wantVersion, wantUrgent, wantPayload := "0.1.11", "0.1.12", "safe staged payload"
+			var wantFeeds, wantDownloads int32 = 2, 0
+			switch mode {
+			case "download":
+				wantVersion, wantPayload, wantDownloads = "0.1.13", string(body), 1
+				if u.staged != payload {
+					t.Cleanup(func() { os.Remove(u.staged) })
+				}
+			case "hold while reading notes":
+				wantUrgent, wantFeeds = "", 1
+			}
+			if u.state != "ready" || u.latest.Version != wantVersion || u.behind.Urgent != wantUrgent ||
+				notes.Load() != 1 || feeds.Load() != wantFeeds || downloads.Load() != wantDownloads {
+				t.Fatalf("state %q, version %q, urgent %q, notes %d, feeds %d, downloads %d",
+					u.state, u.latest.Version, u.behind.Urgent, notes.Load(), feeds.Load(), downloads.Load())
+			}
+			if staged, err := os.ReadFile(u.staged); err != nil || string(staged) != wantPayload {
+				t.Fatalf("staged payload: %q, %v", staged, err)
+			}
+		})
+	}
 }
