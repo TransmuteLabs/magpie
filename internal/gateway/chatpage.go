@@ -45,6 +45,17 @@ var chatDemoZip []byte
 //go:embed chatpage/magpie.js
 var chatPageJS []byte
 
+// chatPageScript is the path chatPageJS is served at, beside index.html.
+// It was magpie.js until EasyPrivacy's generic /magpie.js rule (for
+// another vendor's tracker of that name) had uBlock Origin block it, and
+// the page lost its model picker and the model under each reply
+// (toastiety on Discord). The name says nothing of magpie, ads or
+// tracking, so such a rule doesn't hit it; TestChatPageNamesNoMagpie
+// holds every path the page is served at to that. index.html is served
+// no-cache with no service worker, so no browser still asks for the old
+// name.
+const chatPageScript = "page.js"
+
 // chatDemoSHA256 is the release asset's digest, as GitHub lists it for
 // chat-demo-v0.1.1.zip.
 const chatDemoSHA256 = "a7881be425c5c6ba63bc4909fb4c5cc8af4350ec7a9bd50486908f264d370b17"
@@ -150,10 +161,13 @@ var chatPageFiles = sync.OnceValues(func() (map[string][]byte, error) {
 	// Cache the patched bytes under their own URL, independent of the
 	// immutable name the embedded release gives the original bundle.
 	digest := sha256.Sum256(files[chatDemoMain])
-	main := fmt.Sprintf(`<script defer src="magpie.js"></script><script defer src="%s?v=%x"`, chatDemoMain, digest[:8])
+	main := fmt.Sprintf(`<script defer src="%s"></script><script defer src="%s?v=%x"`, chatPageScript, chatDemoMain, digest[:8])
 	end := at + len(`<script defer src="`+chatDemoMain+`"`)
 	files["index.html"] = slices.Concat(index[:at], []byte(main), index[end:])
-	files["magpie.js"] = chatPageJS
+	if _, ok := files[chatPageScript]; ok {
+		return nil, errors.New("the page's release has a " + chatPageScript + " of its own")
+	}
+	files[chatPageScript] = chatPageJS
 	return files, nil
 })
 

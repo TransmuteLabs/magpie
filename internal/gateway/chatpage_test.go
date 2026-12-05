@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -75,7 +76,7 @@ func TestChatPageSpeechMarkdown(t *testing.T) {
 
 // The page is DeepSeek's release, as published: its zip is the one
 // whose sha256 the release has, its one API origin is magpie's own path,
-// and magpie.js is loaded before its script.
+// and magpie.js (served as chatPageScript) is loaded before its script.
 func TestChatPageIsTheRelease(t *testing.T) {
 	sum := sha256.Sum256(chatDemoZip)
 	if hex.EncodeToString(sum[:]) != chatDemoSHA256 {
@@ -95,9 +96,52 @@ func TestChatPageIsTheRelease(t *testing.T) {
 	index := string(files["index.html"])
 	mainDigest := sha256.Sum256(files[chatDemoMain])
 	mainURL := `src="` + chatDemoMain + `?v=` + hex.EncodeToString(mainDigest[:8]) + `"`
-	js, page := strings.Index(index, `src="magpie.js"`), strings.Index(index, mainURL)
+	js, page := strings.Index(index, `src="`+chatPageScript+`"`), strings.Index(index, mainURL)
 	if js < 0 || page < 0 || js > page {
 		t.Fatal("magpie.js isn't loaded before the content-versioned page script")
+	}
+	if !bytes.Equal(files[chatPageScript], chatPageJS) {
+		t.Fatalf("%s isn't magpie.js", chatPageScript)
+	}
+}
+
+// No path the page is served at names magpie: EasyPrivacy blocks any URL
+// with /magpie.js in it (a generic rule, for another vendor's tracker),
+// and uBlock Origin took the page's model picker and the model under each
+// reply with it (toastiety on Discord). Every file index.html loads is
+// served, under a name without magpie in it.
+func TestChatPageNamesNoMagpie(t *testing.T) {
+	files, err := chatPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range files {
+		if strings.Contains(strings.ToLower(ChatPagePath+"/"+name), "magpie") {
+			t.Errorf("the page serves %s/%s, which a rule like EasyPrivacy's /magpie.js blocks", ChatPagePath, name)
+		}
+	}
+	h, _, _ := keyPageGateway(t)
+	remote := "192.168.1.9:5000"
+	index := keyPageReq{method: "GET", path: ChatPagePath + "/", from: remote}.do(h)
+	if index.Code != 200 {
+		t.Fatal(index.Code, index.Body.String())
+	}
+	refs := regexp.MustCompile(`(?:src|href)="([^"]+)"`).FindAllStringSubmatch(index.Body.String(), -1)
+	if len(refs) < 3 {
+		t.Fatalf("index.html loads %d files: %s", len(refs), index.Body.String())
+	}
+	for _, m := range refs {
+		u, err := url.Parse(m[1])
+		if err != nil || u.IsAbs() || strings.HasPrefix(u.Path, "/") {
+			t.Errorf("index.html loads %q, not one of the page's own files", m[1])
+			continue
+		}
+		if strings.Contains(strings.ToLower(u.Path), "magpie") {
+			t.Errorf("index.html loads %s, which a rule like EasyPrivacy's /magpie.js blocks", u.Path)
+		}
+		if w := (keyPageReq{method: "GET", path: ChatPagePath + "/" + u.RequestURI(), from: remote}).do(h); w.Code != 200 {
+			t.Errorf("index.html loads %s, served %d", m[1], w.Code)
+		}
 	}
 }
 
@@ -496,7 +540,7 @@ func TestChatPageOpensWithoutAKey(t *testing.T) {
 	if w.Code != http.StatusFound || w.Header().Get("Location") != ChatPagePath+"/" {
 		t.Fatal("bare path", w.Code, w.Header())
 	}
-	for _, p := range []string{"/", "/" + chatDemoMain, "/magpie.js", "/LICENSE"} {
+	for _, p := range []string{"/", "/" + chatDemoMain, "/" + chatPageScript, "/LICENSE"} {
 		w := keyPageReq{method: "GET", path: ChatPagePath + p, from: remote}.do(h)
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", p, w.Code, w.Body.String())
