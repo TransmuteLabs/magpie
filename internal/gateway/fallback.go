@@ -261,14 +261,11 @@ func (c candidate) openRouterFreeLimited(scope openRouterLimitScope, status int)
 		scope.freeTier() && openRouterFreeTierModel(c.refusedModel())
 }
 
-func (c candidate) openRouterFreeRest() (Rest, bool) {
-	if c.p.VendorPreset() != "openrouter" || c.p.LimitRestOff || c.p.PassesErrors() {
-		return Rest{}, false
-	}
-	r, ok := restOf(c.openRouterFreeRestID())
-	if !ok {
-		return Rest{}, false
-	}
+func (c candidate) checksOpenRouterFreeRest() bool {
+	return c.p.VendorPreset() == "openrouter" && !c.p.LimitRestOff && !c.p.PassesErrors()
+}
+
+func (c candidate) openRouterFreeWire() bool {
 	model := c.sentModel
 	if model == "" {
 		wires := c.wires
@@ -277,10 +274,16 @@ func (c candidate) openRouterFreeRest() (Rest, bool) {
 		}
 		model = provider.UpstreamNameIn(wires(), c.p.ID, c.model)
 	}
-	if !openRouterFreeTierModel(model) {
-		return Rest{}, false
+	return openRouterFreeTierModel(model)
+}
+
+func (c candidate) openRouterFreeRest() (Rest, bool) {
+	if c.checksOpenRouterFreeRest() {
+		if r, ok := restOf(c.openRouterFreeRestID()); ok && c.openRouterFreeWire() {
+			return r, true
+		}
 	}
-	return r, true
+	return Rest{}, false
 }
 
 func (c candidate) refusedModel() string {

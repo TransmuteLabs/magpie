@@ -53,6 +53,8 @@ var Protocols = []Protocol{Chat, Responses, Anthropic}
 
 // Provider is one configured vendor.
 type Provider struct {
+	modelIDsSnapshot *localIDs
+
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// Was are ids the provider had before it was renamed (see Rename):

@@ -287,7 +287,7 @@ func (p Provider) family(model string) (*relayFamily, bool) {
 		return nil, false
 	}
 	f := x.by[model]
-	return f, familyFolds(f, modelIDsOf(p.ID))
+	return f, familyFolds(f, p.ids())
 }
 
 // familyFolds is whether f is offered as one model with the user's ids

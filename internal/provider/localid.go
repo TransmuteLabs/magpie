@@ -153,9 +153,21 @@ func (p Provider) takesModelIDs() bool { return !p.DecideOnly() }
 // them (SetModelID).
 func (p Provider) TakesModelIDs() bool { return p.takesModelIDs() }
 
-// ids are the ids the user gave p's models, none for a provider that
-// takes none.
+// WithModelIDs keeps the selection and dispatch on the same request's ids.
+func (p Provider) WithModelIDs(ids map[string]string) Provider {
+	var snapshot localIDs
+	if p.takesModelIDs() {
+		snapshot = idsIn(ids, p.ID)
+	}
+	p.modelIDsSnapshot = &snapshot
+	return p
+}
+
+// ids are the ids the user gave p's models, none for a provider that takes none.
 func (p Provider) ids() localIDs {
+	if p.modelIDsSnapshot != nil {
+		return *p.modelIDsSnapshot
+	}
 	if !p.takesModelIDs() {
 		return localIDs{}
 	}

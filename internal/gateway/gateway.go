@@ -300,12 +300,33 @@ func offSpreadRefused(model string, ids []string) string {
 // for a whole report.
 type wiresKey struct{}
 
+type requestModelNames struct {
+	wires func() map[string]string
+	ids   func() map[string]string
+}
+
 // withWires carries the names in force on r's context, read at most once and
 // only where something asks for one: a request refused before any name is
 // looked up pays for nothing.
 func withWires(r *http.Request) *http.Request {
-	load := sync.OnceValue(currentWires)
-	return r.WithContext(context.WithValue(r.Context(), wiresKey{}, load))
+	load := sync.OnceValue(settings.Shared)
+	names := requestModelNames{
+		wires: sync.OnceValue(func() map[string]string { return load().Wires() }),
+		ids:   func() map[string]string { return load().ModelIDs },
+	}
+	return r.WithContext(context.WithValue(r.Context(), wiresKey{}, names))
+}
+
+// briefHandoverProvider holds model ids from the same settings view as the
+// request's wire names. Accounts with a live stored-picks limit, and
+// adapters that look up local model ids on their own, use ordinary dispatch.
+func briefHandoverProvider(ctx context.Context, p provider.Provider) (provider.Provider, bool) {
+	names, ok := ctx.Value(wiresKey{}).(requestModelNames)
+	if !ok || (p.Account != nil && p.MaxSessions == 0) || p.IsPlugin() ||
+		accountAgent(p) == "antigravity" {
+		return p, false
+	}
+	return p.WithModelIDs(names.ids()), true
 }
 
 func currentWires() map[string]string {
@@ -320,8 +341,8 @@ func wiresOf(ctx context.Context) map[string]string {
 }
 
 func wiresFor(ctx context.Context) func() map[string]string {
-	if load, ok := ctx.Value(wiresKey{}).(func() map[string]string); ok {
-		return load
+	if names, ok := ctx.Value(wiresKey{}).(requestModelNames); ok {
+		return names.wires
 	}
 	return currentWires
 }
@@ -4693,6 +4714,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// hash the conversation's opening
 	var convo, convoAt string
 	var convoLeave func(kept bool)
+	type briefSessionClaim struct {
+		next                      int
+		selection, owner, session string
+		leave                     func(bool)
+	}
+	var briefSession briefSessionClaim
+	releaseBriefSession := func() {
+		if briefSession.leave != nil {
+			briefSession.leave(false)
+			briefSession = briefSessionClaim{}
+		}
+	}
+	defer releaseBriefSession()
 	defer func() {
 		if convoLeave != nil {
 			answered := call.Status > 0 && call.Status < 400
@@ -4753,6 +4787,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 	}()
 	for i := 0; i < len(cands); i++ {
+		if briefSession.leave != nil && briefSession.next != i {
+			releaseBriefSession()
+		}
 		if failedRow != nil {
 			failedRow()
 			failedRow = nil
@@ -4785,6 +4822,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			break
 		}
 		c := cands[i]
+		if briefSession.leave != nil {
+			if briefSession.selection != c.restID() || briefSession.owner != c.who() {
+				releaseBriefSession()
+			} else {
+				// This iteration can adopt the claim once. Any retry or
+				// early continue releases it at the next iteration.
+				briefSession.next = -1
+			}
+		}
 		if slowAsk != "" && slowAsk != c.restID() {
 			letSlowAsk(slowAsk)
 			slowAsk = ""
@@ -4923,7 +4969,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if convo == "" {
 				convo = capSession(who.agent, r.Header, body)
 			}
-			leave, full, _ := s.acctSessions.enter([]sessionCap{{c.who(), n}}, convo)
+			var leave func(bool)
+			var full *sessionCap
+			if briefSession.leave != nil && briefSession.owner == c.who() &&
+				briefSession.selection == c.restID() && briefSession.session == convo {
+				// The ordinary session check admits an already active
+				// conversation even when the current positive cap is lower.
+				leave, briefSession.leave = briefSession.leave, nil
+			} else {
+				releaseBriefSession()
+				leave, full, _ = s.acctSessions.enter([]sessionCap{{c.who(), n}}, convo)
+			}
 			if full != nil {
 				returnHanded()
 				// a conversation new to it, past the conversations its
@@ -4952,6 +5008,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			convoLeave, convoAt = leave, c.who()
 		}
+		releaseBriefSession() // current session limit may have been removed
 		var nearUsed, nearAhead float64
 		var near bool
 		if nearPlanned != nil {
@@ -5280,10 +5337,89 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				hw.firstWait, hw.budgeted = max(left, time.Millisecond), true
 			}
 		}
+		slowHandover := -1
+		var slowAlternate candidate
 		if lastCut {
 			retryCtx := r.Context()
+			type briefAdmission struct {
+				index       int
+				next        candidate
+				ctx         context.Context
+				cap         sessionCap
+				freeRestKey string
+			}
+			var alternatives []briefAdmission
+			for index, next := range briefLeft {
+				// Resolve file-backed settings and availability before the
+				// watchdog can run with the stream writer's mutex held.
+				if rest, _ := candidateRest(next); rest.Why != failRate {
+					continue
+				}
+				snapshot, ok := briefHandoverProvider(retryCtx, next.p)
+				if !ok {
+					continue
+				}
+				next.p = snapshot
+				if _, blocked := next.p.ExtensionAvailability(next.model, time.Now()); blocked {
+					continue
+				}
+				next.wires = wiresFor(retryCtx)
+				option := briefAdmission{
+					index: index,
+					next:  next,
+					ctx:   requestpolicy.WithSelection(retryCtx, next.restID(), next.p.OwnModelID(next.model)),
+					cap:   sessionCap{next.who(), next.p.SessionLimit()},
+				}
+				if next.checksOpenRouterFreeRest() && next.openRouterFreeWire() {
+					option.freeRestKey = next.openRouterFreeRestID()
+				}
+				alternatives = append(alternatives, option)
+			}
+			retryConvo := convo
+			if retryConvo == "" && slices.ContainsFunc(alternatives, func(next briefAdmission) bool { return next.cap.max > 0 }) {
+				retryConvo = capSession(who.agent, r.Header, body)
+			}
 			hw.firstCut = func() bool {
-				return (!isGroup || time.Since(walkBegan) < groupBudget) && admitRequestRetry(retryCtx, c.p.ID, 0)
+				if isGroup && time.Since(walkBegan) >= groupBudget {
+					return false
+				}
+				// Prefer the first eligible brief rest, with the permit
+				// charged to the selection that will actually dispatch.
+				for _, option := range alternatives {
+					next := option.next
+					rest, resting := restOf(next.restKey())
+					if !resting {
+						rest, _ = restOf(next.restID())
+					}
+					if rest.Why != failRate || rest.there || vendorTimed(next, rest) ||
+						askedLately(next) || next.p.CheckExecutorLease(option.ctx) != nil {
+						continue
+					}
+					if option.freeRestKey != "" {
+						if _, held := restOf(option.freeRestKey); held {
+							continue
+						}
+					}
+					var leave func(bool)
+					if option.cap.max > 0 {
+						var full *sessionCap
+						leave, full, _ = s.acctSessions.enter([]sessionCap{option.cap}, retryConvo)
+						if full != nil {
+							continue
+						}
+					}
+					if admitRequestRetry(option.ctx, next.p.ID, 0) {
+						briefSession = briefSessionClaim{
+							next: i + 1, selection: next.restID(), owner: option.cap.owner, session: retryConvo, leave: leave,
+						}
+						slowHandover, slowAlternate = option.index, next
+						return true
+					}
+					if leave != nil {
+						leave(false)
+					}
+				}
+				return admitRequestRetry(retryCtx, c.p.ID, 0)
 			}
 		}
 		call.Provider, call.To, call.Usage = c.p.ID, "", Usage{}
@@ -6206,16 +6342,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// account (restSlow)
 			call.Status, call.Error = http.StatusGatewayTimeout, fmt.Sprintf("%s: no first token in %ds", c.p.Name, firstToken)
 			try.Status, try.Error, try.Fail = call.Status, call.Error, failSlow
-			// a member left out as resting only for a while (briefLeftOf)
-			// is asked next, as after a failure, before the last one is
-			// asked again (#9166): it is not the last one left
-			leftOut := false
-			if last && len(briefLeft) > 0 {
-				if m, more, ok := nextBrief(briefLeft, false); ok {
-					cands, briefLeft, leftOut = append(slices.Clip(cands), m), more, true
+			// The watcher has stopped and joined. Keep its reserved
+			// destination, even if another brief rest has since changed.
+			if slowHandover >= 0 {
+				next := slowAlternate
+				if convo == "" && briefSession.leave != nil {
+					convo = briefSession.session
 				}
+				noteAskedResting(next)
+				cands = append(slices.Clip(cands), next)
+				briefLeft = slices.Delete(slices.Clone(briefLeft), slowHandover, slowHandover+1)
 			}
-			if lastCut && !leftOut {
+			if lastCut && slowHandover < 0 {
 				// the last one left: asked again, once, on a connection
 				// dialled for it (netproxy.Fresh), and waited for. It
 				// doesn't rest: it is the only one there is, and one slow
