@@ -298,21 +298,22 @@ func TestMessageStartChatFirstChunkCountStands(t *testing.T) {
 // startFill, as a relay that writes whatever it reads (relayAsSent) uses
 // it: the stream cut anywhere, a message_start that counts nothing comes
 // out with the estimate and every other byte as it came; a stream that
-// opens with anything else is not changed.
+// opens with a counted start or a stop is not changed.
 func TestStartFillSplitAnywhere(t *testing.T) {
 	const rest = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	zero := "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\r\n\r\n" + rest
 	counted := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":37,\"output_tokens\":0}}}\n\n" + rest
-	ping := ": hello\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n" + zero
+	prefix := ": hello\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n"
+	zero = prefix + zero
 	for i := 0; i <= len(zero); i++ {
 		f := &startFill{estimate: func() int { return grokPrompt }}
 		got := string(f.write([]byte(zero[:i]))) + string(f.write([]byte(zero[i:]))) + string(f.flush())
 		if !strings.Contains(got, `"input_tokens":42037`) || !strings.Contains(got, `"cache_read_input_tokens":0`) ||
-			!strings.HasPrefix(got, "event: message_start\r\ndata: {") || !strings.HasSuffix(got, "}\r\n\r\n"+rest) {
+			!strings.HasPrefix(got, prefix+"event: message_start\r\ndata: {") || !strings.HasSuffix(got, "}\r\n\r\n"+rest) {
 			t.Fatalf("cut at %d: %q", i, got)
 		}
 	}
-	for _, s := range []string{counted, ping} {
+	for _, s := range []string{counted, rest + zero} {
 		f := &startFill{estimate: func() int { return grokPrompt }}
 		if got := string(f.write([]byte(s))) + string(f.flush()); got != s {
 			t.Errorf("changed %q to %q", s, got)
@@ -326,7 +327,8 @@ func TestStartFillSplitAnywhere(t *testing.T) {
 // the plugin's count.
 func TestMessageStartTellsEstimateAsSent(t *testing.T) {
 	request, _ := grokRequest(t)
-	stream := sse(
+	const ping = "event: ping\r\ndata: {\"type\": \"ping\"}\r\n\r\n"
+	stream := ping + sse(
 		`event: message_start`+"\n"+`data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"fake-claude","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`,
 		`event: content_block_start`+"\n"+`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 		`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
@@ -345,6 +347,9 @@ func TestMessageStartTellsEstimateAsSent(t *testing.T) {
 	if rec.Code != 200 || len(seen()) != 1 {
 		t.Fatalf("%d, vendor asked %d times: %s", rec.Code, len(seen()), rec.Body)
 	}
+	if !strings.HasPrefix(rec.Body.String(), ping) {
+		t.Fatal("leading ping changed")
+	}
 	start, end := startAndEnd(t, rec.Body.String())
 	wantCounts(t, "message_start", start, est, 0, 0, 0)
 	wantCounts(t, "message_delta", end, grokIn, grokRead, grokWrite, grokOut)
@@ -357,5 +362,33 @@ func TestMessageStartTellsEstimateAsSent(t *testing.T) {
 	}
 	if u := calls[0].Usage; u.Input != grokIn || u.CacheRead != grokRead || u.CacheWrite != grokWrite || u.Output != grokOut {
 		t.Errorf("booked %+v, want the plugin's 37 / 40000 / 2000 / 7", u)
+	}
+}
+
+func TestStartFillLongFirstLinePassesThrough(t *testing.T) {
+	prefix := ":" + strings.Repeat("x", startLineLimit-1)
+	f := &startFill{}
+	got := string(f.write([]byte(prefix)))
+	got += string(f.write([]byte("!")))
+	if got != prefix+"!" {
+		t.Fatal("oversized line was not forwarded before its newline")
+	}
+	const rest = "\r\n\r\nevent: ping\ndata: {\"type\":\"ping\"}\n\n"
+	if got := string(f.write([]byte(rest))) + string(f.flush()); got != rest {
+		t.Fatal("bytes following oversized line changed")
+	}
+}
+
+func TestMessageStartOversizedLineAsSent(t *testing.T) {
+	request, _ := grokRequest(t)
+	stream := ":" + strings.Repeat("x", startLineLimit) + "\r\n\r\n" + sse(
+		`event: message_start`+"\n"+`data: {"type":"message_start","message":{"usage":{"input_tokens":0}}}`,
+		`event: message_stop`+"\n"+`data: {"type":"message_stop"}`,
+	)
+	pid, seen := asSentFake(t, true, "text/event-stream", stream)
+	body := strings.Replace(request, "fake/m1", pid+"/fake-claude", 1)
+	rec := askAsClaudeCode(t, body)
+	if rec.Code != 200 || len(seen()) != 1 || rec.Body.String() != stream {
+		t.Fatalf("oversized stream changed: status %d, requests %d, bytes %d/%d", rec.Code, len(seen()), rec.Body.Len(), len(stream))
 	}
 }

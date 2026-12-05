@@ -58,8 +58,7 @@ func startUsage(u Usage, req *Request) aUsage {
 
 // startFill gives a Messages stream relayed as it came a message_start
 // that tells the prompt (startUsage) when the upstream's counted none.
-// Only the stream's first event is read: a line after it goes as it came,
-// held no longer than its own end.
+// Leading pings pass through while we look for the opening message.
 type startFill struct {
 	// estimate is the request's estimated prompt, asked once, when a
 	// message_start that counts none is found
@@ -84,25 +83,41 @@ func startFillFor(proto provider.Protocol, sse bool, body []byte) *startFill {
 	}}
 }
 
-// write takes the next bytes of the stream and gives back what can go
-// on: everything once the first event's data is past, the lines before
-// it as each ends.
+// Limit the startup line we hold for inspection, including its newline.
+const startLineLimit = 64 << 10
+
+// write handles arbitrary read boundaries on the plugin relay. Once a line
+// exceeds the limit, release the partial line and pass the rest through.
 func (f *startFill) write(b []byte) []byte {
-	if f.done && len(f.buf) == 0 {
+	if f.done {
 		return b
 	}
-	f.buf = append(f.buf, b...)
-	i := bytes.LastIndexByte(f.buf, '\n')
-	if i < 0 {
-		return nil
+	var out []byte
+	for len(b) > 0 && !f.done {
+		i := bytes.IndexByte(b, '\n')
+		n := len(b)
+		if i >= 0 {
+			n = i + 1
+		}
+		if n > startLineLimit-len(f.buf) {
+			out = append(out, f.buf...)
+			f.buf = nil
+			f.done = true
+			break
+		}
+		if i < 0 {
+			f.buf = append(f.buf, b...)
+			return out
+		}
+		line := b[:n]
+		if len(f.buf) > 0 {
+			line = append(f.buf, line...)
+			f.buf = nil
+		}
+		out = append(out, f.line(line)...)
+		b = b[n:]
 	}
-	out := f.lines(f.buf[:i+1])
-	f.buf = append(f.buf[:0], f.buf[i+1:]...)
-	if f.done {
-		out = append(out, f.buf...)
-		f.buf = nil
-	}
-	return out
+	return append(out, b...)
 }
 
 // flush is what write still holds: a line the stream ended inside.
@@ -112,35 +127,30 @@ func (f *startFill) flush() []byte {
 	return b
 }
 
-// lines is whole lines of the stream, the first event's data line given
-// the prompt's estimate when it is a message_start that counted none.
+// lines receives complete lines already assembled by the ordinary relay.
 func (f *startFill) lines(b []byte) []byte {
-	if f.done {
-		return b
+	return f.write(b)
+}
+
+func (f *startFill) line(line []byte) []byte {
+	body := bytes.TrimRight(line, "\r\n")
+	data, ok := bytes.CutPrefix(body, []byte("data:"))
+	if !ok {
+		return line
 	}
-	var out []byte
-	for len(b) > 0 {
-		line := b
-		if i := bytes.IndexByte(b, '\n'); i >= 0 {
-			line, b = b[:i+1], b[i+1:]
-		} else {
-			b = nil
-		}
-		body := bytes.TrimRight(line, "\r\n")
-		data, ok := bytes.CutPrefix(body, []byte("data:"))
-		if f.done || !ok {
-			out = append(out, line...)
-			continue
-		}
-		f.done = true
-		nb, ok := f.filled(bytes.TrimSpace(data))
-		if !ok {
-			out = append(out, line...)
-			continue
-		}
-		out = append(append(append(out, "data: "...), nb...), line[len(body):]...)
+	var event struct {
+		Type string `json:"type"`
 	}
-	return out
+	if bodyHas(data, "ping") && json.Unmarshal(data, &event) == nil && event.Type == "ping" {
+		return line
+	}
+	f.done = true
+	nb, ok := f.filled(bytes.TrimSpace(data))
+	if !ok {
+		return line
+	}
+	out := append([]byte("data: "), nb...)
+	return append(out, line[len(body):]...)
 }
 
 // filled is a message_start event's data with the estimate as its input,
