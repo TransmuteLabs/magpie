@@ -5095,16 +5095,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				budgetLet = let
 			} else {
 				c.capped = h
-				ws := barredOf([]candidate{c}, c.p, false, from, nil)
+				ws := s.barredOf([]candidate{c}, c.p, false, from, nil)
 				msg, back := cappedError(call.Model, ws, time.Now())
 				skipped = append(skipped, c.label()+": "+msg)
 				if i < len(cands)-1 {
 					continue
 				}
 				if other != nil {
-					call.Status, call.Error, call.Usage.ErrType = other.Status, other.Error, other.errType
-					s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
-					failTo(w, kept, from, call.Status, call.Error)
+					tellEarlier(other)
 					break
 				}
 				if d := time.Until(back); d > 0 && !kept.sent {
