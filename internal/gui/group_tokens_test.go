@@ -371,6 +371,44 @@ func TestGroupTokenRatesFromCycle(t *testing.T) {
 	}
 }
 
+func TestGroupTokenRatesFromKeyCycle(t *testing.T) {
+	sandboxHome(t)
+	const prov, model = "keyed", "model-b"
+	if err := provider.Save(provider.Provider{ID: prov, Name: prov, Key: "key-a", Chat: "http://127.0.0.1:1/v1", Models: []string{model}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.AddKey(prov, "renamed B", "key-b", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{ID: "m", Name: "M", Members: []string{prov + "/" + model}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	card := func(key, name string, days int) provider.SubscriptionQuota {
+		start := now.AddDate(0, 0, -days)
+		return provider.SubscriptionQuota{Provider: prov, Key: provider.KeyID(key), User: name,
+			Windows: []provider.QuotaWindow{{Unit: "credits", Limit: 1000, StartsAt: &start}}}
+	}
+	was := creditCards
+	creditCards = func(time.Time) []provider.SubscriptionQuota {
+		return []provider.SubscriptionQuota{card("key-a", "A", 8), card("key-b", "old B", 2)}
+	}
+	t.Cleanup(func() { creditCards = was })
+	for _, batch := range []struct {
+		days int
+		cost float64
+	}{{5, 900}, {1, 300}} {
+		for range 3 {
+			usage.Append(usage.Record{Time: now.AddDate(0, 0, -batch.days), Requested: "group/m",
+				Provider: prov, ProviderKeyID: provider.KeyID("key-b"), ProviderKeyName: "renamed B",
+				Model: model, Input: 1_000_000, Credits: &batch.cost, Status: 200})
+		}
+	}
+	if r := sumGroupTokens(now).Rates["m"][prov]; r.PerM != 300 || r.Calls != 3 {
+		t.Errorf("key B rate %+v, want 300 per million from 3 current-cycle calls", r)
+	}
+}
+
 func TestCreditStarts(t *testing.T) {
 	now := time.Now()
 	at := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
@@ -383,19 +421,27 @@ func TestCreditStarts(t *testing.T) {
 		{Provider: "wb", User: "b@example.com", Windows: []provider.QuotaWindow{{Name: "Credits", Unit: "积分", Limit: 10, StartsAt: at(72 * time.Hour)}}},
 		{Provider: "wb", User: "c@example.com", Error: "sign-in expired", Windows: []provider.QuotaWindow{{Name: "Credits", Unit: "credits", Limit: 10, StartsAt: at(500 * time.Hour)}}},
 		{Provider: "wb", User: "d@example.com", Windows: []provider.QuotaWindow{{Name: "Credits", Unit: "credits", Limit: 10, StartsAt: func() *time.Time { t := now.Add(time.Hour); return &t }()}}},
+		// A key's display name can also be a subscriber's account name.
+		{Provider: "wb", Key: provider.KeyID("key-b"), User: "a@example.com", Windows: []provider.QuotaWindow{{Unit: "credits", Limit: 10, StartsAt: at(12 * time.Hour)}}},
 	}, now)
-	if a, ok := got.since("wb", "a@EXAMPLE.com"); !ok || !a.Equal(*at(48 * time.Hour)) {
+	if k, ok := got.since("wb", provider.KeyID("key-b"), ""); !ok || !k.Equal(*at(12 * time.Hour)) {
+		t.Errorf("key B: %v %v, want its own start", k, ok)
+	}
+	if k, ok := got.since("wb", provider.KeyID("unknown"), "a@example.com"); !ok || !k.Equal(*at(72 * time.Hour)) {
+		t.Errorf("unknown key: %v %v, want the provider's earliest", k, ok)
+	}
+	if a, ok := got.since("wb", "", "a@EXAMPLE.com"); !ok || !a.Equal(*at(48 * time.Hour)) {
 		t.Errorf("a@: %v %v, want its Total credits' start", a, ok)
 	}
-	if b, ok := got.since("wb", "b@example.com"); !ok || !b.Equal(*at(72 * time.Hour)) {
+	if b, ok := got.since("wb", "", "b@example.com"); !ok || !b.Equal(*at(72 * time.Hour)) {
 		t.Errorf("b@: %v %v", b, ok)
 	}
 	// unknown accounts go by the provider's earliest; an errored card and
 	// a start ahead of now count for nothing
-	if x, ok := got.since("wb", "x@example.com"); !ok || !x.Equal(*at(72 * time.Hour)) {
+	if x, ok := got.since("wb", "", "x@example.com"); !ok || !x.Equal(*at(72 * time.Hour)) {
 		t.Errorf("x@: %v %v, want the provider's earliest", x, ok)
 	}
-	if _, ok := got.since("other", "a@example.com"); ok {
+	if _, ok := got.since("other", "", "a@example.com"); ok {
 		t.Error("a provider with no card has no start")
 	}
 }

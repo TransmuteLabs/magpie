@@ -951,7 +951,9 @@ on that provider (`usage.Record.Credits`, WorkBuddy's `usage.credit`)
 since the account that answered it began its credit window this cycle
 (`creditStarts`, from the cards as last read, `provider.CachedCards`
 with `WithWindowStarts`: the window that stops the account, its
-`startsAt`; an account with no card goes by its provider's earliest),
+`startsAt`; keyed calls match the answering key fingerprint, and subscriber
+calls match the account name case-insensitively. A call without a matching
+card goes by its provider's earliest),
 read back at most `priceDays` (35); in those 14 days when no start is
 known or fewer than `priceCalls` calls since it said a price (chen in
 #help: this cycle's price is what the vendor charges now). Any call

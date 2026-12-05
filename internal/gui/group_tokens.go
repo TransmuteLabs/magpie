@@ -269,9 +269,10 @@ func (s *spent) priced() bool {
 var creditUnit = lazyre.New(`(?i)credit|积分|^pts$|^points?$`)
 
 // cycleStarts is when each account's and each provider's credit window
-// began this cycle (creditStarts): by provider and lower-case user, and
+// began this cycle (creditStarts): by provider and key ID or lower-case user, and
 // by provider the earliest of its accounts'.
 type cycleStarts struct {
+	key      map[[2]string]time.Time
 	account  map[[2]string]time.Time
 	provider map[string]time.Time
 }
@@ -279,8 +280,12 @@ type cycleStarts struct {
 // since is when a call on prov answered by account began its account's
 // cycle: its own account's start, else its provider's earliest; false
 // when neither is known.
-func (c cycleStarts) since(prov, account string) (time.Time, bool) {
-	if t, ok := c.account[[2]string{prov, strings.ToLower(account)}]; ok {
+func (c cycleStarts) since(prov, key, account string) (time.Time, bool) {
+	if key != "" {
+		if t, ok := c.key[[2]string{prov, key}]; ok {
+			return t, true
+		}
+	} else if t, ok := c.account[[2]string{prov, strings.ToLower(account)}]; ok {
 		return t, true
 	}
 	t, ok := c.provider[prov]
@@ -294,9 +299,13 @@ func (c cycleStarts) since(prov, account string) (time.Time, bool) {
 // several, the latest. chen in #help: a price read from this cycle
 // alone follows what the vendor charges now, not two weeks ago.
 func creditStarts(qs []provider.SubscriptionQuota, now time.Time) cycleStarts {
-	out := cycleStarts{account: map[[2]string]time.Time{}, provider: map[string]time.Time{}}
+	out := cycleStarts{
+		key:      map[[2]string]time.Time{},
+		account:  map[[2]string]time.Time{},
+		provider: map[string]time.Time{},
+	}
 	for _, q := range qs {
-		if q.Error != "" || q.User == "" || q.Provider == "" {
+		if q.Error != "" || (q.User == "" && q.Key == "") || q.Provider == "" {
 			continue
 		}
 		readAt := now
@@ -321,7 +330,11 @@ func creditStarts(qs []provider.SubscriptionQuota, now time.Time) cycleStarts {
 		if start.IsZero() {
 			continue
 		}
-		out.account[[2]string{q.Provider, strings.ToLower(q.User)}] = start
+		if q.Key != "" {
+			out.key[[2]string{q.Provider, q.Key}] = start
+		} else {
+			out.account[[2]string{q.Provider, strings.ToLower(q.User)}] = start
+		}
 		if p, ok := out.provider[q.Provider]; !ok || start.Before(p) {
 			out.provider[q.Provider] = start
 		}
@@ -391,7 +404,7 @@ func sumGroupTokens(now time.Time) groupTokens {
 			if !r.Time.Before(first) {
 				addSpent(days14, pm, *r.Credits, mixOf(r))
 			}
-			if at, ok := starts.since(pm[0], r.Account()); ok && !r.Time.Before(at) {
+			if at, ok := starts.since(pm[0], r.ProviderKeyID, r.Account()); ok && !r.Time.Before(at) {
 				addSpent(cycle, pm, *r.Credits, mixOf(r))
 			}
 		}
