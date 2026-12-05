@@ -176,7 +176,9 @@ func (controller *extensionController) options(record extensionBindingRecord, ma
 				return nil, err
 			}
 			options.PortalKey = record.PortalKey
-			options.OwnedFiles = record.Applied
+			if record.Phase == "owned" {
+				options.OwnedFiles = record.Applied
+			}
 		}
 	} else if controller.hasExternalRegistry() && intent == "disconnect" {
 		options.OwnedFiles = record.Applied

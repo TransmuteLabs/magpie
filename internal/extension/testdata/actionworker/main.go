@@ -220,6 +220,9 @@ func portalPlan(request sdk.AgentPlanRequest, opts options) (sdk.AgentPlan, erro
 	if result.Binding.Connected && result.Binding.Values["model"] == "" {
 		return sdk.AgentPlan{}, errors.New("select an explicit gateway model")
 	}
+	if !request.Binding.Connected && len(opts.OwnedFiles) != 0 {
+		return sdk.AgentPlan{}, errors.New("the Devin CLI profile requires an active owned binding")
+	}
 	if request.Binding.Connected && (len(opts.OwnedFiles) != len(settings.Files) || len(opts.Previous) != len(settings.Files)) {
 		return sdk.AgentPlan{}, fmt.Errorf("portal ownership snapshots missing")
 	}

@@ -199,26 +199,59 @@ func TestExtensionPortalRequiresLegacyTeardownBeforeStockBinding(t *testing.T) {
 		rotated.PortalBackendDigest != portalBackendDigest(rotatedKey) {
 		t.Fatal("backend rotation failed to advance only the backend authority")
 	}
+	assertRestored := func() {
+		t.Helper()
+		raw, err := os.ReadFile(credentialPath)
+		if err != nil || string(raw) != original {
+			t.Fatal("disconnect failed to restore original credential file", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, stock.ConfigFiles[1])); !os.IsNotExist(err) {
+			t.Fatal("prior missing file was not restored", err)
+		}
+		if _, err := access.AgentKey(owner.managedProfileOwner()); err == nil {
+			t.Fatal("disconnect did not revoke the backend key")
+		}
+		assertLegacyRunRefused()
+	}
 	if err := direct.Disconnect(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(credentialPath)
-	if err != nil || string(raw) != original {
-		t.Fatal("disconnect failed to restore original credential file", err)
-	}
-	if _, err := os.Stat(filepath.Join(home, stock.ConfigFiles[1])); !os.IsNotExist(err) {
-		t.Fatal("prior missing file was not restored", err)
-	}
-	if _, err := access.AgentKey(owner.managedProfileOwner()); err == nil {
-		t.Fatal("disconnect did not revoke the backend key")
-	}
-	assertLegacyRunRefused()
+	assertRestored()
 	disconnected := portalFixtureRecord(t, home, stock.ID)
 	if reply := requestPortal(connected.PortalKey); reply.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disconnected portal admitted its former front credential: %d", reply.Code)
 	}
-	if disconnected.Phase != "disconnected" || disconnected.PortalKey != "" {
-		t.Fatal("disconnect retained active portal ownership")
+	if disconnected.Phase != "disconnected" || disconnected.PortalKey != "" || len(disconnected.Applied) != len(stock.ConfigFiles) {
+		t.Fatal("disconnect did not retain inactive file history")
+	}
+
+	if err := direct.Pick("model", "magpie/group/fixture"); err != nil {
+		t.Fatal("model pick could not reconnect the disconnected stock CLI", err)
+	}
+	reconnected := portalFixtureRecord(t, home, stock.ID)
+	if reconnected.Phase != "owned" || reconnected.Revision <= disconnected.Revision ||
+		reconnected.Values["model"] != "group/fixture" || reconnected.PortalKey == connected.PortalKey ||
+		!validAgentPortalKey(stock.Portal.KeyPrefix, reconnected.PortalKey) {
+		t.Fatal("reconnect did not publish a new checked portal binding")
+	}
+	for _, path := range stock.ConfigFiles {
+		raw, err := os.ReadFile(filepath.Join(home, path))
+		if err != nil || !strings.Contains(string(raw), reconnected.PortalKey) || !strings.Contains(string(raw), endpoint) {
+			t.Fatalf("reconnect did not write current portal credentials to %s: %v", path, err)
+		}
+	}
+	if reply := requestPortal(connected.PortalKey); reply.Code != http.StatusUnauthorized {
+		t.Fatalf("reconnected portal admitted the former credential: %d", reply.Code)
+	}
+	if reply := requestPortal(reconnected.PortalKey); reply.Code != http.StatusOK || reply.Body.String() != "group/fixture" {
+		t.Fatalf("reconnected portal did not serve the selected group: %d %q", reply.Code, reply.Body.String())
+	}
+	if err := direct.Disconnect(); err != nil {
+		t.Fatal("disconnect after reconnect:", err)
+	}
+	assertRestored()
+	if final := portalFixtureRecord(t, home, stock.ID); final.Phase != "disconnected" || final.PortalKey != "" || final.Revision <= reconnected.Revision {
+		t.Fatal("repeat disconnect retained active portal ownership")
 	}
 }
 
