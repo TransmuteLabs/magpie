@@ -651,7 +651,7 @@ func publishFold(f *file, folds [][]int, ps []Provider) (bool, error) {
 			q := ps[i]
 			name := cmpOr(q.KeyName, q.Name)
 			if q.ID == p.ID {
-				name = cmpOr(p.KeyName, Mask(p.Key))
+				name = KeyShown(p.KeyName, p.Key)
 			}
 			moves[q.ID] = quotaHistKey(p.ID, name)
 		}

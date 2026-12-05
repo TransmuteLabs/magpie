@@ -885,8 +885,12 @@ magpie.plugin("library", (ctx) => {
   // from the library loses its mark at once, and the market is asked again.
   // What a change to the MCP servers alone answers with (library.ReadMCP):
   // reading the whole page again went through every agent's skill folders,
-  // seconds of each Save on Windows (zysicyj on X).
-  const MCP_PART = ["agents", "servers", "foundServers", "projects", "plugins", "mcpHub"];
+  // seconds of each Save on Windows (zysicyj on X). Every field of the MCP
+  // tab's own is taken from it: the telemetry switch answers with this part
+  // alone, and kept the page's old mcpNoTrack, so it never moved (ggbr on
+  // Discord).
+  const MCP_PART = ["agents", "servers", "foundServers", "projects", "plugins", "mcpHub", "mcpNoTrack",
+    "hubPath", "hubNote", "hubName", "hubAllTools", "hubCode", "hubFindsItself", "hubOnDemandOver", "hubOnDemandQuery"];
   function take(v) {
     // a rule renamed or removed, here or elsewhere, moves its share: the
     // tags ask again when next drawn. A change to the MCP servers alone
@@ -1359,7 +1363,37 @@ magpie.plugin("library", (ctx) => {
   // lantian_x on X). The plugin's hide setting is the page's alone: the
   // library gives agents what a hidden tab holds as before. One tab always
   // shows, and one opened from another page (server) shows while it is open.
+  // Hooks, environment variables, subagents, slash commands and rules are
+  // read by some agents only (gizmo_ds on X: much of the Library's list is
+  // for certain agents). Each of these tabs shows while an agent here can
+  // be given what it holds, the library has some of it, or a project's
+  // agents can take it (Antigravity's project hooks); it comes back with
+  // such an agent, as Pi's does with a Pi. Until the library comes, those
+  // left out are the ones left out last time, so the sidebar's list keeps
+  // its length as it loads. A page with no list of who takes them (a
+  // library read in part) can't tell, and shows the tab.
+  const SOME_AGENTS = { hooks: "hookAgents", env: "envAgents", subagents: "subagentAgents", commands: "commandAgents", rules: "ruleAgents" };
+  let untakenWas = "";
+  try { untakenWas = localStorage.getItem("magpie.libUntaken") || ""; } catch {}
+  function served(id) {
+    if ((lib[id] || []).length || !Array.isArray(lib[SOME_AGENTS[id]])) return true;
+    if (id === "hooks") return hookAgents().some((a) => !hookAgentOf(a.id).no) || (lib.foundHooks || []).some((f) => !f.own) || shownAgents().some((a) => a.projectHooks);
+    if (id === "env") return envAgents().some((a) => !envBlocked()(a));
+    if (id === "subagents") return subagentAgents().some((a) => !subagentBlocked(a)) || shownAgents().some((a) => a.projectSubagents);
+    if (id === "commands") return commandAgents().some((a) => !commandBlocked(a));
+    return ruleAgents().some((a) => !ruleBlocked(a));
+  }
+  function untaken() {
+    if (!lib) return new Set(untakenWas.split(",").filter(Boolean));
+    const now = Object.keys(SOME_AGENTS).filter((id) => !served(id)).join();
+    if (now !== untakenWas) {
+      untakenWas = now;
+      try { localStorage.setItem("magpie.libUntaken", now); } catch {}
+    }
+    return new Set(now.split(",").filter(Boolean));
+  }
   function allTabs(n = () => "") {
+    const off = tabsAgentless() ? null : untaken();
     return tabsAgentless() ? [
       ["instructions", t("Instructions")],
       ["memory", t("Memory")],
@@ -1379,7 +1413,7 @@ magpie.plugin("library", (ctx) => {
       ["rtk", "RTK"],
       ["bili", "billion-context"],
       ...(hasPi() ? [["pi", t("Pi packages")]] : []),
-    ];
+    ].filter(([id]) => !off.has(id) || id === askedTab);
   }
   const hiddenTabs = () => new Set(String(ctx.config.hide || "").split(",").map((x) => x.trim()).filter(Boolean));
   let askedTab = ""; // a hidden tab another page opened, shown while it is open
@@ -1591,7 +1625,7 @@ magpie.plugin("library", (ctx) => {
   let memDraft = null;   // its fields as typed
   let memRemoving = null; // the memory whose Delete was clicked once
   let memMore = false;   // the Advanced fold under the card, opened by the user
-  let mcpMore = false;   // the MCP tab's Advanced fold, opened by the user
+  let mcpMore = null;    // the MCP tab's Advanced fold, as the user left it
   let routerMore = false; // the skill router's Advanced fold, opened by the user
   // Select (RealZeroP27 on X): a box on each memory shown, and a bar that
   // keeps, archives, restores or deletes the ones picked at once
@@ -3863,7 +3897,7 @@ magpie.plugin("library", (ctx) => {
       if (picking) body.append(pickBar(all));
       const after = el("div", "after-list");
       after.append(button(t("＋ Add server"), "", () => editServer(null)));
-      body.append(after);
+      body.append(after, mcpMorePart());
       // each server is checked once a session, and again only once it
       // changed; once the rows are on the page, for them to show it. One
       // that no agent and no project has is started for nobody, so it is
@@ -3895,7 +3929,6 @@ magpie.plugin("library", (ctx) => {
         body.append(el("p", "lib-aside lib-wb-trust", t("{agent} connects a server only once you trust it: switch it on in {agent}'s MCP settings, and again after its command or address changes.", { agent: wb.name })));
       }
     }
-    if (lib.servers.length) body.append(mcpMorePart());
     body.append(...nativeSection("mcp"));
     body.append(discover("mcp"));
   }
@@ -3905,12 +3938,15 @@ magpie.plugin("library", (ctx) => {
     body.append(...parts);
   }
 
-  // What few change, folded under Advanced below the servers: whether
-  // they are given their telemetry opt-outs (noTrack in the library; 狮子座
-  // on Discord). Open while it is off, or while the user keeps it open.
+  // What few change, folded under Advanced right below the server list,
+  // as the memory's and the skill router's are below their cards: whether
+  // the servers are given their telemetry opt-outs (noTrack in the
+  // library; 狮子座 on Discord). Open while it is off, till the user folds
+  // it; then as they left it (Yi_timeL on X: below the project servers it
+  // read as theirs, and it opened again on the next redraw).
   function mcpMorePart() {
     const on = lib.mcpNoTrack !== false;
-    const [more, list] = advFold({ cls: "lib-mcpmore", open: mcpMore || !on, keep: (o) => { mcpMore = o; }, inner: "list lib-list" });
+    const [more, list] = advFold({ cls: "lib-mcpmore", open: mcpMore ?? !on, keep: (o) => { mcpMore = o; }, inner: "list lib-list" });
     const r = el("div", "row lib-row lib-notrack");
     const w = el("div", "who");
     w.append(el("div", "name", t("Turn off server telemetry")));
@@ -4537,7 +4573,7 @@ magpie.plugin("library", (ctx) => {
       }
       box.append(list);
       if (d.failures.length > 5) {
-        const more = button(allFailures ? t("Show fewer") : t("Show all {n}", { n: d.failures.length }), "lib-mcpmore", () => { allFailures = !allFailures; draw(shown); });
+        const more = button(allFailures ? t("Show fewer") : t("Show all {n}", { n: d.failures.length }), "lib-mcpall", () => { allFailures = !allFailures; draw(shown); });
         box.append(more);
       }
       return box;

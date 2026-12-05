@@ -380,7 +380,7 @@ var notYet = map[string]string{
 	"POST /api/settings/redact-rule":             S2, // api.go
 	"POST /api/settings/redact-rules":            S2, // api.go
 	"POST /api/settings/reveal":                  W,  // api.go
-	"POST /api/settings/savings":                 S2, // api.go: what the routing groups saved, also turned off from a small card's ×
+	"POST /api/settings/savings":                 S2, // api.go: what the routing groups saved, and its small cards alone, turned off by their ×
 	"POST /api/settings/search-all":              S2, // api.go
 	"POST /api/settings/search-keys":             S2, // api.go
 	"POST /api/settings/search-quota":            S2, // api.go
@@ -433,6 +433,7 @@ var notYet = map[string]string{
 	"GET /api/groups/savings":                    U,  // group_savings.go: what each group's routing saved in 7 days, on its Routing card
 	"POST /api/groups/draft":                     W,  // group_draft.go: Smart create's draft, shown with its routing preview and saved only on Allow; `magpie group` saves one
 	"GET /api/groups/draft":                      W,  // group_draft.go: how far a Smart create draft under way has got, polled while it waits
+	"POST /api/groups/replay":                    W,  // group_draft.go: Smart create's "Try on recent requests", a draft run over the routing history; saves nothing
 	"GET /api/groups/saved":                      U,  // group_savings.go: what every group saved over a period, in the sidebar, the tray panel and over the Routing groups page
 	"GET /api/groups/saved/proof":                U,  // group_savings.go: how one group's saved figure was worked out, unfolded under its row on the Routing groups page
 	"GET /api/importapps":                        P,  // importapps.go
@@ -531,6 +532,7 @@ var notYet = map[string]string{
 	"POST /api/plugin-pages/image":               W,  // pageimage.go
 	"POST /api/image":                            W,  // pageimage.go: the window's own pictures (Routing's savings card)
 	"POST /api/plugin-pages/arrange":             W,  // pluginpage.go: the sidebar's order of plugin pages, dragged
+	"POST /api/plugin-pages/fold":                W,  // pluginpage.go: the sidebar's Plugins group folded under its heading
 	"POST /api/plugin-pages/options":             W,  // pluginpage.go
 	"POST /api/plugin-pages/read":                W,  // pluginpage.go
 	"POST /api/plugin-pages/history":             W,  // parent-frame history bridge; requires the selected window's consent/reference
@@ -570,6 +572,8 @@ var notYet = map[string]string{
 	"POST /api/page":                             W,  // providers.go
 	"POST /api/partner":                          P,  // providers.go
 	"POST /api/providers/arrange":                W,  // providers.go
+	"POST /api/providers/groups":                 W,  // provgroups.go: the Providers page's own groups, how it shows the list
+	"POST /api/providers/groups/fold":            W,  // provgroups.go: one of them folded or open
 	"POST /api/signin":                           P,  // providers.go
 	"POST /api/signin/{id}/callback":             P,  // providers.go
 	"POST /api/signin/{id}/cancel":               P,  // providers.go

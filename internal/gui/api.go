@@ -199,6 +199,9 @@ type fieldJSON struct {
 	Unserved []unservedJSON `json:"unserved,omitempty"`
 	// Setting is a plugin agent's own setting's row (agent.Field.Setting)
 	Setting *settingJSON `json:"setting,omitempty"`
+	// Gone is the user's pick a sync took off the field, its model no
+	// longer given to the agent (agent.Field.Gone), for the row to say
+	Gone string `json:"gone,omitempty"`
 }
 
 // settingJSON is how the Settings box draws a plugin agent's own setting:
@@ -313,6 +316,11 @@ type agentJSON struct {
 	// (agent.Along), for its ask to say so first (eerttreeeert on X)
 	Runs  []string `json:"runs,omitempty"`
 	Along []string `json:"along,omitempty"`
+	// MenuIn: the agent of the many it runs whose model menu has
+	// magpie's models, the others' not (agent.Agent.MenuIn: Paseo's
+	// Claude Code); MenuOff: it has that one turned off (#9088)
+	MenuIn  string `json:"menuIn,omitempty"`
+	MenuOff bool   `json:"menuOff,omitempty"`
 	// CLIMissing: its settings are here, its CLI isn't (#843), which
 	// the row says with none of its settings offered (#2177), and Install
 	// another agent offers it again where magpie knows how
@@ -1597,6 +1605,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if s.NoSavings {
 			boot["noSavings"] = true
 		}
+		if s.NoSavingsCard {
+			boot["noSavingsCard"] = true
+		}
+		// and the sidebar's Plugins group folded, so its pages are away
+		// from the first paint (pluginpages.js)
+		if s.PluginPagesFolded {
+			boot["pluginPagesFolded"] = true
+		}
 		// and what this magpie is called (Settings' Name, else MAGPIE_NAME),
 		// which a browser tab's title names from the first paint (starballl
 		// on X: several deployed, one title)
@@ -2133,6 +2149,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, state())
 	})
 	providerRoutes(mux, w)
+	providerGroupRoutes(mux)
 	importRoutes(mux)
 	usageRoutes(mux, w)
 	callerKeyRoutes(mux)
@@ -2514,12 +2531,18 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
-	// what the routing groups saved, shown or not (NoSavings): a small
-	// card's × turns it off, Settings › General's Routing savings either way
+	// what the routing groups saved, shown or not: {"on"} is Routing
+	// savings everywhere (NoSavings), and On brings the small cards back
+	// too; {"card"} is the small cards alone (NoSavingsCard), which their
+	// × turns off and leaves the Routing groups page's panel be (chen, 12-05)
 	mux.HandleFunc("POST /api/settings/savings", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ On bool }
+		var in struct{ On, Card *bool }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if in.On == nil && in.Card == nil {
+			http.Error(rw, `send "on" or "card"`, http.StatusBadRequest)
 			return
 		}
 		s, err := settings.LoadChecked()
@@ -2527,7 +2550,15 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		s.NoSavings = !in.On
+		if in.On != nil {
+			s.NoSavings = !*in.On
+			if *in.On {
+				s.NoSavingsCard = false
+			}
+		}
+		if in.Card != nil {
+			s.NoSavingsCard = !*in.Card
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -4323,6 +4354,9 @@ func stateContext(ctx context.Context) stateJSON {
 		}
 		if a.Runs != nil {
 			aj.Runs = agentNames(a.Runs())
+		}
+		if a.MenuIn != nil && aj.Wired {
+			aj.MenuIn, aj.MenuOff = a.MenuIn()
 		}
 		if aj.Wired {
 			aj.Along = agentNames(agent.Along(a, ranBy))

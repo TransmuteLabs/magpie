@@ -15,6 +15,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -259,7 +260,9 @@ func withAccountNamesContext(ctx context.Context, qs []SubscriptionQuota) []Subs
 		if ctx.Err() != nil {
 			return nil
 		}
-		if q.From == "" {
+		if q.From == "" && q.Key != "" {
+			q.User = KeyShownOf(q.Provider, q.Key, q.User)
+		} else if q.From == "" {
 			own := AccountNameOf(labelProvider(q.Provider), q.User)
 			var vendor string
 			if _, owned := owners.byPublicID(q.Provider); owned || strings.HasPrefix(q.Provider, "extension-") {
@@ -281,3 +284,52 @@ func withAccountNamesContext(ctx context.Context, qs []SubscriptionQuota) []Subs
 	}
 	return out
 }
+
+// withKeyNames is a copy of qs with each key's card (Key) named as the
+// key is now (KeyShownOf): a card keeps the name its key had when it was
+// read, and a rename shows on the next card served, not the next read.
+// The kept cards are left as they were read.
+func withKeyNames(qs []SubscriptionQuota) []SubscriptionQuota {
+	out := slices.Clone(qs)
+	for i, q := range out {
+		if q.Key != "" && q.From == "" {
+			out[i].User = KeyShownOf(q.Provider, q.Key, q.User)
+		}
+	}
+	return out
+}
+
+// Named is qs with each account's name on its card, as withAccountNames
+// gives it: for cards read outside the Usage page's (LoginUsage's, a
+// check-in's), so every card names an account the same way.
+func Named(qs []SubscriptionQuota) []SubscriptionQuota { return withAccountNames(qs) }
+
+// AccountAlias is the name a card or row of the account user of id goes
+// by besides user (its Alias): the user's own, else its plugin's
+// (AccountLabelOf), else seat, the key plan it stands in for.
+func AccountAlias(id, user, seat string) string {
+	return cmp.Or(AccountLabelOf(id, user), seat)
+}
+
+// NamedBy is Named of cards kept by account, as LoginUsage keeps them.
+func NamedBy(m map[string]SubscriptionQuota) map[string]SubscriptionQuota {
+	return NamedByContext(context.Background(), m)
+}
+
+// NamedByContext applies account aliases without discarding the caller's budget.
+func NamedByContext(ctx context.Context, m map[string]SubscriptionQuota) map[string]SubscriptionQuota {
+	keys := make([]string, 0, len(m))
+	cards := make([]SubscriptionQuota, 0, len(m))
+	for k, q := range m {
+		keys = append(keys, k)
+		cards = append(cards, q)
+	}
+	for i, q := range withAccountNamesContext(ctx, cards) {
+		m[keys[i]] = q
+	}
+	return m
+}
+
+// Shown is how the card's account is shown: its name (Alias, set by
+// withAccountNames), else as its vendor names it.
+func (q SubscriptionQuota) Shown() string { return cmp.Or(q.Alias, q.User) }

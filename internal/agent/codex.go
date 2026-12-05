@@ -2599,7 +2599,7 @@ func codexGlobalIn(at place) *Agent {
 						}
 						note := e.Provider.Name + " · via magpie"
 						if a := e.Provider.Account; a != nil && a.User != "" {
-							note = a.User + " · via magpie"
+							note = e.Provider.AccountShown(a.User) + " · via magpie"
 						}
 						out = append(out, Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
 							Group: e.Provider.Name, Ref: e.ID, Context: e.Context})
@@ -2627,7 +2627,7 @@ func codexGlobalIn(at place) *Agent {
 						}
 						note := e.Provider.Name + " · via magpie"
 						if a := e.Provider.Account; a != nil && a.User != "" {
-							note = a.User + " · via magpie"
+							note = e.Provider.AccountShown(a.User) + " · via magpie"
 						}
 						out = append(out, Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
 							Group: e.Provider.Name, Ref: e.ID, Context: e.Context})
@@ -2729,7 +2729,7 @@ func codexGlobalIn(at place) *Agent {
 						{Value: "", Label: "ChatGPT", Note: "magpie's models join Codex's own; Codex stays signed in to ChatGPT, and while the Codex app blocks its account (out of allowance, no credits left) magpie is Codex's provider, so the app still sends"},
 						{Value: "chatgpt", Label: "Always ChatGPT", Note: "as ChatGPT, and kept so while the Codex app blocks its account: magpie never becomes Codex's provider. The Codex app may then send nothing till the account has room; Codex CLI goes on through magpie"},
 						{Value: "api", Label: "magpie API", Note: "magpie is Codex's provider, with magpie's models only; the Codex app keeps its ChatGPT account (its chats, projects and Chrome control) while the account has room"},
-						{Value: codexGatewayLogin, Label: "magpie gateway", Note: "magpie is Codex's provider, with magpie's models only, and the Codex app signs in through magpie's gateway too: ChatGPT accounts added in magpie only serve magpie's models. The app has none of its ChatGPT chats, projects or Chrome control"},
+						{Value: codexGatewayLogin, Label: "Always magpie", Note: "magpie is Codex's provider for good, with magpie's models only: nothing switches at the limit or the reset. The Codex app signs in through magpie's gateway too, and ChatGPT accounts added in magpie serve it through magpie's models and routing groups. The app has none of its ChatGPT chats, projects or Chrome control"},
 					}
 				},
 			},
@@ -2762,12 +2762,14 @@ func codexGlobalIn(at place) *Agent {
 	return a
 }
 
-// codexGatewayLogin is Codex's sign-in field set to magpie gateway: magpie
-// API with the Codex app on magpie's gateway rather than a ChatGPT account.
+// codexGatewayLogin is Codex's sign-in field set to Always magpie (labelled
+// "magpie gateway" before #6140): magpie API with the Codex app on magpie's
+// gateway rather than a ChatGPT account, so nothing switches at the limit
+// or the reset.
 const codexGatewayLogin = "gateway"
 
 // codexAPILogin is whether the sign-in field v has magpie as Codex's
-// provider whatever its sign-in: magpie API or magpie gateway.
+// provider whatever its sign-in: magpie API or Always magpie.
 func codexAPILogin(v string) bool { return v == "api" || v == codexGatewayLogin }
 
 // ccSwitchOfficial is the provider id CC Switch 3.17 to 3.20 gave the

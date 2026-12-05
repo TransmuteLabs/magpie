@@ -29,6 +29,14 @@ package agent
 // lists for it. A model the engine lists none for is left as it is, and so
 // is every other choice, every other bot and every other field.
 //
+// Once magpie's engine is a Claude endpoint again (OpenMausBot has a claude
+// to run), they are moved back: the claude driver offers no variant, so a
+// choice with one failed with "model variants are not offered by this
+// bot's engine". A variant becomes the effort of the same name (one with
+// none such, or with an effort already, is dropped), and a model the
+// endpoint doesn't list becomes Claude Code's spelling of it where the
+// endpoint lists that.
+//
 // OpenMausBot holds its bots in memory and writes these files whole from
 // that copy (registry-store.ts), so they are written only while it isn't
 // running (ombBotsHeld): one written while it runs would be written back
@@ -110,6 +118,61 @@ func ombModelFor(model string, api []string, moved map[string]string) string {
 	return model
 }
 
+// ombBackModels maps each model id magpie's OpenAI-compatible engine lists
+// (ombAPIModels) to Claude Code's spelling of it, which its Claude endpoint
+// lists (ombModels).
+func ombBackModels() map[string]string {
+	mark := claude1MFor("openmausbot")
+	out := map[string]string{}
+	for _, m := range sharedModels("openmausbot") {
+		id := strings.TrimSpace(m.ID)
+		if to := provider.ClaudeSpelled(mark(m.ID)); id != "" && to != id {
+			if _, ok := out[id]; !ok {
+				out[id] = to
+			}
+		}
+	}
+	return out
+}
+
+// ombClaudeChoice is sel, a model choice's raw JSON object, as the Claude
+// endpoint listing listed takes it, with its members in their order; ""
+// when it isn't on magpie's engine or needs no change.
+func ombClaudeChoice(sel gjson.Result, listed []string, back map[string]string) string {
+	if !sel.IsObject() || sel.Get("instanceId").String() != magpieID {
+		return ""
+	}
+	effort, variant := sel.Get("effort"), sel.Get("variant")
+	model := sel.Get("model")
+	to := model.String()
+	if model.Type == gjson.String && !slices.Contains(listed, to) {
+		if m, ok := back[to]; ok && slices.Contains(listed, m) {
+			to = m
+		}
+	}
+	if !variant.Exists() && (model.Type != gjson.String || to == model.String()) {
+		return ""
+	}
+	var parts []string
+	sel.ForEach(func(k, v gjson.Result) bool {
+		switch k.String() {
+		case "model":
+			if model.Type == gjson.String {
+				parts = append(parts, k.Raw+":"+jsonText(to))
+				return true
+			}
+		case "variant":
+			if e := v.String(); v.Type == gjson.String && !effort.Exists() && slices.Contains(ombVariants, e) {
+				parts = append(parts, `"effort":`+jsonText(e))
+			}
+			return true
+		}
+		parts = append(parts, k.Raw+":"+v.Raw)
+		return true
+	})
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
 // ombChoice is sel, a model choice's raw JSON object, as the
 // OpenAI-compatible engine takes it, with its members in their order; ""
 // when it isn't on magpie's engine or needs no change.
@@ -157,10 +220,10 @@ func jsonText(s string) string {
 }
 
 // ombBotsFixed is raw, OpenMausBot's file named name, with every model
-// choice on magpie's engine as its OpenAI-compatible driver takes it, the
+// choice as fix has it (ombChoice, ombClaudeChoice: "" for no change), the
 // rest byte for byte as it was; nil when nothing changes, or when raw
 // can't be read as that file (unknown, so left alone).
-func ombBotsFixed(name string, raw []byte, api []string, moved map[string]string) []byte {
+func ombBotsFixed(name string, raw []byte, fix func(gjson.Result) string) []byte {
 	if !json.Valid(raw) {
 		return nil
 	}
@@ -240,7 +303,7 @@ func ombBotsFixed(name string, raw []byte, api []string, moved map[string]string
 	// from the end, so each Index still points where it did
 	for i := len(sels) - 1; i >= 0; i-- {
 		s := sels[i]
-		with := ombChoice(s, api, moved)
+		with := fix(s)
 		if with == "" || s.Index <= 0 || !bytes.Equal(raw[s.Index:s.Index+len(s.Raw)], []byte(s.Raw)) {
 			continue
 		}
@@ -254,8 +317,7 @@ func ombBotsFixed(name string, raw []byte, api []string, moved map[string]string
 }
 
 // ombBotsWanted is each of OpenMausBot's bot files in dir that has a
-// choice to move to magpie's engine at path, as it is to be written; none
-// while that engine isn't OpenAI-compatible. A file that can't be read or
+// choice to move to magpie's engine at path, as its current driver takes it. A file that can't be read or
 // parsed is left out.
 type ombBotChange struct {
 	name, target string
@@ -265,14 +327,15 @@ type ombBotChange struct {
 }
 
 func ombBotsWanted(path, dir string) []ombBotChange {
-	if ombDriver(path) != ombAPIDriver {
+	driver := ombDriver(path)
+	if driver != ombAPIDriver && driver != "claudeAgent" {
 		return nil
 	}
-	api := ombSaved(path)
-	if len(api) == 0 {
+	listed := ombSaved(path)
+	if len(listed) == 0 {
 		return nil
 	}
-	var moved map[string]string
+	var fix func(gjson.Result) string
 	var out []ombBotChange
 	for _, name := range ombBotFiles {
 		f := filepath.Join(dir, name)
@@ -288,10 +351,16 @@ func ombBotsWanted(path, dir string) []ombBotChange {
 		if err != nil || !bytes.Contains(raw, []byte(`"`+magpieID+`"`)) {
 			continue
 		}
-		if moved == nil {
-			moved = ombMovedModels()
+		if fix == nil {
+			if driver == ombAPIDriver {
+				moved := ombMovedModels()
+				fix = func(s gjson.Result) string { return ombChoice(s, listed, moved) }
+			} else {
+				back := ombBackModels()
+				fix = func(s gjson.Result) string { return ombClaudeChoice(s, listed, back) }
+			}
 		}
-		if b := ombBotsFixed(name, raw, api, moved); b != nil {
+		if b := ombBotsFixed(name, raw, fix); b != nil {
 			out = append(out, ombBotChange{name: f, target: target, info: info, before: sha256.Sum256(raw), body: b})
 		}
 	}
@@ -361,11 +430,12 @@ func (s *ombSeen) forget() { s.mu.Lock(); s.key = ""; s.mu.Unlock() }
 // ombBotsPending says a bot's choice in dir is still to be moved to
 // magpie's engine at path.
 func ombBotsPending(path, dir string) bool {
-	if ombDriver(path) != ombAPIDriver {
+	driver := ombDriver(path)
+	if driver != ombAPIDriver && driver != "claudeAgent" {
 		return false
 	}
 	var key strings.Builder
-	key.WriteString(path + "\n" + strings.Join(ombSaved(path), "\n"))
+	key.WriteString(path + "\n" + driver + "\n" + strings.Join(ombSaved(path), "\n"))
 	for _, name := range ombBotFiles {
 		if st, err := os.Stat(filepath.Join(dir, name)); err == nil {
 			key.WriteString("\n" + name + " " + st.ModTime().Format(time.RFC3339Nano) + " " + strconv.FormatInt(st.Size(), 10))

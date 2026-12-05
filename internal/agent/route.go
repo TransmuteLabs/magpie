@@ -144,7 +144,8 @@ func buildVia(agent, prefix string) []Option {
 	// requests go to the first in magpie's order: another one when that
 	// one is paused, or when the agent is kept signed in to an account
 	// that isn't first (#1957, parkavenue9639: every codex/gpt-* read
-	// "A · via magpie" while each went to B). Asked once a provider.
+	// "A · via magpie" while each went to B). Asked once a provider. The
+	// note names it as the user named it (AccountShown).
 	firsts := map[string]string{}
 	firstUser := func(p provider.Provider) string {
 		a := p.Account
@@ -177,7 +178,7 @@ func buildVia(agent, prefix string) []Option {
 		}
 		note := e.Provider.Name + " · via magpie"
 		if a := e.Provider.Account; a != nil {
-			note = firstUser(*e.Provider) + " · via magpie"
+			note = e.Provider.AccountShown(firstUser(*e.Provider)) + " · via magpie"
 		}
 		o.Note, o.Icon, o.Group = note, e.Provider.Icon, e.Provider.Name
 		o.Free, o.Rate, o.RateWas, o.own = e.Free, e.Rate, e.RateWas, own[e.Provider.ID]

@@ -148,7 +148,7 @@ func RefreshReport(ctx context.Context, provider, user string, now time.Time) []
 	if ctx.Err() != nil {
 		return nil
 	}
-	return quotaReport(ctx, subs, plans, balances, now)
+	return quotaReport(ctx, subs, withKeyNames(plans), withKeyNames(balances), now)
 }
 
 // refreshCards is RefreshUsage, with the cards it read: only the asked

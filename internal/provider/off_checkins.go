@@ -58,11 +58,11 @@ func OffCheckinsContext(ctx context.Context) []SubscriptionQuota {
 				c.legacy.moveHistory(st)
 			}
 			if r, ok := st[a.key]; ok {
-				r.User, r.By = a.User, c.by
+				r.User, r.By, r.Name = a.User, c.by, checkinName(a.provider, a.User)
 				q.Checkin = &r
 			}
 			qs = append(qs, q)
 		}
 	}
-	return InProviderOrderContext(ctx, qs)
+	return withAccountNamesContext(ctx, InProviderOrderContext(ctx, qs))
 }

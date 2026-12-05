@@ -168,7 +168,13 @@ func CachedCardsContext(ctx context.Context, now time.Time) []SubscriptionQuota 
 	c.Lock()
 	data := c.data
 	c.Unlock()
-	subs := visibleQuotasContext(ctx, withAccountReadings(ctx, data))
+	var kept []SubscriptionQuota
+	if data == nil {
+		kept = keptCards(ctx)
+	} else {
+		kept = withAccountReadings(ctx, data)
+	}
+	subs := visibleQuotasContext(ctx, kept)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -194,6 +200,9 @@ func CachedCardsContext(ctx context.Context, now time.Time) []SubscriptionQuota 
 			balances = keptBalances
 		}
 	}
+	// named as each key is now first: a card read before a rename is
+	// still its key's, which withKeyReadings finds by the name
+	plans, balances = withKeyNames(plans), withKeyNames(balances)
 	plans, balances = withKeyReadings(plans, ps, "plan"), withKeyReadings(balances, ps, "balance")
 	plans, subs = seatCards(plans, subs)
 	subs = WithImageLane(withAccountNamesContext(ctx, subs), now)

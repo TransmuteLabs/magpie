@@ -583,6 +583,15 @@ body.side-nav #nav button.can-fold[aria-expanded="true"] > .nav-fold { transform
 body.side-nav #prefs.can-fold[aria-expanded="true"] > .nav-fold { transform: rotate(-90deg); }
 body.side-nav #nav button.has-dot.can-fold::after { right: 28px; }
 @media (prefers-reduced-motion: reduce) { .nav-fold { transition: none !important; } }
+/* the Plugins group folds under its heading (pluginfold.js): the heading is
+   a button as wide as the sidebar, with a chevron after its word only while
+   the group is folded, and the group's pages away */
+body.side-nav #nav.pp-shut > button[data-grouped] { display: none; }
+body.side-nav #nav .nav-gl-fold { display: flex; align-items: center; gap: 2px; width: 100%; height: auto; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; font: inherit; letter-spacing: inherit; color: inherit; text-align: left; white-space: nowrap; transition: color .15s ease; }
+body.side-nav #nav .nav-gl-fold:active { transform: none; }
+@media (hover: hover) and (pointer: fine) { body.side-nav #nav .nav-gl-fold:hover { color: var(--fg-2); } }
+.nav-gl-chev { display: flex; flex: none; opacity: 0; visibility: hidden; transition: opacity .15s ease, visibility 0s .15s; }
+.nav-gl-fold[aria-expanded="false"] > .nav-gl-chev { opacity: 1; visibility: visible; transition: opacity .15s ease; }
 /* the open page's tabs, under it on a thin line */
 .nav-sub { position: relative; display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 16px; padding-left: 8px; }
 .nav-sub.moving { overflow: hidden; }
@@ -1036,6 +1045,9 @@ body.panel .ag-fix span { display: none; }
 body.panel .ag-fix.ag-restart { position: static; width: auto; height: 18px; padding: 0 5px; background: color-mix(in srgb, var(--amber) 13%, transparent); color: var(--amber); box-shadow: none; }
 body.panel .ag-fix.ag-restart:hover { filter: none; background: color-mix(in srgb, var(--amber) 22%, transparent); }
 .row.drifted .field[data-key="model"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--drift) 38%, transparent); }
+/* Pi's subagent pick on a model magpie stopped giving it, which a sync
+   took off until it is back (kimisub.js): the same quiet ring */
+.field.gone { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--drift) 38%, transparent); }
 
 /* the line over each kind of folded agent: hidden by hand, or nothing set */
 .agent-fold-cap { padding: 8px 11px 2px; font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); letter-spacing: .02em; border-top: 1px solid var(--line-2); }
@@ -1062,15 +1074,16 @@ body.window .agent-fold-cap { padding: 10px 14px 3px; }
 #agents > .row.dragging { transition: none; }
 /* a provider on is moved as an agent is (#499): its logo is the handle,
    the grip in its margin drawn only with the pointer on the row */
-#providers > .row .pv-handle { position: relative; }
-#providers > .row .pv-handle::before { content: ""; position: absolute; left: -7px; top: 50%; width: 6px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s; }
-#providers > .row:is(:hover, .dragging) .pv-handle::before { opacity: 1; }
+#providers > .row .pv-handle, .pv-glist > .row .pv-handle { position: relative; }
+#providers > .row .pv-handle::before, .pv-glist > .row .pv-handle::before { content: ""; position: absolute; left: -7px; top: 50%; width: 6px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s; }
+#providers > .row:is(:hover, .dragging) .pv-handle::before, .pv-glist > .row:is(:hover, .dragging) .pv-handle::before { opacity: 1; }
 /* apart: Safari before 15.4 drops a whole selector list with :focus-visible in it */
 #providers > .row .pv-handle:focus-visible::before { opacity: 1; }
-#providers.sorting { user-select: none; -webkit-user-select: none; }
-#providers.sorting > .row { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
-#providers.sorting .pv-handle { cursor: var(--grabbing); }
-#providers > .row.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
+.pv-glist > .row .pv-handle:focus-visible::before { opacity: 1; }
+#providers.sorting, .pv-glist.sorting { user-select: none; -webkit-user-select: none; }
+#providers.sorting > .row, .pv-glist.sorting > .row { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
+#providers.sorting .pv-handle, .pv-glist.sorting .pv-handle { cursor: var(--grabbing); }
+#providers > .row.dragging, .pv-glist > .row.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 
 .pop.row-menu { width: auto; min-width: 176px; max-height: none; overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--line); display: grid; gap: 1px; }
 .row-menu .rm-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; font-size: 12.5px; text-align: left; cursor: default; outline: none; }
@@ -1586,6 +1599,12 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .kpi .kpi-pick svg { flex: none; }
 .kpi .kpi-pick:hover, .kpi .kpi-pick.open { background: var(--pill); color: var(--fg-2); }
 .kpi .kpi-pick:hover > span, .kpi .kpi-pick.open > span { color: inherit; }
+/* the models a cost couldn't price, a click away from setting a price
+   (unpricedPick): the line as it was, underlined */
+.kpi small .kpi-unpriced { max-width: 100%; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 2px; transition: color .12s ease; }
+.usage-cost .unpriced.pick { text-decoration: underline dotted; text-underline-offset: 2px; transition: color .12s ease; }
+.kpi small .kpi-unpriced.open, .usage-cost .unpriced.pick.open { color: var(--fg-2); }
+@media (hover: hover) and (pointer: fine) { .kpi small .kpi-unpriced:hover, .usage-cost .unpriced.pick:hover { color: var(--fg-2); } }
 .chart { position: relative; margin-top: 8px; padding: 12px 14px 8px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; flex: none; }
 .chart .peak { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; text-align: right; margin: 0 0 5px; }
 .chart .bars { display: flex; align-items: flex-end; gap: 3px; height: 72px; border-bottom: 1px solid var(--line-2); }
@@ -2552,7 +2571,6 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
 /* the meter's rest as a ring's, which the card's ground would otherwise
    swallow in the light look */
 .pc-track { background: color-mix(in srgb, var(--fg) 9%, transparent); }
-.pq-compact[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
 .pq-ring { display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer; }
 .pq-dial { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--fg-2) calc(var(--p) * 1%), color-mix(in srgb, var(--fg) 9%, transparent) 0); }
 /* the time gone by on a ring: the same tick, across the ring at its
@@ -3106,6 +3124,23 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .action-confirm .confirm-names li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-providers .pv-none { margin: 18px 2px; }
 #view-providers .off-head .fold:disabled { cursor: default; opacity: 1; }
+/* the user's own groups (#7230, pvgroups.js): each a header as Turned off's,
+   its name, how many, the chevron, and a ⋯ for Rename and Delete shown
+   with the pointer on it (always on a touch screen); its card under it */
+#pvGroups { display: contents; }
+#view-providers .pv-ghead { gap: 2px; }
+#view-providers .pv-ghead .fold { min-width: 0; }
+#view-providers .pv-ghead .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#view-providers .pv-ghead .fold svg { transition-timing-function: cubic-bezier(.23, 1, .32, 1); }
+#view-providers .pv-ghead .rename-in { flex: 0 1 220px; min-width: 0; height: 24px; padding: 0 7px; font-size: 12.5px; }
+#view-providers .pv-gmore { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; color: var(--faint); transition: background .12s ease, color .12s ease, opacity .12s ease; }
+#view-providers .pv-gmore.open { background: var(--pill); color: var(--muted); }
+@media (hover: hover) and (pointer: fine) {
+  #view-providers .pv-gmore:hover { background: var(--pill); color: var(--muted); }
+  #view-providers .pv-ghead:not(:hover, :focus-within) .pv-gmore:not(.open) { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { #view-providers .pv-ghead .fold svg { transition: none; } }
+#view-providers .pv-sel .pv-move { flex: none; }
 @media (max-width: 520px) { #view-providers .pv-q { flex: 1 1 100%; } }
 /* the Models head folds the list away: the label, how many, then the chevron (the owner, 12-02: 带旋转的 icon 放在文字后面) */
 .fold { display: inline-flex; align-items: center; gap: 5px; margin-left: -6px; padding: 3px 6px; border-radius: 6px; color: var(--faint); transition: background .12s, color .12s; }
@@ -3498,6 +3533,8 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc .key-rest-line .key-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .acc .key-rest-line .key-spend-next { color: var(--muted); background: var(--pill-hover); }
 .acc .key-rest-line .key-unrest { flex: none; white-space: nowrap; }
+.acc .key-rest.off { color: var(--red); background: var(--red-soft); }
+.row .sub .acct-off { color: var(--red); }
 /* the vendor's words are read whole (Zhenbao TONG: agy's "Individual
    quota reached …" cut at "rea…", its reset with it). Where there is
    hover they rest out of sight with what the rest means and what Try now
@@ -3967,8 +4004,12 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    word, apart from the filled "sponsored" */
 .badge.deprecated { background: transparent; color: var(--amber); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 45%, transparent); }
 /* its vendor may suspend the account (riskmark.js): a quiet grey word with
-   an amber dot, its why on hover */
-.badge.risk { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; }
+   an amber dot, its why in a popover on a click or tap */
+.badge.risk { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; cursor: pointer; transition: color .12s ease; }
+@media (hover: hover) and (pointer: fine) { .badge.risk:hover { color: var(--fg-2); } }
+.badge.risk.open { color: var(--fg-2); }
+.badge.risk:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pop.risk-note { width: auto; max-width: min(320px, calc(100vw - 16px)); max-height: none; display: block; padding: 9px 12px; border: 1px solid var(--line); font-size: 12px; line-height: 1.5; color: var(--fg); white-space: normal; text-transform: none; letter-spacing: normal; }
 .badge.risk::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--amber); margin-right: 4px; vertical-align: 1px; }
 .row.pref .name .badge.risk { margin-left: 6px; vertical-align: 1px; }
 /* a vendor's status page says its API is affected (#971): a button, its

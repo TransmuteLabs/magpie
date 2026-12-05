@@ -5827,6 +5827,10 @@ Paseo reads its model list when its daemon starts. Restart Paseo's daemon.
 
 No. magpie adds and removes only entries whose description ends via magpie; yours come first and keep their place.
 
+### I use Codex in Paseo, or Claude is off there. Where are magpie's models?
+
+magpie writes them into Paseo's Claude Code model menu alone. If Claude is turned off in Paseo, magpie's row for Paseo says so and leaves it off: turn Claude on in Paseo to use them. Paseo's Codex lists what Codex itself lists, so connect Codex on magpie's Agents page and Paseo's Codex menu has magpie's models too.
+
 More agents on the same models: [Models in Claude Code](https://usemagpie.ai/docs/claude-code-models), [T3 Code on any model](https://usemagpie.ai/docs/t3-code) and [Craft Agents on any model](https://usemagpie.ai/docs/craft-agents). Something fails? See [Fixing common errors](https://usemagpie.ai/docs/troubleshooting), or ask on [Discord](https://discord.gg/vGSnD3ZKQF).
 
 ---
@@ -8490,7 +8494,7 @@ A 1M model is marked `[1m]`. A model id OpenMausBot wouldn't take is left out, s
 
 ### With no Claude Code installed
 
-A Claude endpoint runs the claude CLI, so without it OpenMausBot says "claude CLI not found". When OpenMausBot has no claude to run, magpie writes the engine as OpenMausBot's own OpenAI-compatible one instead: driver openai-compat, the gateway's `/v1` as its url, magpie's key, and every magpie model in managedModels. Nothing needs installing. A Claude endpoint magpie wrote before is switched over by the next sync; restart OpenMausBot when magpie's Agents page offers it.
+A Claude endpoint runs the claude CLI, so without it OpenMausBot says "claude CLI not found". When OpenMausBot has no claude to run, magpie writes the engine as OpenMausBot's own OpenAI-compatible one instead: driver openai-compat, the gateway's `/v1` as its url, magpie's key, and every magpie model in managedModels. Nothing needs installing. A Claude endpoint magpie wrote before is switched over by the next sync; restart OpenMausBot when magpie's Agents page offers it. A claude path you set on the magpie engine itself (its cli) always counts and is kept. When magpie finds a claude again, on PATH, in OpenMausBot's own tools folder or set on OpenMausBot's Claude engine, the magpie engine goes back to being a Claude endpoint, and your bots' models with it; restart OpenMausBot when the Agents page offers it.
 
 ## The default fleet stays
 
@@ -9440,6 +9444,8 @@ magpie model prices                                       # every model you pric
 ## Calls with no price
 
 A call with no price is left out of a total's cost, never counted as free. The Usage page says how many calls it couldn't price beside the sum (3 unpriced, say), and `magpie usage` says so after its totals. magpie doesn't guess a variant's price from a similar name: `-auto`, `-max` and `-fast` can each cost differently, so give it one with `magpie model price`.
+
+Or price it in the app: click the count of unpriced models or calls under a cost, on the Overview or the Sessions tab, and pick a model, or use Set price… in a model row's … menu. That price counts for the model from every provider that has no price of its own for it, past calls included.
 
 ## Claude Code's status line
 
@@ -11567,6 +11573,23 @@ When the provider’s `api` is the API of a vendor magpie has a preset for (`htt
 When your plugin sits in front of Anthropic’s or OpenAI’s own API, which runs the hosted web search tool itself, set `searches: true` on the provider in the `config` hook. A client’s web search (Claude Code’s WebSearch, Codex’s `web_search`) then reaches your `fetch` as it was sent, on the provider’s Anthropic or Responses models, rather than going through magpie’s own search. Its Chat models are unaffected. magpie doesn’t search with it for other models by itself, but it can be named as the searcher in Settings.
 
 When only some of your provider’s models run the web search tool, mark those models instead: `searchTool: true` on the model, in the `config` hook or on the `models` hook’s list. A client’s web search to a marked model reaches your `fetch` as it was sent on the model’s Anthropic or Responses API (its `npm` or `also`); the other models, and chat completions, keep magpie’s search. magpie can also search with a marked model for other models.
+
+### An upstream that wants the agent’s request as sent
+
+When your plugin forwards to a service that checks what the agent sends (Claude Code’s headers, its `?beta=true`, the body’s exact bytes), set `passthrough: true` on the provider in the `config` hook:
+
+```
+cfg.provider["acme"] = { ...cfg.provider["acme"], passthrough: true }
+```
+
+A request sent to the provider in the agent’s own API (Claude Code’s Messages to your Anthropic models, Codex’s Responses to your Responses models) then reaches your `fetch` as the agent sent it:
+
+- the body’s bytes, with only `model` renamed to your model’s name: no keys reordered, nothing added or dropped;
+- the agent’s query, `?beta=true` included;
+- the agent’s headers, `User-Agent`, `anthropic-beta`, `x-app` and `x-stainless-*` among them, but never its key to magpie, its cookies or `X-Forwarded-*`;
+- the headers about who asked, as without it.
+
+The reply goes back to the agent as your `fetch` returns it; magpie only reads its usage. A request magpie has to change goes as usual: one that masking changed, one a gateway hook or middleware changed, one in another API than the agent’s, and Gemini’s.
 
 ### A decision API (System One)
 

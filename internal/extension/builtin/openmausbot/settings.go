@@ -79,6 +79,9 @@ type SettingsOptions struct {
 	Key              string
 	SelectModels     func(driver, inheritedCLI string) (useAPI bool, models []string)
 	OwnsDefaultFleet bool
+	SavedClaude      string
+	LastCLI          string
+	Remember         func(claude, cli string)
 }
 
 func PlanSettings(options SettingsOptions, settings sdk.ActionSettings) (sdk.AgentPlan, bool, error) {
@@ -229,16 +232,56 @@ func mergeEngine(options SettingsOptions, useAPI bool, models []string, cli, cur
 	}
 	var have map[string]json.RawMessage
 	if json.Unmarshal([]byte(current), &have) != nil || have == nil {
+		if !useAPI && options.Remember != nil {
+			options.Remember("", cli)
+		}
 		return want, nil
 	}
 	var oldDriver string
 	if json.Unmarshal(have["driver"], &oldDriver) != nil || oldDriver != driver {
-		for key := range have {
-			switch key {
-			case "displayName", "accentColor", "icon", "enabled", "hidden":
-			default:
-				delete(have, key)
+		appearance := map[string]json.RawMessage{}
+		for _, key := range []string{"displayName", "accentColor", "icon", "enabled", "hidden"} {
+			if value, ok := have[key]; ok {
+				appearance[key] = value
 			}
+		}
+		if oldDriver == "claudeAgent" && useAPI && options.Remember != nil {
+			kept, err := claudePreimage(have)
+			if err != nil {
+				return nil, err
+			}
+			options.Remember(kept, options.LastCLI)
+		}
+		have = appearance
+		if oldDriver == APIDriver && !useAPI {
+			var saved map[string]json.RawMessage
+			if json.Unmarshal([]byte(options.SavedClaude), &saved) == nil && saved != nil {
+				for key, value := range appearance {
+					saved[key] = value
+				}
+				have = saved
+			}
+		}
+	}
+	if !useAPI {
+		var theirs map[string]json.RawMessage
+		if json.Unmarshal(have["config"], &theirs) == nil {
+			var named string
+			if json.Unmarshal(theirs["cli"], &named) == nil && named != "" &&
+				named != options.LastCLI && named != cli {
+				config["cli"] = named
+				cli = options.LastCLI
+			} else if cli == "" && named != "" {
+				delete(theirs, "cli")
+				body, err := json.Marshal(theirs)
+				if err != nil {
+					return nil, err
+				}
+				have["config"] = body
+			}
+		}
+		if options.Remember != nil {
+			options.Remember("", cli)
 		}
 	}
 	var theirs map[string]any
@@ -268,4 +311,30 @@ func mergeEngine(options SettingsOptions, useAPI bool, models []string, cli, cur
 		return edit.MergeJSONObjects(have, replacement, []string{"environment"}), nil
 	}
 	return edit.MergeJSONObjects(have, replacement, nil), nil
+}
+
+// claudePreimage retains user settings across driver changes. The model
+// catalog and gateway credentials are regenerated when Claude returns.
+func claudePreimage(engine map[string]json.RawMessage) (string, error) {
+	for _, section := range []string{"config", "environment"} {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(engine[section], &fields) != nil {
+			delete(engine, section)
+			continue
+		}
+		if section == "config" {
+			delete(fields, "endpointModels")
+		} else {
+			for _, key := range routingEnvironment {
+				delete(fields, key)
+			}
+		}
+		body, err := json.Marshal(fields)
+		if err != nil {
+			return "", err
+		}
+		engine[section] = body
+	}
+	body, err := json.Marshal(engine)
+	return string(body), err
 }

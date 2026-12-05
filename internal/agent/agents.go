@@ -187,7 +187,7 @@ func codexAppRoute() (route string, out, known bool) {
 		b.WriteString("magpie.requires_openai_auth=" + t["requires_openai_auth"] + "\n")
 	}
 	if out {
-		b.WriteString("out\n")
+		b.WriteString(provider.CodexRouteOut)
 	}
 	return b.String(), out, true
 }
@@ -824,6 +824,12 @@ func magpieProviderJSONOn(shape, catalog, gw, api string) any {
 				e["reasoning"] = true
 			}
 			e["variants"] = openCodeModelVariants(m, api)
+			// each model on its own API: one not on the provider's names
+			// its package, models.dev's per-model provider.npm, which
+			// OpenCode 2 reads as the model's package (migrate.ts)
+			if own := openCodeAPIOf(m, api); api == openCodeEach && own != "" {
+				e["provider"] = map[string]any{"npm": openCodePackages[own]}
+			}
 			// OpenCode counts a session's cost by it, in USD per million
 			// tokens (models.dev's cost; OpenCode 2.0.25 reads input,
 			// output, cache_read, cache_write), and counted 0 without it
@@ -2057,7 +2063,8 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	}
 	if id == "pi" {
 		was, made := at.key(id+".subagent.was"), at.key(id+".subagent.made")
-		pickSubagent := func(value string) error {
+		subGone := at.key(id + ".subagent.gone")
+		pickSubagent := func(value string, expected *string) error {
 			live := viaExt()
 			files := []extension.LinkedActionFile{settingsFile, catalogFile}
 			if live {
@@ -2072,7 +2079,11 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					return sdk.AgentPlan{}, extension.ErrActionChanged
 				}
 				current := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(config.Body)))
-				wasVia := piOnMagpie(current.Get(piSubagentKey).String())
+				prior := current.Get(piSubagentKey).String()
+				if expected != nil && prior != *expected {
+					return sdk.AgentPlan{}, extension.ErrActionChanged
+				}
+				wasVia := strings.HasPrefix(prior, magpieID+"/")
 				saved := peek(was, made)
 				if model == "" && wasVia {
 					model = saved[was]
@@ -2080,7 +2091,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				nextVia := piOnMagpie(model)
 				selection := builtinpi.SubagentSelection{Model: model, RemoveSection: model == "" && saved[made] == "1"}
 				if nextVia && !wasVia {
-					updates[was] = current.Get(piSubagentKey).String()
+					updates[was] = prior
 					if !current.Get("subagents").Exists() {
 						updates[made] = "1"
 					}
@@ -2126,7 +2137,38 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			}
 			return nil
 		}
-		a.Fields = append(a.Fields, piSubagentField(dir, path, pickSubagent, options))
+		subagent := piSubagentField(dir, path, func(value string) error {
+			if err := pickSubagent(value, nil); err != nil {
+				return err
+			}
+			forget(subGone)
+			return nil
+		}, options)
+		subagent.Gone = func() string { return piSubagentGoneLoad(subGone).Pick }
+		a.Fields = append(a.Fields, subagent)
+		// a subagent model Pi is no longer given makes pi-subagents refuse
+		// every run: the sync takes it off, and puts it back once Pi has
+		// it again (piSubagentSynced)
+		catalogSync, rename := a.Sync, a.RenameRefs
+		a.Sync = func() error {
+			if err := catalogSync(); err != nil {
+				return err
+			}
+			offered := magpieOffered(modelsPath)
+			if viaExt() {
+				// pi-magpie's live list, as the gateway gives it Pi
+				ms := sharedModels(id)
+				offered = offeredSet(len(ms), func(i int) string { return ms[i].ID })
+			}
+			return piSubagentSynced(a, offered, options, subGone, pickSubagent)
+		}
+		a.RenameRefs = func(from, to string) (bool, error) {
+			changed, err := rename(from, to)
+			if err == nil {
+				piSubagentGoneRename(subGone, from, to)
+			}
+			return changed, err
+		}
 		a.Fields = append(a.Fields, piSubagentEffortField(at, id, dir, settingsFile))
 		a.Fields = append(a.Fields, piProtocolField(at, modelsPath, func(chosen string) error {
 			return pickPiProtocol(at, dir, modelsPath, key, viaExt, renderExtension, chosen)

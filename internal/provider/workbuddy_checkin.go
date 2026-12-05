@@ -103,12 +103,15 @@ func wbCheckinDay(t time.Time) string { return t.In(beijing).Format("2006-01-02"
 type WorkBuddyCheckin struct {
 	Operation *CheckinOperationReceipt `json:"operation,omitempty"`
 	User      string                   `json:"user,omitempty"` // as listed now; never kept
-	Day       string                   `json:"day"`
-	At        time.Time                `json:"at"`
-	Outcome   string                   `json:"outcome"`
-	Credit    float64                  `json:"credit,omitempty"`
-	Streak    int                      `json:"streak,omitempty"`
-	Msg       string                   `json:"msg,omitempty"`
+	// Name is User by the name the user gave it (checkinName), "" for
+	// none; never kept.
+	Name    string    `json:"name,omitempty"`
+	Day     string    `json:"day"`
+	At      time.Time `json:"at"`
+	Outcome string    `json:"outcome"`
+	Credit  float64   `json:"credit,omitempty"`
+	Streak  int       `json:"streak,omitempty"`
+	Msg     string    `json:"msg,omitempty"`
 	// ValidUntil is a campaign's end, or when a plugin said its vendor's
 	// day turns (auth.checkin's until), when the answer must be checked
 	// again, even if the Beijing day hasn't changed; on a failure, the
@@ -475,7 +478,7 @@ func WorkBuddyCheckins() []WorkBuddyCheckin {
 		key := wbCheckinKey(a)
 		if r, ok := st[key]; ok && a.On && !listed[key] {
 			listed[key] = true
-			r.User = a.User
+			r.User, r.Name = a.User, checkinName(cmp.Or(a.card, a.site.id), a.User)
 			out = append(out, r)
 		}
 	}
@@ -590,7 +593,7 @@ func markCheckinsWithOff(qs []SubscriptionQuota, on []checkinCard, st map[string
 		}
 		out[i].Checkins, out[i].CheckinBy, out[i].CheckinOff, out[i].CheckinKey = true, by, off[a.key], a.key
 		if r, ok := st[a.key]; ok {
-			r.User, r.By = a.User, by
+			r.User, r.By, r.Name = a.User, by, checkinName(a.card, a.User)
 			out[i].Checkin = &r
 		}
 	}

@@ -89,9 +89,17 @@ type Settings struct {
 	// NoSavings keeps what the routing groups saved off the window's
 	// sidebar, the tray panel and the Routing groups page (chen on
 	// Discord, 12-04, who runs the web GUI and found the cards in the
-	// way); the sidebar card's × sets it too. Off means shown, as magpie
-	// opens (52346d8107).
+	// way): Settings › General's Routing savings. Off means shown, as
+	// magpie opens (52346d8107). Turned off, then on, it brings back the
+	// small cards too (NoSavingsCard).
 	NoSavings bool `json:"noSavings,omitempty"`
+	// NoSavingsCard keeps the small cards of it, the sidebar's and the
+	// tray panel's line, away and leaves the Routing groups page's panel
+	// as it is: a small card's × (chen, 12-05, who closed the sidebar's
+	// and wanted the page's kept). Set by /api/settings/savings only;
+	// Routing savings turned On clears it. Before it, the × set
+	// NoSavings, and a settings.json from then keeps both away.
+	NoSavingsCard bool `json:"noSavingsCard,omitempty"`
 	// Contrast is Increase contrast, as the system's: darker text, edges
 	// that read at 3:1 and plainer selection, for low vision
 	// (usrname1833 on Discord). "" follows the system's
@@ -1334,6 +1342,18 @@ type Settings struct {
 	// PluginPageOrder is how the sidebar lists the plugins' pages, by page
 	// key, as they were dragged there; a page it doesn't name follows.
 	PluginPageOrder []string `json:"pluginPageOrder,omitempty"`
+	// PluginPagesFolded folds the sidebar's Plugins group, the plugins'
+	// own pages, under its heading (chen on Discord, 12-05). Kept here,
+	// not in the browser, so it holds over an update (a Docker image
+	// pulled again on the same /config) and in another browser.
+	PluginPagesFolded bool `json:"pluginPagesFolded,omitempty"`
+	// ProviderGroups are the groups the user made on the Providers page to
+	// tidy a long list (#7230), each folded or open as it was left. They
+	// change how that page shows the list and nothing else: routing, the
+	// providers' ids and the order they are tried in never read them.
+	// Kept here, not in the browser, so every browser (Docker's GUI opened
+	// from several) and a new image on the same /config show them alike.
+	ProviderGroups []ProviderGroup `json:"providerGroups,omitempty"`
 	// PanelUsageHidden are the subscriptions, by provider id, that the tray
 	// panel's Allowances tab leaves out (H20 on Discord). It is what the
 	// panel shows, nothing more: routing, caps, the Usage page and the menu
@@ -2786,6 +2806,16 @@ func lockGatewayRetention() (func(), error) {
 		return nil, errors.New("could not lock gateway retention policy")
 	}
 	return unlock, nil
+}
+
+// ProviderGroup is one of the user's groups on the Providers page: a name,
+// the providers in it by id (one provider is in one group at most), and
+// whether it is folded under its heading.
+type ProviderGroup struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Members []string `json:"members,omitempty"`
+	Folded  bool     `json:"folded,omitempty"`
 }
 
 // SessionReads is the user's answer to which agents' session files magpie

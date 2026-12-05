@@ -57,7 +57,7 @@ func InProviderOrderContext(ctx context.Context, qs []SubscriptionQuota) []Subsc
 func Allotted(ctx context.Context) []SubscriptionQuota {
 	plans, subs := seatCards(PlanQuotas(ctx), SubscriptionUsage(ctx))
 	subs = ValidateSubscriptionQuotas(ctx, withAccountNamesContext(ctx, subs))
-	return append(subs, plans...)
+	return append(subs, withKeyNames(plans)...)
 }
 
 func quotas(ctx context.Context) (subs, plans, balances []SubscriptionQuota) {
@@ -68,7 +68,8 @@ func quotas(ctx context.Context) (subs, plans, balances []SubscriptionQuota) {
 	go func() { p <- PlanQuotas(ctx) }()
 	go func() { r <- RemoteCards(ctx) }()
 	plans, subs = seatCards(<-p, SubscriptionUsage(ctx))
-	subs, balances = WithImageLane(withAccountNamesContext(ctx, subs), time.Now()), <-b
+	subs, balances = WithImageLane(withAccountNamesContext(ctx, subs), time.Now()), withKeyNames(<-b)
+	plans = withKeyNames(plans)
 	// a remote magpie's cards, each after this computer's of its kind
 	for _, q := range <-r {
 		switch q.Kind {
@@ -232,7 +233,7 @@ func KeptQuotaReportContext(ctx context.Context, now time.Time) []Quota {
 func ScopedQuotaReport(ctx context.Context, now time.Time, kept bool, allows func(context.Context, string, string) bool) []Quota {
 	if !kept {
 		subs, plans, balances := quotas(ctx)
-		return buildQuotaReport(ctx, subs, plans, balances, now, allows)
+		return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, allows)
 	}
 	cards := CachedCardsContext(ctx, now)
 	if ctx.Err() != nil {

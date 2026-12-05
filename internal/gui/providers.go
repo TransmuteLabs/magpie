@@ -1066,6 +1066,10 @@ type providersJSON struct {
 	// Movable are the built-in subscriptions a community plugin can run,
 	// deprecated in magpie itself: the add sheet marks them so
 	Movable []string `json:"movable,omitempty"`
+	// ProviderGroups are the user's own groups of this list (#7230,
+	// provgroups.go), for the page to draw it in them; nothing else here
+	// follows them
+	ProviderGroups []settings.ProviderGroup `json:"providerGroups,omitempty"`
 	// MovesTo is the plugin each of them goes to, for the add sheet's
 	// offer to install it before signing in
 	MovesTo map[string]string `json:"movesTo,omitempty"`
@@ -1391,7 +1395,7 @@ func providerInfoWithLoginsContext(ctx context.Context, p provider.Provider, ls 
 		}
 		key := restKey(k)
 		if r, ok := keyRestOf(key); ok {
-			out.KeyList[i].Rest = &provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: key, Probed: r.Probed, By: r.By, Error: r.Error, Rate: r.Rate}
+			out.KeyList[i].Rest = &provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: key, Probed: r.Probed, By: r.By, Vendor: r.Vendor, Error: r.Error, Rate: r.Rate}
 		} else if n, ok := limitNoticeOf(key); ok {
 			out.KeyList[i].Rest = noticeRest(n)
 		}
@@ -1870,7 +1874,7 @@ func keyModelRests(id string, ks []provider.KeyInfo, restKey func(provider.KeyIn
 	}
 	resting := map[string]bool{}
 	for _, r := range restsUnder(id) {
-		if add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Model: r.Model, Error: r.Error, Rate: r.Rate}) {
+		if add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Vendor: r.Vendor, Model: r.Model, Error: r.Error, Rate: r.Rate}) {
 			resting[r.Key] = true
 		}
 	}
@@ -1908,7 +1912,7 @@ func accountRests(id string) map[string][]provider.KeyRest {
 	resting := map[string]bool{}
 	for _, r := range restsUnder(id + "@") {
 		resting[r.Key] = true
-		add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Model: r.Model, Error: r.Error, Rate: r.Rate})
+		add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Vendor: r.Vendor, Model: r.Model, Error: r.Error, Rate: r.Rate})
 	}
 	for _, n := range limitNoticesUnder(id + "@") {
 		if !resting[n.Key] {
@@ -2069,7 +2073,9 @@ func providersStateContext(ctx context.Context) providersJSON {
 	}
 	cat, models := provider.CatalogGroupsContext(ctx)
 	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: models, Calls: []gateway.Call{}, Groups: []gwGroupJSON{}}
-	s.Gateway.LAN = settings.Shared().LAN || s.Gateway.OnNetwork
+	shared := settings.Shared()
+	s.Gateway.LAN = shared.LAN || s.Gateway.OnNetwork
+	s.ProviderGroups = shared.ProviderGroups
 	if s.Gateway.LAN {
 		s.Gateway.LANURLs = gateway.LANURLs()
 		s.Gateway.LANPublic = gateway.PublicURLs(s.Gateway.LANURLs)
@@ -4193,7 +4199,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			http.Error(rw, err.Error(), http.StatusGatewayTimeout)
 			return
 		}
-		writeJSON(rw, provider.WithWindowStartsOf(quotas, usage.Clock()))
+		writeJSON(rw, provider.WithWindowStartsOf(provider.NamedByContext(r.Context(), quotas), usage.Clock()))
 	})
 	// Switching the account an agent is signed in to, among those magpie
 	// remembers, and forgetting one.

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,4 +141,135 @@ func piSubagentEffortField(at place, id, dir string, file extension.LinkedAction
 			return static(piLevels...)
 		},
 	}
+}
+
+// A subagent model on magpie that magpie no longer gives Pi (its provider
+// deleted, turned off or renamed, the model deselected, a group gone) is
+// one pi-subagents refuses: 0.90.0 throws "Unknown subagent model" for a
+// model its registry (models.json, or pi-magpie's live list) doesn't have
+// before any request is made (src/runs/shared/model-resolution.js), so
+// every subagent run fails and no gateway fallback is ever asked (netube99
+// on X). Reseat moves the field when a provider is changed in magpie, but
+// any other way of losing the model left it there.
+//
+// So after the catalog sync, such a model is taken off: to the same model
+// from a provider magpie still gives Pi, else to the field's default (what
+// the user had before magpie's, else no key, which runs the subagents on
+// the lead's model). The pick is remembered (<id>.subagent.gone), shown on
+// the field (Gone), and put back once Pi is given that model again, while
+// the field still holds what the sync left. A pick of the user's since
+// forgets it. When magpie's list can't be read, nothing is taken off.
+
+// piSubagentGone is the subagent model a sync took off, and what it left.
+type piSubagentGone struct {
+	Pick string `json:"pick"`
+	Left string `json:"left,omitempty"`
+}
+
+func piSubagentGoneLoad(key string) piSubagentGone {
+	var g piSubagentGone
+	if raw := stashShared()[key]; raw != "" {
+		json.Unmarshal([]byte(raw), &g)
+	}
+	return g
+}
+
+func piSubagentGoneSave(key string, g piSubagentGone) {
+	v := ""
+	if g.Pick != "" {
+		b, _ := json.Marshal(g)
+		v = string(b)
+	}
+	stash(map[string]string{key: v})
+}
+
+// piSubagentGoneRename moves a remembered pick off a renamed provider.
+func piSubagentGoneRename(key, from, to string) {
+	g := piSubagentGoneLoad(key)
+	if g.Pick == "" {
+		return
+	}
+	if next, ok := renameRefList([]string{g.Pick}, from, to); ok && len(next) == 1 {
+		g.Pick = next[0]
+		piSubagentGoneSave(key, g)
+	}
+}
+
+// magpieOffered reads the models in Pi's published catalog. A missing or
+// unreadable catalog gives sync no basis for changing the subagent pick.
+func magpieOffered(modelsPath string) map[string]bool {
+	raw, ok := edit.GetJSON(modelsPath, "providers."+magpieID+".models")
+	if !ok {
+		return nil
+	}
+	var models []struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal([]byte(raw), &models) != nil {
+		return nil
+	}
+	return offeredSet(len(models), func(i int) string { return models[i].ID })
+}
+
+// piOfferedOne is v as offered keys it: magpie/<id> lowercased, its
+// thinking level off; "" for a value not on magpie's provider.
+func piOfferedOne(v string) string {
+	v = strings.ToLower(piBare(strings.TrimSpace(v)))
+	if !strings.HasPrefix(v, magpieID+"/") {
+		return ""
+	}
+	return v
+}
+
+// piSubagentSynced catches a's subagents' model up with offered, the
+// models Pi is given as magpie/<id> lowercased (nil: unknown); options is
+// what the field offers, mem the stash key of the pick taken off. It sets
+// the field through Pi's checked plan, so magpie's record follows and the
+// row reads no drift to set the gone model again.
+func piSubagentSynced(a *Agent, offered map[string]bool, options func(cur string) []Option, mem string, pick func(string, *string) error) error {
+	f := a.Field("subagent")
+	if f == nil || offered == nil {
+		return nil
+	}
+	cur := f.Get()
+	g := piSubagentGoneLoad(mem)
+	if g.Pick != "" && cur != g.Left {
+		// changed since, by the user or another program: theirs now
+		g = piSubagentGone{}
+		piSubagentGoneSave(mem, g)
+	}
+	if g.Pick != "" && offered[piOfferedOne(g.Pick)] {
+		if err := pick(g.Pick, &cur); err != nil {
+			return err
+		}
+		record(a.ID, f.Key, f.Get())
+		piSubagentGoneSave(mem, piSubagentGone{})
+		return nil
+	}
+	one := piOfferedOne(cur)
+	if one == "" || offered[one] {
+		return nil
+	}
+	if g.Pick == "" {
+		g.Pick = cur
+	}
+	left := ""
+	bare := piBare(cur)
+	if ref, ok := strings.CutPrefix(bare, magpieID+"/"); ok {
+		if o := sameModel(options(cur), ref, "pi"); o.Ref != "" && offered[piOfferedOne(o.Value)] {
+			left = o.Value + strings.TrimPrefix(cur, bare)
+		}
+	}
+	if err := pick(left, &cur); err != nil {
+		return err
+	}
+	g.Left = f.Get()
+	if f.owns(g.Left) {
+		record(a.ID, f.Key, "")
+	} else {
+		record(a.ID, f.Key, g.Left)
+	}
+	log.Printf("Pi subagents: %s is no longer given to Pi, now %s", cur, orDefault(g.Left))
+	piSubagentGoneSave(mem, g)
+	return nil
 }
