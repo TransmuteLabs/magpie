@@ -226,7 +226,9 @@ for (const engine of ["chromium", "webkit"]) {
     await click(editor.locator(".bar").getByRole("button", { name: await tr("Save"), exact: true }));
     await (await response).finished();
     const picks = business().find((entry) => entry.path === "/api/provider/accountmodels");
-    assert.deepEqual(picks.body, { id: "relay", account: next, allow: ["gpt-5.1", "model-other"] }, "pending model picks follow the same accepted slot");
+    assert.deepEqual(picks.body, {
+      id: "relay", account: next, allow: ["gpt-5.1", "model-other"], offered: ["gpt-5.1", "model-other"],
+    }, "pending model picks and their catalog snapshot follow the same accepted slot");
     await page.waitForFunction(() => document.querySelector("#modal").hidden);
     const save = business().find((entry) => entry.path === "/api/provider/save");
     assert.deepEqual(save.body.accountProxies, { [next]: "direct" }, "Save derives proxies on the accepted replacement fingerprint");

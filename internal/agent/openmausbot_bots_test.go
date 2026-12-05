@@ -391,7 +391,6 @@ func TestOpenMausBotStandaloneBotRepairRespectsSDKOwner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := syncHome(t)
-			stashHome(t)
 			ombHasClaude(t, true)
 			ombHeld(t, false)
 			ombRelay(t)
