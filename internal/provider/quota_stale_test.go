@@ -321,7 +321,7 @@ func TestQuotaStaleLaterWindowNotToldAgain(t *testing.T) {
 	}
 	later := mustTime(t, "2026-12-09T14:54:00+08:00")
 	at := mustTime(t, "2026-12-02T16:00:00+08:00")
-	noteCardHistory(card(at, 2, mustTime(t, "2026-12-02T20:30:00+08:00"), 8.4, later), at)
+	noteCardHistory(t.Context(), card(at, 2, mustTime(t, "2026-12-02T20:30:00+08:00"), 8.4, later), at)
 
 	reset7 := mustTime(t, "2026-12-08T09:30:00+08:00")
 	reset5 := mustTime(t, "2026-12-05T12:06:00+08:00")
@@ -329,7 +329,7 @@ func TestQuotaStaleLaterWindowNotToldAgain(t *testing.T) {
 	for m := 0; m <= 60; m += 10 {
 		at := mustTime(t, "2026-12-05T10:00:00+08:00").Add(time.Duration(m) * time.Minute)
 		last = card(at, 0.9, reset5, 40.5, reset7)
-		noteCardHistory(last, at)
+		noteCardHistory(t.Context(), last, at)
 	}
 	for _, w := range last[0].Windows {
 		want, reset := 40.5, reset7
