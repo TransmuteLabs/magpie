@@ -10206,6 +10206,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	var heldTail []byte
 	holdTail := false
 	var heldBody []byte
+	// a message_start that counts no prompt tells the request's estimate
+	// (start_usage.go): Grok Build reads the prompt from it alone
+	fill := startFillFor(proto, sse && gather == nil, body)
 	write := func(b []byte) (int, error) {
 		if wholeHold {
 			if len(heldBody)+len(b) <= 8<<20 {
@@ -10237,6 +10240,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		lines := b[:i+1]
 		if len(pending) > 0 {
 			lines = append(pending, lines...)
+		}
+		if fill != nil {
+			lines = fill.lines(lines)
 		}
 		_, err := w.Write(lines)
 		pending = append(pending[:0], b[i+1:]...)
@@ -13104,7 +13110,7 @@ func makeEncoder(proto provider.Protocol, w *sseWriter, r *Request) streamEncode
 	case provider.Gemini:
 		return &geminiEncoder{w: w, model: model}
 	}
-	return &anthropicEncoder{w: w, model: model}
+	return &anthropicEncoder{w: w, model: model, req: r}
 }
 
 func render(proto provider.Protocol, res Result, r *Request) []byte {
