@@ -879,7 +879,16 @@ left, used, and their trend at a glance):
     (`rates`, below). Two groups on the same WorkBuddy accounts, one of
     MiniMax M4 and one of DeepSeek Flash, are told different figures
     (chen on Discord: they were told the same). Since it reads the
-    vendor's own count of credits, use outside magpie counts too;
+    vendor's own count of credits, use outside magpie counts too. A
+    whole made of windows set aside (`creditParts`: WorkBuddy's Total
+    credits over its Credits, which renew, and Extra credits, which
+    don't) is the limit of what renews and only what is left of the
+    rest (`wholeCredits`), as an extra pool's limit is every package it
+    was ever given; the tooltip says so (chen in #help). When the
+    window says some of what is left ends before its reset
+    (`runsOutAt` before `resetsAt`, `runsOut`), the provider's line
+    says at least that many tokens run out first, and when (`lapsing`;
+    only each account's soonest batch is known, so it is a floor);
   - else its whole as the Usage page reckons it (`holds.tokens`,
     `usage.WithWindowHolds`) times the share left. That counts only
     what magpie routed, so use outside magpie makes it low, and the
@@ -939,17 +948,40 @@ The same answer has `rates`: by group, then provider, what a token of
 the group's models costs in the provider's credits (`groupRates`). Each
 model's price is its calls' credits over their input and output tokens
 on that provider (`usage.Record.Credits`, WorkBuddy's `usage.credit`)
-in those 14 days. Any call counts, whichever group asked for it, but
-only answered calls that said a cost, and at least `priceCalls` (3) of
-them. A model that cost nothing has no price. For a group of several
+since the account that answered it began its credit window this cycle
+(`creditStarts`, from the cards as last read, `provider.CachedCards`
+with `WithWindowStarts`: the window that stops the account, its
+`startsAt`; an account with no card goes by its provider's earliest),
+read back at most `priceDays` (35); in those 14 days when no start is
+known or fewer than `priceCalls` calls since it said a price (chen in
+#help: this cycle's price is what the vendor charges now). Any call
+counts, whichever group asked for it, but only answered calls that said
+a cost, and at least `priceCalls` (3) of them. A model that cost
+nothing has no price. With `fitCalls` (8) or more, the price is fitted
+by least squares through the origin to what a million of each kind of
+token costs (`spent.fit`: input with cache writes, output, cache reads,
+as chen fitted WorkBuddy's MiniMax M4 at 172.85, 691.39 and 10.37
+credits), and told at the group's own mix of them in the 14 days
+(`fit`): cache reads cost a few percent of an input token each, so a
+group whose input and output come with many of them pays more a token
+of those. The ratio stands when the kinds always come in one
+proportion, a price comes out below nothing or the fit's centred R² is
+under `fitR2` (0.95). For a group of several
 models, the price is a mix of its members' measured models, weighed by
 the group's own tokens on each in those days. A group that sent none
-yet weighs them alike. A model with no price is left out of the mix,
-and a provider with none of its models priced falls back to holds. The
+yet weighs them alike. A model with no price is left out of the mix.
+A group with none of its models priced on a provider some of whose
+calls said a price is told at the provider's average, every priced
+call's credits over their tokens together (`average`); with fewer than
+`priceCalls` such calls the rate's `perM` is 0 and the account is left
+out with why. A provider that prices its calls in credits is never told
+from holds, which would leave use outside magpie out (chen in #help);
+one whose calls never say a price keeps the holds fallback. The
 tooltip names the price, the models and how they were weighed.
 Beside it, `costs` is the same mix in US dollars at API prices (each
 answered call priced as the Usage page prices it, `usage.APICoster`),
-which turns a share-used plan's whole in money into tokens.
+which turns a share-used plan's whole in money into tokens. It reads
+the 14 days only, and is fitted to the group's mix the same way.
 
 The page asks for it as it asks for the savings (`askTokens`), with the
 same rule for drawing again. A group with neither line has none; Hide
