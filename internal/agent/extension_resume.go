@@ -120,53 +120,53 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 		!start.Active && before.Phase != "" && before.Phase != "disconnected" {
 		return nil, extension.ErrActionChanged
 	}
-	var namespace, enableGeneration, packageRevision, packageDirectory, address, key string
+	var address, key string
 	var managedLauncher []byte
-	if start.Active || packaged {
-		manager := extension.Default()
-		owner, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
+	// A stale legacy launcher must not become a plain PATH launch when a
+	// replacement descriptor took over while the old owner disconnected.
+	manager := extension.Default()
+	owner, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
+	if err != nil {
+		return nil, err
+	}
+	if start.Active && (owner.entry.Revision != before.PackageRevision || owner.config != before.ConfigVersion) {
+		return nil, extension.ErrActionChanged
+	}
+	if packaged {
+		resolved, err := manager.AgentExecutablePath(ctx, owner.entry, controller.item.Agent)
 		if err != nil {
 			return nil, err
 		}
-		if start.Active && (owner.entry.Revision != before.PackageRevision || owner.config != before.ConfigVersion) {
+		if resolved != start.Path {
 			return nil, extension.ErrActionChanged
 		}
-		if packaged {
-			resolved, err := manager.AgentExecutablePath(ctx, owner.entry, controller.item.Agent)
+	}
+	namespace, enableGeneration := manager.Namespace(), owner.entry.EnableGeneration
+	packageRevision, packageDirectory := owner.entry.Revision, owner.entry.Directory
+	if start.Active {
+		address = gateway.URL()
+		if controller.managesProfile() {
+			managedLauncher, err = controller.refreshManagedProfileKey(ctx, before, func() error {
+				if extension.Default().Namespace() != namespace {
+					return extension.ErrActionChanged
+				}
+				current, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
+				if err != nil {
+					return err
+				}
+				if current.entry.Revision != packageRevision || current.entry.Directory != packageDirectory ||
+					current.entry.EnableGeneration != enableGeneration || current.config != before.ConfigVersion {
+					return extension.ErrActionChanged
+				}
+				return nil
+			})
 			if err != nil {
 				return nil, err
 			}
-			if resolved != start.Path {
-				return nil, extension.ErrActionChanged
-			}
-		}
-		namespace, enableGeneration = manager.Namespace(), owner.entry.EnableGeneration
-		packageRevision, packageDirectory = owner.entry.Revision, owner.entry.Directory
-		if start.Active {
-			address = gateway.URL()
-			if controller.managesProfile() {
-				managedLauncher, err = controller.refreshManagedProfileKey(ctx, before, func() error {
-					if extension.Default().Namespace() != namespace {
-						return extension.ErrActionChanged
-					}
-					current, err := inspectAgentRuntime(ctx, manager, plugin, controller.item.Agent)
-					if err != nil {
-						return err
-					}
-					if current.entry.Revision != packageRevision || current.entry.Directory != packageDirectory ||
-						current.entry.EnableGeneration != enableGeneration || current.config != before.ConfigVersion {
-						return extension.ErrActionChanged
-					}
-					return nil
-				})
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				key, err = controller.launchKey(address)
-				if err != nil {
-					return nil, err
-				}
+		} else {
+			key, err = controller.launchKey(address)
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -214,9 +214,6 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 			return extension.ErrActionChanged
 		}
 		if !start.Active {
-			if !packaged {
-				return ctx.Err()
-			}
 			manager := extension.Default()
 			if manager.Namespace() != namespace {
 				return extension.ErrActionChanged
@@ -229,8 +226,10 @@ func prepareExtensionStart(ctx context.Context, selected *Agent, controller *ext
 				owner.entry.EnableGeneration != enableGeneration {
 				return extension.ErrActionChanged
 			}
-			if err := checkExecutable(ctx, manager, owner.entry, verifyPackage); err != nil {
-				return err
+			if packaged {
+				if err := checkExecutable(ctx, manager, owner.entry, verifyPackage); err != nil {
+					return err
+				}
 			}
 			return ctx.Err()
 		}

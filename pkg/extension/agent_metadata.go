@@ -75,10 +75,17 @@ func (agent AgentDescriptor) Clone() AgentDescriptor {
 		library := *agent.Library
 		agent.Library = &library
 	}
+	if agent.Portal != nil {
+		portal := *agent.Portal
+		agent.Portal = &portal
+	}
 	return agent
 }
 
 func agentMetadata(manifest Manifest, agent AgentDescriptor) error {
+	if err := validateAgentPortal(manifest, agent); err != nil {
+		return err
+	}
 	extended := agent.Aliases != nil || agent.UA != nil || agent.Launch != nil || agent.Profile != nil || agent.Library != nil
 	if extended && manifest.Contract.Version.Minor < 5 {
 		return errors.New("extended agent metadata requires SDK API 1.5")

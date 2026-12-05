@@ -51,7 +51,7 @@ func (controller *extensionController) hasExternalRegistry() bool {
 }
 
 func (controller *extensionController) launchKey(address string) (string, error) {
-	if controller.hasExternalRegistry() {
+	if controller.hasExternalRegistry() || controller.item.Agent.Portal != nil {
 		return access.AgentKey(controller.managedProfileOwner())
 	}
 	return agentKeyAt(controller.item.Agent.ID, address), nil
@@ -59,6 +59,19 @@ func (controller *extensionController) launchKey(address string) (string, error)
 
 func (controller *extensionController) applyManagedProfile(ctx context.Context, plan *extensionAgentPlan, connected bool) (func() error, error) {
 	descriptor := controller.item.Agent
+	if descriptor.Portal != nil {
+		owner := controller.managedProfileOwner()
+		if connected && !plan.before.hasOwner() {
+			_, undo, err := access.RenewAgentKey(owner, descriptor.Name)
+			return undo, err
+		}
+		if connected {
+			_, err := access.AgentKey(owner)
+			return nil, err
+		}
+		_, undo, err := access.SetAgentKey(owner, descriptor.Name, false)
+		return undo, err
+	}
 	if controller.hasExternalRegistry() {
 		if connected && plan.intent != "connect" {
 			if plan.packageUpgrade {

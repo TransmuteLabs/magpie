@@ -23,6 +23,9 @@ func protocolAgentBinding(ctx context.Context, lease *extension.Lease, id string
 	}
 	home, _ := homes()
 	descriptor := manifest.Agents[position]
+	if descriptor.Portal != nil {
+		return gateway.ProtocolAgentBinding{}, errors.New("agent portal owns native account bootstrap")
+	}
 	controller := &extensionController{home: home, item: ExtensionAgent{Plugin: manifest.ID, Agent: descriptor},
 		bin: descriptor.Bin, root: extensionBindingPath(), rootGuard: extensionAgentRootGuard(home)}
 	record, err := controller.read(ctx)

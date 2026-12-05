@@ -239,15 +239,17 @@ func extensionProfileBase(home string, descriptor sdk.AgentDescriptor, existing 
 // snapshots so the module, which knows its config schema, can restore only
 // its own keys and preserve subsequent user edits.
 type extensionAgentOptions struct {
-	Gateway     string                        `json:"gateway"`
-	Key         string                        `json:"key"`
-	Launcher    string                        `json:"launcher,omitempty"`
-	OwnedFiles  []extension.ActionSettingFile `json:"ownedFiles,omitempty"`
-	Models      []Option                      `json:"models"`
-	Field       string                        `json:"field,omitempty"`
-	Value       string                        `json:"value,omitempty"`
-	Previous    []extension.ActionSettingFile `json:"previous,omitempty"`
-	PriorModels json.RawMessage               `json:"priorModels,omitempty"`
+	PortalEndpoint string                        `json:"portalEndpoint,omitempty"`
+	PortalKey      string                        `json:"portalKey,omitempty"`
+	Gateway        string                        `json:"gateway"`
+	Key            string                        `json:"key"`
+	Launcher       string                        `json:"launcher,omitempty"`
+	OwnedFiles     []extension.ActionSettingFile `json:"ownedFiles,omitempty"`
+	Models         []Option                      `json:"models"`
+	Field          string                        `json:"field,omitempty"`
+	Value          string                        `json:"value,omitempty"`
+	Previous       []extension.ActionSettingFile `json:"previous,omitempty"`
+	PriorModels    json.RawMessage               `json:"priorModels,omitempty"`
 }
 
 func marshalExtensionAgentOptions(options extensionAgentOptions, manifest sdk.Manifest, agent string) ([]byte, error) {

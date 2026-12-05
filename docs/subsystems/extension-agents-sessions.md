@@ -57,6 +57,42 @@ host runs the verified packaged executable with those arguments and the home
 and data directory environment. The external application loads registry
 changes when it reopens.
 
+## API 1.26 local agent portals
+
+An SDK agent profile can declare a private composite service with
+`portal.service`, `portal.endpoint`, `portal.configureAction` and
+`portal.keyPrefix`. It uses a direct stock CLI and owns its declared files
+through the ordinary binding transaction. The planner receives
+`portalEndpoint`, `portalKey` and, for an existing owner, `ownedFiles`
+and `previous` with a snapshot for each declared path. Connect or an
+explicit model selection establishes ownership. Connect offers the first
+visible gateway choice when the binding has no model. Sync keeps the same client
+credential while the binding remains owned.
+
+The gateway serves `/agent/<id>/native` on its numeric HTTP loopback
+address. The route resolves the current binding and leases its exact
+component generation. It sends the binding revision, selected model, client
+credential and separate revocable gateway key through the private configure
+action. Rotating the backend key advances the recorded binding revision
+before the component can receive the replacement key. The service
+acknowledges that revision and checks the original
+native client authentication. The host checks the component's HTTP proof
+and holds the lease through the stream. Catalog and inference requests can
+then reach ordinary gateway routing at `/agent/<id>`. Disconnect restores
+the original file snapshots and disables the gateway key.
+[Portal resolution](../../internal/agent/extension_portal.go),
+[HTTP gateway route](../../internal/gateway/agent_portal.go)
+
+When a portal replaces a launch descriptor, the recorded launch owner still
+controls teardown. Disconnect it before connecting the stock profile.
+Teardown restores the recorded shell blocks. A Devin function already
+loaded in a terminal still invokes the retired Magpie launch command, which
+refuses to start Devin. Disconnect can restore the original vendor
+credentials before stock Devin reads them, even after a launch check.
+Open a fresh terminal or run `unfunction devin` in zsh to clear the
+loaded function. With the stock Magpie profile connected, invoke Devin
+directly.
+
 ## API 1.6 JSONL session sources
 
 The separate API 1.8 rooted storage authoring and adapter seam is described in

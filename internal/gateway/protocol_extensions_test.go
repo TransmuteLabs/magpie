@@ -15,6 +15,7 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/budget"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/usage"
 	sdk "github.com/yetone/magpie/pkg/protocolext"
 )
 
@@ -147,6 +148,29 @@ func TestProtocolBridgeThroughFront(t *testing.T) {
 	}
 	if finished != 1 {
 		t.Fatalf("Finish called %d times", finished)
+	}
+}
+
+func TestProtocolBridgeCatalogThroughAgentFront(t *testing.T) {
+	fresh(t)
+	const agent = "fixture-agent"
+	const rpc = "/exa.api_server_pb.ApiServerService/GetCliModelConfigs"
+	previous := usage.PluginAgents
+	usage.PluginAgents = func() []usage.Known { return []usage.Known{{ID: agent}} }
+	t.Cleanup(func() { usage.PluginAgents = previous })
+	called := false
+	inbound := fixtureInbound{path: rpc, contract: sdk.CatalogContract(),
+		decode: func(ctx context.Context, _ http.Header, _ []byte) (sdk.Request, error) {
+			called = true
+			if got := pathAgent((&http.Request{}).WithContext(ctx)); got != agent {
+				t.Errorf("native catalog lost agent identity: %q", got)
+			}
+			return sdk.Request{Protocol: sdk.Models}, nil
+		},
+	}
+	reply := protocolPost(protocolServer(t, inbound).Front(), AgentURL("", agent)+rpc, "", "")
+	if !called || reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), `"data"`) {
+		t.Fatalf("agent native catalog did not dispatch: %d %s", reply.Code, reply.Body.String())
 	}
 }
 

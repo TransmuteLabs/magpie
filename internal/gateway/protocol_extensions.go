@@ -90,7 +90,9 @@ func (server *Server) withProtocolRegistry(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		binding := protocolBinding{server: server}
-		if !protocolPathReserved(request.URL.Path) {
+		// Classify the path lanGuard can expose, without changing the
+		// request or applying agent identity ahead of the listener guards.
+		if !protocolPathReserved(takeAgentPath(request).URL.Path) {
 			binding.host, binding.err = server.protocolHost(request.Context())
 		}
 		ctx := context.WithValue(request.Context(), protocolRegistryCtx{}, binding)

@@ -1372,7 +1372,7 @@ func (s *Server) handler(sharedListener bool) http.Handler {
 	}
 	// local diagnostics first, ahead of locks the rest can be stuck on.
 	// Each socket turn goes through the same guards.
-	return socketEntry(s.dumpFirst(s.withProtocolRegistry(next)))
+	return s.agentPortalEntry(socketEntry(s.dumpFirst(s.withProtocolRegistry(next))))
 }
 
 // routes are the client APIs, each by its pattern: readOnlyGuard reads

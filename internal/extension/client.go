@@ -254,7 +254,14 @@ func startWorker(ctx context.Context, root string, entry Installed, bun string,
 		if entry.Manifest.Contract.Has(sdk.FinalRetrySettingsCapability) {
 			actual.Settings = entry.Manifest.Settings
 		}
-		err = actual.Validate()
+		// The description omits private services and service actions. Their
+		// portal references were validated in the frozen installed manifest.
+		// Keep the references in the exact handshake comparison below.
+		description := actual.Clone()
+		for index := range description.Agents {
+			description.Agents[index].Portal = nil
+		}
+		err = description.Validate()
 	}
 	if err == nil {
 		declared := publicManifestBytes(actual)

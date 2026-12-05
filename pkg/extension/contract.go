@@ -26,7 +26,7 @@ const (
 
 func FullContract() Contract {
 	return Contract{
-		Version: APIVersion{Major: 1, Minor: AgentExternalRegistryAPIMinor},
+		Version: APIVersion{Major: 1, Minor: AgentPortalAPIMinor},
 		Capabilities: []Capability{
 			InboundCodec, OutboundExecutor, AgentWiring, AccountAuth, ProviderSignIn, ProviderSavedSignIn, ModelDiscovery,
 			UsageReporter, OperationControl, ToolProvider, SessionMigration, SessionRelatedInputs, AgentProcess, ModuleRPC, GatewayHooks, SessionSource, NativeAccountOperations, StorageSource, LedgerObserver, GatewayMiddleware, RequestPolicy, RequestHandoff, RequestInferenceHandoff, RequestInferenceTransportHandoff, FinalRetrySettingsCapability, RequestObserver, BudgetPolicy, MaskingRules,
@@ -103,6 +103,7 @@ type AgentDescriptor struct {
 	Launch      *AgentLaunch  `json:"launch,omitempty"`
 	Profile     *AgentProfile `json:"profile,omitempty"`
 	Library     *AgentLibrary `json:"library,omitempty"`
+	Portal      *AgentPortal  `json:"portal,omitempty"`
 }
 
 type AgentField struct {

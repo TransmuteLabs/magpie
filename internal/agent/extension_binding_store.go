@@ -28,25 +28,27 @@ import (
 const extensionBindingLimit = 64 << 20
 
 type extensionBindingRecord struct {
-	Plugin           string                         `json:"plugin"`
-	Agent            string                         `json:"agent"`
-	Home             string                         `json:"home"`
-	Revision         uint64                         `json:"revision"`
-	Phase            string                         `json:"phase"`
-	Descriptor       sdk.AgentDescriptor            `json:"descriptor"`
-	Bin              string                         `json:"bin"`
-	PackageRevision  string                         `json:"packageRevision"`
-	ConfigVersion    string                         `json:"configVersion"`
-	Values           map[string]string              `json:"values"`
-	ModelOptions     json.RawMessage                `json:"modelOptions,omitempty"`
-	Before           []extension.ActionSettingFile  `json:"before"`
-	Applied          []extension.ActionSettingFile  `json:"applied"`
-	PriorApplied     []extension.ActionSettingFile  `json:"priorApplied,omitempty"`
-	Shells           []update.ShellFunctionSnapshot `json:"shells"`
-	PriorShells      []update.ShellFunctionSnapshot `json:"priorShells,omitempty"`
-	RecoverySafe     bool                           `json:"recoverySafe"`
-	FinishDisconnect bool                           `json:"finishDisconnect,omitempty"`
-	legacy           string
+	Plugin              string                         `json:"plugin"`
+	Agent               string                         `json:"agent"`
+	Home                string                         `json:"home"`
+	Revision            uint64                         `json:"revision"`
+	Phase               string                         `json:"phase"`
+	Descriptor          sdk.AgentDescriptor            `json:"descriptor"`
+	Bin                 string                         `json:"bin"`
+	PackageRevision     string                         `json:"packageRevision"`
+	ConfigVersion       string                         `json:"configVersion"`
+	Values              map[string]string              `json:"values"`
+	ModelOptions        json.RawMessage                `json:"modelOptions,omitempty"`
+	Before              []extension.ActionSettingFile  `json:"before"`
+	Applied             []extension.ActionSettingFile  `json:"applied"`
+	PriorApplied        []extension.ActionSettingFile  `json:"priorApplied,omitempty"`
+	Shells              []update.ShellFunctionSnapshot `json:"shells"`
+	PriorShells         []update.ShellFunctionSnapshot `json:"priorShells,omitempty"`
+	PortalKey           string                         `json:"portalKey,omitempty"`
+	PortalBackendDigest string                         `json:"portalBackendDigest,omitempty"`
+	RecoverySafe        bool                           `json:"recoverySafe"`
+	FinishDisconnect    bool                           `json:"finishDisconnect,omitempty"`
+	legacy              string
 }
 
 type extensionBindingLedger struct {
@@ -242,17 +244,26 @@ func extensionBindingValidate(ledger extensionBindingLedger) error {
 				minor = sdk.AgentExternalRegistryAPIMinor
 			}
 		}
+		descriptor := record.Descriptor
+		portal := descriptor.Portal
+		descriptor.Portal = nil // The complete portal declaration is checked against the installed package.
+		if portal == nil && record.PortalKey != "" || portal != nil && (record.Phase == "disconnected" && record.PortalKey != "" || record.Phase != "disconnected" && !validAgentPortalKey(portal.KeyPrefix, record.PortalKey)) {
+			return errors.New("agent binding portal credential is invalid")
+		}
+		if record.PortalBackendDigest != "" && (portal == nil || record.Phase == "disconnected" || !validPortalBackendDigest(record.PortalBackendDigest)) {
+			return errors.New("agent binding backend credential fingerprint is invalid")
+		}
 		manifest := sdk.Manifest{
 			Schema: sdk.ManifestSchema, ID: record.Plugin, Version: "1.0.0", Runtime: "exec", Entry: "owner",
 			Contract: sdk.Contract{Version: sdk.APIVersion{Major: 1, Minor: minor}, Capabilities: []sdk.Capability{sdk.AgentWiring}},
-			Agents:   []sdk.AgentDescriptor{record.Descriptor},
+			Agents:   []sdk.AgentDescriptor{descriptor},
 		}
 		if !filepath.IsAbs(record.Home) || record.Agent != record.Descriptor.ID || record.Revision == 0 ||
 			key != extensionBindingKey(record.Home, record.Plugin, record.Agent) || record.Values == nil ||
 			manifest.Validate() != nil || record.Phase != "owned" && record.Phase != "pending" && record.Phase != "disconnected" {
 			return errors.New("agent binding ownership record is invalid")
 		}
-		if sdk.ValidateAgentBindingSnapshot(manifest, record.Descriptor, &sdk.AgentBindingSnapshot{
+		if sdk.ValidateAgentBindingSnapshot(manifest, descriptor, &sdk.AgentBindingSnapshot{
 			Target: extensionBindingTarget(record), Revision: strconv.FormatUint(record.Revision, 10),
 			Connected: record.Phase == "owned", Values: record.Values,
 		}) != nil {

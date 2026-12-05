@@ -38,6 +38,7 @@ type extensionAgentPlan struct {
 	shell         *update.ShellFunctionPlan
 	intent        string
 	modelOptions  json.RawMessage
+	portalKey     string
 	applyShell    func() error
 	quitRestore   bool
 	quitScheduled bool
@@ -159,7 +160,25 @@ func (controller *extensionController) options(record extensionBindingRecord, ma
 	id, address := controller.item.Agent.ID, gateway.URL()
 	options := extensionAgentOptions{Gateway: address,
 		Models: viaMagpie(id, "magpie/"), Field: field, Value: value}
-	if controller.hasExternalRegistry() && intent == "disconnect" {
+	if controller.item.Agent.Portal != nil {
+		if intent == "connect" && field == "" && controller.snapshot(record).Values["model"] == "" {
+			for _, choice := range options.Models {
+				if choice.Ref != "" && choice.Value != "" {
+					options.Field, options.Value = "model", choice.Value
+					break
+				}
+			}
+		}
+		if intent != "inspect" {
+			var err error
+			options.PortalEndpoint, err = gateway.AgentPortalEndpoint(address, id)
+			if err != nil && intent != "disconnect" {
+				return nil, err
+			}
+			options.PortalKey = record.PortalKey
+			options.OwnedFiles = record.Applied
+		}
+	} else if controller.hasExternalRegistry() && intent == "disconnect" {
 		options.OwnedFiles = record.Applied
 	} else if controller.hasExternalRegistry() {
 		if bundle := update.Bundle(); bundle != "" && update.Stuck(bundle) != "" {
@@ -233,20 +252,35 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 			return nil, err
 		}
 	}
-	opts, err := controller.options(record, host.entry.Manifest, intent, field, value)
+	portalRecord := record
+	if portal := controller.item.Agent.Portal; portal != nil && !record.hasOwner() {
+		if intent != "connect" && !(intent == "set" && field == "model" && value != "") {
+			return nil, errors.New("connect the agent or select its gateway model before configuring its native portal")
+		}
+		portalRecord.PortalKey = newAgentPortalKey(portal.KeyPrefix)
+	}
+	opts, err := controller.options(portalRecord, host.entry.Manifest, intent, field, value)
 	if err != nil {
 		return nil, err
 	}
 	var catalog struct {
 		Models json.RawMessage `json:"models"`
+		Field  string          `json:"field"`
+		Value  string          `json:"value"`
 	}
 	if !controller.fileOnly() && host.entry.Manifest.Contract.Version.Minor >= 9 {
 		if err := json.Unmarshal(opts, &catalog); err != nil {
 			return nil, err
 		}
 	}
-	action, err := extension.NewActions(host).AgentPlan(ctx, controller.item.Plugin, sdk.Scope{Operation: "agent." + intent},
-		sdk.AgentPlanRequest{ID: controller.item.Agent.ID, Action: intent, Options: opts}, controller.policy(record))
+	plannerIntent := intent
+	if controller.item.Agent.Portal != nil && intent == "connect" && catalog.Field == "model" && catalog.Value != "" {
+		// Model selection is the existing planner action that can establish a
+		// binding and set its model together. Keep Connect as the host intent.
+		plannerIntent = "set"
+	}
+	action, err := extension.NewActions(host).AgentPlan(ctx, controller.item.Plugin, sdk.Scope{Operation: "agent." + plannerIntent},
+		sdk.AgentPlanRequest{ID: controller.item.Agent.ID, Action: plannerIntent, Options: opts}, controller.policy(record))
 	if err != nil {
 		return nil, err
 	}
@@ -261,8 +295,13 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 			}
 		}
 	}
+	if controller.item.Agent.Portal != nil {
+		if err := checkAgentPortalPlan(action, record, intent); err != nil {
+			return nil, err
+		}
+	}
 	var shell *update.ShellFunctionPlan
-	if launch := controller.spec(); launch != nil && !controller.hasExternalRegistry() {
+	if launch := controller.spec(); launch != nil && !controller.hasExternalRegistry() && controller.item.Agent.Portal == nil {
 		if launch.err != nil {
 			return nil, launch.err
 		}
@@ -277,7 +316,7 @@ func (controller *extensionController) prepare(ctx context.Context, intent, fiel
 			return nil, err
 		}
 	}
-	return &extensionAgentPlan{runtime: host, action: action, before: record, shell: shell, intent: intent, modelOptions: catalog.Models}, nil
+	return &extensionAgentPlan{runtime: host, action: action, before: record, shell: shell, intent: intent, modelOptions: catalog.Models, portalKey: portalRecord.PortalKey}, nil
 }
 
 func (controller *extensionController) apply(ctx context.Context, plan *extensionAgentPlan) error {
@@ -364,7 +403,7 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		PackageRevision: plan.runtime.entry.Revision, ConfigVersion: plan.runtime.config,
 		Values: values, Before: snapshots,
 		ModelOptions: append(json.RawMessage(nil), plan.modelOptions...),
-		Applied:      plan.action.PlannedSnapshots(), RecoverySafe: true,
+		Applied:      plan.action.PlannedSnapshots(), RecoverySafe: true, PortalKey: plan.portalKey,
 	}
 	if prior.hasOwner() {
 		record.Before, record.PriorApplied = extension.CloneActionSnapshots(prior.Before), extension.CloneActionSnapshots(prior.Applied)
@@ -400,7 +439,7 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		if err := plan.runtime.check(ctx, controller.item.Plugin); err != nil {
 			return err
 		}
-		if plan.shell == nil && !controller.managesProfile() && !controller.hasExternalRegistry() {
+		if plan.shell == nil && !controller.managesProfile() && !controller.hasExternalRegistry() && controller.item.Agent.Portal == nil {
 			return nil
 		}
 		var err error
@@ -421,6 +460,13 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		undoProfile, err = controller.applyManagedProfile(ctx, plan, connected)
 		if err != nil {
 			return err
+		}
+		if connected && controller.item.Agent.Portal != nil {
+			backend, err := controller.launchKey("")
+			if err != nil {
+				return err
+			}
+			record.PortalBackendDigest = portalBackendDigest(backend)
 		}
 		return plan.runtime.check(ctx, controller.item.Plugin)
 	})
@@ -448,6 +494,8 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 	record.Phase = "owned"
 	if !connected {
 		record.Phase = "disconnected"
+		record.PortalKey = ""
+		record.PortalBackendDigest = ""
 	}
 	record.PriorApplied = nil
 	record.PriorShells = nil
@@ -535,6 +583,8 @@ func (controller *extensionController) recover(ctx context.Context, revision uin
 	}
 	record.Revision++
 	record.Phase = "disconnected"
+	record.PortalKey = ""
+	record.PortalBackendDigest = ""
 	record.PriorApplied = nil
 	record.PriorShells = nil
 	record.FinishDisconnect = false
@@ -794,13 +844,13 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 					runtime.lease.Close()
 				}
 			}
-			if err == nil && connected && controller.hasExternalRegistry() {
+			if err == nil && connected && (controller.hasExternalRegistry() || desc.Portal != nil) {
 				err = extension.ActionSnapshotsMatch(ctx, home, record.Applied)
 				if err == nil {
 					_, err = controller.launchKey(gateway.URL())
 				}
 			}
-			if err != nil && connected && controller.hasExternalRegistry() {
+			if err != nil && connected && (controller.hasExternalRegistry() || desc.Portal != nil) {
 				state.NeedsRecovery = true
 			}
 			if record.Phase == "pending" {
@@ -858,7 +908,12 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			for _, change := range pending.action.Preview().Files {
 				for _, before := range pending.action.Snapshots() {
 					if before.Path == change.Path {
-						result.Files = append(result.Files, PlannedFile{Path: filepath.Join(home, filepath.FromSlash(change.Path)), Before: before.Body, After: change.Body})
+						preview := PlannedFile{Path: filepath.Join(home, filepath.FromSlash(change.Path)), Before: before.Body, After: change.Body}
+						if desc.Portal != nil {
+							preview.Before = []byte("[private agent configuration]\n")
+							preview.After = []byte("[original private agent configuration restored]\n")
+						}
+						result.Files = append(result.Files, preview)
 					}
 				}
 			}
@@ -957,7 +1012,13 @@ func extensionControlledAgent(home string, host *extension.Manager, item Extensi
 			},
 		})
 	}
-	if launch := controller.spec(); launch != nil {
+	if desc.Portal != nil {
+		// A loaded shell function from the preceding launcher still asks Magpie
+		// to run the old profile. Refuse it explicitly after ownership switches.
+		a.Start = func() Starting {
+			return Starting{Bin: controller.bin, Err: fmt.Errorf("the old %s shell function is retired; open a fresh terminal or run `unfunction %s` in zsh, then use the stock CLI after connecting its Magpie profile", controller.bin, controller.bin)}
+		}
+	} else if launch := controller.spec(); launch != nil {
 		if a.Path == "" {
 			a.extensionMetadata.inheritedLaunchConfig = launch.config
 		}
