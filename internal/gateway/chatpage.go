@@ -80,20 +80,22 @@ var chatPageEdits = []struct{ file, from, to string }{
 	{chatDemoMain, `uploadUnsupportedFormat:"The selected files include unsupported formats. Please convert them and try again. Supported: PDF, DOC, XLSX, PPT, images, text, code, and more."`, `uploadUnsupportedFormat:"` + chatUnsupportedEn + `"`},
 	{"index.html", `<title>API 使用 demo</title>`, `<title>` + chatPageName + `</title>`},
 	{chatDemoMain, chatStartFrom, chatStartTo},
+	{chatDemoMain, chatDeltaFrom, chatDeltaTo},
 	{chatDemoMain, chatByFrom, chatByTo},
 }
 
 // A reply says which model wrote it (toastiety on Discord: "how do I
 // know what model it's using?"). The page keeps a model on each reply
-// but never shows it, and always as its own deepseek-flash; magpie's
-// message_start names the model that answers (chatModel). chatStartTo
-// keeps that model on the reply, saved with it, and chatByTo puts it at
-// the end of the reply's actions, where magpie.js writes its name. A
-// reply from before still holds deepseek-flash and shows none, since
-// which model wrote it isn't known.
+// but never shows it, and always as its own deepseek-flash. chatStartTo
+// and chatDeltaTo keep the model reported by chatTurn, including a change
+// after a tool round. chatByTo puts it at the end of the reply's actions,
+// where magpie.js writes its name. A reply from before still holds
+// deepseek-flash and shows none, since which model wrote it isn't known.
 const (
 	chatStartFrom = `case"message_start":return{...i,usage:t.message.usage??i.usage}`
 	chatStartTo   = `case"message_start":return{...i,model:t.message.model||i.model,usage:t.message.usage??i.usage}`
+	chatDeltaFrom = `case"message_delta":return{...i,stopReason:t.delta.stop_reason,`
+	chatDeltaTo   = `case"message_delta":return{...i,model:t.delta.model||i.model,stopReason:t.delta.stop_reason,`
 	chatByFrom    = `(t,n.id)}})]}),r&&en(n)?(0,a.jsx)(nF,`
 	chatByTo      = `(t,n.id)}}),n.model&&"deepseek-flash"!==n.model?(0,a.jsx)("span",{className:"magpie-by","data-model":n.model,title:n.model}):null]}),r&&en(n)?(0,a.jsx)(nF,`
 )

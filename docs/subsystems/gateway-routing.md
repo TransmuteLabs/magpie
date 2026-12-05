@@ -3128,8 +3128,11 @@ flat (`TestChatPageHeadClass`, `chat-page-heading.test.cjs`).
   runs with `fetchPage` between rounds, all said to the page as one reply
   in its own shapes (`chatTurn`). Each round goes through the gateway's
   own Messages route, so routing, masking, limits and usage apply as to
-  any agent. A gateway key's MaxConcurrency holds a turn as it holds an
-  agent's request (`keySlotRoutes`, lazy: the rounds' tries take the
+  any agent. The reply stores and displays the model from the last round.
+  Local callers without a gateway key see the member that answered.
+  Shared callers see the requested model or group under the gateway's
+  routing disclosure policy. A gateway key's MaxConcurrency holds a turn as
+  it holds an agent's request (`keySlotRoutes`, lazy: the rounds' tries take the
   slot, which `chatInner`'s copy of the context carries), and the speech
   routes eagerly; the file routes are free. The page shows sources only
   from text blocks' `citations`; a model that names URLs in its text

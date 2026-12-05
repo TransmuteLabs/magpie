@@ -56,7 +56,7 @@ function pageFiles() {
   const files = unzip(fs.readFileSync(path.join(dir, zip)));
   let main = files.get(MAIN).toString("utf8");
   const edits = [[`let m="https://api.deepseek.com"`, `let m=location.origin+"/deepseek-chat"`]];
-  for (const [from, to] of [["chatStartFrom", "chatStartTo"], ["chatByFrom", "chatByTo"]]) {
+  for (const [from, to] of [["chatStartFrom", "chatStartTo"], ["chatDeltaFrom", "chatDeltaTo"], ["chatByFrom", "chatByTo"]]) {
     if (goConst(from) !== null) edits.push([goConst(from), goConst(to)]);
   }
   for (const [from, to] of edits) {
@@ -78,7 +78,7 @@ const CSP = /const chatPageCSP = "([^"]+)"/.exec(GO)[1];
 
 // a reply as chatTurn streams it: message_start names the model that
 // answers (no model: a reply as the page's own API gave it)
-function reply(model, text) {
+function reply(model, text, finalModel) {
   const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
   const message = { id: "msg_" + text.length, type: "message", role: "assistant", content: [], stop_reason: null, usage: { input_tokens: 3, output_tokens: 0 } };
   if (model) message.model = model;
@@ -86,7 +86,7 @@ function reply(model, text) {
     ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } }) +
     ev("content_block_delta", { index: 0, delta: { type: "text_delta", text } }) +
     ev("content_block_stop", { index: 0 }) +
-    ev("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } }) +
+    ev("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null, model: finalModel }, usage: { output_tokens: 2 } }) +
     ev("message_stop", {});
 }
 
@@ -96,8 +96,8 @@ const MODELS = [
   { id: "deep/deepseek-flash", object: "model", display_name: "DeepSeek Flash" },
   { id: "anth/claude-sonnet-4-5", object: "model", display_name: "Claude Sonnet 4.5" },
 ];
-// the reply each question gets, and whether its message_start names the
-// model (chatModel: the picker's cookie, else the default)
+// The second reply starts on a different member. Its last tool round
+// switches to the model named in message_delta.
 const ANSWERS = { "Say hello": ["Hello there.", true], "And you?": ["Fine, thanks.", true], "Old one": ["As before.", false] };
 
 function server(context) {
@@ -114,7 +114,9 @@ function server(context) {
       const q = JSON.parse(req.postData()).messages.filter((m) => m.role === "user").at(-1).content;
       const text = typeof q === "string" ? q : q.map((b) => b.text || "").join("");
       const [answer, named] = ANSWERS[text.trim()] || ["?", true];
-      return route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: reply(named ? model : null, answer) });
+      const switched = text.trim() === "And you?";
+      const initial = switched ? MODELS[0].id : named ? model : null;
+      return route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: reply(initial, answer, switched ? model : undefined) });
     }
     const name = rest === "" ? "index.html" : rest;
     if (req.method() === "GET" && files.has(name)) {

@@ -166,7 +166,7 @@
   // .magpie-by with the model's id at the end of the reply's actions, and
   // its name is written here, the picker's name for it once the list is
   // read, else the id (a model no longer listed).
-  var names = {};
+  var names = Object.create(null);
   var by = document.createElement("style");
   by.textContent = ".magpie-by{font-size:12px;line-height:20px;color:var(--dsw-alias-label-tertiary,#8e8e93);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px;cursor:default}";
   document.head.appendChild(by);
@@ -183,7 +183,10 @@
   new MutationObserver(function (records) {
     for (var i = 0; i < records.length; i++) {
       var r = records[i];
-      if (r.type === "attributes") { label(r.target); continue; }
+      if (r.type === "attributes") {
+        if (r.target.classList.contains("magpie-by")) label(r.target);
+        continue;
+      }
       for (var j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1) labels(r.addedNodes[j]);
     }
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-model"] });

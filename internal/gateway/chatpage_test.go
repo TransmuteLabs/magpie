@@ -198,6 +198,7 @@ func TestChatPageRepliesSayTheirModel(t *testing.T) {
 	main := string(files[chatDemoMain])
 	for _, want := range []string{
 		`case"message_start":return{...i,model:t.message.model||i.model,`,
+		`case"message_delta":return{...i,model:t.delta.model||i.model,`,
 		`n.model&&"deepseek-flash"!==n.model?(0,a.jsx)("span",{className:"magpie-by","data-model":n.model,title:n.model}):null]})`,
 	} {
 		if strings.Count(main, want) != 1 {
@@ -222,6 +223,65 @@ func TestChatPageRepliesSayTheirModel(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.Message.Model != "anth/claude-sonnet-4-5" {
 		t.Errorf("message_start %q names %q (%v)", rec.Body.String(), ev.Message.Model, err)
+	}
+}
+
+func TestChatPageAttributesFallbackToLocalCaller(t *testing.T) {
+	fresh(t)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":{"message":"overloaded"}}`, 529)
+	}))
+	defer down.Close()
+	up := httptest.NewServer(servedBy(provider.Chat, "hi"))
+	defer up.Close()
+	for _, p := range []provider.Provider{
+		{ID: "a", Name: "A", Key: "k", Chat: down.URL + "/v1", Models: []string{"m1"}},
+		{ID: "b", Name: "B", Key: "k", Chat: up.URL + "/v1", Models: []string{"m2"}},
+	} {
+		if err := provider.Save(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := provider.SaveGroup(provider.Group{Name: "chat", Routing: provider.Ordered, Members: []string{"a/m1", "b/m2"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, secrets := newCaller(t, "Chat")
+	for _, test := range []struct {
+		name, token, want string
+	}{
+		{"local", "", "b/m2"},
+		{"gateway key", secrets[0], "group/chat"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages",
+				strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			if test.token != "" {
+				req.Header.Set("Authorization", "Bearer "+test.token)
+			}
+			req.AddCookie(&http.Cookie{Name: chatModelCookie, Value: "group%2Fchat"})
+			rec := httptest.NewRecorder()
+			s := New()
+			s.Handler().ServeHTTP(rec, req)
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"text":"hi"`) {
+				t.Fatalf("chat reply: %d %s", rec.Code, rec.Body)
+			}
+			if route := lastRoute(s); len(route.Tries) == 0 || route.Tries[len(route.Tries)-1].Model != "m2" {
+				t.Fatalf("reply did not come from fallback: %+v", route.Tries)
+			}
+			names := modelsNamed(rec.Body.String(), true)
+			if !slices.Equal(names, []string{test.want}) {
+				t.Errorf("reply names %q, want %q", names, test.want)
+			}
+			evs := events(rec.Body.String())
+			last, _ := evs[len(evs)-2]["delta"].(map[string]any)
+			if last["model"] != test.want {
+				t.Errorf("final model %q, want %q", last["model"], test.want)
+			}
+			if test.token != "" && strings.Contains(rec.Body.String(), "b/m2") {
+				t.Error("shared reply disclosed its internal route")
+			}
+		})
 	}
 }
 

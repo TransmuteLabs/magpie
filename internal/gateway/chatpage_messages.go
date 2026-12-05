@@ -437,7 +437,7 @@ func (t *chatTurn) run() {
 		stop = "end_turn"
 	}
 	t.start()
-	delta := map[string]any{"stop_reason": stop, "stop_sequence": nil}
+	delta := map[string]any{"stop_reason": stop, "stop_sequence": nil, "model": t.model}
 	if t.title != "" {
 		delta["title"] = t.title
 	}
@@ -476,7 +476,8 @@ func (t *chatTurn) round() chatRound {
 	blocks := map[int]*chatBlock{}
 	var order []*chatBlock
 	var errMsg string
-	tap := &sseTap{h: http.Header{}, on: func(name string, data []byte) bool {
+	replyHeader := make(http.Header)
+	tap := &sseTap{h: replyHeader, on: func(name string, data []byte) bool {
 		var ev map[string]any
 		if json.Unmarshal(data, &ev) != nil {
 			return true
@@ -487,6 +488,11 @@ func (t *chatTurn) round() chatRound {
 		}
 		switch name {
 		case "message_start":
+			// Apply the same disclosure rule as the gateway's routing
+			// headers. A subsequent tool round can pick another member.
+			if model := replyHeader.Get(modelHeader); model != "" && ownCaller(t.r) {
+				t.model = model
+			}
 			msg, _ := ev["message"].(map[string]any)
 			t.addUsage(msg["usage"], true)
 		case "content_block_start":
