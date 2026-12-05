@@ -684,6 +684,18 @@ type settingsJSON struct {
 	VideoGenAuto    string     `json:"videoGenAuto,omitempty"`
 	VideoGenMissing string     `json:"videoGenMissing,omitempty"`
 	VideoGenModels  []modelRef `json:"videoGenModels"`
+	// Settings › Models › Speech, as Images' (Hank on Discord): the model
+	// speech is turned into text with when SpeechToText names none, and
+	// text read aloud with when TextToSpeech does (gateway.FirstServing),
+	// the pick when magpie can't find it any more, and those that can be
+	// picked (gateway.ServingAll), with the routing groups that have such a
+	// member
+	SpeechToTextAuto    string     `json:"speechToTextAuto,omitempty"`
+	SpeechToTextMissing string     `json:"speechToTextMissing,omitempty"`
+	SpeechToTextModels  []modelRef `json:"speechToTextModels"`
+	TextToSpeechAuto    string     `json:"textToSpeechAuto,omitempty"`
+	TextToSpeechMissing string     `json:"textToSpeechMissing,omitempty"`
+	TextToSpeechModels  []modelRef `json:"textToSpeechModels"`
 	// the web search APIs a model's search goes to when no provider can
 	// search (#419), their keys masked; the ones that can be added; and
 	// the provider that searches first, if one does
@@ -1259,6 +1271,13 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 			return s, false
 		}
 		s.RoutingOptions = routingOptionsContext(ctx)
+	}
+	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = gateway.FirstServing(catalog.ServesTranscription), gateway.AudioMissingOf(catalog.ServesTranscription, s.SpeechToText), audioRefs(catalog.ServesTranscription)
+	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = gateway.FirstServing(catalog.ServesSpeech), gateway.AudioMissingOf(catalog.ServesSpeech, s.TextToSpeech), audioRefs(catalog.ServesSpeech)
+	shownRefs(s.Settings, s.SpeechToTextModels)
+	shownRefs(s.Settings, s.TextToSpeechModels)
+	if ctx.Err() != nil {
+		return s, false
 	}
 	s.JSRoutings = pluginRoutingOptions(s.RoutingOptions)
 	s.MaskingSet, s.MaskingPrint = masking.ExportText(s.Settings), masking.Fingerprint(s.Settings)
@@ -2226,14 +2245,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		// an update check that failed, without the proxy set just now, is
 		// tried again through it, not in six hours (#294), and marked so
 		// before this answers: the page stops asking on the old error
-		if strings.TrimSpace(in.Proxy) != strings.TrimSpace(cur.Proxy) && updates.json().State == "error" && updates.begin() {
+		if strings.TrimSpace(in.Proxy) != strings.TrimSpace(cur.Proxy) && updates.json().State == "error" && updates.beginAsked() {
 			go updates.run()
 		}
 		// another update channel: the feed is asked again on it, so the
 		// version row and the header's Update follow (a download from
 		// every version is dropped on Stable, run), unless automatic
 		// updates are off and nothing was found
-		if in.UpdateChannel != cur.UpdateChannel && (!in.NoAutoUpdate || updates.json().Latest != "") && updates.begin() {
+		if in.UpdateChannel != cur.UpdateChannel && (!in.NoAutoUpdate || updates.json().Latest != "") && updates.beginAsked() {
 			go updates.run()
 		}
 		writeSettingsState(rw, r, isWeb(w))

@@ -16,6 +16,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -96,7 +97,10 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 	}
 	routes = gw.ResolveTitleParents(routes)
 	out := make([]routeJSON, 0, len(routes))
-	priceOf := usage.NewCoster()
+	var priceOf func(usage.Record) (float64, bool)
+	if _, err := settings.SharedChecked(); err == nil {
+		priceOf = usage.NewCoster()
+	}
 	renames := provider.UsageRenames()
 	ids := make([]string, 0, len(routes))
 	for _, r := range routes {
@@ -134,6 +138,10 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 			record := u.PricingRecord(r.Time)
 			// Old history and calls without token counts have no known cost.
 			if record.Input+record.Output == 0 {
+				continue
+			}
+			if priceOf == nil {
+				unpriced++
 				continue
 			}
 			amount, known := priceOf(record)

@@ -2555,6 +2555,11 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
    line; a balance's name line too */
 .pq-sub.pq-line, .pq-sub.pq-bn { padding-right: 2px; }
 .pq-sub.err.pq-line > .pq-say { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* a notice whose words start its plan's sign-in (quotafix.js): underlined
+   as a link, the accent under the pointer */
+.pq-fix { cursor: pointer; text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: 2px; transition: color .15s ease; }
+.pq-fix[aria-disabled="true"] { cursor: default; text-decoration-line: none; }
+@media (hover: hover) and (pointer: fine) { .pq-fix:not([aria-disabled="true"]):hover { color: var(--accent); } }
 .pq-rings { grid-row: 1 / 3; grid-column: 2; display: flex; gap: 12px; }
 .pq-rings.many { gap: 7px; }
 /* past five rings (a model's own pools beside Gemini's and Claude's), a
@@ -3618,6 +3623,9 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc :is(.aspend-in, .abal-in) { width: 72px; }
 .acc :is(.abal-cur, .aspend-cur) { flex: none; display: inline-flex; align-items: center; gap: 1px; height: 24px; margin-left: -5px; padding: 0 3px 0 7px; font: inherit; font-size: 11px; color: var(--muted); border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
 .acc :is(.abal-cur, .aspend-cur):hover, .acc :is(.abal-cur, .aspend-cur).open { color: var(--fg); background: var(--pill-hover); }
+/* a monthly refill's day, between the words that say so */
+.acc .abal-day { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.acc input.abal-in.abal-dn { width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
 .acc .abal .abal-exp { margin-left: .3em; }
 .acc .abal .abal-exp.soon { color: var(--amber); }
 .sess-menu .pm-note.soon { color: var(--amber); }

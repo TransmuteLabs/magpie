@@ -575,7 +575,14 @@ throws the file away and reads every call shard again.
 - Before editing a file in either embed list, ask whether the change has
   to be there. If it does, say in the body that the cache rebuilds, and
   what that costs on a long history. A tidy-up there is never free.
-- Seen 1× (2026-11-27).
+- 12-06: a610e77382 paced the Routing trace (in internal/gateway) and,
+  beside it, threaded the shared settings through ledger.go's pricers
+  for a smaller saving. Its body didn't name the rebuild. It shipped in
+  v0.1.5765 to v0.1.5767 before 6d8e0e7189 put ledger.go back, so who
+  took one of them rebuilds twice. `git diff <last tag> --` the embed list
+  before pushing; a guard test that fails when the list's hash moves
+  without a line in the body would hold it.
+- Seen 2× (2026-11-27, 2026-12-06).
 
 **A full run gives the slow packages room.** `go test ./...` at the default
 10m timeout times out in internal/gateway (#2108), and under load in
@@ -1126,6 +1133,21 @@ every route and field, not only its own tests.**
 - Run the whole internal/cli and internal/gui packages for a new route
   or field; `grep -n` the parity map for the route before pushing.
 - Seen 2× (2026-11-11, 2026-11-12).
+
+**When the whole suite can't run, the run picked instead covers every
+test of the path the change reaches, not the change's own words.**
+- 1dda50ce2a (12-06) asked the last try left again when slow to start
+  (`lastCut` in the gateway's walk). Every suite queue was full, so it
+  ran -race of "the FirstToken, slow-rest and group-budget tests" and
+  shipped. TestGroupSlowMemberAsksTheMemberLeftOut, in the same package,
+  walks the same group with a member resting a moment; the new cut
+  counted the slow member as the last one and asked it twice. Red on
+  all three CI jobs (#9166), and under v0.1.5768 to v0.1.5770.
+- A filter named after the new feature finds the new tests. Name the
+  tests that reach the function you changed instead (`grep -ln` its
+  callers' names in the package's tests), or run the one package
+  whole; a slow package is still cheaper than a red release.
+- Seen 1× (2026-12-06).
 
 **A test that bounds a process-wide counter takes the least of several
 rounds.** runtime.MemStats' TotalAlloc and Mallocs count every

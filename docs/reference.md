@@ -2526,7 +2526,19 @@ each of these groups ordered by the share used.
   share of the week left divided by the hours until the week renews (at
   least 1): 60% left with 20 hours to go is 3 per hour. With two weekly
   windows that count the model (Opus's own and the general one), the lower
-  pace counts. An account with no week goes by its 5 hours. Credits in a
+  pace counts. Beside a week, the 5 hours cap what of the week can be
+  spent before they renew: what they have left, as a share of the week,
+  divided by the hours until they renew (at least 1), is the pace when it
+  is the lower. How many 5 hours a week holds is the vendor's own counts of
+  the two when it tells both in one unit, else what magpie measured from
+  its own calls in each whole window (the Usage cards' figure: cost at API
+  prices, else tokens), else 7, scaled to the windows' spans; a ratio under
+  1 or over the 5 hours a week could hold is not believed. An account 40%
+  into its week with 100 hours to go (0.6 per hour) but 12% left of its 5
+  hours renewing in 4.5 hours goes by 12 / 7 / 4.5 = 0.38, after one 50%
+  into its week with fresh 5 hours (0.5). A window of under an hour is a
+  rate cap and doesn't count here. An account with no week goes by its 5
+  hours. Credits in a
   window that expire before it renews (WorkBuddy's check-in credits) count
   as lost then: their share of the window, divided by the hours until they
   expire (at least 1), is the window's pace when it is the higher, so 70 of
@@ -4027,6 +4039,22 @@ testing, lifts the requirement (a signature the server does give is still
 checked). `install.sh` does not verify the signature: its first download is
 trusted to the site over HTTPS and the SHA-256 the site gives.
 
+### Automatic downloads
+
+The app checks for a newer version every six hours by default
+(*Settings → About → Update check interval*: 30 minutes, 1, 6 or 24
+hours). Each update is the whole app, 43 to 111 MB, and magpie releases
+many times a day, so with *Download updates automatically* on, magpie
+downloads one by itself at most once a day: the newest out when the day
+since the last download is over. A check in between only shows that a
+newer version is out, with its size, in the Version row and the header's
+Update. A release marked urgent is downloaded at once. *Check* in the
+Version row, *Download update*, *Restart to update*, and changing the
+update channel or the proxy download at once too. The time of the last
+download is kept in `update-fetched.json` beside settings.json, so a
+restart into the new version doesn't start the day over. With the switch
+off, nothing is downloaded until you click.
+
 ### Update channel
 
 magpie takes every version as it comes out unless you choose Daily or
@@ -4960,6 +4988,13 @@ to the caller's trace. Attempt spans carry token usage; the parent does not
 duplicate it. Attempt timings include any wait for a concurrency slot, while
 routing and retry delays remain visible as gaps inside the parent span.
 Tool execution inside the caller is outside the gateway's trace.
+
+Generation spans include `gen_ai.agent.name` with the recorded agent ID when
+it identifies a registered built-in or plugin agent or workflow (#9085).
+`magpie.agent` retains its recorded value on every span. Generic clients,
+SDKs, unknown labels and Magpie's own routing label omit the standard agent
+name. Model calls keep their existing operation name, such as `chat`.
+The standard agent name adds no metric dimension.
 
 Model-call spans also send estimated USD input, output and total costs to
 Langfuse via `langfuse.observation.cost_details`, using the same effective

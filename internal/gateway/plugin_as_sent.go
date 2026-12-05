@@ -175,8 +175,8 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		msg := explained(p, model, res, b)
 		canReplay := extensionAllowsWireRetry(ctx)
-		if canReplay && s.noChannelElsewhere(p, model, proto, res.StatusCode, b) &&
-			s.markEndpointRefusal(p, model, proto, res, b) {
+		if canReplay && s.noChannelElsewhere(p, model, proto, res.StatusCode, b) {
+			s.markNoChannel(p.ID, model, proto)
 			u.RequestID = ""
 			return res.StatusCode, msg, false
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
 )
@@ -257,7 +258,8 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 	}
 	defer returnTaken()
 	keptAttempted := false
-	if wire := codexWireOf(req); wire != nil && wire.plan != nil && !copilot {
+	fresh := netproxy.FreshAsked(req.Context())
+	if wire := codexWireOf(req); wire != nil && wire.plan != nil && !copilot && !fresh {
 		plan := wire.plan
 		if plan.logicalLen <= defaultBodyLimit && gjson.GetBytes(plan.envelope, "stream").Bool() &&
 			!gjson.GetBytes(plan.envelope, "type").Exists() && !(relay && codexDeltaLapsed(req.URL.Host)) {
@@ -321,7 +323,13 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 			key = ""
 		}
 	}
-	if !keptAttempted {
+	if fresh && key != "" {
+		// A first-token retry must leave the stalled connection behind.
+		if k := codexKeepTake(key); k != nil {
+			k.close()
+		}
+	}
+	if !fresh && !keptAttempted {
 		translated, _ := req.Context().Value(translatedSocketInputKey{}).(bool)
 		var k *codexKept
 		if taken != nil {
