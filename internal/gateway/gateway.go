@@ -5280,6 +5280,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				hw.firstWait, hw.budgeted = max(left, time.Millisecond), true
 			}
 		}
+		if lastCut {
+			retryCtx := r.Context()
+			hw.firstCut = func() bool {
+				return (!isGroup || time.Since(walkBegan) < groupBudget) && admitRequestRetry(retryCtx, c.p.ID, 0)
+			}
+		}
 		call.Provider, call.To, call.Usage = c.p.ID, "", Usage{}
 		model = c.model
 		lastTried = c.p
@@ -5809,7 +5815,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 							claim.unused()
 						}
 					}()
-					defer hw.watch()()
 					defer notePhase(ctx, "upstream")()
 					policy, policyErr := requestPolicy(ctx, c.p.ID)
 					if policyErr == nil {
@@ -5822,6 +5827,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 						return
 					}
 					attempted = true
+					defer hw.watch()()
 					call.Status, call.Error = s.attempt(hw, r.WithContext(withRoutePermit(ctx, policy)), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
@@ -6206,7 +6212,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// doesn't rest: it is the only one there is, and one slow
 				// start is the stalled connection's as much as its own.
 				// Its vendor may bill the try let go
-				lastCutDone, freshNext = true, r.Context().Err() == nil && (!isGroup || time.Since(walkBegan) < groupBudget)
+				lastCutDone, freshNext = true, r.Context().Err() == nil
 			} else if hw.budgeted {
 				// cut short by the walk's budget, not slow of its own
 				// accord: nobody rests for it

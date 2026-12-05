@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/requestpolicy"
 )
 
 // stallVendor is a vendor over TLS whose replies begin with the
@@ -251,5 +252,49 @@ func TestGroupsLastMemberSlowIsAskedAgain(t *testing.T) {
 	r := lastRoute(s)
 	if len(r.Tries) != 3 || r.Tries[0].Fail != failSlow || r.Tries[1].Fail != failSlow || r.Tries[1].Rest != nil || r.Tries[2].Status != 200 {
 		t.Fatalf("tries %+v", r.Tries)
+	}
+}
+
+func TestLastOneSlowHonorsRetryPermits(t *testing.T) {
+	zero, one := 0, 1
+	for _, tc := range []struct {
+		name           string
+		root, selected *int
+		want           int
+	}{
+		{"root denied", &zero, &one, 0},
+		{"selection denied", &one, &zero, 0},
+		{"one resend", &one, &one, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fresh(t)
+			v := newStallVendor(t, true, func(n int) time.Duration {
+				if n == 0 {
+					return 1500 * time.Millisecond
+				}
+				return 0
+			})
+			stalledOn(t, "a", 1, v)
+			s := New()
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"a/m",`+streamHi))
+			ctx := requestpolicy.WithConfig(req.Context(), &requestpolicy.Config{
+				Defaults: requestpolicy.Options{MaxTotalRetries: tc.root},
+				Providers: map[string]requestpolicy.Options{
+					"a": {Models: map[string]requestpolicy.Options{"m": {MaxRetries: tc.selected}}},
+				},
+			})
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, req.WithContext(ctx))
+			conns, _ := v.asked()
+			total, selected := requestpolicy.FromContext(ctx).Counts("a")
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), fmt.Sprintf("answer %d", tc.want)) ||
+				len(conns) != 1+tc.want || total != tc.want || selected != tc.want {
+				t.Fatalf("status %d, body %s, dispatches %d, permits %d/%d", rec.Code, rec.Body, len(conns), total, selected)
+			}
+			tries := lastRoute(s).Tries
+			if len(tries) != 1+tc.want || (tries[0].Fail == failSlow) != (tc.want == 1) || tries[len(tries)-1].Status != 200 {
+				t.Fatalf("attempt receipts: %+v", tries)
+			}
+		})
 	}
 }

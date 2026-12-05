@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -482,5 +483,22 @@ func TestMistralGetsItsThinkingBack(t *testing.T) {
 		if turn := callTurnSent(t, up.last()); strings.Contains(string(turn), "thinking") {
 			t.Errorf("stream %t: another client was given the thinking: %s", stream, turn)
 		}
+	}
+}
+
+// The listener gives authenticated requests the same normalized token.
+func TestReasoningRecallPartitionsAuthenticatedCallers(t *testing.T) {
+	scope := func(id, header string) string {
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		r.Header.Set("Authorization", "Bearer "+header)
+		r = r.WithContext(access.WithIdentity(r.Context(), access.Identity{KeyID: id}))
+		return recallScopeOf(withRecallScope(r).Context())
+	}
+	first := scope("synthetic-one", Token)
+	if first == "" || first == scope("synthetic-two", Token) || first == scope("", Token) {
+		t.Fatal("normalized token collapsed distinct reasoning recall scopes")
+	}
+	if first != scope("synthetic-one", "synthetic-original-header") {
+		t.Fatal("authenticated recall scope changed with the request header")
 	}
 }

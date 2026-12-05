@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -159,14 +160,19 @@ func (rr *reasoningRecall) dropLocked(e *recallEntry) {
 type recallScopeKey struct{}
 
 // withRecallScope puts the request's recall scope in its context: a hash
-// of the key it carries (none kept as it is) and the agent it is from.
+// of the authenticated caller ID, or of the wire key for local callers,
+// and the agent it is from.
 // A request magpie makes on its own has none, and nothing is remembered
 // or given back for it.
 func withRecallScope(r *http.Request) *http.Request {
 	if _, ok := r.Context().Value(recallScopeKey{}).(string); ok {
 		return r
 	}
-	sum := sha256.Sum256([]byte(callerKey(r)))
+	key := "header\x00" + callerKey(r)
+	if who := access.Caller(r.Context()); who.KeyID != "" {
+		key = "caller\x00" + who.KeyID
+	}
+	sum := sha256.Sum256([]byte(key))
 	scope := hex.EncodeToString(sum[:16]) + "/" + agentOf(r)
 	return r.WithContext(context.WithValue(r.Context(), recallScopeKey{}, scope))
 }

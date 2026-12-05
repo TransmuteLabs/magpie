@@ -87,7 +87,7 @@ func agentPortalRequest(r *http.Request, gateway, id, resource string) bool {
 	}
 	for name := range r.Header {
 		name = strings.ToLower(name)
-		if name == "origin" || name == "forwarded" || name == "via" || name == "x-real-ip" || strings.HasPrefix(name, "x-forwarded-") {
+		if name == "origin" || name == "via" || knownForwardingHeader(name) || strings.HasPrefix(name, "x-forwarded-") {
 			return false
 		}
 	}

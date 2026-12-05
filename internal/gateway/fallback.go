@@ -3288,6 +3288,7 @@ type holdWriter struct {
 	// the next member is asked (Group.FirstToken), 0 for as long as it
 	// takes; slow says it took longer, and was let go with nothing sent
 	firstWait time.Duration
+	firstCut  func() bool // optional authorization before canceling the original stream
 	slow      bool
 	// stuck says the vendor said nothing for translatedQuietLongest
 	// while the agent was kept alive (keepQuiet), and the try was let go:
@@ -4523,7 +4524,7 @@ func (h *holdWriter) watch() func() {
 					continue
 				}
 				h.mu.Lock()
-				if !h.started() {
+				if !h.started() && (h.firstCut == nil || h.firstCut()) {
 					h.slow = true
 				}
 				h.mu.Unlock()

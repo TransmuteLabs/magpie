@@ -19,6 +19,7 @@ func TestAgentPortalIngress(t *testing.T) {
 	if err != nil || endpoint != address+"/agent/devin-native/native" {
 		t.Fatalf("unexpected portal endpoint %q: %v", endpoint, err)
 	}
+	t.Setenv("MAGPIE_TRUST_PROXY", "true")
 	for name, change := range map[string]func(*http.Request){
 		"direct":         nil,
 		"foreign host":   func(r *http.Request) { r.Host = "example.com:3425" },
@@ -26,6 +27,9 @@ func TestAgentPortalIngress(t *testing.T) {
 		"remote":         func(r *http.Request) { r.RemoteAddr = "192.0.2.1:4100" },
 		"origin":         func(r *http.Request) { r.Header.Set("Origin", "null") },
 		"forwarded":      func(r *http.Request) { r.Header.Set("Forwarded", "for=127.0.0.1") },
+		"cloudflared":    func(r *http.Request) { r.Header.Set("Cf-Connecting-IP", "192.0.2.1") },
+		"client IP":      func(r *http.Request) { r.Header.Set("True-Client-IP", "192.0.2.1") },
+		"tailscale":      func(r *http.Request) { r.Header["tailscale-user-login"] = []string{""} },
 		"forwarded port": func(r *http.Request) { r.Header.Set("X-Forwarded-Port", "3425") },
 		"query":          func(r *http.Request) { r.URL.ForceQuery = true },
 		"escape":         func(r *http.Request) { r.URL.RawPath = "/agent/devin-native/native/%65xa" },

@@ -1116,6 +1116,12 @@ func local(r *http.Request) bool {
 // proxies. An agent calling magpie sends none of them.
 var forwardHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Real-IP", "Cf-Connecting-IP", "True-Client-IP", "Tailscale-User-Login"}
 
+// knownForwardingHeader reports whether name is one of the proxy or
+// tunnel headers recognized by the listener.
+func knownForwardingHeader(name string) bool {
+	return slices.ContainsFunc(forwardHeaders, func(h string) bool { return strings.EqualFold(h, name) })
+}
+
 // proxied: the request came to loopback through a proxy or tunnel on this
 // computer (#1022, znjhahaha: a Cloudflare Tunnel to 127.0.0.1:3425), so it
 // is someone else's, from wherever the proxy reaches, and is treated as
