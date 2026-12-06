@@ -312,15 +312,16 @@ func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) 
 		in.NoBird = cur.NoBird
 	}
 	// nor whether what the routing groups saved is shown; and its small
-	// cards, which their × keeps away on their own (savings), come back
-	// when it is turned On
+	// cards, which their × keeps away on their own (savings), and the
+	// Routing groups page's panel, which its Hide does, come back when it
+	// is turned On
 	if _, sent := fields["noSavings"]; !sent {
 		in.NoSavings = cur.NoSavings
 	}
 	if _, sent := fields["noSavings"]; sent && !in.NoSavings {
-		in.NoSavingsCard = false
+		in.NoSavingsCard, in.NoSavingsPanel = false, false
 	} else {
-		in.NoSavingsCard = cur.NoSavingsCard
+		in.NoSavingsCard, in.NoSavingsPanel = cur.NoSavingsCard, cur.NoSavingsPanel
 	}
 	// nor whether a Quit asks first while agents go through magpie
 	// (zhujiu on Discord), which the Quit question sets too
@@ -448,7 +449,8 @@ func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) 
 	in.PageReader = cur.PageReader               // and this (page-reader)
 	in.UsageOrder = cur.UsageOrder               // the Usage page's, dragged there
 	in.PluginPageOrder = cur.PluginPageOrder     // the sidebar plugin pages, dragged there
-	in.PluginPagesFolded = cur.PluginPagesFolded // and folded under their heading (plugin-pages/fold)
+	in.PluginPagesFolded = cur.PluginPagesFolded // and folded under their heading (nav/fold)
+	in.NavFolded = cur.NavFolded                 // the sidebar's other groups folded (nav/fold)
 	in.ProviderGroups = cur.ProviderGroups       // the Providers page's own groups (providers/groups)
 	// and what the tray panel's Allowances tab leaves out, set there
 	in.PanelUsageHidden = cur.PanelUsageHidden

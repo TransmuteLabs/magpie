@@ -590,11 +590,17 @@ body.side-nav #nav button.can-fold[aria-expanded="true"] > .nav-fold { transform
 body.side-nav #prefs.can-fold[aria-expanded="true"] > .nav-fold { transform: rotate(-90deg); }
 body.side-nav #nav button.has-dot.can-fold::after { right: 28px; }
 @media (prefers-reduced-motion: reduce) { .nav-fold { transition: none !important; } }
-/* the Plugins group folds under its heading (pluginfold.js): the heading is
-   a button as wide as the sidebar, with a chevron after its word only while
-   the group is folded, and the group's pages away */
-body.side-nav #nav.pp-shut > button[data-grouped] { display: none; }
-body.side-nav #nav .nav-gl-fold { display: flex; align-items: center; gap: 2px; width: 100%; height: auto; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; font: inherit; letter-spacing: inherit; color: inherit; text-align: left; white-space: nowrap; transition: color .15s ease; }
+/* each group folds under its heading (pluginfold.js): the heading's word is
+   a button, a chevron after it only while the group is folded, and the
+   group's pages are away, the open page's row kept. Work, Models, Insights
+   and Extend fold while the pages are in their home order (navorder.js
+   puts .nav-own on, the headings away, for the reader's own) */
+:root[data-nav-shut~="plugins"] body.side-nav #nav > button[data-grouped]:not(.on),
+:root[data-nav-shut~="work"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="work"], button[data-gl="work"] + button[data-plugin-page]):not(.on),
+:root[data-nav-shut~="models"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="models"], button[data-gl="models"] + button[data-plugin-page]):not(.on),
+:root[data-nav-shut~="insights"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="insights"], button[data-gl="insights"] + button[data-plugin-page]):not(.on),
+:root[data-nav-shut~="extend"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="extend"], button[data-gl="extend"] + button[data-plugin-page]):not(.on) { display: none; }
+body.side-nav #nav .nav-gl-fold { display: flex; align-items: center; gap: 2px; width: fit-content; max-width: 100%; height: auto; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; font: inherit; letter-spacing: inherit; color: inherit; text-align: left; white-space: nowrap; transition: color .15s ease; }
 body.side-nav #nav .nav-gl-fold:active { transform: none; }
 @media (hover: hover) and (pointer: fine) { body.side-nav #nav .nav-gl-fold:hover { color: var(--fg-2); } }
 .nav-gl-chev { display: flex; flex: none; opacity: 0; visibility: hidden; transition: opacity .15s ease, visibility 0s .15s; }
@@ -4038,7 +4044,11 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    in the content box (a negative margin-end was sideways scroll in macOS
    15's WebKit: see .lib-head, #1236) */
 #view-providers .after-list { position: sticky; bottom: -8px; z-index: 2; margin: 0 0 -8px; padding: 14px 4px 12px; transition: opacity .18s ease, visibility 0s; }
-#view-providers .after-list::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--bar, 0px) - 12px) 0 -12px; pointer-events: none; background: var(--ground); -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px); mask-image: linear-gradient(to bottom, transparent, #000 12px); } /* the bar's room is out of the padding */
+#view-providers .after-list::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--bar, 0px) - 12px) 0 -12px; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px); mask-image: linear-gradient(to bottom, transparent, #000 12px); } /* the bar's room is out of the padding */
+/* the fade is there only while rows are under the stuck bar (app.js marks
+   it .over): at the list's end the bar is the label alone, with or without
+   a picture, never a band of its own (Antony Starr on Discord) */
+#view-providers .after-list.over::before { background: var(--ground); }
 /* stepping aside it fades, then goes; back, it is there at once, so the
    focus can go to it as the sheet closes */
 #view-providers .after-list.away { opacity: 0; visibility: hidden; transition: opacity .18s ease, visibility 0s .18s; }

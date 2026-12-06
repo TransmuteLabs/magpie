@@ -7,6 +7,8 @@ export function pluginTheme() {
   const css = getComputedStyle(root);
   const tokens = {};
   for (const key of THEME_TOKENS) tokens[key] = css.getPropertyValue("--" + key).trim();
+  const view = document.querySelector(".view");
+  tokens.pane = (view && getComputedStyle(view).getPropertyValue("--card").trim()) || tokens.card;
   const dark = root.dataset.theme === "dark"
     || (root.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   const wall = getComputedStyle(document.body).getPropertyValue("--wall-veil").trim() !== "";
