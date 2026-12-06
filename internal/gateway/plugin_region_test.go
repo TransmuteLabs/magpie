@@ -46,10 +46,29 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 	if err := provider.Save(provider.Provider{ID: pid, Models: []string{"fake-claude", "fake-1"}}); err != nil {
 		t.Fatal(err)
 	}
-	ask := func() *httptest.ResponseRecorder {
-		t.Helper()
+	p, err := provider.Find(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := p.AccountIDs()
+	if len(accounts) != 1 {
+		t.Fatalf("expected one fixture account, got %d", len(accounts))
+	}
+	member := pid + "/fake-claude"
+	for _, group := range []provider.Group{
+		{ID: "catalog-held", Name: "Catalog held", Members: []string{member}, Accounts: []string{pid + "/" + accounts[0].ID}},
+		{ID: "catalog-pinned", Name: "Catalog pinned", Members: []string{provider.WithMemberAccount(member, accounts[0].ID)}},
+		{ID: "catalog-nested", Name: "Catalog nested", Members: []string{member, "group/catalog-held"}},
+	} {
+		if err := provider.SaveGroup(group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(path, model string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"fake-claude","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`))
+		body := `{"model":"` + model + `","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
 		req.Header.Set("anthropic-version", "2023-06-01")
 		New().Handler().ServeHTTP(rec, req)
 		return rec
@@ -70,7 +89,7 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if rec := ask(); rec.Code != 200 {
+	if rec := ask("/v1/messages", "fake-claude"); rec.Code != 200 {
 		t.Fatalf("before the list shrank: %d %s", rec.Code, rec.Body)
 	}
 
@@ -80,16 +99,34 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 	if p, _ := provider.Find(pid); !slices.Equal(p.Delisted, []string{"fake-claude"}) {
 		t.Fatalf("picks %v, set aside %v", p.Models, p.Delisted)
 	}
+	for _, model := range []string{"group/catalog-held", "group/catalog-pinned", "group/catalog-nested"} {
+		if _, members, ok := provider.FindGroup(model); !ok || len(members) != 0 {
+			t.Fatalf("expected %s to have a saved route and no live member", model)
+		}
+		for _, route := range []struct{ name, path string }{
+			{"inference", "/v1/messages"},
+			{"count_tokens", "/v1/messages/count_tokens"},
+		} {
+			t.Run(model+"/"+route.name, func(t *testing.T) {
+				provider.MissingReadSoonForTest(pid)
+				before := hooked()
+				ask(route.path, model)
+				if got := hooked() - before; got != 0 {
+					t.Fatalf("account-scoped group triggered %d catalog reads, want 0", got)
+				}
+			})
+		}
+	}
 	n := served.Load()
 	before := hooked()
-	if rec := ask(); rec.Code != 404 {
+	if rec := ask("/v1/messages", "fake-claude"); rec.Code != 404 {
 		t.Fatalf("served while the list leaves it out: %d %s", rec.Code, rec.Body)
 	}
 	if hooked() != before+1 {
 		t.Fatalf("the models hook was asked %d times for a left model, want 1", hooked()-before)
 	}
 	// still out: not read again within its gap
-	if rec := ask(); rec.Code != 404 || hooked() != before+1 {
+	if rec := ask("/v1/messages", "fake-claude"); rec.Code != 404 || hooked() != before+1 {
 		t.Fatalf("%d, the hook asked %d times", rec.Code, hooked()-before)
 	}
 
@@ -97,7 +134,7 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 	// served
 	at("us")
 	provider.MissingReadSoonForTest(pid)
-	if rec := ask(); rec.Code != 200 {
+	if rec := ask("/v1/messages", "fake-claude"); rec.Code != 200 {
 		t.Fatalf("after the VPN came back: %d %s", rec.Code, rec.Body)
 	}
 	if served.Load() != n+1 || hooked() != before+2 {
@@ -114,10 +151,7 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 	at("us")
 	provider.MissingReadSoonForTest(pid)
 	before = hooked()
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/v1/messages/count_tokens", strings.NewReader(`{"model":"fake-claude","messages":[{"role":"user","content":"hi"}]}`))
-	req.Header.Set("anthropic-version", "2023-06-01")
-	New().Handler().ServeHTTP(rec, req)
+	rec := ask("/v1/messages/count_tokens", "fake-claude")
 	if hooked() != before+1 {
 		t.Fatalf("count_tokens: the models hook was asked %d times, want 1 (%d %s)", hooked()-before, rec.Code, rec.Body)
 	}

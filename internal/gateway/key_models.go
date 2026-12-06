@@ -59,10 +59,43 @@ func keyHolds(r *http.Request) (access.Identity, bool) {
 }
 
 // A missing-model relist reads the provider's saved accounts as the local owner.
-func mayRelistMissingModel(r *http.Request) bool {
+func mayRelistMissingModel(r *http.Request, id string) bool {
 	who := access.Caller(r.Context())
-	return gatewayLocalOwner(r) && strings.TrimSpace(r.Header.Get(AccountHeader)) == "" &&
-		!who.Restricted() && !who.Limited() && len(who.Spent) == 0
+	if !gatewayLocalOwner(r) || strings.TrimSpace(r.Header.Get(AccountHeader)) != "" ||
+		who.Restricted() || who.Limited() || len(who.Spent) > 0 {
+		return false
+	}
+	if gid, ok := provider.GroupFor(id); ok {
+		id = gid
+	}
+	if _, ok := provider.GroupIDOf(id); !ok {
+		return true
+	}
+	// A missing model cannot hide the configured group's account scope or
+	// a member's pin from the refresh gate.
+	find := provider.GroupFinderContext(r.Context())
+	seen := make(map[string]bool)
+	var scoped func(string) bool
+	scoped = func(ref string) bool {
+		g, _, ok := find(ref)
+		if !ok || seen[g.ID] {
+			return false
+		}
+		seen[g.ID] = true
+		if len(g.Accounts) > 0 {
+			return true
+		}
+		for _, member := range g.Members {
+			if _, account := provider.MemberAccount(member); account != "" {
+				return true
+			}
+			if _, ok := provider.GroupIDOf(member); ok && scoped(member) {
+				return true
+			}
+		}
+		return false
+	}
+	return !scoped(id)
 }
 
 // keyAllows is whether the calling key may use one of p's models, nil when
