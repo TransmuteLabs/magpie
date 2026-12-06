@@ -30,14 +30,11 @@ func (sc *pinScope) told(w Weighed) bool { return sc == nil || sc.name == nil ||
 // uses says sc lets its caller use w; a nil scope uses all.
 func (sc *pinScope) uses(w Weighed) bool { return sc == nil || sc.use == nil || sc.use(w) }
 
-// pinAccountDetails reports whether an aggregate refusal may describe every
-// account in its plan without looking up individual account permissions.
-func pinAccountDetails(r *http.Request) bool {
-	return (local(r) || sharedWith(r)) && !heldKey(access.Caller(r.Context()))
-}
-
-func scopedCappedMessage(msg string, details bool) string {
-	if details {
+// pinnedCappedMessage applies the pin's disclosure rules when the aggregate
+// refusal is returned before pinTo can handle the request.
+func pinnedCappedMessage(r *http.Request, msg string) string {
+	if strings.TrimSpace(r.Header.Get(AccountHeader)) == "" ||
+		(local(r) || sharedWith(r)) && !heldKey(access.Caller(r.Context())) {
 		return msg
 	}
 	return "usage limit reached: no account for this model is available within magpie's limits"

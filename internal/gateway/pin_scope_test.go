@@ -21,11 +21,26 @@ func TestCappedResponseAccountDetails(t *testing.T) {
 	if !strings.Contains(detail, "private-key-label") || !retry.Equal(back) {
 		t.Fatalf("detailed fixture = %q, retry = %v", detail, retry)
 	}
-	if got := scopedCappedMessage(detail, true); got != detail {
-		t.Errorf("full account visibility changed the message: %q", got)
-	}
-	if got := scopedCappedMessage(detail, false); got != "usage limit reached: no account for this model is available within magpie's limits" {
-		t.Errorf("restricted account visibility returned %q", got)
+	const limited = "usage limit reached: no account for this model is available within magpie's limits"
+	for _, tc := range []struct {
+		name, addr, pin, want string
+		who                   access.Identity
+	}{
+		{name: "ordinary route", addr: "192.0.2.1:4000", want: detail},
+		{name: "local pin", addr: "127.0.0.1:4000", pin: "fixture", want: detail},
+		{name: "remote pin", addr: "192.0.2.1:4000", pin: "fixture", want: limited},
+		{name: "held key pin", addr: "127.0.0.1:4000", pin: "fixture", want: limited,
+			who: access.Identity{KeyID: "fixture-caller", Models: []string{"fixture-model"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/", nil)
+			r.RemoteAddr = tc.addr
+			r.Header.Set(AccountHeader, tc.pin)
+			r = r.WithContext(access.WithIdentity(r.Context(), tc.who))
+			if got := pinnedCappedMessage(r, detail); got != tc.want {
+				t.Errorf("message = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
