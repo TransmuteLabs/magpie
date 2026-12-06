@@ -307,28 +307,46 @@
     });
   }
   // dropRow draws the provider in group g (or none) at its place in the
-  // one order at once, then saves the group, then the order; one that
-  // fails puts back what was, and a later move has the last word
+  // one order at once, then saves the group, then the order. A failed
+  // order save keeps any membership the server already accepted.
   async function dropRow(id, g, on) {
     const prev = providers, was = groups(), moved = g !== groupOf(id), arranged = on.join() !== onProviderIds().join();
     if (!moved && !arranged) return;
     let k = 0;
     const order = prev.providers.map((p) => (p.off ? p.id : on[k++])), byId = new Map(prev.providers.map((p) => [p.id, p]));
     const gs = moved ? was.map((x) => ({ ...x, members: (x.members || []).filter((m) => m !== id).concat(x.id === g ? [id] : []) })) : was;
-    providers = { ...prev, providers: order.map((x) => byId.get(x)), providerGroups: gs };
+    const pending = { ...prev, providers: order.map((x) => byId.get(x)), providerGroups: gs };
+    providers = pending;
     renderProviders();
-    const mine = ++providerArrangeSeq;
-    seq++;
+    const mine = ++providerArrangeSeq, groupSeq = ++seq;
+    const current = () => mine === providerArrangeSeq && groupSeq === seq;
+    let savedGroups;
     try {
-      if (moved) await api("providers/groups", { groups: gs });
+      if (moved) {
+        savedGroups = (await api("providers/groups", { groups: gs })).providerGroups;
+        if (!current()) return;
+      }
       const next = arranged && await api("providers/arrange", { order });
-      if (mine !== providerArrangeSeq) return;
-      if (next) { providers = next; renderProviders(); }
+      if (!current()) return;
+      if (providers === pending) {
+        providers = next || { ...pending, providerGroups: savedGroups };
+        renderProviders();
+      }
       if (moved && g) status(t("Moved to {group}", { group: gs.find((x) => x.id === g).name }), "ok");
       else if (arranged) status(t("Provider order saved"), "ok");
     } catch (err) {
-      if (mine === providerArrangeSeq) { providers = prev; renderProviders(); }
-      statusErr(err);
+      if (!current()) return;
+      if (providers === pending) {
+        providers = savedGroups ? { ...prev, providerGroups: savedGroups } : prev;
+        renderProviders();
+      }
+      if (!savedGroups) return statusErr(err);
+      const message = t("Provider order") + ": " + err.message;
+      statusErr({ saved: true, message });
+      try { await loadProviders(); }
+      catch (readErr) {
+        if (current()) statusErr({ saved: true, message: message + " · " + readErr.message });
+      }
     }
   }
   // a group: its rows tucked away while its header is held, before the

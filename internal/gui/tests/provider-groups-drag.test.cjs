@@ -24,7 +24,7 @@ const prov = (id, name, extra = {}) => ({
   key: { set: true, masked: "sk-…" + id }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "", ...extra,
 });
 
-function server(lang) {
+function server(lang, partialSave = false) {
   const extra = Array.from({ length: 12 }, (_, i) => prov("spare-" + i, "Spare " + i));
   const providers = {
     providers: [prov("openai", "OpenAI"), prov("relay-a", "Relay A"), prov("anthropic", "Anthropic"), prov("relay-b", "Relay B"),
@@ -36,6 +36,13 @@ function server(lang) {
     { id: "g-official", name: "Official", members: ["openai", "anthropic"] },
     { id: "g-folded", name: "Folded", members: ["relay-d"], folded: true },
   ];
+  const sdkID = "sdk-options.fixture-vendor";
+  if (partialSave) {
+    providers.providers[3] = prov(sdkID, "SDK Vendor", { extensionOptions: {
+      module: "options.fixture", provider: "vendor", packageRevision: "rev-a", configVersion: "0", options: [],
+    } });
+    groups[0].members[1] = sdkID;
+  }
   const posted = [];
   const list = () => ({ ...providers, providerGroups: groups });
   const route = async (route) => {
@@ -50,10 +57,18 @@ function server(lang) {
     if (url.pathname === "/api/providers/groups") {
       // as provgroups.go: the list's order is kept, a group's fold is the fold route's
       groups = request.postDataJSON().groups.map((g) => ({ ...g, folded: groups.find((x) => x.id === g.id)?.folded || false }));
+      if (partialSave) {
+        // The fold route has already opened this group in another window.
+        groups.find((g) => g.id === "g-folded").folded = false;
+        providers.providers = providers.providers.filter((p) => p.id !== "spare-11");
+      }
       return json({ providerGroups: groups });
     }
     if (url.pathname === "/api/providers/arrange") {
       const { order } = request.postDataJSON();
+      if (order.includes("spare-11") && !providers.providers.some((p) => p.id === "spare-11")) {
+        return route.fulfill({ status: 400, body: 'no provider "spare-11"' });
+      }
       providers.providers = order.map((id) => providers.providers.find((p) => p.id === id));
       return json(list());
     }
@@ -97,6 +112,47 @@ const overflow = (page) => page.evaluate(() => {
 const LANGS = process.env.LANGS ? process.env.LANGS.split(",") : ["en", "zh", "zh-TW", "ja", "de"];
 const WIDTHS = process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [1100, 420];
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": SDK row keeps saved membership when provider order fails", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    const s = server("en", true);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    await page.route("**/*", async (route) => {
+      if (new URL(route.request().url()).pathname === "/api/providers" && s.posted.some(([url]) => url.endsWith("/arrange"))) await gate;
+      await s.route(route);
+    });
+    await page.goto("http://magpie.test/?view=providers");
+    const id = "sdk-options.fixture-vendor";
+    const handle = page.locator(`.pv-glist[data-group="g-relays"] [data-id="${id}"] .pv-handle`);
+    await handle.waitFor();
+    const from = await handle.boundingBox(), to = await page.locator('.pv-glist [data-id="anthropic"]').boundingBox();
+    const x = from.x + from.width / 2, y = from.y + from.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 6, { steps: 3 });
+    await page.locator(".row.provider.dragging").waitFor();
+    await page.mouse.move(x, to.y + 4, { steps: 12 });
+    await page.mouse.up();
+    try {
+      await page.waitForFunction(() => document.querySelector("#status").textContent.includes("spare-11"));
+      assert.deepEqual(s.posted.filter(([url]) => url.startsWith("/api/providers/")).map(([url]) => url),
+        ["/api/providers/groups", "/api/providers/arrange"]);
+      const current = await layout(page);
+      assert.deepEqual(current.groups[1], ["Official", ["openai", "anthropic", id]], "keep membership with the prior order");
+      assert.deepEqual(current.groups[2], ["Folded", ["relay-d"]], "keep the server's canonical fold");
+      assert.match(await page.locator("#status").innerText(), /Saved.*Provider order.*spare-11/);
+    } finally { release(); }
+    await page.locator('#providers [data-id="spare-11"]').waitFor({ state: "detached" });
+    const refreshed = await layout(page);
+    await page.reload();
+    await page.locator(`.pv-glist[data-group="g-official"] [data-id="${id}"]`).waitFor();
+    const reloaded = await layout(page);
+    assert.deepEqual(refreshed.groups, reloaded.groups);
+    assert.deepEqual(refreshed.none, reloaded.none);
+  });
   test(engine + ": the Providers page's groups are dragged, and rows into them", { timeout: 600000 }, async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
