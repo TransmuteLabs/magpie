@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,6 +39,43 @@ func TestPluginPagesArrangeKept(t *testing.T) {
 	post("/api/settings", `{"theme":"dark"}`)
 	if got := settings.Load().PluginPageOrder; !slices.Equal(got, want) {
 		t.Fatalf("a Settings save left %v, want %v", got, want)
+	}
+}
+
+func TestNavFoldKeepsConcurrentProviderGroupEdits(t *testing.T) {
+	onePortHome(t)
+	h := Handler(nil, nil)
+	for i := range 12 {
+		folded := i%2 == 0
+		member := fmt.Sprintf("fixture-%d", i)
+		start := make(chan struct{})
+		done := make(chan *httptest.ResponseRecorder, 4)
+		for _, req := range []*http.Request{
+			httptest.NewRequest("POST", "/api/nav/fold", strings.NewReader(fmt.Sprintf(`{"group":"work","folded":%t}`, folded))),
+			httptest.NewRequest("POST", "/api/plugin-pages/fold", strings.NewReader(fmt.Sprintf(`{"folded":%t}`, folded))),
+			httptest.NewRequest("POST", "/api/settings/savings", strings.NewReader(fmt.Sprintf(`{"panel":%t}`, !folded))),
+			httptest.NewRequest("POST", "/api/providers/groups", strings.NewReader(fmt.Sprintf(`{"groups":[{"id":"g1","name":"Relays","members":[%q]}]}`, member))),
+		} {
+			go func() {
+				<-start
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				done <- rec
+			}()
+		}
+		close(start)
+		for range cap(done) {
+			if rec := <-done; rec.Code != http.StatusOK {
+				t.Errorf("edit: %d %s", rec.Code, rec.Body)
+			}
+		}
+		s := settings.Load()
+		if len(s.ProviderGroups) != 1 || !slices.Equal(s.ProviderGroups[0].Members, []string{member}) {
+			t.Fatalf("edit %d: groups = %+v, want member %q", i, s.ProviderGroups, member)
+		}
+		if slices.Contains(s.NavFolded, "work") != folded || s.PluginPagesFolded != folded || s.NoSavingsPanel != folded {
+			t.Fatalf("edit %d: nav = %v, plugins = %v, savings panel hidden = %v, want %v", i, s.NavFolded, s.PluginPagesFolded, s.NoSavingsPanel, folded)
+		}
 	}
 }
 

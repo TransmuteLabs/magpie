@@ -2573,24 +2573,21 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			http.Error(rw, `send "on", "card" or "panel"`, http.StatusBadRequest)
 			return
 		}
-		s, err := settings.LoadChecked()
-		if err != nil {
-			fail(rw, err)
-			return
-		}
-		if in.On != nil {
-			s.NoSavings = !*in.On
-			if *in.On {
-				s.NoSavingsCard, s.NoSavingsPanel = false, false
+		if err := settings.Edit(func(s *settings.Settings) error {
+			if in.On != nil {
+				s.NoSavings = !*in.On
+				if *in.On {
+					s.NoSavingsCard, s.NoSavingsPanel = false, false
+				}
 			}
-		}
-		if in.Card != nil {
-			s.NoSavingsCard = !*in.Card
-		}
-		if in.Panel != nil {
-			s.NoSavingsPanel = !*in.Panel
-		}
-		if err := settings.Save(s); err != nil {
+			if in.Card != nil {
+				s.NoSavingsCard = !*in.Card
+			}
+			if in.Panel != nil {
+				s.NoSavingsPanel = !*in.Panel
+			}
+			return nil
+		}); err != nil {
 			fail(rw, err)
 			return
 		}

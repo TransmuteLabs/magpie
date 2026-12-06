@@ -572,7 +572,26 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			PluginPageOrder []string `json:"pluginPageOrder,omitempty"`
 		}{PluginPageOrder: settings.Shared().PluginPageOrder})
 	})
-	// the sidebar's Plugins group folded under its heading, or open
+	saveFold := func(rw http.ResponseWriter, group string, folded bool) {
+		if err := settings.Edit(func(s *settings.Settings) error {
+			if group == "plugins" {
+				s.PluginPagesFolded = folded
+				return nil
+			}
+			s.NavFolded = slices.DeleteFunc(s.NavFolded, func(g string) bool { return g == group })
+			if folded {
+				s.NavFolded = append(s.NavFolded, group)
+			}
+			if len(s.NavFolded) == 0 {
+				s.NavFolded = nil
+			}
+			return nil
+		}); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	}
 	// a sidebar group folded or opened under its heading (pluginfold.js):
 	// Work, Models, Insights, Extend or Plugins, the last kept as before
 	mux.HandleFunc("POST /api/nav/fold", func(rw http.ResponseWriter, r *http.Request) {
@@ -588,27 +607,7 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			http.Error(rw, `send "group" (work, models, insights, extend or plugins) and "folded"`, http.StatusBadRequest)
 			return
 		}
-		s, err := settings.LoadChecked()
-		if err != nil {
-			fail(rw, err)
-			return
-		}
-		if in.Group == "plugins" {
-			s.PluginPagesFolded = *in.Folded
-		} else {
-			s.NavFolded = slices.DeleteFunc(s.NavFolded, func(g string) bool { return g == in.Group })
-			if *in.Folded {
-				s.NavFolded = append(s.NavFolded, in.Group)
-			}
-			if len(s.NavFolded) == 0 {
-				s.NavFolded = nil
-			}
-		}
-		if err := settings.Save(s); err != nil {
-			fail(rw, err)
-			return
-		}
-		writeJSON(rw, settingsState())
+		saveFold(rw, in.Group, *in.Folded)
 	})
 	// the Plugins group's alone, what a window before nav/fold sends
 	mux.HandleFunc("POST /api/plugin-pages/fold", func(rw http.ResponseWriter, r *http.Request) {
@@ -621,17 +620,7 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			http.Error(rw, `send "folded"`, http.StatusBadRequest)
 			return
 		}
-		s, err := settings.LoadChecked()
-		if err != nil {
-			fail(rw, err)
-			return
-		}
-		s.PluginPagesFolded = *in.Folded
-		if err := settings.Save(s); err != nil {
-			fail(rw, err)
-			return
-		}
-		writeJSON(rw, settingsState())
+		saveFold(rw, "plugins", *in.Folded)
 	})
 	mux.HandleFunc("GET /api/plugin-panels", func(rw http.ResponseWriter, r *http.Request) {
 		_, out := windowParts()
