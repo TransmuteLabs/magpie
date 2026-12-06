@@ -4244,6 +4244,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
 		}
 		call.Status, call.Error = 429, record
+		msg = scopedCappedMessage(msg, pinAccountDetails(r))
 		if from == provider.Anthropic {
 			msg = quotaResetHint(msg, cappedQuotaResetBack(held, time.Now()))
 		}

@@ -5,10 +5,29 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 )
+
+func TestCappedResponseAccountDetails(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	back := now.Add(time.Hour)
+	detail, retry := cappedError("fixture-model", []Weighed{{
+		Name: "Fixture provider", Kind: "key", Who: "private-key-label",
+		Capped: 80, Used: 91, CapBack: &back,
+	}}, now)
+	if !strings.Contains(detail, "private-key-label") || !retry.Equal(back) {
+		t.Fatalf("detailed fixture = %q, retry = %v", detail, retry)
+	}
+	if got := scopedCappedMessage(detail, true); got != detail {
+		t.Errorf("full account visibility changed the message: %q", got)
+	}
+	if got := scopedCappedMessage(detail, false); got != "usage limit reached: no account for this model is available within magpie's limits" {
+		t.Errorf("restricted account visibility returned %q", got)
+	}
+}
 
 // A request pinned to an account that can't serve it was answered with
 // every account and the name the user gave each, whoever asked: a gateway

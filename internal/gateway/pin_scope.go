@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -29,6 +30,19 @@ func (sc *pinScope) told(w Weighed) bool { return sc == nil || sc.name == nil ||
 // uses says sc lets its caller use w; a nil scope uses all.
 func (sc *pinScope) uses(w Weighed) bool { return sc == nil || sc.use == nil || sc.use(w) }
 
+// pinAccountDetails reports whether an aggregate refusal may describe every
+// account in its plan without looking up individual account permissions.
+func pinAccountDetails(r *http.Request) bool {
+	return (local(r) || sharedWith(r)) && !heldKey(access.Caller(r.Context()))
+}
+
+func scopedCappedMessage(msg string, details bool) string {
+	if details {
+		return msg
+	}
+	return "usage limit reached: no account for this model is available within magpie's limits"
+}
+
 // pinScopeOf is r's pinScope, read as accountsList reads it: this
 // machine, or another the gateway is shared with on the local network,
 // is told every account; a gateway key held to a budget, models or
@@ -37,38 +51,57 @@ func (sc *pinScope) uses(w Weighed) bool { return sc == nil || sc.use == nil || 
 // with is told none.
 func pinScopeOf(r *http.Request) *pinScope {
 	none := func(Weighed) bool { return false }
-	who := access.Caller(r.Context()).BeforeAgent()
+	ctx := r.Context()
+	who := access.Caller(ctx).BeforeAgent()
+	shared := local(r) || sharedWith(r)
 	if !heldKey(who) {
-		if !local(r) && !sharedWith(r) {
+		if !shared {
 			return &pinScope{name: none}
 		}
 		return nil
 	}
-	use := func(w Weighed) bool { return pinAllows(who, w) }
-	if !who.Quotas || !local(r) && !sharedWith(r) {
+	refs := make(map[string][]provider.AccountRef)
+	use := func(w Weighed) bool { return pinAllows(ctx, who, w, refs) }
+	if !who.Quotas || !shared {
 		return &pinScope{name: none, use: use}
 	}
-	scope := newQuotaScope(who, provider.Catalog())
+	scope := newQuotaScope(who, provider.ListedProviderEntries(ctx))
 	return &pinScope{name: func(w Weighed) bool { return scope.provider(w.Provider) && use(w) }, use: use}
 }
 
 // pinAllows says who may use w's account or key, as accountAllowed says
-// it of a candidate: by its stable id, or a key's fingerprint, found from
-// the name routing weighed it by. One not found is not allowed.
-func pinAllows(who access.Identity, w Weighed) bool {
-	if w.Held {
+// it of a candidate. A key row already carries its fingerprint. An account
+// row carries the login user, which must resolve to one current stable id.
+func pinAllows(ctx context.Context, who access.Identity, w Weighed, refs map[string][]provider.AccountRef) bool {
+	if ctx.Err() != nil || w.Held {
 		return false
 	}
 	if len(who.Accounts) == 0 {
 		return true
 	}
-	if w.Kind != "account" && w.Kind != "key" || w.Who == "" {
+	if w.Kind == "key" {
+		id, ok := strings.CutPrefix(w.ID, w.Provider+"#")
+		return ok && id != "" && who.AllowsAccount(w.Provider, id)
+	}
+	if w.Kind != "account" || w.Who == "" {
 		return false
 	}
-	ref, err := provider.ResolveAccount(w.Provider, w.Who)
-	if err != nil {
-		return false
+	accounts, found := refs[w.Provider]
+	if !found {
+		if p, err := provider.FindContext(ctx, w.Provider); err == nil {
+			accounts = p.AccountIDsContext(ctx)
+		}
+		refs[w.Provider] = accounts
 	}
-	pid, id, _ := strings.Cut(ref, "/")
-	return who.AllowsAccount(pid, id)
+	var id string
+	for _, a := range accounts {
+		if a.Key || !strings.EqualFold(a.User, w.Who) {
+			continue
+		}
+		if a.ID == "" || (id != "" && !strings.EqualFold(id, a.ID)) {
+			return false
+		}
+		id = a.ID
+	}
+	return ctx.Err() == nil && id != "" && who.AllowsAccount(w.Provider, id)
 }
