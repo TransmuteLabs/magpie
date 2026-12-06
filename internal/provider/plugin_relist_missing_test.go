@@ -173,7 +173,10 @@ func TestMissingModelNamedEveryWay(t *testing.T) {
 	if err := SaveGroup(Group{ID: "my-claude", Name: "My Claude", Members: []string{"regionco/claude-sonnet-4.5:high"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveGroup(Group{ID: "disabled-claude", Members: []string{"regionco/claude-sonnet-4.5"}, Former: []string{"former-claude"}, Disabled: true}); err != nil {
+	if err := SaveGroup(Group{ID: "disabled-claude", Members: []string{"regionco/claude-sonnet-4.5"}, Former: []string{"former-claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SwitchGroup("disabled-claude", false); err != nil {
 		t.Fatal(err)
 	}
 	relistFrom("cn")
