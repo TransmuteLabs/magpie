@@ -93,8 +93,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.route("**/*", serve(lang, web));
         await page.goto("http://magpie.test/?view=groups");
         await page.locator(".rt-group").nth(2).waitFor();
-        const memLine = await page.locator(".rt-group[data-id=g1] .mem").first().textContent();
-        assert(memLine.includes("WorkBuddy AI · Hy3"), `the reporter's member line: ${memLine}`);
+        const member = page.locator(".rt-group[data-id=g1] .mem .mbr").first();
+        assert.equal(await member.locator(".pv").textContent(), "WorkBuddy AI");
+        assert.equal(await member.locator(".mn").textContent(), "Hy3");
         const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 150)))));
         // the list, then each group's editor in turn, on one page: the
         // window narrowed and widened again under each
