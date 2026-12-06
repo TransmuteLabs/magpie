@@ -9,6 +9,15 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+// Settings are the page's settings, at their defaults. Hide is the page's
+// tabs the reader left out of it, their ids comma separated
+// (instructions, memory, mcp, skills, hooks, env, subagents, commands,
+// rules, plugins, rtk, bili, ctxmode, pi): the window's alone, so the library gives
+// agents what a hidden tab holds as before.
+type Settings struct {
+	Hide string `json:"hide" title:"Hidden sections" description:"The Library's tabs left out of its page; agents are given what they hold as before"`
+}
+
 func init() {
 	pluginrt.RegisterFeature(sdk.FeatureContribution{
 		ID: "library", API: "^1", Requires: []string{"window"},

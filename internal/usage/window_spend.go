@@ -45,7 +45,21 @@ const (
 	// spendKept is how far back the readings are asked for: all that
 	// history keeps
 	spendKept = 45 * 24 * time.Hour
+	// spendGap is the longest stretch with no fall that a fit runs on
+	// across, and spendRegime how many times dearer or cheaper a token
+	// of a stretch's calls may be than one of those before it: past
+	// either, a cycle whose whole doesn't fit is fitted again from there
+	// (chen in #help: an OpenCode Go month of deepseek-v4.1-flash, nine
+	// days with none, then minimax-m4 at six times its price a token)
+	spendGap    = 24 * time.Hour
+	spendRegime = 3.0
 )
+
+// tokenUnit is whether a window's unit is tokens.
+func tokenUnit(unit string) bool {
+	u := strings.ToLower(strings.TrimSpace(unit))
+	return u == "token" || u == "tokens"
+}
 
 // spendCall is one of magpie's calls a window counted: when, its cost at
 // API prices and its tokens (input and output), or priced false.
@@ -87,9 +101,11 @@ func spendCandidate(q provider.SubscriptionQuota, w provider.QuotaWindow, at tim
 	if q.Error != "" || q.From != "" || q.Balance != "" {
 		return false
 	}
-	// a window that tells its whole (WorkBuddy's credits, a key's tokens)
-	// is counted, not reckoned
-	if w.Limit > 0 || w.Unlimited || w.Text || w.Aside || w.Family != "" || w.Pool != "" || w.Balance != nil || w.NotReadSince != nil || math.IsNaN(w.Used) {
+	// a window counted in tokens is counted, not reckoned; one counted
+	// in credits is reckoned too, for a group whose calls don't say what
+	// they cost in them (Command Code's, chen in #help): the Routing page
+	// counts by the credits where they do (WorkBuddy's)
+	if w.Limit > 0 && tokenUnit(w.Unit) || w.Unlimited || w.Text || w.Aside || w.Family != "" || w.Pool != "" || w.Balance != nil || w.NotReadSince != nil || math.IsNaN(w.Used) {
 		return false
 	}
 	if w.ResetsAt != nil && !w.ResetsAt.After(at) {
@@ -99,7 +115,7 @@ func spendCandidate(q provider.SubscriptionQuota, w provider.QuotaWindow, at tim
 	switch why {
 	case "-":
 		return q.User == "" // the bounds are fine, the account isn't named
-	case provider.HoldsNoClock:
+	case provider.HoldsNoClock, provider.HoldsNoSpan:
 		return true
 	case "":
 		return first.IsZero() || first.After(start) // HoldsBeforeLog
@@ -181,14 +197,47 @@ func cycleReadings(pts []provider.QuotaPoint, w provider.QuotaWindow, at time.Ti
 		end := at.Add(time.Duration(w.ResetSecs) * time.Second)
 		p.ResetsAt = &end
 	}
+	if p.ResetsAt == nil && w.Limit > 0 && !math.IsInf(w.Limit, 0) {
+		p.Limit = w.Limit
+	}
 	out = append(out, p)
 	start := 0
 	for i := 1; i < len(out); i++ {
-		if out[i].StartsCycleAfter(out[i-1]) {
+		if out[i].StartsCycleAfter(out[i-1]) && !topUp(out[i-1], out[i]) {
 			start = i
 		}
 	}
-	return out[start:]
+	return inAmounts(out[start:])
+}
+
+// topUp is whether b, read after a, is a window with no reset given more,
+// both readings telling its whole: credits granted to a pool (a Meoo
+// account's 2,000 a day, Raccoon's 300 a day that each lapse after a
+// week, chen on Discord), not a window started again. What a credit
+// costs stays, so the readings before it are still ones to reckon from,
+// once both are told in credits (inAmounts).
+func topUp(a, b provider.QuotaPoint) bool {
+	return a.ResetsAt == nil && b.ResetsAt == nil && a.Limit > 0 && b.Limit > 0
+}
+
+// inAmounts is pts with each reading's Left a percent of the last one's
+// whole, where they tell theirs: what was left in credits, so a fall
+// across a grant that changed the whole is what was spent. A reading
+// kept before wholes were (no Limit) takes the next one's.
+func inAmounts(pts []provider.QuotaPoint) []provider.QuotaPoint {
+	n := len(pts)
+	if n == 0 || pts[n-1].Limit <= 0 {
+		return pts
+	}
+	out := slices.Clone(pts)
+	whole, now := 0.0, pts[n-1].Limit
+	for i := n - 1; i >= 0; i-- {
+		if out[i].Limit > 0 {
+			whole = out[i].Limit
+		}
+		out[i].Left = out[i].Left * whole / now
+	}
+	return out
 }
 
 // spendReadingsWhy is why pts can't be reckoned from whatever magpie
@@ -307,10 +356,70 @@ func reckonSpend(pts []provider.QuotaPoint, calls []spendCall, first time.Time) 
 	} else {
 		pts = pts[i:]
 	}
+	slices.SortFunc(calls, func(a, b spendCall) int { return a.at.Compare(b.at) })
+	s, why := fitSpend(pts, calls)
+	if why == "" || why == provider.HoldsNoneRouted {
+		return s, why
+	}
+	// a cycle that doesn't fit whole may from where its calls changed
+	// price or stopped for a day: the longest such tail that does is
+	// told, from its own first reading (Since)
+	for _, b := range spendBreaks(pts, calls) {
+		if s, no := fitSpend(pts[b:], calls); no == "" {
+			return s, ""
+		}
+	}
+	return nil, why
+}
+
+// spendBreaks is where in pts a fit may start again, earliest first: the
+// end of a stretch longer than spendGap in which the share didn't fall
+// (the account lay idle; what was carried over it is dropped), and the
+// start of one whose calls cost a token spendRegime times more or less
+// than those since the last break did (another model, which the vendor
+// may price apart from the API's ratio). calls are sorted.
+func spendBreaks(pts []provider.QuotaPoint, calls []spendCall) []int {
+	var out []int
+	var cost float64 // what the calls since the last break cost, and their tokens
+	var tokens int64
+	k := 0
+	for i := 1; i < len(pts); i++ {
+		from, to := pts[i-1].At, pts[i].At
+		for k < len(calls) && !calls[k].at.After(from) {
+			k++
+		}
+		var c float64
+		var tok int64
+		for ; k < len(calls) && !calls[k].at.After(to); k++ {
+			if calls[k].priced {
+				c += calls[k].cost
+				tok += calls[k].tokens
+			}
+		}
+		if tok > 0 && c > 0 && tokens > 0 && cost > 0 {
+			if r := (c / float64(tok)) / (cost / float64(tokens)); r > spendRegime || r < 1/spendRegime {
+				if len(out) == 0 || out[len(out)-1] != i-1 {
+					out = append(out, i-1)
+				}
+				cost, tokens = 0, 0
+			}
+		}
+		cost += c
+		tokens += tok
+		if to.Sub(from) > spendGap && pts[i].Left >= pts[i-1].Left {
+			out = append(out, i)
+			cost, tokens = 0, 0
+		}
+	}
+	return out
+}
+
+// fitSpend is reckonSpend's whole from pts, readings the log reaches
+// back to, and calls, sorted, or why it isn't told.
+func fitSpend(pts []provider.QuotaPoint, calls []spendCall) (*provider.WindowSpend, string) {
 	if why := spendReadingsWhy(pts); why != "" {
 		return nil, why
 	}
-	slices.SortFunc(calls, func(a, b spendCall) int { return a.at.Compare(b.at) })
 	var spent, used, outside, carry float64
 	var tokens, carryTokens int64
 	var n, carryN, any int
@@ -333,6 +442,10 @@ func reckonSpend(pts []provider.QuotaPoint, calls []spendCall, first time.Time) 
 		}
 		fell := pts[i-1].Left - pts[i].Left
 		switch {
+		case fell < 0 && topUp(pts[i-1], pts[i]):
+			// credits granted: what was spent beside the grant is
+			// hidden in it, so the calls go with it
+			carry, carryTokens, carryN = 0, 0, 0
 		case fell > 0 && cost > 0:
 			spent += cost
 			used += fell

@@ -693,7 +693,7 @@ func (s *Server) askDecideTriesWithContext(parent context.Context, wait time.Dur
 			// The model answered at the transport level and needs no account rest.
 		case wait < full && ctx.Err() != nil && !errors.As(err, &refused) && !errors.As(err, &answer):
 			// cut off by the request's wait running out, not its own
-			return verdict{}, cutShort(c.p.Name+"/"+c.model, wait, full)
+			return verdict{}, cutShort(c.p.Name+"/"+c.model, wait)
 		case errors.As(err, &refused):
 			fail, _ := s.decideFailed(c, refused.status, refused.header, refused.body)
 			if index+1 < len(cs) && fail == failRestricted && riskRefused(c, refused.status, refused.header, refused.body) {

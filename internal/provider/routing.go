@@ -1443,6 +1443,18 @@ func readAllowancesContext(ctx context.Context, agent string, retryStale bool) m
 			eased := map[string]func(string) bool{}
 			for user, a := range all {
 				key := agent + "/" + strings.ToLower(user)
+				if readings[user].AsOf != nil {
+					// a read that failed hands back the last good reading
+					// (keepLast, AsOf), which hasn't what replies told since
+					// (NoteCodexLimits): the allowance known stands. Taken
+					// instead, an account told at 84% by a reply went back
+					// to 80% and an eighth four-point turn took it to 92%
+					// of its 90% cap (#9237)
+					if was, ok := knownAllowance(c.m[agent], user); ok {
+						all[user] = was
+						continue
+					}
+				}
 				if c.renewed[key] > began {
 					// started again while this was read: not known till
 					// it is read again, at once
@@ -2000,4 +2012,15 @@ func (a Allowance) capLimits(model string) []Limit {
 	}
 	addAside()
 	return out
+}
+
+// knownAllowance is user's allowance in m, the allowances last known,
+// matched as accounts are, without regard to case.
+func knownAllowance(m map[string]Allowance, user string) (Allowance, bool) {
+	for u, a := range m {
+		if strings.EqualFold(u, user) {
+			return a, true
+		}
+	}
+	return nil, false
 }

@@ -938,7 +938,12 @@ uses as its models allow. A key that lists accounts and **no model** may use
 only the models of those accounts' providers (`access.HeldModels`, each
 `<provider>/*`): ticking only an account narrows the key to it, where it
 used to leave the key every model of every other provider (Linka on
-Discord). The list keeps an account by its stable id, kept
+Discord). Models and accounts together hold each provider apart
+(mayne_wong on X): a provider with an account picked is every model of
+it on those accounts, unless some of its models are picked, which then
+narrow it; a model picked of another provider never takes it away. A
+regular expression, or a wildcard before a model's last `/`, may name
+any provider's models, so beside one no account adds its provider. The list keeps an account by its stable id, kept
 through renames, shown by who is signed in; one gone later — a key
 rotated, an account signed out, an account of an agent that keeps no
 logins renamed — is kept as it is, matching nothing, so the key is held
@@ -1278,7 +1283,7 @@ can't drift:
 | `GET account-groups`, `POST account-groups/{action}` | named account groups |
 | `GET routing-groups`, `GET routing-groups/{id}` | the Routing page's groups and combos, as the app shows them; one by its id or `group/<id>` |
 | `POST routing-groups/create`, `POST routing-groups/update` | a group or combo made, or changed: `create` takes the editor's body (`name`, `members`, …) and is 409 for an id in use; `update` takes `id` and only the fields to change, the rest kept (`from` and a new `id` rename it, and the combos naming it follow) |
-| `POST routing-groups/{action}` | the Routing page's own: `save`, `delete` (`id` or `ids`; refused while a combo names it), `copy`, `switch`, `arrange`, `pick`, `defaults`, `template`, `share`, `import`, `show` |
+| `POST routing-groups/{action}` | the Routing page's own: `save`, `delete` (`id` or `ids`; refused while a combo names it), `copy`, `switch`, `arrange`, `pick`, `defaults`, `template`, `share`, `import`, `show`, `refind` (a found group you changed, magpie's again) |
 
 Bodies are the app's own JSON, and each is checked as the app checks it (a
 member a provider doesn't serve, an account it doesn't have, a combo of
@@ -3162,7 +3167,8 @@ Each subscription window there also has the Usage page's whole-window
 estimate (#2333): `holds` (`tokens`, `cost` at API list prices, `priced`)
 reckoned from magpie's own calls through the account since the window
 began, over the share used. Where it can't be told honestly, `holdsWhy`
-says why instead: `low` (under 5% used), `clock` (no reset clock), `log`
+says why instead: `low` (under 5% used), `clock` (no reset clock), `span`
+(a reset clock but no length, so no known start), `log`
 (the window began before magpie's log), `none` (nothing routed in it) or
 `credits` (a call in it may have been paid from credits). A window with
 neither is one no whole is told for: a pool, a family, money, or a card
@@ -5200,6 +5206,9 @@ Accounts and sign-ins:
   (`cursor-agent about`), so a start doesn't wait for the CLIs
 - `redact.key` — the key behind the placeholders privacy masking puts in
   place of what it hides
+- `redact-sent` — where privacy masking masked each text it sent before,
+  by a keyed hash of the text and nothing of a value, so a conversation
+  goes on with the same bytes, and its vendor's cache, after a restart
 
 What magpie set on your agents:
 
@@ -5215,6 +5224,9 @@ The gateway and usage:
   page's history
 - `affinity.json` — which key or account answered each conversation, so a
   restart keeps it there while the vendor has it cached
+- `turn-rules.json` — what a smart group's rules decided for each
+  conversation (its rule, reasoning and who answered it), so a turn after a
+  restart keeps the member and reasoning its cache is under
 - `vision-cache.jsonl` — successful inline-image descriptions reused after a
   restart (0600); `vision-cache.jsonl.lock` serializes writers during handover
 - `served.json` — when each account and key last answered

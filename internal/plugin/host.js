@@ -406,7 +406,7 @@ let listWait = 20 * 1000
 // watchHeavy says once when this host holds more than heavy.mb MiB, a
 // full collection run first so garbage not yet collected doesn't count:
 // magpie then starts a new host for the calls to come and stops this one
-// once its own are answered (host.go's heavyMB and recycle). It checks
+// once its own are answered (host.go's heavyBound and recycle). It checks
 // every heavy.everyMillis, from heavy.afterMillis after the host started.
 function watchHeavy(heavy) {
   const mb = Number(heavy?.mb)
@@ -835,13 +835,14 @@ function asked(input, init) {
 
 // MAGPIE_ONLY are the headers magpie tells a plugin's fetch where the agent
 // that asked works (WorkDirHeader and WorkGitHeader in internal/provider),
-// that a queue needn't be waited out (FallbackHeader), and the session and
-// subagent the agent named (SessionToPluginHeader, SubagentToPluginHeader)
-// and the effort asked of a model with variants (EffortHeader), and the
-// agent the request came from (CallerAgentHeader and the two beside it):
-// for the plugin to read, never for its vendor, so a plugin that sends on
-// the headers it was given sends them nowhere.
-const MAGPIE_ONLY = ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]
+// that a queue needn't be waited out (FallbackHeader), the session,
+// subagent and parent subagent the agent named (SessionToPluginHeader,
+// SubagentToPluginHeader, ParentSubagentToPluginHeader), the effort asked
+// of a model with variants (EffortHeader), and the agent the request came
+// from (CallerAgentHeader and the two beside it): for the plugin to read,
+// never for its vendor, so a plugin that sends on the headers it was given
+// sends them nowhere.
+const MAGPIE_ONLY = ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]
 
 function unsaid(input, init) {
   if (input instanceof Request && MAGPIE_ONLY.some((k) => input.headers.has(k))) {
@@ -1415,33 +1416,81 @@ function renamedBy(now, was) {
   return !!uid && uidOf(was) === uid && whoOf(now) !== whoOf(was) && (whoOf(now) === uid || whoOf(was) === uid)
 }
 
-async function saveAuth(provider, key, credentials, signal, deduplicate = true) {
+// saveAuth keeps a sign-in at key once: one to an account already
+// signed in (the same account id and, where both have one, the same uid;
+// the same uid that one of them is named by; else the same secret)
+// replaces that one's and goes. It gives where it is kept. An account
+// named another way before keeps its account id, which the user's name
+// for it, its proxy and gateway keys are kept by.
+//
+// A plugin that knows its vendor's own id for an account says which two
+// sign-ins are one account (magpie's own hook, which OpenCode ignores):
+//   auth.same(a, b) → true (one account), false (two), or undefined (the
+//     rules above decide), a and b are the vendor sign-ins without the host epoch.
+// An account its vendor names by something the person can change
+// (WorkBuddy's nickname, which then names it by phone no more) was added
+// again by its next sign-in under its new name, and the row the user
+// signed in to again still said to sign in again (Yanzhongixuy on X). One
+// the plugin says is the same keeps its account id, as a renamed one does,
+// and other accounts it says are the same one (added twice before this)
+// go with it: one account is one row.
+//
+// again is the account the sign-in was started for ("Sign in again" on its
+// row): of the accounts this one is, it is the one kept. A sign-in that
+// lands on another account never goes over it.
+async function saveAuth(provider, key, credentials, signal, deduplicate = true, again = "") {
   const authEpoch = randomUUID()
   const who = whoOf(credentials)
   const secret = secretOf(credentials)
+  const sameHook = deduplicate ? auths().get(provider)?.auth?.same : undefined
+  const same = (a, b) => {
+    if (typeof sameHook !== "function") return undefined
+    try {
+      const r = sameHook(structuredClone(withoutAuthEpoch(a)), structuredClone(withoutAuthEpoch(b)))
+      return typeof r === "boolean" ? r : undefined
+    } catch {
+      return undefined
+    }
+  }
+  let gone = []
   const account = await changeAuth((all) => {
+    gone = []
+    let into = ""
     if (deduplicate) {
-      for (const at of accountsOf(all, provider)) {
-        if (at === key) continue
+      const keys = accountsOf(all, provider).filter((at) => at !== key)
+      if (again && keys.includes(again)) keys.sort((a, b) => (a === again ? -1 : b === again ? 1 : 0))
+      for (const at of keys) {
         const was = all[at]
+        const told = same(credentials, was)
+        if (into) {
+          if (told === true) {
+            delete all[at]
+            gone.push(at)
+          }
+          continue
+        }
         const other = uidOf(credentials) && uidOf(was) && uidOf(credentials) !== uidOf(was)
         const renamed = renamedBy(credentials, was)
-        if ((who && whoOf(was) === who && !other) || renamed || (!who && !whoOf(was) && secret && secretOf(was) === secret)) {
-          const kept = renamed && typeof was.accountId === "string" && was.accountId ? { ...credentials, accountId: was.accountId } : credentials
-          all[at] = withAuthEpoch(kept, authEpoch)
-          delete all[key]
-          return at
-        }
+        const match = told ?? ((who && whoOf(was) === who && !other) || renamed || (!who && !whoOf(was) && secret && secretOf(was) === secret))
+        if (!match) continue
+        const keepName = (renamed || told === true) && typeof was.accountId === "string" && was.accountId
+        const kept = keepName ? { ...credentials, accountId: was.accountId } : credentials
+        all[at] = withAuthEpoch(kept, authEpoch)
+        if (key in all) gone.push(key)
+        delete all[key]
+        into = at
       }
     }
+    if (into) return into
     all[key] = withAuthEpoch(credentials, authEpoch)
     return key
   }, undefined, signal)
-  unrenewed.delete(account)
-  forgetAccount(account)
-  if (key !== account) {
-    unrenewed.delete(key)
-    forgetAccount(key)
+  for (const at of new Set([account, key, ...gone])) {
+    unrenewed.delete(at)
+    forgetAccount(at)
+  }
+  for (const at of gone) {
+    send({ event: "auth", provider, account: at })
   }
   send({ event: "auth", provider, account })
   return { provider, account, authEpoch }
@@ -3141,15 +3190,16 @@ function validate(provider, index, key, value) {
 // save keeps a successful sign-in as OpenCode's CLI does, at key (or, for
 // a sign-in the plugin says is another provider's, a new account of
 // that one). It gives the provider and where the account is kept.
-function save(provider, key, result, signal, inputs, apiKey, method) {
+// again gives a matching account priority when signing in from its row.
+function save(provider, key, result, signal, inputs, apiKey, method, again = "") {
   const id = result.provider ?? provider
   if (id !== provider) key = freshKey(id)
   if ("refresh" in result) {
     const { type: _t, provider: _p, refresh, access, expires, ...extra } = result
-    return saveAuth(id, key, { type: "oauth", refresh, access, expires, ...extra }, signal)
+    return saveAuth(id, key, { type: "oauth", refresh, access, expires, ...extra }, signal, true, id === provider ? again : "")
   }
   const md = { ...plainAnswers(provider, method, inputs), ...(result.metadata ?? {}) }
-  return saveAuth(id, key, { type: "api", key: result.key ?? apiKey, ...(Object.keys(md).length ? { metadata: md } : {}) }, signal)
+  return saveAuth(id, key, { type: "api", key: result.key ?? apiKey, ...(Object.keys(md).length ? { metadata: md } : {}) }, signal, true, id === provider ? again : "")
 }
 
 // plainAnswers are the answers to an "api" method's questions that the
@@ -3167,6 +3217,12 @@ function plainAnswers(provider, method, inputs) {
     if (prompts.some((p) => p?.key === k && p.type === "select")) out[k] = v
   }
   return out
+}
+
+// againOf is the account of provider a sign-in was started for, "" for
+// none.
+function againOf(provider, again) {
+  return typeof again === "string" && again !== "new" && providerOf(again) === provider ? again : ""
 }
 
 // signInKey is where a sign-in goes: the account named, else a new one.
@@ -3188,7 +3244,12 @@ let nextSession = 1
 // callback(code, { signal }), authorize(inputs, { signal }); OpenCode
 // passes none), and whatever the plugin answers after it is dropped,
 // nothing saved.
-async function authorize({ provider, method, inputs, account, proxy }, signal) {
+//
+// again is the account a sign-in is started for from its row ("Sign in
+// again", `magpie plugin login --account`): the sign-in still goes to a new
+// account (account "new"), and saveAuth keeps the old account only when it is that
+// account.
+async function authorize({ provider, method, inputs, account, again, proxy }, signal) {
   const m = authOf(provider).methods[method]
   if (!m) throw new Error(`no sign-in method ${method} for ${provider}`)
   if (m.type !== "oauth") throw new Error("not an oauth method")
@@ -3208,7 +3269,7 @@ async function authorize({ provider, method, inputs, account, proxy }, signal) {
   if (a?.type === "failed") return failed(a)
   if (typeof a?.callback !== "function") return { ok: false, error: `${provider}'s sign-in gave nothing to finish it with` }
   const session = String(nextSession++)
-  sessions.set(session, { provider, key, a, inputs, proxy: proxy ?? "" })
+  sessions.set(session, { provider, key, a, inputs, proxy: proxy ?? "", again: againOf(provider, again) })
   // opened (not OpenCode's) is a page the plugin's own CLI opened already:
   // Grok Build's `grok login` opens it on macOS and Windows, and magpie's
   // opening it too showed it twice (andyfmyth on X)
@@ -3242,7 +3303,7 @@ async function callback({ session, code }, signal) {
   if (!r || r.type !== "success") return failed(r)
   const kept = keptAs(r)
   if (!kept) return { ok: false, error: `${s.provider}'s sign-in gave nothing to keep` }
-  return { ok: true, ...(await save(s.provider, s.key, kept, signal)) }
+  return { ok: true, ...(await save(s.provider, s.key, kept, signal, undefined, undefined, undefined, s.again)) }
 }
 
 // keptAs is an OAuth callback's success r as save keeps it. save keeps an
@@ -3347,20 +3408,21 @@ async function importFiles({ provider, texts, proxy }, signal) {
   return { results }
 }
 
-async function apiKey({ provider, method, inputs, key, account, proxy }, signal) {
+async function apiKey({ provider, method, inputs, key, account, again, proxy }, signal) {
   const m = authOf(provider).methods[method]
   if (!m || m.type !== "api") throw new Error("not an API key method")
   const at = signInKey(provider, account)
+  const to = againOf(provider, again)
   if (typeof m.authorize !== "function") {
     const md = inputs && Object.keys(inputs).length ? { metadata: inputs } : {}
-    return { ok: true, ...(await saveAuth(provider, at, { type: "api", key, ...md }, signal)) }
+    return { ok: true, ...(await saveAuth(provider, at, { type: "api", key, ...md }, signal, true, to)) }
   }
   const r = await signingIn(signal, proxy ?? "", provider, at, () => m.authorize(inputs ?? {}, { signal }))
   if (signal?.aborted) throw abortedSignIn()
   if (!r || r.type !== "success") return failed(r)
   // nothing to keep: no key typed, and the plugin's authorize gave none
   if (!("key" in r) && !("refresh" in r) && !key) return { ok: false, error: `${provider}'s sign-in gave no key` }
-  return { ok: true, ...(await save(provider, at, r, signal, inputs, key, method)) }
+  return { ok: true, ...(await save(provider, at, r, signal, inputs, key, method, to)) }
 }
 
 // ---- renewing a sign-in ------------------------------------------------------
@@ -3859,10 +3921,12 @@ async function usageOf(provider, account, signal, printOnly = false, asked = fal
 
 // A usage reading may name the buttons its card shows (magpie's own field,
 // which OpenCode ignores):
-//   actions: [{ id ([a-z0-9_-]{1,40}), label, confirm? (asked before it runs) }]
+//   actions: [{ id ([a-z0-9_-]{1,40}), label, confirm? (asked before it runs),
+//     labels?, confirms? (the same words in the window's other languages,
+//     {"zh": "…", "zh-TW": "…", "ja": "…", "de": "…"}) }]
 // and the plugin runs one when the user clicks it, never on its own:
 //   auth.action(getAuth, provider, { id, signal }) → {
-//     message? (what came of it, shown on the card),
+//     message? (what came of it, shown on the card), messages? (by language),
 //     url? (an https page magpie opens in the browser after the click:
 //       the vendor's own page for what magpie doesn't do, as paying)
 //   }
@@ -3882,7 +3946,8 @@ function actionsOf(provider, key, a, list, epoch) {
       const id = typeof x?.id === "string" ? x.id : ""
       const label = typeof x?.label === "string" ? x.label.trim().slice(0, 40) : ""
       if (!ACTION_ID.test(id) || !label || out.some((o) => o.id === id)) continue
-      out.push({ id, label, confirm: typeof x.confirm === "string" ? x.confirm.trim().slice(0, 300) : "" })
+      const labels = inLanguages(x.labels, 40), confirms = inLanguages(x.confirms, 300)
+      out.push({ id, label, confirm: typeof x.confirm === "string" ? x.confirm.trim().slice(0, 300) : "", ...(labels ? { labels } : {}), ...(confirms ? { confirms } : {}) })
     }
   }
   cardActionIDs.set(provider + "\x00" + key, { epoch, ids: out.map((o) => o.id) })
@@ -3920,7 +3985,8 @@ async function actionOf(provider, account, id, expected, signal) {
   try {
     if (typeof r.url === "string" && new URL(r.url).protocol === "https:") url = new URL(r.url).href
   } catch {}
-  return { message: typeof r.message === "string" ? r.message.slice(0, 300) : "", url }
+  const messages = inLanguages(r.messages, 300)
+  return { message: typeof r.message === "string" ? r.message.slice(0, 300) : "", ...(messages ? { messages } : {}), url }
 }
 
 // ---- check-in ----------------------------------------------------------------

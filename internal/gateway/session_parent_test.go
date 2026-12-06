@@ -121,14 +121,14 @@ func TestRequestSessionIdentitySharesClientMetadata(t *testing.T) {
 	body := []byte(`{"input":"` + strings.Repeat("x", 300000) + `","client_metadata":{` +
 		`"x-codex-turn-metadata":{"turn_id":"body-turn","thread_id":"child","thread_source":"subagent","subagent_kind":"collab_spawn"},` +
 		`"thread_id":"from-flat"` + extra.String() + `}}`)
-	m, sub := requestSessionIdentity("codex", h, body)
+	m, sub, _ := requestSessionIdentity("codex", h, body)
 	if want := (sessionMetadata{Turn: "body-turn", Thread: "child", Source: "subagent"}); m != want || sub != "child" {
 		t.Fatalf("metadata %+v and plugin subagent %q, want %+v and child", m, sub, want)
 	}
 	shared := testing.AllocsPerRun(10, func() { requestSessionIdentity("codex", h, body) })
 	separate := testing.AllocsPerRun(10, func() {
 		requestSessionMetadata(h, body)
-		codexPluginSubagent("codex", h, func() map[string]json.RawMessage { return requestClientMetadata(body) })
+		codexPluginSubagent("codex", h, requestClientMetadata(body))
 	})
 	t.Logf("session identity allocations with shared and separate metadata: %.0f and %.0f", shared, separate)
 	if saved := separate - shared; saved < 32 {

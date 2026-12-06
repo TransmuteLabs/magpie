@@ -333,7 +333,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 	}
 	turnRules.Lock()
-	tr, had := turnRules.m[key]
+	tr, had := ruleOf(key) // the file's, after a restart
 	turnRules.Unlock()
 	if had && now.Sub(tr.at) > stickKeep {
 		tr = turnRule{}
@@ -410,6 +410,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 				downCost = stepDownCost(membersNamed(tr.use, ms), membersNamed(g.Rules[down].Use, ms), tr, restOfTurn(req, turn, began), now)
 			}
 		}
+		defer noteRules() // once turnRules is let go
 		turnRules.Lock()
 		defer turnRules.Unlock()
 		switch {
@@ -648,6 +649,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 			hit.Ended = tr.n
 		}
 	}
+	defer noteRules() // once turnRules is let go
 	turnRules.Lock()
 	writeNow := ruleClock()
 	if writeNow.Sub(now) > stickKeep {
@@ -1055,9 +1057,10 @@ func ruleAnswered(key string, u Usage, cold time.Duration, c candidate) {
 	if n <= 0 {
 		return
 	}
+	defer noteRules() // once turnRules is let go
 	turnRules.Lock()
 	defer turnRules.Unlock()
-	if tr, ok := turnRules.m[key]; ok {
+	if tr, ok := ruleOf(key); ok {
 		now := ruleClock()
 		by := answeredBy{model: c.model, effort: c.effort, rest: c.rest, levels: c.levels}
 		switch {

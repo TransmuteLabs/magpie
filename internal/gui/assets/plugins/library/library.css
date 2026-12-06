@@ -226,9 +226,9 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 .lib-skill.offhere > .lib-glyph, .lib-skill.offhere > .lib-logo, .lib-skill.offhere .sub { opacity: .55; }
 .lib-skill.offhere > .lib-agents { opacity: .4; pointer-events: none; }
 /* a server off for everyone (serverSwitch): its switch turns it on again,
-   giving back the agents it had, so its chips wait for that */
+   giving back the agents it had; its chips, none lit, work as an on row's
+   do, and a chip or All turns it on for those agents (ggbr on Discord) */
 .lib-server.off > .lib-glyph, .lib-server.off > .lib-logo, .lib-server.off .name, .lib-server.off .sub { opacity: .55; }
-.lib-server.off > .lib-agents { opacity: .4; pointer-events: none; }
 .lib-server > .lib-switch { align-self: center; margin-left: 8px; }
 .lib-hereline { display: flex; margin-top: 3px; min-width: 0; }
 .lib-hereline > .lib-tag.lib-offhere { cursor: pointer; margin-left: 0; flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -656,6 +656,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-find input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; font-size: 13px; color: var(--fg); }
 .mk-find input::placeholder { color: var(--faint); }
 .mk-find input::-webkit-search-cancel-button { -webkit-appearance: none; }
+/* omp's install field, apart from the last omp's list above it */
+.lib-omp-add { margin-top: 20px; }
 .mk-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--fg-2); opacity: 0; transition: opacity .15s; }
 .mk.loading .mk-spin { opacity: 1; animation: mk-spin .7s linear infinite; }
 @keyframes mk-spin { to { transform: rotate(360deg); } }

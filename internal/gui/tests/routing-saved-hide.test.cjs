@@ -12,8 +12,11 @@
 // × saved keeps all three away until then. The page's panel has its own
 // Hide, a text button before its fold (chen, 12-06): it hides that panel
 // alone (noSavingsPanel), the small cards kept, the status line says
-// where it comes back, and On in Settings brings it back too. Every
-// language, Chromium and WebKit.
+// where it comes back, and On in Settings brings it back too. Only while
+// the panel is open: it goes and comes back as the periods and Share do
+// when the panel folds (chen, 12-06). Each group's own saving line goes
+// with the panel, by its Hide or by Off in Settings, and isn't asked for
+// while away (chen, 12-06: "没必要"). Every language, Chromium and WebKit.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -86,6 +89,11 @@ function serve(lang, web, st, log) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json({ models, pools: [], deciders: [], found: true, groups, templates: [] });
+    // a group's own week (savingLine)
+    if (url.pathname === "/api/groups/savings") {
+      log.push(["gsave"]);
+      return json({ mix: { cost: 1.95, alone: 8.25, member: "b/dear", calls: 2 } });
+    }
     if (url.pathname === "/api/groups/saved") {
       log.push(["saved"]);
       return json(saved(url.searchParams.get("period")));
@@ -107,10 +115,10 @@ function serve(lang, web, st, log) {
 // the page's boot under the whole suite's load (#3478)
 const boot = 15000;
 
-async function open(t, engine, { lang = "en", width = 1280, web = false, st = {}, at = "/?view=groups", touch = false } = {}) {
+async function open(t, engine, { lang = "en", width = 1280, web = false, st = {}, at = "/?view=groups", touch = false, motion = "reduce" } = {}) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   t.after(() => browser.close());
-  const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+  const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: motion, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   const page = await ctx.newPage();
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(60000);
@@ -127,6 +135,9 @@ const look = (x) => x.evaluate((b) => ({ opacity: +getComputedStyle(b).opacity, 
 const shown = (page, q) => page.evaluate((q) => [...document.querySelectorAll(q)].some((e) => e.getClientRects().length > 0), q);
 // the pointer well off every card
 const away = (page) => page.mouse.move(700, 880);
+// a group's saving line, and how often it was asked for
+const gsave = '#view-groups .rt-group[data-id="mix"] .rt-gsave';
+const gasked = (log) => log.filter(([k]) => k === "gsave").length;
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const [lang, w] of Object.entries(words)) {
@@ -221,14 +232,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const [pb, sb, hb, fb] = await Promise.all([".sv-pers", ".sv-share", ".sv-hide", ".sv-fold"].map((q) => hero.locator(".sv-top > " + q).boundingBox()));
       assert(pb.x + pb.width <= sb.x + 0.5 && sb.x + sb.width <= hb.x + 0.5 && hb.x + hb.width <= fb.x + 0.5, `side by side, none over another: ${JSON.stringify({ pb, sb, hb, fb })}`);
       assert(Math.abs(hb.y + hb.height / 2 - (fb.y + fb.height / 2)) <= 1.5, `on the chevron's line: ${JSON.stringify({ hb, fb })}`);
-      // folded, it stays before the chevron, and the chevron still folds
+      // folded, there is no Hide: the row is the sum and the chevron
       await hero.locator(".sv-fold").click();
       await page.waitForFunction(() => document.querySelector("#view-groups .sv-hero").classList.contains("folded"));
-      assert.deepEqual(await hero.locator(".sv-top").evaluate((r) => [...r.children].slice(-2).map((n) => n.className)), ["text sv-hide", "icon sv-fold"]);
+      assert.equal(await hero.locator(".sv-hide").count(), 0, "no Hide while folded");
+      assert.equal(await hero.locator(".sv-top").evaluate((r) => r.lastElementChild.className), "icon sv-fold");
       assert.equal(log.filter(([k]) => k === "savings").length, 0, "folding hides nothing");
       await hero.locator(".sv-fold").click();
       await page.waitForFunction(() => !document.querySelector("#view-groups .sv-hero").classList.contains("folded"));
       await hero.locator(".sv-big").waitFor();
+      await page.locator(gsave).waitFor({ timeout: boot });
 
       const before = log.filter(([k]) => k === "settings").length;
       await hide.click();
@@ -238,6 +251,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.locator("#status").textContent(), w.panel);
       assert.equal(await shown(page, ".modal"), false, "no sheet asks");
       assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel gone");
+      assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "each group's saving line gone with it");
       // the small cards and Routing savings are kept
       assert.equal(await page.evaluate(() => [document.documentElement.dataset.savings, document.documentElement.dataset.savingsCard].join()), ",");
       assert.equal(await shown(page, "#side .sv-sidebox .sv-side"), true, "the sidebar card kept");
@@ -253,10 +267,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.reload();
       await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
       await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
+      const asked = gasked(log);
       await page.waitForTimeout(3000); // the first read's moment (saved.js waits 800ms), and the settings'
       log.slow = 0;
       assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsPanel), "off");
       assert.equal(await page.evaluate(() => window.__heroSeen), false, "the panel never drawn after a reload");
+      assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "no group's saving line after a reload");
+      assert.equal(gasked(log), asked, "a group's week not asked for while away");
 
       // Settings › General's On brings it back
       await page.evaluate(() => window.show("settings"));
@@ -268,9 +285,85 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(st.noSavingsPanel, false);
       await page.evaluate(() => window.show("groups"));
       await hero.locator(".sv-hide").waitFor({ timeout: boot });
+      await page.locator(gsave).waitFor({ timeout: boot });
       assert.deepEqual(errors, []);
     });
   }
+
+  // Hide only on the open panel, gone and back with the periods and Share
+  // as it folds and opens: the same fade, the same time, the same curve
+  // (chen, 12-06). Every call to animate() is recorded in the page, so a
+  // busy machine can't miss one.
+  const spy = () => {
+    window.__anims = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (kf, opt) {
+      const ghost = this.classList.contains("sv-ghost");
+      const seen = (q) => { const n = this.querySelector(q); return n ? getComputedStyle(n).visibility !== "hidden" : null; };
+      window.__anims.push({ n: this.matches(".sv-hide") ? "hide" : this.matches(".sv-share") ? "share" : ghost ? "ghost" : "", kf: JSON.stringify(kf), opt: JSON.stringify(opt), hide: ghost ? seen(".sv-hide") : null, share: ghost ? seen(".sv-share") : null });
+      return animate.call(this, kf, opt);
+    };
+  };
+  for (const [lang, width] of [1280, 390].flatMap((w) => Object.keys(words).map((l) => [l, w]))) {
+    test(`${engine} ${lang} ${width}px: the panel's Hide shows only while it is open, and goes and comes as Share does`, async (t) => {
+      const { page, errors, log } = await open(t, engine, { lang, width, web: width < 760, motion: "no-preference" });
+      const hero = page.locator("#view-groups .sv-hero");
+      await hero.locator(".sv-big").waitFor({ timeout: boot });
+      await hero.locator(".sv-top > .sv-share").waitFor();
+      await page.evaluate(spy);
+      const said = (n) => page.evaluate((n) => window.__anims.filter((a) => a.n === n), n);
+
+      // folding: Hide fades in the row that was, beside Share, as it goes
+      await hero.locator(".sv-fold").click();
+      await page.waitForFunction(() => document.querySelector("#view-groups .sv-hero").classList.contains("folded"));
+      const ghost = await said("ghost");
+      assert.equal(ghost.length, 1, "the open row fades once");
+      assert.deepEqual([ghost[0].hide, ghost[0].share], [true, true], "Hide fades with Share");
+      assert.deepEqual(JSON.parse(ghost[0].kf), [{ opacity: 1 }, { opacity: 0 }]);
+      assert.equal(JSON.parse(ghost[0].opt).easing, "cubic-bezier(.23, 1, .32, 1)");
+      assert.ok(JSON.parse(ghost[0].opt).duration < 300, ghost[0].opt);
+      await page.waitForFunction(() => !document.querySelector("#view-groups .sv-hero > .sv-ghost"));
+      assert.equal(await hero.locator(".sv-hide").count(), 0, "no Hide while folded");
+      assert.equal(await hero.locator(".sv-top").evaluate((r) => r.lastElementChild.className), "icon sv-fold");
+
+      // opening: Hide fades in as Share does
+      await page.evaluate(() => { window.__anims = []; });
+      await hero.locator(".sv-fold").click();
+      await hero.locator(".sv-top > .sv-hide").waitFor();
+      const [hide, share] = [await said("hide"), await said("share")];
+      assert.equal(hide.length, 1, "Hide fades in once");
+      assert.deepEqual(hide.map(({ kf, opt }) => [kf, opt]), share.map(({ kf, opt }) => [kf, opt]), "the same as Share");
+      const opt = JSON.parse(hide[0].opt);
+      assert.deepEqual(JSON.parse(hide[0].kf), [{ opacity: 0 }, { opacity: 1 }]);
+      assert.equal(opt.easing, "cubic-bezier(.23, 1, .32, 1)");
+      assert.ok(opt.duration + opt.delay < 300, `under 300ms: ${hide[0].opt}`);
+      assert.equal(await hero.locator(".sv-top").evaluate((r) => [...r.children].slice(-2).map((n) => n.className).join()), "text sv-hide,icon sv-fold");
+      assert.equal(log.filter(([k]) => k === "savings").length, 0, "folding hides nothing");
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  // with motion reduced: Hide still fades in as Share does, and nothing
+  // moves
+  test(`${engine}: with motion reduced the panel's Hide only fades, as Share`, async (t) => {
+    const { page, errors } = await open(t, engine, { width: 390, web: true });
+    const hero = page.locator("#view-groups .sv-hero");
+    await hero.locator(".sv-big").waitFor({ timeout: boot });
+    await hero.locator(".sv-top > .sv-share").waitFor();
+    await page.evaluate(spy);
+    await hero.locator(".sv-fold").click();
+    await page.waitForFunction(() => document.querySelector("#view-groups .sv-hero").classList.contains("folded"));
+    assert.equal(await hero.locator(".sv-hide").count(), 0, "no Hide while folded");
+    await hero.locator(".sv-fold").click();
+    await hero.locator(".sv-top > .sv-hide").waitFor();
+    const all = await page.evaluate(() => window.__anims);
+    const of = (n) => all.filter((a) => a.n === n).map(({ kf, opt }) => [kf, opt]);
+    assert.equal(of("hide").length, 1);
+    assert.deepEqual(of("hide"), of("share"));
+    assert.deepEqual(JSON.parse(of("hide")[0][0]), [{ opacity: 0 }, { opacity: 1 }]);
+    assert.deepEqual(all.filter((a) => /transform|translate|scale/.test(a.kf)), [], "nothing moves");
+    assert.deepEqual(errors, []);
+  });
 
   // a phone's width: the row wraps, Hide still before the fold and whole
   test(`${engine}: at a phone's width Hide sits before the fold, inside the panel`, async (t) => {
@@ -304,10 +397,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   // both stay away, and On in Settings brings both
   test(`${engine}: Routing savings an older × turned off stays off in both places until On`, async (t) => {
     const st = { noSavings: true };
-    const { page, errors } = await open(t, engine, { st });
+    const { page, errors, log } = await open(t, engine, { st });
     await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
     await page.waitForTimeout(1200); // the first read's moment (saved.js waits 800ms)
-    for (const q of ["#side .sv-sidebox", "#view-groups .sv-hero"]) assert.equal(await shown(page, q), false, `${q} still away`);
+    for (const q of ["#side .sv-sidebox", "#view-groups .sv-hero", "#view-groups .rt-gsave"]) assert.equal(await shown(page, q), false, `${q} still away`);
+    assert.equal(gasked(log), 0, "a group's week not asked for");
     await page.evaluate(() => window.show("settings"));
     const row = page.locator("#savingsRow");
     await row.locator(".segs").waitFor({ timeout: boot });
@@ -316,6 +410,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
     await page.evaluate(() => window.show("groups"));
     await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
+    await page.locator(gsave).waitFor({ timeout: boot });
     assert.deepEqual(errors, []);
   });
 
@@ -348,6 +443,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.evaluate(() => window.show("groups"));
     await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor();
     assert.equal(await shown(page, "#view-groups .sv-hero"), false);
+    assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "each group's saving line away too");
     await page.evaluate(() => window.show("settings"));
     await row.locator(".opt").nth(1).click();
     await page.locator("#side .sv-sidebox .sv-v").waitFor();

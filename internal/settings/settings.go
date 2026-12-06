@@ -106,6 +106,14 @@ type Settings struct {
 	// /api/settings/savings only; Routing savings turned On clears it, as
 	// it does NoSavingsCard.
 	NoSavingsPanel bool `json:"noSavingsPanel,omitempty"`
+	// NoGroupSavings keeps the line under each routing group's Tokens row,
+	// what the group's last 7 days saved, away and leaves the panel and
+	// the small cards as they are: the line's right-click Hide this line,
+	// or Settings › General › Advanced (chen, 12-07, who wanted the line
+	// gone and the panel kept). Set by /api/settings/savings only, and
+	// on its own: Routing savings turned On leaves it, as it has its own
+	// row to bring the line back. Routing savings Off hides the line too.
+	NoGroupSavings bool `json:"noGroupSavings,omitempty"`
 	// Contrast is Increase contrast, as the system's: darker text, edges
 	// that read at 3:1 and plainer selection, for low vision
 	// (usrname1833 on Discord). "" follows the system's
@@ -170,8 +178,13 @@ type Settings struct {
 	InUncached bool `json:"inUncached,omitempty"`
 	// CardHide is what the allowance cards leave off a window's reset line
 	// (Yi_timeL on X, who found them cluttered): "pace" its Pace number,
-	// "whole" the whole-window estimate, "cost" that estimate's API price.
-	// The reset time always stays. Empty, every one is shown, as before.
+	// "whole" the whole-window estimate, "cost" that estimate's API price,
+	// "resets" the card's row of resets ("↺ 2 resets · until …", and
+	// Claude's line pointing to claude.ai's), which Yi_timeL asked to hide
+	// too. That one goes wherever an allowance is shown (the Usage page,
+	// the tray panel, Providers' account meters, the TUI); Settings' Auto-use
+	// resets still lists them, and the expiry notice (ResetReminder) still
+	// comes. The reset time always stays. Empty, every one is shown.
 	CardHide []string `json:"cardHide,omitempty"`
 	// DayStart is the hour a day starts at in usage: 0 is midnight, and 1 to
 	// 6 count the small hours before it with the day before (ssharpcc on X,
@@ -923,7 +936,8 @@ type Settings struct {
 	PageReader string `json:"pageReader,omitempty"`
 	// TrayUsages are the subscriptions and plans whose windows are shown
 	// beside the tray icon, in the order shown, each by its provider and
-	// account ("claude|a@b.c"); none when empty.
+	// account ("claude|a@b.c"), or a key's fingerprint on the card of one
+	// of a provider's keys (provider.QuotaCardID, #9103); none when empty.
 	TrayUsages []string `json:"trayUsages,omitempty"`
 	// TrayUsage is TrayUsages' first, all a magpie before them read: a file
 	// with it and no TrayUsages shows that one, and it is kept written for
@@ -1341,6 +1355,10 @@ type Settings struct {
 	// the platform's stack (or Omarchy's). Sync never replaces them.
 	UIFont   *fonts.Face `json:"uiFont,omitempty"`
 	CodeFont *fonts.Face `json:"codeFont,omitempty"`
+	// FallbackFont is an installed family drawn after both of them, for
+	// what they lack: a Nerd Font's icons in an agent's session title,
+	// while Chinese keeps its own font (oceanpku on X). "" adds none.
+	FallbackFont string `json:"fallbackFont,omitempty"`
 	// How the agents are listed, by agent id. AgentOrder comes first, as
 	// ordered; an agent it doesn't name (one installed since) follows in
 	// magpie's own order. A hidden agent is folded away at the bottom of the
@@ -1378,6 +1396,13 @@ type Settings struct {
 	// Kept here, not in the browser, so every browser (Docker's GUI opened
 	// from several) and a new image on the same /config show them alike.
 	ProviderGroups []ProviderGroup `json:"providerGroups,omitempty"`
+	// ProviderUngroupedAt is where that page draws the providers in none
+	// of ProviderGroups, under their own Ungrouped header, while there are
+	// groups (chen on Discord): after this many groups, or after them all
+	// when unset, which is where it starts and where a new group goes
+	// above it. ProviderUngroupedFolded is that header folded.
+	ProviderUngroupedAt     *int `json:"providerUngroupedAt,omitempty"`
+	ProviderUngroupedFolded bool `json:"providerUngroupedFolded,omitempty"`
 	// PanelUsageHidden are the subscriptions, by provider id, that the tray
 	// panel's Allowances tab leaves out (H20 on Discord). It is what the
 	// panel shows, nothing more: routing, caps, the Usage page and the menu
@@ -1391,7 +1416,8 @@ type Settings struct {
 	UsageAgentsHidden []string `json:"usageAgentsHidden,omitempty"`
 	// UsageCardsHidden are the allowance cards the Usage page's Overview
 	// leaves out (whqtian_07012 on Discord), each as its tray card id (the
-	// provider id, then "|" and the account when there is one) and "|plan"
+	// provider id, then "|" and the account when there is one, or a key's
+	// fingerprint: provider.QuotaCardID, #9103) and "|plan"
 	// or "|balance", so StepFun's balance card goes while its plan card
 	// stays. Only what is shown: the tray panel's Allowances tab, the menu
 	// bar's cells, tooltip and Windows' tray figure, and the TUI's Usage
@@ -2313,7 +2339,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.GatewayKeepDays, s.GatewayKeepMB = cur.GatewayKeepDays, cur.GatewayKeepMB
 	s.SessionReads = cur.SessionReads
 	s.RequestTextGeneration = cur.RequestTextGeneration
-	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
+	s.UIFont, s.CodeFont, s.FallbackFont = cur.UIFont, cur.CodeFont, cur.FallbackFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
 	s.GPURendering = cur.GPURendering
 	s.DockNever, s.DockSettled = cur.DockNever, cur.DockSettled
@@ -3298,6 +3324,9 @@ func saveOwnPolicy(s Settings, recording, reads, keepRequestText bool, check fun
 			return err
 		}
 	}
+	if err := fonts.ValidateFamily(s.FallbackFont); err != nil {
+		return err
+	}
 	if !slices.Contains(Currencies, s.Currency) {
 		return fmt.Errorf("currency must be one of %v, not %q", Currencies, s.Currency)
 	}
@@ -3897,7 +3926,7 @@ func ids(in []string) []string {
 
 // CardParts are what CardHide can leave off an allowance card, in the order
 // the card shows them.
-var CardParts = []string{"pace", "whole", "cost"}
+var CardParts = []string{"pace", "whole", "cost", "resets"}
 
 // cardHide is CardHide as kept: the parts it knows, once each, in the
 // card's order; nil when none, as every part is shown.

@@ -2142,7 +2142,9 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			if err := pickSubagent(value, nil); err != nil {
 				return err
 			}
-			forget(subGone)
+			if gone := piSubagentGoneLoad(subGone); value == "" || value != gone.Left {
+				forget(subGone)
+			}
 			return nil
 		}, options)
 		subagent.Gone = func() string { return piSubagentGoneLoad(subGone).Pick }
@@ -2169,6 +2171,11 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				piSubagentGoneRename(subGone, from, to)
 			}
 			return changed, err
+		}
+		// and before the field itself moves with a provider or group
+		// renamed, so its Set reads the sync's record by the new id
+		a.renameKept = func(renamed func(ref string) (string, bool)) {
+			piSubagentGoneRenamed(subGone, renamed)
 		}
 		a.Fields = append(a.Fields, piSubagentEffortField(at, id, dir, settingsFile))
 		a.Fields = append(a.Fields, piProtocolField(at, modelsPath, func(chosen string) error {

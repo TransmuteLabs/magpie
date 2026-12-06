@@ -183,15 +183,42 @@ func piSubagentGoneSave(key string, g piSubagentGone) {
 	stash(map[string]string{key: v})
 }
 
-// piSubagentGoneRename moves a remembered pick off a renamed provider.
+// piSubagentGoneRename moves a remembered pick, and what the sync left in
+// its place, off a renamed provider.
 func piSubagentGoneRename(key, from, to string) {
+	piSubagentGoneRenamed(key, func(ref string) (string, bool) {
+		if rest, ok := strings.CutPrefix(ref, from+"/"); ok && from != to {
+			return to + "/" + rest, true
+		}
+		return "", false
+	})
+}
+
+// piSubagentGoneRenamed moves the remembered pick and what the sync left
+// to the refs renamed maps them to (magpie's ref, as renameRefs gives it),
+// each with its thinking level. Both move: a Left on the old id reads as
+// the user's change at the next sync, which forgets the pick (#9115).
+func piSubagentGoneRenamed(key string, renamed func(ref string) (string, bool)) {
 	g := piSubagentGoneLoad(key)
 	if g.Pick == "" {
 		return
 	}
-	if next, ok := renameRefList([]string{g.Pick}, from, to); ok && len(next) == 1 {
-		g.Pick = next[0]
-		piSubagentGoneSave(key, g)
+	move := func(v string) (string, bool) {
+		bare := piBare(v)
+		ref, ok := strings.CutPrefix(bare, magpieID+"/")
+		if !ok {
+			return v, false
+		}
+		now, ok := renamed(ref)
+		if !ok {
+			return v, false
+		}
+		return magpieID + "/" + now + strings.TrimPrefix(v, bare), true
+	}
+	pick, a := move(g.Pick)
+	left, b := move(g.Left)
+	if a || b {
+		piSubagentGoneSave(key, piSubagentGone{Pick: pick, Left: left})
 	}
 }
 

@@ -25,6 +25,11 @@ func TestRelayEffortFamilySendsTheEffortsID(t *testing.T) {
 	if err := catalog.SaveLive("rl", "https://relay.example/v1", ms); err != nil {
 		t.Fatal(err)
 	}
+	// ticked: a model the relay lists and the user left unticked is
+	// refused (provider.Unticked)
+	if err := provider.SetModels("rl", []string{"gpt-6.1-sol", "glm-5", "gemini-4-argon", "gemini-4-hydrogen", "kimi-k2.7-code-highspeed"}); err != nil {
+		t.Fatal(err)
+	}
 	chat := func(model, extra string) string {
 		return `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]` + extra + `}`
 	}

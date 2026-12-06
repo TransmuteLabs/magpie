@@ -49,11 +49,10 @@ func requestSessionMetadata(h http.Header, body []byte) sessionMetadata {
 	return sessionMetadataOf(h, requestClientMetadata(body))
 }
 
-func requestSessionIdentity(agent string, h http.Header, body []byte) (sessionMetadata, string) {
+func requestSessionIdentity(agent string, h http.Header, body []byte) (sessionMetadata, string, string) {
 	metadata := requestClientMetadata(body)
-	return sessionMetadataOf(h, metadata), codexPluginSubagent(agent, h, func() map[string]json.RawMessage {
-		return metadata
-	})
+	sub, parent := codexPluginSubagent(agent, h, metadata)
+	return sessionMetadataOf(h, metadata), sub, parent
 }
 
 func sessionMetadataOf(h http.Header, metadata map[string]json.RawMessage) sessionMetadata {

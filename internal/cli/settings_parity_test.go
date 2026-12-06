@@ -453,6 +453,7 @@ var notYet = map[string]string{
 	"POST /api/masking/values":                   U,  // masking.go
 	"GET /api/library/bili":                      L,  // library.go
 	"GET /api/library/bili/settings":             L,  // library.go
+	"GET /api/library/ctxmode":                   L,  // library.go
 	"GET /api/library/icon":                      W,  // library.go
 	"GET /api/library/mcp-icon/{name}":           W,  // library.go
 	"GET /api/library/market/servers":            L,  // library.go
@@ -461,6 +462,7 @@ var notYet = map[string]string{
 	"GET /api/library/market/claude":             L,  // library.go
 	"GET /api/library/plugin-tags":               L,  // library.go: the newer release tags a pinned plugin is offered; plugins have no update command yet
 	"GET /api/library/mcp-signin/{id}":           L,  // library.go
+	"GET /api/library/omp":                       L,  // library.go
 	"GET /api/library/pi":                        L,  // library.go
 	"GET /api/library/rtk":                       L,  // library.go
 	"GET /api/library/share/state":               L,  // library_share.go: what is shared from here; the market has no command yet
@@ -470,6 +472,7 @@ var notYet = map[string]string{
 	"POST /api/library/bili/install":             L,  // library.go
 	"POST /api/library/bili/settings":            L,  // library.go
 	"POST /api/library/bili/update":              L,  // library.go
+	"POST /api/library/ctxmode":                  L,  // library.go
 	"POST /api/library/market/about":             L,  // library.go
 	"POST /api/library/check/market":             L,  // library.go: a market skill's check before it is added
 	"GET /api/library/check/servers":             L,  // library.go: the MCP server check's findings; no command yet
@@ -483,6 +486,9 @@ var notYet = map[string]string{
 	"POST /api/library/mcp-signout":              L,  // library.go
 	"POST /api/library/mcp/check":                L,  // library.go
 	"POST /api/library/mcp/config":               L,  // library.go
+	"POST /api/library/omp":                      L,  // library.go
+	"POST /api/library/omp/install":              L,  // library.go
+	"POST /api/library/omp/remove":               L,  // library.go
 	"POST /api/library/pi":                       L,  // library.go
 	"POST /api/library/pi/copy":                  L,  // library.go
 	"POST /api/library/pi/install":               L,  // library.go
@@ -545,6 +551,7 @@ var notYet = map[string]string{
 	"GET /api/plugins/market":                    P,  // plugins.go
 	"GET /api/plugins/npm":                       P,  // plugins.go
 	"GET /api/plugins/page":                      P,  // plugins.go
+	"GET /api/plugins/progress":                  W,  // plugins.go: how far the page's Update all has gone
 	"GET /api/plugins/search":                    P,  // plugins.go
 	"GET /api/plugins/updates":                   P,  // plugins.go
 	"POST /api/plugin-signin":                    P,  // plugins.go

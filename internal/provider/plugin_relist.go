@@ -184,6 +184,10 @@ func dropGonePluginPicksContext(ctx context.Context, before, now []plugin.Provid
 	}
 	// by what is listed now: not listed now, or fell back, nothing is known
 	// gone; listed now and not before, a pick set aside may come back
+	was := pluginListedIDs(before)
+	for id, listed := range is {
+		noteLeftList(id, was[id], listed)
+	}
 	var eligible []string
 	for id := range is {
 		if !owners.blocksPluginPicks(id, sources[id]) {
@@ -194,7 +198,6 @@ func dropGonePluginPicksContext(ctx context.Context, before, now []plugin.Provid
 		return out
 	}
 	slices.Sort(eligible)
-	was := pluginListedIDs(before)
 	for _, id := range eligible {
 		idSources := sources[id]
 		dropped, err := dropGonePicksChecked(id, was[id], is[id], func(f file) error {

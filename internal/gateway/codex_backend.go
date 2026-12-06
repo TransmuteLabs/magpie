@@ -4502,13 +4502,16 @@ func (s *Server) codexCompact(w http.ResponseWriter, r *http.Request, body []byt
 
 func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, body []byte, standalone bool) {
 	key, model := compactKey(body), modelOf(body)
-	// Codex's compaction on the model a thread is leaving, under magpie's
-	// provider: one that fails is compacted locally, as Codex would have
-	// the turn's own model do it (previousModelCompaction), never the
-	// turn's failure. On CodexPath Codex's provider is its own "OpenAI",
-	// which asks the turn's model itself, a summary where magpie's local
-	// one is only what was asked and the last reply
-	prev := !standalone && !strings.HasPrefix(r.URL.Path, CodexPath+"/") && previousModelCompaction(r, body)
+	// Codex's compaction on the model a thread is leaving: one that fails
+	// is compacted locally, as Codex would have the turn's own model do
+	// it (previousModelCompaction), never the turn's failure. On CodexPath
+	// too (canlee886 on X): Codex's own "OpenAI" provider asks the turn's
+	// model again only on some paths, and when that fails too it shows
+	// the old model's refusal. A ChatGPT account held at the cap the user
+	// set in magpie failed every turn of a thread switched to Grok, then
+	// to Azure, with "You've hit your usage limit", as the old model
+	// stays Codex's previous one until a compaction gets through
+	prev := !standalone && previousModelCompaction(r, body)
 	if msg, held := s.compactFails.held(key, model); held && !prev {
 		log.Printf("codex compaction: %s", msg)
 		writeError(w, provider.Responses, http.StatusBadRequest, msg)
