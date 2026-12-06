@@ -56,6 +56,40 @@ func TestProviderKeysMixedAccounts(t *testing.T) {
 	}
 }
 
+func TestProviderKeysRemoteAccountUntick(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := saveGroups([]AccountGroup{{ID: "g1", Name: "team", Accounts: []string{"Office/codex/a1", "zed/z1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	models := []string{"devin/swe-2-1"}
+	kept := []string{"office-backup/codex/b1", "office/codex/!a2"}
+	const secret = Prefix + "remote-provider-key-000000"
+	if err := save([]Key{
+		{ID: "remote", Name: "remote", Secret: secret, Models: models, Accounts: append([]string{"Office/codex/a1"}, kept...)},
+		{ID: "grouped", Name: "grouped", Secret: Prefix + "remote-grouped-key-000000", Models: models, Accounts: []string{"@g1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	who, ok := Authenticate(secret)
+	if !ok || !who.Allows("office/codex/model") {
+		t.Fatalf("remote account did not add its model scope: %v", who.Models)
+	}
+	if err := SetProviderKeys("office", nil, []string{"remote"}, provs, testGroups); err != nil {
+		t.Fatal(err)
+	}
+	key := keyByID(t, "remote")
+	who, ok = Authenticate(secret)
+	if !ok || who.Allows("office/codex/model") || !who.Allows("office-backup/codex/model") || !slices.Equal(key.Accounts, kept) {
+		t.Fatalf("unticking office left models %v and accounts %v", who.Models, key.Accounts)
+	}
+	if err := SetProviderKeys("office", nil, []string{"grouped"}, provs, testGroups); err == nil || !strings.Contains(err.Error(), "account group") {
+		t.Fatalf("untick through a remote account group: %v", err)
+	}
+	if key := keyByID(t, "grouped"); !slices.Equal(key.Models, models) || !slices.Equal(key.Accounts, []string{"@g1"}) {
+		t.Fatalf("refused untick changed models %v and accounts %v", key.Models, key.Accounts)
+	}
+}
+
 // A key's model names are checked against what a request reads: the
 // models its account groups' providers give it beside its own models,
 // and nothing past them.

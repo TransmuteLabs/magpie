@@ -2843,7 +2843,7 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 		stood = true
 	}
 	p, model, ok := provider.Resolve(id)
-	if !ok && provider.RelistForMissing(r.Context(), id) {
+	if !ok && relistMissingForRequest(r, id) {
 		// a plugin's list that left it out is read again, as serve reads it
 		p, model, ok = provider.Resolve(id)
 	}
@@ -3293,7 +3293,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	parentContext := r.Context()
 	ctx, requestText := withRequestText(parentContext)
 	extensionContext, extensionAttempt := provider.WithExtensionAttempt(withRequestPolicy(ctx))
+	var compaction *recorder
 	if inCompaction(parentContext) {
+		compaction, _ = w.(*recorder)
 		defer provider.MergeExtensionOutcome(parentContext, extensionAttempt, false)
 	}
 	r = r.WithContext(extensionContext)
@@ -3650,7 +3652,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 	}
 	p, model, ok := provider.Resolve(asked)
-	if !ok && provider.RelistForMissing(r.Context(), asked) {
+	if !ok && relistMissingForRequest(r, asked) {
 		// a plugin's list left it out while its vendor answered a
 		// narrower one (Kiro asked from China lists no Claude, ajyxqo8 on
 		// Discord): read again, it may be back
@@ -4894,6 +4896,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 			call.Status, call.Error = policyStatus(&refusal), "Upstream window is unavailable ("+string(refusal.Class)+")"
+			if !kept.sent {
+				compaction.noteExhaustedSDKQuota(&refusal, decision)
+			}
 			policyFailureHeaders(w, decision)
 			failTo(w, kept, from, call.Status, call.Error)
 			policyRejected = true
@@ -6158,6 +6163,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 			if !refusal.InferenceHandoff || !hw.passing {
+				if !kept.sent {
+					compaction.noteExhaustedSDKQuota(refusal, decision)
+				}
 				policyFailureHeaders(w, decision)
 				failTo(w, kept, from, call.Status, call.Error)
 			}

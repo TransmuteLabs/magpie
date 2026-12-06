@@ -204,6 +204,14 @@ binding. A separate incoming request follows the adapter's usual identity
 rules. The accepted/uncertain/completed fence still returns 409 before
 routing can continue.
 
+When a Codex model switch (`model_downshift` or `comp_hash_changed`) needs a
+summary from the previous model, a verified SDK quota refusal with no eligible
+next candidate allows Magpie to write its local checkpoint from the supplied
+history. An unavailable window cached from a verified quota refusal can
+authorize the same recovery. The gateway records the refusal. Local recovery
+sends no further SDK requests and adds no upstream usage. Current-model
+`context_limit` and standalone compaction still return the routing refusal.
+
 OpenCode's typed `project_required` and `invalid_project` errors are local
 inference rejections before any SDK response event. They can advance to an
 eligible candidate using the existing dispatch budget. They neither retry

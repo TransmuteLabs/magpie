@@ -4558,6 +4558,7 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		if outcome == nil && (rec.status >= 400 || err != nil || res.Status == "incomplete" || strings.TrimSpace(res.summary()) == "") {
 			outcome = decisionFailure(attempt.Outcome(true), attempt)
 		}
+		rec.localQuotaRecovery = prev && outcome == nil && rec.localQuotaRecovery
 		if terminalExtensionError(outcome) {
 			decisionFailureHeaders(rec.header, outcome)
 			if rec.status < 400 {
@@ -4582,7 +4583,7 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		if rec.status == usage.StatusCanceled && context.Cause(client) == context.Canceled {
 			return true
 		}
-		if rec.status < 400 || rec.header.Get("X-Should-Retry") != "false" {
+		if rec.status < 400 || rec.localQuotaRecovery || rec.header.Get("X-Should-Retry") != "false" {
 			return false
 		}
 		writeFailure(rec)
@@ -4604,7 +4605,7 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 	// for the same refusal, and one may say it in an error event after a
 	// 200 (roleRefused); a summary with no developer message to give back
 	// is not asked again the same
-	if roleRefused(rec, err) && !late() && !bytes.Equal(developerItemsAsSystem(body), body) {
+	if !rec.localQuotaRecovery && roleRefused(rec, err) && !late() && !bytes.Equal(developerItemsAsSystem(body), body) {
 		who, msg := compactFailure(body, rec)
 		if err != nil {
 			msg = "broken off: " + err.Error()
@@ -4619,8 +4620,8 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 	if late() {
 		local = lateSummary()
 		rec, res, err = &recorder{header: http.Header{}, status: 200}, compactResult{}, nil
-	} else if first := rec.status; lacksEndpoint(first) || itemNotFound(rec) || inputKindRefused(rec, err) || roleRefused(rec, err) || protectionRefused(first, rec.body.Bytes()) ||
-		summaryTooLarge(rec) || err != nil && protectionWords.MatchString(err.Error()) {
+	} else if first := rec.status; !rec.localQuotaRecovery && (lacksEndpoint(first) || itemNotFound(rec) || inputKindRefused(rec, err) || roleRefused(rec, err) || protectionRefused(first, rec.body.Bytes()) ||
+		summaryTooLarge(rec) || err != nil && protectionWords.MatchString(err.Error())) {
 		who, msg := compactFailure(body, rec)
 		if err != nil {
 			msg = "broken off: " + err.Error()
@@ -5227,6 +5228,17 @@ type recorder struct {
 	header http.Header
 	status int
 	body   bytes.Buffer
+
+	// Set by serve from its final routing decision before writing the refusal.
+	// An upstream response header cannot grant local compaction recovery.
+	localQuotaRecovery bool
+}
+
+func (r *recorder) noteExhaustedSDKQuota(refusal *requestpolicy.Refusal, decision requestpolicy.Decision) {
+	if r != nil && refusal.NoEffect && decision.Class == requestpolicy.Quota &&
+		decision.Action == requestpolicy.ActionTerminal && decision.Reason == noEligiblePolicyAccount {
+		r.localQuotaRecovery = true
+	}
 }
 
 func (r *recorder) Header() http.Header         { return r.header }

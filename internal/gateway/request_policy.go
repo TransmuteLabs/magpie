@@ -304,6 +304,8 @@ func policyStatus(refusal *requestpolicy.Refusal) int {
 	}
 }
 
+const noEligiblePolicyAccount = "no-eligible-account"
+
 // resolveFinalPolicy consumes only a final refusal published by the provider
 // bridge. Callback diagnostics never enter routing or availability decisions.
 func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *requestpolicy.Refusal, hasNext bool, wait func(context.Context, time.Duration) error) requestpolicy.Decision {
@@ -388,7 +390,7 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 	}
 	if decision.Action == requestpolicy.ActionNext && !hasNext {
 		decision.Action = requestpolicy.ActionTerminal
-		decision.Reason = "no-eligible-account"
+		decision.Reason = noEligiblePolicyAccount
 	}
 	total, providerCount := budget.Counts(selected.p.ID)
 	log.Printf("request policy final: step=%q action=%q provider=%q account=%q generation=%d operation=%q model=%q class=%q scope=%q rule=%q nextAllowedAt=%q reason=%q totalRetries=%d providerRetries=%d", refusal.Step, decision.Action, selected.p.ID, refusal.Account, refusal.Generation, refusal.Operation, selected.model, decision.Class, decision.Scope, decision.Rule, formatPolicyTime(decision.NextAllowed), decision.Reason, total, providerCount)

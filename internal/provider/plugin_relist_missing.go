@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yetone/magpie/internal/access"
 )
 
 // leftFor is how long a model a plugin's list left is remembered as one
@@ -179,6 +181,11 @@ var missingReads struct {
 // was read, for the caller to resolve asked again. It waits for the
 // reads up to missingWait, or until ctx is done.
 func RelistForMissing(ctx context.Context, asked string) bool {
+	// The legacy list visits the provider's saved accounts. An inference
+	// request with a narrower scope cannot authorize that background work.
+	if who := access.Caller(ctx); who.Restricted() || who.Limited() || len(who.Spent) > 0 {
+		return false
+	}
 	ids := missingIn(asked)
 	if len(ids) == 0 {
 		return false

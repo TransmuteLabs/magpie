@@ -107,10 +107,11 @@ func ownEntry(m, pid string) bool {
 	return ok && strings.EqualFold(head, pid)
 }
 
-// picksOf: the account entry names an account of pid's to use.
+// picksOf: the entry selects an account of pid or one of its remote providers.
 func picksOf(a, pid string) bool {
 	p, _ := cutEntry(a)
-	return !Excluded(a) && p != "" && strings.EqualFold(p, pid)
+	owner, _, _ := strings.Cut(p, "/")
+	return !Excluded(a) && owner != "" && strings.EqualFold(owner, pid)
 }
 
 // viaEntry: the entry is no entry of pid's own, and may still name one of

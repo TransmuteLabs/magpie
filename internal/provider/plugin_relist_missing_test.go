@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -24,6 +25,23 @@ func regionCo(region string) []plugin.Provider {
 	}
 	p.Models = append(p.Models, plugin.Model{ID: "glm-5", Name: "GLM 5", NPM: "@ai-sdk/openai-compatible"})
 	return []plugin.Provider{p}
+}
+
+func TestMissingModelRelistHonorsCallerScope(t *testing.T) {
+	_, reads := regionSetup(t, "us", []string{"claude-sonnet-4.5", "glm-5"})
+	relistFrom("cn")
+
+	for _, who := range []access.Identity{
+		{Models: []string{"regionco/claude-sonnet-4.5"}},
+		{Accounts: []string{"regionco/account"}},
+	} {
+		if RelistForMissing(access.WithIdentity(t.Context(), who), "claude-sonnet-4.5") || reads.Load() != 0 {
+			t.Fatalf("restricted caller triggered %d relist reads", reads.Load())
+		}
+	}
+	if !RelistForMissing(t.Context(), "claude-sonnet-4.5") || reads.Load() != 1 {
+		t.Fatalf("unrestricted caller triggered %d relist reads, want 1", reads.Load())
+	}
 }
 
 // regionSetup installs regionCo, listed from region, picks picks of it,

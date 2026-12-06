@@ -22,10 +22,13 @@ var runExtensionPluginTool = plugin.RunExtensionTool
 // extensionToolHTTPContext replaces inherited authority using authenticated
 // request provenance. Client roots, sessions, arguments and IDs grant nothing.
 func extensionToolHTTPContext(request *http.Request) context.Context {
+	return extension.WithLocalOwner(request.Context(), gatewayLocalOwner(request))
+}
+
+func gatewayLocalOwner(request *http.Request) bool {
 	origin := gatewayOrigin(request)
-	owner := (origin == "local" || origin == "magpie-key") && ownComputer(request) &&
+	return (origin == "local" || origin == "magpie-key") && ownComputer(request) &&
 		!hubFromPage(request) && !forwarded(request)
-	return extension.WithLocalOwner(request.Context(), owner)
 }
 
 // extensionToolContext consumes optional _magpie: {provider, account}.
