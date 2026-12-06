@@ -24,7 +24,7 @@ const prov = (id, name, extra = {}) => ({
   key: { set: true, masked: "sk-…" + id }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "", ...extra,
 });
 
-function server(lang, partialSave = false) {
+function server(lang, partialSave = false, rowCommitted) {
   const extra = Array.from({ length: 12 }, (_, i) => prov("spare-" + i, "Spare " + i));
   const providers = {
     providers: [prov("openai", "OpenAI"), prov("relay-a", "Relay A"), prov("anthropic", "Anthropic"), prov("relay-b", "Relay B"),
@@ -54,6 +54,14 @@ function server(lang, partialSave = false) {
     if (request.method() !== "GET" && url.pathname !== "/api/update/using" && url.pathname !== "/api/page-away") posted.push([url.pathname, request.postDataJSON()]);
     // PVG_DELAY=ms answers each save that late, as a loaded machine does
     if (request.method() !== "GET" && process.env.PVG_DELAY) await new Promise((r) => setTimeout(r, +process.env.PVG_DELAY));
+    if (rowCommitted && ["/api/provider/off", "/api/provider/usefirst"].includes(url.pathname)) {
+      const row = providers.providers.find((p) => p.id === request.postDataJSON().id);
+      if (url.pathname === "/api/provider/off") row.off = true;
+      else row.useFirst = request.postDataJSON().useFirst;
+      const body = JSON.stringify(list());
+      await rowCommitted();
+      return route.fulfill({ contentType: "application/json", body });
+    }
     if (url.pathname === "/api/providers/groups") {
       // as provgroups.go: the list's order is kept, a group's fold is the fold route's
       groups = request.postDataJSON().groups.map((g) => ({ ...g, folded: groups.find((x) => x.id === g.id)?.folded || false }));
@@ -112,16 +120,24 @@ const overflow = (page) => page.evaluate(() => {
 const LANGS = process.env.LANGS ? process.env.LANGS.split(",") : ["en", "zh", "zh-TW", "ja", "de"];
 const WIDTHS = process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [1100, 420];
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  test(engine + ": SDK row keeps saved membership when provider order fails", async (t) => {
+  test(engine + ": SDK row keeps saved membership when provider order fails", { timeout: 60000 }, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
     const s = server("en", true);
+    let releaseMembership, membershipStarted;
+    const membership = new Promise((resolve) => { membershipStarted = resolve; });
+    const holdMembership = new Promise((resolve) => { releaseMembership = resolve; });
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
     t.after(release);
     await page.route("**/*", async (route) => {
-      if (new URL(route.request().url()).pathname === "/api/providers" && s.posted.some(([url]) => url.endsWith("/arrange"))) await gate;
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/providers/groups") {
+        membershipStarted();
+        await holdMembership;
+      }
+      if (pathname === "/api/providers" && s.posted.some(([url]) => url.endsWith("/arrange"))) await gate;
       await s.route(route);
     });
     await page.goto("http://magpie.test/?view=providers");
@@ -137,6 +153,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.mouse.move(x, to.y + 4, { steps: 12 });
     await page.mouse.up();
     try {
+      await membership;
+      // Complete a real inventory refresh while the server still has the old
+      // membership and order. Its result must leave the optimistic drop intact.
+      await page.evaluate(() => loadProviders());
+      assert.deepEqual((await layout(page)).groups[1], ["Official", ["openai", id, "anthropic"]],
+        "pre-commit inventory replaced the pending drop");
+      releaseMembership();
       await page.waitForFunction(() => document.querySelector("#status").textContent.includes("spare-11"));
       assert.deepEqual(s.posted.filter(([url]) => url.startsWith("/api/providers/")).map(([url]) => url),
         ["/api/providers/groups", "/api/providers/arrange"]);
@@ -144,7 +167,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(current.groups[1], ["Official", ["openai", "anthropic", id]], "keep membership with the prior order");
       assert.deepEqual(current.groups[2], ["Folded", ["relay-d"]], "keep the server's canonical fold");
       assert.match(await page.locator("#status").innerText(), /Saved.*Provider order.*spare-11/);
-    } finally { release(); }
+    } finally { releaseMembership(); release(); }
     await page.locator('#providers [data-id="spare-11"]').waitFor({ state: "detached" });
     const refreshed = await layout(page);
     await page.reload();
@@ -152,6 +175,153 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const reloaded = await layout(page);
     assert.deepEqual(refreshed.groups, reloaded.groups);
     assert.deepEqual(refreshed.none, reloaded.none);
+  });
+  test(engine + ": a newer group save survives an older failed SDK row arrange", { timeout: 60000 }, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    const s = server("en", true);
+    let arrangeStarted, release;
+    const started = new Promise((resolve) => { arrangeStarted = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    await page.route("**/*", async (route) => {
+      if (new URL(route.request().url()).pathname === "/api/providers/arrange") {
+        arrangeStarted();
+        await gate;
+      }
+      await s.route(route);
+    });
+    await page.goto("http://magpie.test/?view=providers");
+    const id = "sdk-options.fixture-vendor";
+    const handle = page.locator(`.pv-glist[data-group="g-relays"] [data-id="${id}"] .pv-handle`);
+    await handle.waitFor();
+    const from = await handle.boundingBox(), to = await page.locator('.pv-glist [data-id="anthropic"]').boundingBox();
+    const x = from.x + from.width / 2, y = from.y + from.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 6, { steps: 3 });
+    await page.locator(".row.provider.dragging").waitFor();
+    await page.mouse.move(x, to.y + 4, { steps: 12 });
+    await page.mouse.up();
+    try {
+      await started;
+      const saved = page.waitForResponse((r) => r.url().endsWith("/api/providers/groups"));
+      await page.locator('.pv-ghead[data-group="g-official"] .pv-ggrip').press("Alt+ArrowUp");
+      await (await saved).finished();
+      assert.deepEqual((await layout(page)).groups[0], ["Official", ["openai", id, "anthropic"]]);
+    } finally { release(); }
+    // No manual reload: the last outstanding mutation must reconcile the order.
+    await page.waitForFunction(() => !document.querySelector('#providers [data-id="spare-11"]'), null, { timeout: 5000 });
+    assert.deepEqual((await layout(page)).groups[0], ["Official", ["openai", "anthropic", id]]);
+    assert.doesNotMatch(await page.locator("#status").innerText(), /spare-11/);
+  });
+  for (const action of ["switch", "Use first"]) test(engine + ": an older " + action + " response preserves a newer row drop", { timeout: 60000 }, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    let committed, release;
+    const saved = new Promise((resolve) => { committed = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    const s = server("en", false, () => { committed(); return gate; });
+    let holdState = false, stateStarted, releaseState;
+    const stateRead = new Promise((resolve) => { stateStarted = resolve; });
+    const stateGate = new Promise((resolve) => { releaseState = resolve; });
+    await page.route("**/*", async (route) => {
+      if (holdState && new URL(route.request().url()).pathname === "/api/state") {
+        stateStarted();
+        await stateGate;
+      }
+      await s.route(route);
+    });
+    await page.goto("http://magpie.test/?view=providers");
+    const handle = page.locator('.pv-glist [data-id="relay-b"] .pv-handle');
+    await handle.waitFor();
+    if (action === "switch") {
+      await page.evaluate(() => {
+        const original = switchProvider;
+        switchProvider = (...args) => (window.rowActionDone = original(...args));
+      });
+      await page.locator('.row[data-id="deepseek"] .pswitch').click();
+    } else {
+      await page.evaluate(() => {
+        const original = openRowMenu;
+        openRowMenu = (anchor, items, at) => {
+          const flag = items.find((item) => item.name === "Use first");
+          if (flag) {
+            const run = flag.run;
+            flag.run = () => (window.rowActionDone = run());
+          }
+          return original(anchor, items, at);
+        };
+      });
+      await page.locator('.row[data-id="deepseek"] .name').click({ button: "right" });
+      await page.locator(".row-menu .rm-item", { hasText: "Use first" }).click();
+    }
+    try {
+      await saved;
+      const from = await handle.boundingBox(), to = await page.locator('.pv-glist [data-id="anthropic"]').boundingBox();
+      const x = from.x + from.width / 2, y = from.y + from.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 6, { steps: 3 });
+      await page.locator(".row.provider.dragging").waitFor();
+      await page.mouse.move(x, to.y + 4, { steps: 12 });
+      await page.mouse.up();
+      await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Moved to Official"));
+      assert.deepEqual(s.order().slice(0, 4), ["openai", "relay-a", "relay-b", "anthropic"]);
+      holdState = true;
+    } finally { release(); }
+    try {
+      await stateRead;
+      assert.deepEqual((await layout(page)).groups[1], ["Official", ["openai", "relay-b", "anthropic"]],
+        "the old " + action + " snapshot repainted the list before reconciliation");
+    } finally { releaseState(); }
+    await page.evaluate(() => window.rowActionDone);
+    assert.deepEqual((await layout(page)).groups[1], ["Official", ["openai", "relay-b", "anthropic"]]);
+    assert.match(await page.locator("#status").innerText(), /Moved to Official/);
+    if (action === "switch") assert.equal(await page.locator('#offProviders [data-id="deepseek"]').count(), 1);
+    else assert.equal(await page.evaluate(() => provById("deepseek").useFirst), true);
+  });
+  test(engine + ": a newer Use first snapshot preserves a pending row drop", { timeout: 60000 }, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    const s = server("en", false, () => {});
+    let started, release, reads = 0;
+    const membership = new Promise((resolve) => { started = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    await page.route("**/*", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/providers/groups") { started(); await gate; }
+      if (path === "/api/providers" && s.posted.some(([url]) => url.endsWith("/arrange")) && ++reads === 1) {
+        return route.fulfill({ status: 503, json: { error: "inventory temporarily unavailable" } });
+      }
+      await s.route(route);
+    });
+    await page.goto("http://magpie.test/?view=providers");
+    const handle = page.locator('.pv-glist [data-id="relay-b"] .pv-handle');
+    await handle.waitFor();
+    const from = await handle.boundingBox(), to = await page.locator('.pv-glist [data-id="anthropic"]').boundingBox();
+    const x = from.x + from.width / 2, y = from.y + from.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 6, { steps: 3 });
+    await page.locator(".row.provider.dragging").waitFor();
+    await page.mouse.move(x, to.y + 4, { steps: 12 });
+    await page.mouse.up();
+    try {
+      await membership;
+      await page.locator('.row[data-id="deepseek"] .name').click({ button: "right" });
+      await page.locator(".row-menu .rm-item", { hasText: "Use first" }).click();
+      await page.waitForFunction(() => document.querySelector("#status").textContent.includes("DeepSeek is used first"));
+      assert.deepEqual((await layout(page)).groups[1], ["Official", ["openai", "relay-b", "anthropic"]],
+        "the newer flag snapshot erased the still-pending membership");
+    } finally { release(); }
+    await page.waitForFunction(() => providerListReconciling === 0 && providerListWrites === 0 && provById("deepseek").useFirst);
+    assert.equal(reads, 2, "retry the failed reconciliation on the idle list");
+    assert.deepEqual(s.posted.filter(([url]) => url.startsWith("/api/provider")).map(([url]) => url),
+      ["/api/provider/usefirst", "/api/providers/groups", "/api/providers/arrange"]);
+    assert.deepEqual((await layout(page)).groups[1], ["Official", ["openai", "relay-b", "anthropic"]]);
   });
   test(engine + ": the Providers page's groups are dragged, and rows into them", { timeout: 600000 }, async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");

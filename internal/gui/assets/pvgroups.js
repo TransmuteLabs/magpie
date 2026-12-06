@@ -29,7 +29,7 @@
   async function saveGroups(gs, say) {
     const live = new Set(providers.providers.map((p) => p.id));
     gs = gs.map((g) => ({ ...g, members: (g.members || []).filter((m) => live.has(m)) }));
-    const was = groups(), mine = ++seq;
+    const was = groups(), mine = ++seq, generation = beginProviderListWrite();
     providers = { ...providers, providerGroups: gs };
     renderProviders();
     try {
@@ -38,11 +38,11 @@
         providers = { ...providers, providerGroups: r.providerGroups };
         renderProviders();
       }
-      if (say) status(say, "ok");
+      if (say && generation === providerListGeneration) status(say, "ok");
     } catch (e) {
       if (mine === seq) { providers = { ...providers, providerGroups: was }; renderProviders(); }
-      statusErr(e);
-    }
+      if (generation === providerListGeneration) statusErr(e);
+    } finally { await endProviderListWrite(); }
   }
   // moveTo puts the providers into group g (one made now, if it isn't
   // there yet), or into none
@@ -62,8 +62,12 @@
       pvGroupHeads();
       self.pvSelSync?.();
     };
+    const generation = beginProviderListWrite();
     set(!g.folded);
-    try { await api("providers/groups/fold", { id, folded: !g.folded }); } catch (e) { set(g.folded); statusErr(e); }
+    try { await api("providers/groups/fold", { id, folded: !g.folded }); }
+    catch (e) {
+      if (generation === providerListGeneration) { set(g.folded); statusErr(e); }
+    } finally { await endProviderListWrite(); }
   }
 
   function head(g) {
@@ -316,6 +320,7 @@
     const order = prev.providers.map((p) => (p.off ? p.id : on[k++])), byId = new Map(prev.providers.map((p) => [p.id, p]));
     const gs = moved ? was.map((x) => ({ ...x, members: (x.members || []).filter((m) => m !== id).concat(x.id === g ? [id] : []) })) : was;
     const pending = { ...prev, providers: order.map((x) => byId.get(x)), providerGroups: gs };
+    const generation = beginProviderListWrite();
     providers = pending;
     renderProviders();
     const mine = ++providerArrangeSeq, groupSeq = ++seq;
@@ -331,7 +336,10 @@
       if (providers === pending) {
         providers = next || { ...pending, providerGroups: savedGroups };
         renderProviders();
+      } else {
+        providerListRefresh = true; // another action published inventory during the save
       }
+      if (generation !== providerListGeneration) return;
       if (moved && g) status(t("Moved to {group}", { group: gs.find((x) => x.id === g).name }), "ok");
       else if (arranged) status(t("Provider order saved"), "ok");
     } catch (err) {
@@ -340,14 +348,11 @@
         providers = savedGroups ? { ...prev, providerGroups: savedGroups } : prev;
         renderProviders();
       }
+      if (generation !== providerListGeneration) return;
       if (!savedGroups) return statusErr(err);
-      const message = t("Provider order") + ": " + err.message;
-      statusErr({ saved: true, message });
-      try { await loadProviders(); }
-      catch (readErr) {
-        if (current()) statusErr({ saved: true, message: message + " · " + readErr.message });
-      }
-    }
+      statusErr({ saved: true, message: t("Provider order") + ": " + err.message });
+      providerListRefresh = true;
+    } finally { await endProviderListWrite(); }
   }
   // a group: its rows tucked away while its header is held, before the
   // first other header whose middle is under the pointer, or last
@@ -393,7 +398,7 @@
     const on = onProviderIds(), shown = shownProviderIds(p.id);
     const i = on.indexOf(p.id), k = shown.indexOf(p.id);
     const move = { name: "Move to group", icon: FOLDER, sep: i >= 0, run: () => pvMoveMenu(anchor, [p.id], at) };
-    const remove = { name: "Remove", icon: CROSS, sep: !0, run: async () => { if (await leaveDraft()) providerAction("delete", { id: p.id }, t("{name} removed", { name: p.name })); } };
+    const remove = { name: "Remove", icon: CROSS, sep: !0, run: async () => { if (await leaveDraft()) providerAction("delete", { id: p.id }, t("{name} removed", { name: p.name }), "provider/", true); } };
     if (i < 0) return openRowMenu(anchor, [move, remove], at);
     openRowMenu(anchor, [
       { name: "Move to top", icon: MOVE_TOP, key: ALT + SHIFT + "↑", off: i === 0, run: () => arrangeProvider(p.id, 0) },
@@ -401,9 +406,9 @@
       { name: "Move down", icon: MOVE_DOWN, key: ALT + "↓", off: k < 0 || k >= shown.length - 1, run: () => stepProvider(p.id, 1) },
       { name: "Move to bottom", icon: MOVE_BOTTOM, key: ALT + SHIFT + "↓", off: i === on.length - 1, run: () => arrangeProvider(p.id, on.length - 1) },
       move,
-      { name: "Use first", icon: p.useFirst ? CHECK : "", sep: !0, run: () => accountAction("provider/usefirst", { id: p.id, useFirst: !p.useFirst }, t(p.useFirst ? "{name} takes its turn with the others" : "{name} is used first", { name: p.name })) },
-      { name: "Never a fallback", icon: p.noStandIn ? CHECK : "", run: () => accountAction("provider/standin", { id: p.id, noStandIn: !p.noStandIn }, t(p.noStandIn ? "{name} can be a fallback again" : "{name} is never a fallback for another model", { name: p.name })) },
-      { name: "Only on this device", icon: p.thisDevice ? CHECK : "", sep: !0, run: () => accountAction("provider/thisdevice", { id: p.id, thisDevice: !p.thisDevice }) },
+      { name: "Use first", icon: p.useFirst ? CHECK : "", sep: !0, run: () => providerRowAction("provider/usefirst", { id: p.id, useFirst: !p.useFirst }, t(p.useFirst ? "{name} takes its turn with the others" : "{name} is used first", { name: p.name })) },
+      { name: "Never a fallback", icon: p.noStandIn ? CHECK : "", run: () => providerRowAction("provider/standin", { id: p.id, noStandIn: !p.noStandIn }, t(p.noStandIn ? "{name} can be a fallback again" : "{name} is never a fallback for another model", { name: p.name })) },
+      { name: "Only on this device", icon: p.thisDevice ? CHECK : "", sep: !0, run: () => providerRowAction("provider/thisdevice", { id: p.id, thisDevice: !p.thisDevice }) },
       ...magpie.actions?.("provider", { provider: { id: p.id, name: p.name } }) || [],
       remove,
     ], at);

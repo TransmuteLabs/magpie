@@ -6274,6 +6274,39 @@ function loadProviders() {
 
 const rtView = (v) => v === "routing" || v === "groups";
 let providersRead = 0;
+// A drop can save membership and order separately. Hold inventory reads
+// across all overlapping list writes and reconcile once the last settles.
+let providerListWrites = 0, providerListGeneration = 0, providerListRefresh = false;
+let providerListReconciling = 0;
+function beginProviderListWrite() {
+  if (providerListWrites || providerListReconciling) providerListRefresh = true;
+  providerListWrites++;
+  providersRead++;
+  return ++providerListGeneration;
+}
+async function endProviderListWrite() {
+  if (--providerListWrites) return;
+  providersRead++;
+  if (!providerListRefresh) return;
+  providerListRefresh = false;
+  providerListReconciling++;
+  const generation = providerListGeneration;
+  try {
+    // A completed mutation is not retried. Only retry its inventory read,
+    // including on an idle list where providersWhileFetching has no timer.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const pending = loadProviders(), read = providersRead;
+      try { await pending; return; }
+      catch (e) {
+        if (generation !== providerListGeneration || read !== providersRead) return;
+        if (attempt === 1) {
+          statusErr(e);
+          providersWhileFetching();
+        }
+      }
+    }
+  } finally { providerListReconciling--; }
+}
 async function loadProvidersNow(polled) {
   // The page's first opening (#1519, fatkun): a list is drawn at once, as
   // the Agents page draws the last state, and the fresh one replaces it
@@ -6281,6 +6314,7 @@ async function loadProvidersNow(polled) {
   // the one kept from the last read (this run's or the run before's). The
   // read in the background still on its way is waited for, not asked again.
   const read = ++providersRead;
+  if (providerListWrites) providerListRefresh = true;
   let was = providers, fresh = polled, kept = null;
   if (!providers) {
     const early = providersEarly;
@@ -6314,7 +6348,7 @@ async function loadProvidersNow(polled) {
   else if (providersPage(view)) magpie.call(view, "draft");
   const next = await fresh;
   // Keep a newer read or a change saved while this one was on its way.
-  if (read !== providersRead || providers !== was) return;
+  if (providerListWrites || read !== providersRead || providers !== was) return;
   providers = next;
   renderSideGw(providers.gateway);
   // a reload's provider may be gone since
@@ -6344,9 +6378,10 @@ function providersWhileFetching() {
   providersWhileFetching.timer = setTimeout(async () => {
     if (!(view === "providers" || rtView(view) || providersPage(view)) || editing !== null || adding || document.hidden) return;
     const was = providers, read = providersRead;
+    if (providerListWrites) providerListRefresh = true;
     let next;
     try { next = await api("providers"); } catch { providersWhileFetching(); return; }
-    if (read !== providersRead || providers !== was) { providersWhileFetching(); return; }
+    if (providerListWrites || read !== providersRead || providers !== was) { providersWhileFetching(); return; }
     const json = (p) => JSON.stringify({ ...p, fetching: false, gateway: { ...p.gateway, calls: 0 } });
     if (json(next) !== json(providers)) {
       try { await loadProvidersNow(next); } catch { providersWhileFetching(); }
@@ -6732,26 +6767,29 @@ async function arrangeProvider(id, to, keyboard) {
   const order = prev.providers.map((p) => (p.off ? p.id : on[k++]));
   const byId = new Map(prev.providers.map((p) => [p.id, p]));
   const handle = () => $(`.row.provider[data-id="${CSS.escape(id)}"] .pv-handle`);
-  providers = { ...prev, providers: order.map((x) => byId.get(x)) };
+  const pending = { ...prev, providers: order.map((x) => byId.get(x)) };
+  const generation = beginProviderListWrite(), seq = ++providerArrangeSeq;
+  providers = pending;
   renderProviders();
   if (keyboard) handle()?.focus(NO_SCROLL);
-  const seq = ++providerArrangeSeq;
-  let next;
   try {
-    next = await api("providers/arrange", { order });
-    status(t("Provider order saved"), "ok");
-  } catch (e) {
-    next = prev;
-    statusErr(e);
-  }
-  // a later move, made while this one was saved, has the last word
-  if (seq !== providerArrangeSeq) return;
-  // the handle the keyboard is on keeps it as the list is drawn again: this
-  // one's, or another's taken up while this one was saved
-  const a = document.activeElement, held = a?.matches?.(".pv-handle") ? a.closest(".row.provider").dataset.id : null;
-  providers = next;
-  renderProviders();
-  if (held) $(`.row.provider[data-id="${CSS.escape(held)}"] .pv-handle`)?.focus(NO_SCROLL);
+    let next;
+    try {
+      next = await api("providers/arrange", { order });
+      if (generation === providerListGeneration) status(t("Provider order saved"), "ok");
+    } catch (e) {
+      next = prev;
+      if (generation === providerListGeneration) statusErr(e);
+    }
+    if (seq !== providerArrangeSeq || providers !== pending) {
+      providerListRefresh = true;
+      return;
+    }
+    const a = document.activeElement, held = a?.matches?.(".pv-handle") ? a.closest(".row.provider").dataset.id : null;
+    providers = next;
+    renderProviders();
+    if (held) $(`.row.provider[data-id="${CSS.escape(held)}"] .pv-handle`)?.focus(NO_SCROLL);
+  } finally { await endProviderListWrite(); }
 }
 let providerArrangeSeq = 0;
 
@@ -6770,16 +6808,40 @@ function providerSwitch(p) {
 // was; the agents' own model lists follow.
 async function switchProvider(p, on, s) {
   s?.classList.toggle("on", on);
+  return providerRowAction("provider/" + (on ? "on" : "off"), { id: p.id },
+    t(on ? "{name} is on" : "{name} is off: agents no longer get its models", { name: p.name }),
+    () => s?.classList.toggle("on", !on));
+}
+
+// Row mutations return a full inventory. Only its current owner can paint
+// it or report completion. Overlapping writes share the final inventory read.
+async function providerRowAction(path, body, okMsg, undo) {
+  const was = providers, generation = beginProviderListWrite();
   try {
-    providers = await api("provider/" + (on ? "on" : "off"), { id: p.id });
-    renderProviders();
-    state = await api("state");
-    renderAgents();
-    saidMoved(t(on ? "{name} is on" : "{name} is off: agents no longer get its models", { name: p.name }));
+    const next = await api(path, body);
+    if (generation === providerListGeneration && providers === was && providerListWrites === 1 && !providerListRefresh) {
+      providers = next;
+      if (mode === "panel") panelAccts = next;
+      renderProviders();
+    } else {
+      providerListRefresh = true;
+    }
+    const before = state, readGeneration = providerListGeneration;
+    const updated = await api("state");
+    if (state === before && readGeneration === providerListGeneration) {
+      state = updated;
+      renderAgents();
+    }
+    if (generation === providerListGeneration) saidMoved(okMsg, next.moved);
+    return true;
   } catch (e) {
-    s?.classList.toggle("on", !on);
-    statusErr(e);
-  }
+    if (path === "provider/delete") providerListRefresh = true;
+    if (generation === providerListGeneration) {
+      undo?.();
+      statusErr(e);
+    }
+    return false;
+  } finally { await endProviderListWrite(); }
 }
 
 // renderFileError: over the list, that providers.json is there but can't
@@ -15704,10 +15766,11 @@ function renderMove(p) {
   return field(t("Runs on"), box, onPlugin ? t("magpie's built-in is retired, so this subscription stays on its plugin.") : t("If an account doesn't work through the plugin, nothing changes."));
 }
 
-async function providerAction(action, body, okMsg, base = "provider/") {
+async function providerAction(action, body, okMsg, base = "provider/", fromRow = false) {
   const owner = draft;
   if (action === "delete" && !await confirmRemoval(provById(body.id)?.name || body.id,
     "Its saved configuration will be removed. Agents using it may switch to another provider or their default model.")) return false;
+  if (fromRow && action === "delete") return providerRowAction(base + action, body, okMsg);
   try {
     const was = editing;
     const keepOptions = action === "save" && window.captureProviderOptionsSave?.(okMsg);
