@@ -2833,18 +2833,36 @@ func SaveForm(s Settings, requestTextSent bool) error {
 	return saveForm(s, requestTextSent)
 }
 
-// EditForm merges and saves a form under the settings write lock.
+// EditForm validates a form against the latest settings. Merge can read
+// settings and may run again if another writer saved during validation.
 func EditForm(merge func(Settings) (Settings, bool, error)) error {
+	current, err := LoadChecked()
+	if err != nil {
+		return err
+	}
+	for {
+		form, requestTextSent, mergeErr := merge(current.clone())
+		latest, retry, err := saveFormIfCurrent(current, form, requestTextSent, mergeErr)
+		if !retry {
+			return err
+		}
+		current = latest
+	}
+}
+
+func saveFormIfCurrent(current, form Settings, requestTextSent bool, mergeErr error) (Settings, bool, error) {
 	defer lockFile()()
-	current, err := loadChecked()
+	latest, err := loadChecked()
 	if err != nil {
-		return err
+		return Settings{}, false, err
 	}
-	form, requestTextSent, err := merge(current)
-	if err != nil {
-		return err
+	if !reflect.DeepEqual(current, latest) {
+		return latest, true, nil
 	}
-	return saveForm(form, requestTextSent)
+	if mergeErr != nil {
+		return Settings{}, false, mergeErr
+	}
+	return Settings{}, false, saveForm(form, requestTextSent)
 }
 
 func saveForm(s Settings, requestTextSent bool) error {

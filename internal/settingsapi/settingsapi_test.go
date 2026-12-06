@@ -434,6 +434,49 @@ func TestSettingsSaveFormKeepsNewerRequestTextChoice(t *testing.T) {
 	}
 }
 
+func TestSettingsApplyVisionWithFreshCatalog(t *testing.T) {
+	home(t)
+	p := provider.Provider{
+		ID: "settings-vision", Name: "Settings vision", Key: "test",
+		Chat: "http://127.0.0.1:1/v1", Models: []string{"vision-model"}, NoModels: true,
+	}
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	const model = "settings-vision/vision-model"
+	saved, before, err := Apply([]byte(`{"vision":"`+model+`"}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Vision == model || saved.Vision != model || settings.Load().Vision != model {
+		t.Fatalf("vision before = %q, saved = %q, on disk = %q", before.Vision, saved.Vision, settings.Load().Vision)
+	}
+}
+
+func TestSettingsEditFormMergesAnInterveningSave(t *testing.T) {
+	home(t)
+	calls := 0
+	err := settings.EditForm(func(s settings.Settings) (settings.Settings, bool, error) {
+		calls++
+		if calls == 1 {
+			if err := settings.Edit(func(other *settings.Settings) error {
+				other.NoWhatsNew = true
+				return nil
+			}); err != nil {
+				return s, false, err
+			}
+		}
+		s.Theme = "dark"
+		return s, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := settings.Load(); calls != 2 || got.Theme != "dark" || !got.NoWhatsNew {
+		t.Fatalf("merge calls = %d, theme = %q, noWhatsNew = %t", calls, got.Theme, got.NoWhatsNew)
+	}
+}
+
 // netube99 on X: Settings → Images refused minimax-cn/MiniMax-H3-Image with
 // "no model … to generate images" when the key serves no chat model.
 func TestImageGenAcceptsMiniMaxImageModel(t *testing.T) {
