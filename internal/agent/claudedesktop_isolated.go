@@ -121,6 +121,14 @@ func desktopCodeDir(home string) string {
 	return desktopIsolatedClaudeDir(home)
 }
 
+// desktopIsoClaudeArg preserves the selected Code folder when rebuilding a launcher.
+func desktopIsoClaudeArg(home string) string {
+	if desktopIsolatedClaudeOn() {
+		return desktopIsolatedClaudeDir(home)
+	}
+	return ""
+}
+
 // DesktopTwinCode says a is the Claude Code row of Claude Magpie's Code
 // tab folder (#6459) while Claude Magpie is on magpie. That tab runs its
 // Claude Code with the provider managed by the host, so its requests go

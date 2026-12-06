@@ -581,12 +581,20 @@ func TestClaudeMagpieRunsFromItsCopy(t *testing.T) {
 	os.WriteFile(script, []byte("#!/bin/sh\n# made by magpie (#5671).\nexec \"$app/Contents/MacOS/$exe\"\n"), 0o755)
 	_, _, _, made := isolatedFakes(t, home)
 	KeepClaudeMagpieCurrent(context.Background())
-	if len(*made) != 1 {
-		t.Fatalf("an app an older magpie made was made again %d times, want 1", len(*made))
+	if !reflect.DeepEqual(*made, []string{""}) {
+		t.Fatalf("rebuilt launchers used Code folders %q, want the usual folder", *made)
 	}
-	os.WriteFile(script, []byte(desktopiso.Script(own, "Claude", iso.dir3p, "")), 0o755)
+	if err := saveDesktopIsolatedClaude(true, true); err != nil {
+		t.Fatal(err)
+	}
 	KeepClaudeMagpieCurrent(context.Background())
-	if len(*made) != 1 {
+	claudeDir := desktopIsolatedClaudeDir(home)
+	if !reflect.DeepEqual(*made, []string{"", claudeDir}) {
+		t.Fatalf("rebuilt launchers used Code folders %q, want %q last", *made, claudeDir)
+	}
+	os.WriteFile(script, []byte(desktopiso.Script(own, "Claude", iso.dir3p, claudeDir)), 0o755)
+	KeepClaudeMagpieCurrent(context.Background())
+	if len(*made) != 2 {
 		t.Fatal("a current app was made again")
 	}
 }
