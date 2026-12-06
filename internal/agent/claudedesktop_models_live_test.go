@@ -10,12 +10,13 @@ import (
 
 // Models added in magpie after Claude Desktop's profile was written reach
 // the profile's inferenceModels in the same magpie, through the catalog's
-// change (catalog.Changed, as the app sets it): Desktop then shows them
+// change through the same catalog hook as the app: Desktop then shows them
 // once it is reopened, with no restart of magpie.
 func TestClaudeDesktopModelsFollowAddedModels(t *testing.T) {
 	names, id := desktopFollowing(t)
-	catalog.Changed = SyncCatalog
-	t.Cleanup(func() { catalog.Changed = nil })
+	previous := catalog.ChangedHook()
+	catalog.SetChanged(SyncCatalog)
+	t.Cleanup(func() { catalog.SetChanged(previous) })
 
 	// a model added to the provider
 	if err := provider.Save(provider.Provider{ID: "v", Name: "V", Chat: "http://127.0.0.1:1/v1", Key: "k", Models: []string{"a", "b"}}); err != nil {
