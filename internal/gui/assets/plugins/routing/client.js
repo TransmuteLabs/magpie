@@ -13745,7 +13745,7 @@ function routingPage(part) {
       };
       // by weight: each key's or account's share (#841), set beside it in the provider's editor
       const opts = routeChoices([...ROUTE_OPTS, ["weight", "By weight"]], p.routing);
-      const routeWords = new Map(routingsOf(p).map((r) => [r[0], ROUTINGS.includes(r) ? t(r[2]) : r[2]]));
+      const routeWords = new Map(routeChoices(ROUTINGS, p.routing).map((r) => [r[0], ROUTINGS.includes(r) ? t(r[2]) : r[2]]));
       if (p.kind === "key") routeWords.set("", t(KEYS_SMART));
       ctl.append(
         lab(t("Routing"), routingSegs(opts.map(([id, n, js]) => [id, t(n), , js]), p.routing || "", (v) => set("route", { id: p.provider, routing: v }, t("{name}: {routing}", { name: p.name, routing: t(opts.find(([id]) => id === v)[1]) }))), opts.map(([id]) => routeWords.get(id))),

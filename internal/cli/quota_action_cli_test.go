@@ -123,7 +123,7 @@ func TestQuotaResetPluginCard(t *testing.T) {
 	wasCards, wasRun := quotaActionCards, quotaActionRun
 	t.Cleanup(func() { quotaActionCards, quotaActionRun = wasCards, wasRun })
 	quotaActionCards = func(context.Context) []provider.SubscriptionQuota { return cards }
-	quotaActionRun = func(_ context.Context, p, user, id string) (plugin.ActionResult, error) {
+	quotaActionRun = func(_ context.Context, p, user, id, _ string) (plugin.ActionResult, error) {
 		ran = append(ran, p+"/"+user+" "+id)
 		return plugin.ActionResult{Message: "The plan's limits are reset"}, nil
 	}

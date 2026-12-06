@@ -123,8 +123,9 @@ func TestSyncCatalogGoesOnPastAPanic(t *testing.T) {
 		defer func() { recover() }() // as net/http does
 		SyncCatalog()
 	}()
-	catalog.Changed = SyncCatalog
-	t.Cleanup(func() { catalog.Changed = nil })
+	previous := catalog.ChangedHook()
+	catalog.SetChanged(SyncCatalog)
+	t.Cleanup(func() { catalog.SetChanged(previous) })
 	if err := provider.Save(provider.Provider{ID: "v", Name: "V", Chat: "http://127.0.0.1:1/v1", Key: "k", Models: []string{"a", "b"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,7 @@ import (
 
 // A model added in the app after Claude Desktop's profile was written
 // reaches the profile's inferenceModels with no restart of magpie, through
-// the app's own routes and catalog.Changed as the app sets it.
+// the app's own routes and the catalog change hook as the app sets it.
 func TestDesktopProfileFollowsModelsAddedInTheApp(t *testing.T) {
 	home := t.TempDir()
 	for k, v := range map[string]string{"HOME": home, "USERPROFILE": home,
@@ -29,11 +29,11 @@ func TestDesktopProfileFollowsModelsAddedInTheApp(t *testing.T) {
 		"XDG_DATA_HOME": filepath.Join(home, ".local", "share")} {
 		t.Setenv(k, v)
 	}
-	was := catalog.Changed
-	catalog.Changed = nil
+	was := catalog.ChangedHook()
+	catalog.SetChanged(nil)
 	t.Cleanup(func() {
 		agent.SyncCatalogSettled()
-		catalog.Changed = was
+		catalog.SetChanged(was)
 	})
 	h := gui.Handler(nil, nil)
 	post := func(path, body string) {
