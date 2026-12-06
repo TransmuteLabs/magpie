@@ -188,6 +188,27 @@ func TestMissingModelNamedEveryWay(t *testing.T) {
 		}
 	}
 
+	foundID := AutoGroupID("claude-sonnet-4.5")
+	foundRefs := []string{GroupPrefix + foundID, AutoPrefix + "claude-sonnet-4.5"}
+	if err := RestoreGroups([]Group{{ID: foundID, Hidden: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range foundRefs {
+		if got := missingIn(ref); len(got) != 0 {
+			t.Errorf("missingIn(%q) with only a hidden record = %v, want none", ref, got)
+		}
+	}
+	if err := RestoreGroups([]Group{{
+		ID: "my-claude", Name: "My Claude", Members: []string{"regionco/claude-sonnet-4.5:high"}, Former: []string{foundID},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range foundRefs {
+		if got := missingIn(ref); !slices.Equal(got, []string{"regionco"}) {
+			t.Errorf("missingIn(%q) with a hidden record and a serving former ID = %v, want [regionco]", ref, got)
+		}
+	}
+
 	askedOnly["regionco"] = true
 	t.Cleanup(func() { delete(askedOnly, "regionco") })
 	if got := missingIn("claude-sonnet-4.5"); len(got) != 0 {

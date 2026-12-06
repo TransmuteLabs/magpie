@@ -114,10 +114,6 @@ func missingGroupID(ref string) (string, bool) {
 	return gid, true
 }
 
-func namesMissingGroup(g Group, gid string) bool {
-	return g.ID == gid || slices.Contains(g.Former, gid)
-}
-
 // blocksMissingGroupRelist checks saved routing authority before a refresh
 // touches the provider's accounts. An inactive group or a group with no live
 // members can still name a delisted model.
@@ -130,26 +126,26 @@ func blocksMissingGroupRelist(groups []Group, gid string) bool {
 			return false
 		}
 		seen[id] = true
-		for _, g := range groups {
-			if !namesMissingGroup(g, id) {
-				continue
-			}
-			if g.Disabled || g.Hidden || !g.Auto && !groupsServed {
-				if id == gid {
-					return true
-				}
-				continue
-			}
-			if len(g.Accounts) > 0 {
+		g, ok := routedGroupOf(groups, id)
+		if !ok {
+			// Renaming a found group keeps a hidden record at its old ID
+			// beside the replacement that still routes the former ID.
+			return id == gid && slices.ContainsFunc(groups, func(g Group) bool {
+				return g.Hidden && (g.ID == id || slices.Contains(g.Former, id))
+			})
+		}
+		if g.Disabled || !g.Auto && !groupsServed {
+			return id == gid
+		}
+		if len(g.Accounts) > 0 {
+			return true
+		}
+		for _, member := range g.Members {
+			if _, account := MemberAccount(member); account != "" {
 				return true
 			}
-			for _, member := range g.Members {
-				if _, account := MemberAccount(member); account != "" {
-					return true
-				}
-				if nested, ok := missingGroupID(member); ok && blocked(nested) {
-					return true
-				}
+			if nested, ok := missingGroupID(member); ok && blocked(nested) {
+				return true
 			}
 		}
 		return false
@@ -183,12 +179,10 @@ func missingIn(asked string) []string {
 	// the members of a group of the user's own, each provider/model
 	var members []string
 	if isGroup {
-		for _, g := range f.Groups {
-			if namesMissingGroup(g, gid) {
-				for _, m := range g.Members {
-					m, _ = MemberEffort(m)
-					members = append(members, m)
-				}
+		if g, ok := routedGroupOf(f.Groups, gid); ok {
+			for _, m := range g.Members {
+				m, _ = MemberEffort(m)
+				members = append(members, m)
 			}
 		}
 	}
