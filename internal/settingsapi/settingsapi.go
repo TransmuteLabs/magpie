@@ -140,16 +140,14 @@ func Body(cur settings.Settings, key string, value json.RawMessage) ([]byte, err
 func Apply(body []byte, web bool) (in, cur settings.Settings, err error) {
 	// Unreadable settings are never carried as the defaults (an empty
 	// allow list, every address let in): Save would refuse them too.
-	cur, err = settings.LoadChecked()
+	err = settings.EditForm(func(current settings.Settings) (settings.Settings, bool, error) {
+		var requestTextSent bool
+		cur = current
+		merged, mergeErr := merge(body, cur, web, &requestTextSent)
+		in = merged
+		return merged, requestTextSent, mergeErr
+	})
 	if err != nil {
-		return in, cur, err
-	}
-	var requestTextSent bool
-	in, err = merge(body, cur, web, &requestTextSent)
-	if err != nil {
-		return in, cur, err
-	}
-	if err := settings.SaveForm(in, requestTextSent); err != nil {
 		return in, cur, err
 	}
 	// whether agents are told every model takes images follows Vision

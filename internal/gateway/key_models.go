@@ -58,10 +58,11 @@ func keyHolds(r *http.Request) (access.Identity, bool) {
 	return who, who.KeyHeld() || len(who.Spent) > 0
 }
 
-// A missing-model relist is a provider-wide catalog read, not an account request.
-func relistMissingForRequest(r *http.Request, model string) bool {
+// A missing-model relist reads the provider's saved accounts as the local owner.
+func mayRelistMissingModel(r *http.Request) bool {
+	who := access.Caller(r.Context())
 	return gatewayLocalOwner(r) && strings.TrimSpace(r.Header.Get(AccountHeader)) == "" &&
-		provider.RelistForMissing(r.Context(), model)
+		!who.Restricted() && !who.Limited() && len(who.Spent) == 0
 }
 
 // keyAllows is whether the calling key may use one of p's models, nil when

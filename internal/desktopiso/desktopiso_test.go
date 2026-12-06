@@ -342,6 +342,45 @@ func TestAbsentLauncherCommitHoldsHomeLock(t *testing.T) {
 	}
 }
 
+func TestRebuildOutdatedOnlyReplacesAnOwnedOldLauncher(t *testing.T) {
+	home := t.TempDir()
+	noRegister(t)
+	app := filepath.Join(home, "Claude.app")
+	dir := filepath.Join(home, "profile")
+	claudeDir := filepath.Join(home, ".claude-isolated")
+	reads := 0
+	rebuild := func() {
+		t.Helper()
+		if err := RebuildOutdated(home, app, dir, func() string {
+			reads++
+			return claudeDir
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rebuild()
+	if reads != 0 || Here(home) != "" {
+		t.Fatal("startup rebuilt a removed launcher")
+	}
+	p, err := Add(home, app, dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuild()
+	if reads != 0 {
+		t.Fatal("startup replaced a current launcher")
+	}
+	script := filepath.Join(p, "Contents", "MacOS", exeName)
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec \"$app/Contents/MacOS/$exe\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rebuild()
+	got, err := os.ReadFile(script)
+	if err != nil || reads != 1 || !bytes.Equal(got, []byte(Script(app, "Claude", dir, claudeDir))) {
+		t.Fatalf("startup did not rebuild with the current Code folder: reads=%d err=%v", reads, err)
+	}
+}
+
 // Opened, the app runs Desktop from a copy of Claude.app of its own in its
 // Contents/Helpers, not from Claude.app: macOS takes a running app for the
 // bundle its executable is in, so Desktop run from Claude.app was Claude.app

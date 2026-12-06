@@ -77,15 +77,13 @@ var desktopIsolatedClaudeChosen = func() bool { return settings.Shared().Desktop
 // saveDesktopIsolatedClaude keeps that folder on or off, and chosen when
 // the user set it; a var for tests.
 var saveDesktopIsolatedClaude = func(on, chosen bool) error {
-	s, err := settings.LoadChecked()
-	if err != nil {
-		return err
-	}
-	s.DesktopIsolatedClaude = on
-	if chosen {
-		s.DesktopIsolatedClaudeChosen = true
-	}
-	return settings.Save(s)
+	return settings.Edit(func(s *settings.Settings) error {
+		s.DesktopIsolatedClaude = on
+		if chosen {
+			s.DesktopIsolatedClaudeChosen = true
+		}
+		return nil
+	})
 }
 
 // desktopIsoClaudeDefault gives a Claude Magpie made new a Claude Code
@@ -288,7 +286,7 @@ func KeepClaudeMagpieCurrent(context.Context) {
 	if !ok {
 		return
 	}
-	if _, err := desktopIsoAdd(home, app, iso.dir3p, desktopIsoClaudeArg(home), nil); err != nil {
+	if err := desktopIsoRebuild(home, app, iso.dir3p, func() string { return desktopIsoClaudeArg(home) }); err != nil {
 		log.Printf("claude magpie: making it again: %v", err)
 	}
 }
@@ -296,6 +294,7 @@ func KeepClaudeMagpieCurrent(context.Context) {
 // desktopIsoAdd is desktopiso.AddWithCommit; a test sets it, so no app is
 // registered with Launch Services.
 var desktopIsoAdd = desktopiso.AddWithCommit
+var desktopIsoRebuild = desktopiso.RebuildOutdated
 
 // saveDesktopIsolated keeps the user's choice; a var for tests.
 var saveDesktopIsolated = settings.SetDesktopIsolation

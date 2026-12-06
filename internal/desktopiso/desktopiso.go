@@ -242,6 +242,30 @@ func Add(home, claudeApp, dir, claudeDir string) (string, error) {
 }
 
 func AddWithCommit(home, claudeApp, dir, claudeDir string, commit func() error) (string, error) {
+	unlock, err := lockLauncher(home)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	return addLauncher(home, claudeApp, dir, claudeDir, commit)
+}
+
+// RebuildOutdated refreshes an older owned launcher that is still installed.
+// The Code folder is read under the lock used by the user's launcher changes.
+func RebuildOutdated(home, claudeApp, dir string, claudeDir func() string) error {
+	unlock, err := lockLauncher(home)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if p := Here(home); p == "" || !Outdated(p) {
+		return nil
+	}
+	_, err = addLauncher(home, claudeApp, dir, claudeDir(), nil)
+	return err
+}
+
+func addLauncher(home, claudeApp, dir, claudeDir string, commit func() error) (string, error) {
 	p := Path(home)
 	if _, err := os.Lstat(p); err == nil && !Mine(p) {
 		return "", ErrTheirs
@@ -363,6 +387,11 @@ func Remove(home string) (string, error) {
 }
 
 func RemoveWithCommit(home string, commit func() error) (string, error) {
+	unlock, err := lockLauncher(home)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	p := Path(home)
 	removed, err := changeLauncher(home, "", commit)
 	if err != nil || !removed {
@@ -375,15 +404,19 @@ func launcherLockPath(home string) string {
 	return filepath.Join(home, "Library", "Application Support", "magpie", "claude-desktop-launcher.lock")
 }
 
-func changeLauncher(home, staged string, commit func() error) (removed bool, err error) {
-	path := Path(home)
+func lockLauncher(home string) (func(), error) {
 	// All magpie configurations that manage this home's launcher share one
 	// persistent lock, including removal before Applications exists.
 	unlock, locked := filelock.Lock(launcherLockPath(home), filelock.Wait)
 	if !locked {
-		return false, errors.New("cannot lock the Claude Magpie launcher")
+		return nil, errors.New("cannot lock the Claude Magpie launcher")
 	}
-	defer unlock()
+	return unlock, nil
+}
+
+// changeLauncher publishes a prepared change while the launcher lock is held.
+func changeLauncher(home, staged string, commit func() error) (removed bool, err error) {
+	path := Path(home)
 	current, err := os.Lstat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err

@@ -580,6 +580,12 @@ func TestClaudeMagpieRunsFromItsCopy(t *testing.T) {
 	os.MkdirAll(filepath.Dir(script), 0o755)
 	os.WriteFile(script, []byte("#!/bin/sh\n# made by magpie (#5671).\nexec \"$app/Contents/MacOS/$exe\"\n"), 0o755)
 	_, _, _, made := isolatedFakes(t, home)
+	oldRebuild := desktopIsoRebuild
+	t.Cleanup(func() { desktopIsoRebuild = oldRebuild })
+	desktopIsoRebuild = func(home, app, dir string, claudeDir func() string) error {
+		_, err := desktopIsoAdd(home, app, dir, claudeDir(), nil)
+		return err
+	}
 	KeepClaudeMagpieCurrent(context.Background())
 	if !reflect.DeepEqual(*made, []string{""}) {
 		t.Fatalf("rebuilt launchers used Code folders %q, want the usual folder", *made)

@@ -374,15 +374,17 @@
     const generation = beginProviderListWrite();
     providers = pending;
     renderProviders();
-    const mine = ++providerArrangeSeq, groupSeq = ++seq;
-    const current = () => mine === providerArrangeSeq && groupSeq === seq;
+    const arrangeSeq = arranged ? ++providerArrangeSeq : providerArrangeSeq;
+    const groupSeq = moved ? ++seq : seq;
+    const current = () => arrangeSeq === providerArrangeSeq && groupSeq === seq;
     let savedGroups;
     try {
       if (moved) {
         const saved = await api("providers/groups", { groups: gs });
         savedGroups = { providerGroups: saved.providerGroups, providerUngroupedAt: saved.providerUngroupedAt };
-        if (!current()) return;
       }
+      // Only a newer order can supersede the order still waiting to be sent.
+      if (arranged && arrangeSeq !== providerArrangeSeq) return;
       const next = arranged && await api("providers/arrange", { order });
       if (!current()) return;
       if (providers === pending) {

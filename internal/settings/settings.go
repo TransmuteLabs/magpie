@@ -2830,6 +2830,24 @@ func Save(s Settings) error {
 // SaveForm preserves the current preview policy if the form omitted it.
 func SaveForm(s Settings, requestTextSent bool) error {
 	defer lockFile()()
+	return saveForm(s, requestTextSent)
+}
+
+// EditForm merges and saves a form under the settings write lock.
+func EditForm(merge func(Settings) (Settings, bool, error)) error {
+	defer lockFile()()
+	current, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	form, requestTextSent, err := merge(current)
+	if err != nil {
+		return err
+	}
+	return saveForm(form, requestTextSent)
+}
+
+func saveForm(s Settings, requestTextSent bool) error {
 	if err := s.RequestPolicy.Validate(); err != nil {
 		return err
 	}

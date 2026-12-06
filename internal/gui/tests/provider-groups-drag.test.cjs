@@ -25,7 +25,7 @@ const prov = (id, name, extra = {}) => ({
   key: { set: true, masked: "sk-…" + id }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "", ...extra,
 });
 
-function server(lang, partialSave = false, rowCommitted) {
+function server(lang, partialSave = false, rowCommitted, groupsCommitted) {
   const extra = Array.from({ length: 12 }, (_, i) => prov("spare-" + i, "Spare " + i));
   const providers = {
     providers: [prov("openai", "OpenAI"), prov("relay-a", "Relay A"), prov("anthropic", "Anthropic"), prov("relay-b", "Relay B"),
@@ -79,7 +79,9 @@ function server(lang, partialSave = false, rowCommitted) {
         groups.find((g) => g.id === "g-folded").folded = false;
         providers.providers = providers.providers.filter((p) => p.id !== "spare-11");
       }
-      return json({ providerGroups: groups, providerUngroupedAt: at });
+      const reply = { providerGroups: groups, providerUngroupedAt: at };
+      if (groupsCommitted) await groupsCommitted();
+      return json(reply);
     }
     if (url.pathname === "/api/providers/arrange") {
       const { order } = request.postDataJSON();
@@ -225,6 +227,61 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.waitForFunction(() => !document.querySelector('#providers [data-id="spare-11"]'), null, { timeout: 5000 });
     assert.deepEqual((await layout(page)).groups[0], ["Official", ["openai", "anthropic", id]]);
     assert.doesNotMatch(await page.locator("#status").innerText(), /spare-11/);
+  });
+  for (const action of ["rename", "arrange"]) test(engine + ": a row drop waiting for membership while a newer " + action + " saves", { timeout: 60000 }, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    let membershipCommitted, release;
+    const committed = new Promise((resolve) => { membershipCommitted = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    let first = true;
+    const s = server("en", false, undefined, () => {
+      if (!first) return;
+      first = false;
+      membershipCommitted();
+      return gate;
+    });
+    await page.route("**/*", s.route);
+    await page.goto("http://magpie.test/?view=providers");
+    const handle = page.locator('.pv-glist [data-id="relay-b"] .pv-handle');
+    await handle.waitFor();
+    const from = await handle.boundingBox(), to = await page.locator('.pv-glist [data-id="anthropic"]').boundingBox();
+    const x = from.x + from.width / 2, y = from.y + from.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 6, { steps: 3 });
+    await page.locator(".row.provider.dragging").waitFor();
+    await page.mouse.move(x, to.y + 4, { steps: 12 });
+    await page.mouse.up();
+    const renamed = action === "rename";
+    try {
+      await committed;
+      const endpoint = renamed ? "/groups" : "/arrange";
+      const saved = page.waitForResponse((r) => r.url().endsWith("/api/providers" + endpoint) && r.ok());
+      if (renamed) {
+        const head = page.locator('.pv-ghead[data-group="g-official"]');
+        await head.hover();
+        await head.locator(".pv-gmore").click();
+        await page.locator(".row-menu .rm-item", { hasText: "Rename" }).click();
+        const input = page.locator(".pv-ghead .rename-in");
+        await input.fill("Renamed");
+        await input.press("Enter");
+      } else {
+        await handle.press("Alt+ArrowUp");
+      }
+      await (await saved).finished();
+      await page.waitForFunction(() => providerListWrites === 1);
+    } finally { release(); }
+    await page.waitForFunction(() => providerListWrites === 0 && providerListReconciling === 0);
+    const orders = s.posted.filter(([url]) => url === "/api/providers/arrange").map(([, body]) => body.order);
+    const expected = renamed ? ["openai", "relay-a", "relay-b", "anthropic"] : ["relay-b", "openai", "relay-a", "anthropic"];
+    assert.deepEqual(orders.map((order) => order.slice(0, 4)), [expected], "exactly the still-current order should be sent");
+    assert.deepEqual(s.order().slice(0, 4), expected);
+    assert.deepEqual(s.groups()[1], [renamed ? "Renamed" : "Official", ["openai", "anthropic", "relay-b"]]);
+    assert.deepEqual((await layout(page)).groups[1], renamed
+      ? ["Renamed", ["openai", "relay-b", "anthropic"]]
+      : ["Official", ["relay-b", "openai", "anthropic"]]);
   });
   for (const action of ["switch", "Use first"]) test(engine + ": an older " + action + " response preserves a newer row drop", { timeout: 60000 }, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));

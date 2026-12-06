@@ -46,6 +46,37 @@ func listedNow(who access.Identity, es []provider.Entry) []string {
 	return out
 }
 
+func TestMissingModelRelistHonorsCallerScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, pin, remote, forward string
+		who                        access.Identity
+		allowed                    bool
+	}{
+		{name: "local owner", allowed: true},
+		{name: "local default key", who: access.Identity{KeyID: "default", Default: true}, allowed: true},
+		{name: "account pin", pin: "account"},
+		{name: "remote", remote: "192.0.2.1:1234"},
+		{name: "forwarded", forward: "192.0.2.1"},
+		{name: "friend key", who: access.Identity{KeyID: "friend"}},
+		{name: "model hold", who: access.Identity{KeyID: "default", Default: true, Models: []string{"vendor/model"}}},
+		{name: "account hold", who: access.Identity{KeyID: "default", Default: true, Accounts: []string{"vendor/account"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "http://127.0.0.1/v1/chat/completions", nil)
+			req.RemoteAddr = "127.0.0.1:1234"
+			if tc.remote != "" {
+				req.RemoteAddr = tc.remote
+			}
+			req.Header.Set(AccountHeader, tc.pin)
+			req.Header.Set("X-Forwarded-For", tc.forward)
+			req = req.WithContext(access.WithIdentity(req.Context(), tc.who))
+			if got := mayRelistMissingModel(req); got != tc.allowed {
+				t.Fatalf("may relist = %v, want %v", got, tc.allowed)
+			}
+		})
+	}
+}
+
 // A key's model lists are read once a list since #1762, and show what
 // they did when every entry read them again: by a model's id in any
 // case, a pattern, a group named, every group, a group inside one named,
