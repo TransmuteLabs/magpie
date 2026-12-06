@@ -173,13 +173,16 @@ func TestMissingModelNamedEveryWay(t *testing.T) {
 	if err := SaveGroup(Group{ID: "my-claude", Name: "My Claude", Members: []string{"regionco/claude-sonnet-4.5:high"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := SaveGroup(Group{ID: "disabled-claude", Members: []string{"regionco/claude-sonnet-4.5"}, Former: []string{"former-claude"}, Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	relistFrom("cn")
 	for _, asked := range []string{"claude-sonnet-4.5", "regionco/claude-sonnet-4.5", "group/auto-claude-sonnet-4-5", "group/auto-claude-sonnet-4-5:high", "group/my-claude", "claude-sonnet-4.5[1m]", "regionco/claude-sonnet-4-5"} {
 		if got := missingIn(asked); !slices.Equal(got, []string{"regionco"}) {
 			t.Errorf("missingIn(%q) = %v", asked, got)
 		}
 	}
-	for _, asked := range []string{"glm-5", "gpt-9", "group/other", "other/claude-sonnet-4.5", ""} {
+	for _, asked := range []string{"glm-5", "gpt-9", "group/other", "other/claude-sonnet-4.5", "group/disabled-claude", "group/former-claude:high[1m]", ""} {
 		if got := missingIn(asked); len(got) != 0 {
 			t.Errorf("missingIn(%q) = %v", asked, got)
 		}

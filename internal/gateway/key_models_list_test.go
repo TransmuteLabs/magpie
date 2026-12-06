@@ -70,7 +70,7 @@ func TestMissingModelRelistHonorsCallerScope(t *testing.T) {
 			req.Header.Set(AccountHeader, tc.pin)
 			req.Header.Set("X-Forwarded-For", tc.forward)
 			req = req.WithContext(access.WithIdentity(req.Context(), tc.who))
-			if got := mayRelistMissingModel(req, "vendor/model"); got != tc.allowed {
+			if got := mayRelistMissingModel(req); got != tc.allowed {
 				t.Fatalf("may relist = %v, want %v", got, tc.allowed)
 			}
 		})

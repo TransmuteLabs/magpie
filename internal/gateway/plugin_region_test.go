@@ -59,6 +59,8 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 		{ID: "catalog-held", Name: "Catalog held", Members: []string{member}, Accounts: []string{pid + "/" + accounts[0].ID}},
 		{ID: "catalog-pinned", Name: "Catalog pinned", Members: []string{provider.WithMemberAccount(member, accounts[0].ID)}},
 		{ID: "catalog-nested", Name: "Catalog nested", Members: []string{member, "group/catalog-held"}},
+		{ID: "catalog-disabled", Name: "Catalog disabled", Members: []string{member}, Accounts: []string{pid + "/" + accounts[0].ID}, Former: []string{"catalog-former"}, Disabled: true},
+		{ID: "catalog-open", Name: "Catalog open", Members: []string{member}},
 	} {
 		if err := provider.SaveGroup(group); err != nil {
 			t.Fatal(err)
@@ -99,10 +101,8 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 	if p, _ := provider.Find(pid); !slices.Equal(p.Delisted, []string{"fake-claude"}) {
 		t.Fatalf("picks %v, set aside %v", p.Models, p.Delisted)
 	}
-	for _, model := range []string{"group/catalog-held", "group/catalog-pinned", "group/catalog-nested"} {
-		if _, members, ok := provider.FindGroup(model); !ok || len(members) != 0 {
-			t.Fatalf("expected %s to have a saved route and no live member", model)
-		}
+	noGroupRelist := func(t *testing.T, model string) {
+		t.Helper()
 		for _, route := range []struct{ name, path string }{
 			{"inference", "/v1/messages"},
 			{"count_tokens", "/v1/messages/count_tokens"},
@@ -112,11 +112,33 @@ func TestPluginListReadAgainForALeftModel(t *testing.T) {
 				before := hooked()
 				ask(route.path, model)
 				if got := hooked() - before; got != 0 {
-					t.Fatalf("account-scoped group triggered %d catalog reads, want 0", got)
+					t.Fatalf("unavailable or account-scoped group triggered %d catalog reads, want 0", got)
 				}
 			})
 		}
 	}
+	for _, model := range []string{"group/catalog-held", "group/catalog-pinned", "group/catalog-nested"} {
+		if _, members, ok := provider.FindGroup(model); !ok || len(members) != 0 {
+			t.Fatalf("expected %s to have a saved route and no live member", model)
+		}
+		noGroupRelist(t, model)
+	}
+	noGroupRelist(t, "group/catalog-disabled")
+	noGroupRelist(t, "group/catalog-former:high")
+	t.Run("groups-off", func(t *testing.T) {
+		withoutGroups(t)
+		noGroupRelist(t, "group/catalog-held")
+		noGroupRelist(t, "group/catalog-open")
+	})
+	for _, model := range []string{"group/catalog-open", "group/" + provider.AutoGroupID("fake-claude")} {
+		provider.MissingReadSoonForTest(pid)
+		before := hooked()
+		rec := ask("/v1/messages", model)
+		if got := hooked() - before; got != 1 {
+			t.Fatalf("%s triggered %d catalog reads, want 1 (%d %s)", model, got, rec.Code, rec.Body)
+		}
+	}
+	provider.MissingReadSoonForTest(pid)
 	n := served.Load()
 	before := hooked()
 	if rec := ask("/v1/messages", "fake-claude"); rec.Code != 404 {

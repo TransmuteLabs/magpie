@@ -101,6 +101,62 @@ func leftOf(id string, aside []string) []string {
 	return out
 }
 
+// missingGroupID is the group whose configured members a missing-model
+// relist considers, regardless of the requested effort.
+func missingGroupID(ref string) (string, bool) {
+	gid, ok := GroupIDOf(ref)
+	if !ok {
+		return "", false
+	}
+	if i := strings.LastIndex(gid, ":"); i > 0 && slices.Contains(MemberEfforts, gid[i+1:]) {
+		gid = gid[:i]
+	}
+	return gid, true
+}
+
+func namesMissingGroup(g Group, gid string) bool {
+	return g.ID == gid || slices.Contains(g.Former, gid)
+}
+
+// blocksMissingGroupRelist checks saved routing authority before a refresh
+// touches the provider's accounts. An inactive group or a group with no live
+// members can still name a delisted model.
+func blocksMissingGroupRelist(groups []Group, gid string) bool {
+	groupsServed := GroupsServed()
+	seen := make(map[string]bool)
+	var blocked func(string) bool
+	blocked = func(id string) bool {
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+		for _, g := range groups {
+			if !namesMissingGroup(g, id) {
+				continue
+			}
+			if g.Disabled || g.Hidden || !g.Auto && !groupsServed {
+				if id == gid {
+					return true
+				}
+				continue
+			}
+			if len(g.Accounts) > 0 {
+				return true
+			}
+			for _, member := range g.Members {
+				if _, account := MemberAccount(member); account != "" {
+					return true
+				}
+				if nested, ok := missingGroupID(member); ok && blocked(nested) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return blocked(gid)
+}
+
 // missingIn are the plugin providers whose list left out a model asked
 // names: by its id, as provider/model, as the group magpie finds for it
 // (spelled any way: claude-sonnet-4.5 is claude-sonnet-4-5), or as a
@@ -110,17 +166,25 @@ func missingIn(asked string) []string {
 	if asked == "" {
 		return nil
 	}
-	gid, isGroup := GroupIDOf(asked)
-	if isGroup {
-		if i := strings.LastIndex(gid, ":"); i > 0 && slices.Contains(MemberEfforts, gid[i+1:]) {
-			gid = gid[:i]
+	f, err := read()
+	if err != nil {
+		return nil
+	}
+	gid, isGroup := missingGroupID(asked)
+	scopeGroup := gid
+	if !isGroup && !strings.Contains(asked, "/") {
+		if ref, ok := groupForIn(f.Groups, asked); ok {
+			scopeGroup, _ = missingGroupID(ref)
 		}
+	}
+	if scopeGroup != "" && blocksMissingGroupRelist(f.Groups, scopeGroup) {
+		return nil
 	}
 	// the members of a group of the user's own, each provider/model
 	var members []string
 	if isGroup {
-		for _, g := range load().Groups {
-			if g.ID == gid || slices.Contains(g.Former, gid) {
+		for _, g := range f.Groups {
+			if namesMissingGroup(g, gid) {
 				for _, m := range g.Members {
 					m, _ = MemberEffort(m)
 					members = append(members, m)
@@ -128,7 +192,7 @@ func missingIn(asked string) []string {
 			}
 		}
 	}
-	saved := load().Providers
+	saved := f.Providers
 	var out []string
 	for _, pp := range heldPlugins() {
 		if AskedOnly(pp.ID) {

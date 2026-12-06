@@ -2843,7 +2843,7 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 		stood = true
 	}
 	p, model, ok := provider.Resolve(id)
-	if !ok && mayRelistMissingModel(r, id) && provider.RelistForMissing(r.Context(), id) {
+	if !ok && mayRelistMissingModel(r) && provider.RelistForMissing(r.Context(), id) {
 		// a plugin's list that left it out is read again, as serve reads it
 		p, model, ok = provider.Resolve(id)
 	}
@@ -3652,7 +3652,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 	}
 	p, model, ok := provider.Resolve(asked)
-	if !ok && mayRelistMissingModel(r, asked) && provider.RelistForMissing(r.Context(), asked) {
+	if !ok && mayRelistMissingModel(r) && provider.RelistForMissing(r.Context(), asked) {
 		// a plugin's list left it out while its vendor answered a
 		// narrower one (Kiro asked from China lists no Claude, ajyxqo8 on
 		// Discord): read again, it may be back
