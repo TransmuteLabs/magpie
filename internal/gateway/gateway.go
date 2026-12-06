@@ -4004,7 +4004,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					if r.Context().Err() != nil {
 						call.Status, call.Error = canceled(r.Context())
 					}
-					s.notDescribed(r, &call, start)
 					writeError(w, from, 502, fmt.Sprintf("model %q can't see images, and %s couldn't describe the image for it: %v%s%s", call.Model, see, err, missingSeerNote(), autoSeerNote(see)))
 					turnedAway()
 					return
