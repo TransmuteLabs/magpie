@@ -505,7 +505,20 @@ func TestCopyRunningAsksPgrep(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	if on, err := copyRunning("^/bin/sleep " + regexp.QuoteMeta(secs) + "$"); !on || err != nil {
-		t.Errorf("a running sleep %s: %v %v", secs, on, err)
+	pattern := "^/bin/sleep " + regexp.QuoteMeta(secs) + "$"
+	// A fresh exec can still be absent from pgrep's first process snapshot.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		on, err := copyRunning(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if on {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pgrep never found the test child %d (%s)", cmd.Process.Pid, secs)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
