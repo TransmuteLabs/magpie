@@ -199,6 +199,16 @@ func TestMissingModelNamedEveryWay(t *testing.T) {
 	}
 }
 
+type missingReadWaiter struct {
+	context.Context
+	joined chan<- struct{}
+}
+
+func (w missingReadWaiter) Done() <-chan struct{} {
+	w.joined <- struct{}{}
+	return w.Context.Done()
+}
+
 // Requests that arrive while a read runs wait for it rather than
 // starting another, and a request that goes away doesn't end the read for
 // the others.
@@ -207,6 +217,8 @@ func TestMissingModelReadOnceForMany(t *testing.T) {
 	relistFrom("cn")
 	at.Store("us")
 	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
 	started := make(chan struct{}, 1)
 	inner := listPluginAgain
 	listPluginAgain = func(ctx context.Context, p Provider) error {
@@ -220,7 +232,8 @@ func TestMissingModelReadOnceForMany(t *testing.T) {
 	}
 	// the first asks and goes away while the read runs
 	gone, cancel := context.WithCancel(context.Background())
-	first := make(chan bool)
+	defer cancel()
+	first := make(chan bool, 1)
 	go func() { first <- RelistForMissing(gone, "claude-sonnet-4.5") }()
 	select {
 	case <-started:
@@ -229,16 +242,31 @@ func TestMissingModelReadOnceForMany(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	results := make([]bool, 5)
+	wait, stopWaiting := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopWaiting()
+	joined := make(chan struct{}, len(results))
 	for i := range results {
-		wg.Add(1)
-		go func() { defer wg.Done(); results[i] = RelistForMissing(context.Background(), "claude-sonnet-4.5") }()
+		wg.Go(func() {
+			// Observe the join before restoring the model. A later
+			// caller of RelistForMissing would rightly see no miss.
+			results[i] = relistMissing(missingReadWaiter{wait, joined}, "regionco", "claude-sonnet-4.5")
+		})
+	}
+	for range results {
+		select {
+		case <-joined:
+		case <-wait.Done():
+			wg.Wait()
+			t.Fatal("the callers did not join the running read")
+		}
 	}
 	cancel()
-	if <-first {
+	cancelledWasDone := <-first
+	release()
+	wg.Wait()
+	if cancelledWasDone {
 		t.Fatal("a request that went away was told its read was done")
 	}
-	close(held)
-	wg.Wait()
 	for i, r := range results {
 		if !r {
 			t.Fatalf("request %d wasn't told of the read it waited for", i)
