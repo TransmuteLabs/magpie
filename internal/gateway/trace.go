@@ -703,6 +703,7 @@ type planned struct {
 	// own, or the calling key's (keyRouted)
 	routing string
 	grouped bool
+	preview *groupPlanPreview
 }
 
 // shown is the account or key w is of as a message names it: an account

@@ -41,6 +41,7 @@ type Source struct {
 type registration struct {
 	option   Option
 	strategy Strategy
+	preview  bool
 }
 
 type registrations struct {
@@ -59,7 +60,7 @@ type Catalog struct {
 }
 
 func NewCatalog() *Catalog {
-	smart := &registration{option: Option{Name: "Quota first"}, strategy: Smart}
+	smart := &registration{option: Option{Name: "Quota first"}, strategy: Smart, preview: true}
 	return &Catalog{registered: &registrations{
 		byID:  map[string][]*registration{"": {smart}},
 		order: []*registration{smart},
@@ -135,21 +136,36 @@ func (c *Catalog) register(entries []*registration) func() {
 }
 
 func (c *Catalog) Find(routing string) (Strategy, bool) {
+	strategy, served, _ := c.find(routing)
+	return strategy, served
+}
+
+// FindPreview reports the serving strategy only if the planner owns it. A
+// plugin override is still served, but its ordering is never run dry.
+func (c *Catalog) FindPreview(routing string) (strategy Strategy, served bool) {
+	strategy, served, preview := c.find(routing)
+	if !preview {
+		return Strategy{}, served
+	}
+	return strategy, served
+}
+
+func (c *Catalog) find(routing string) (strategy Strategy, served, preview bool) {
 	reg := c.registered
 	reg.RLock()
 	stack := reg.byID[routing]
 	if len(stack) != 0 {
-		strategy := stack[len(stack)-1].strategy
+		entry := stack[len(stack)-1]
 		reg.RUnlock()
-		return strategy, true
+		return entry.strategy, true, entry.preview
 	}
 	reg.RUnlock()
 	if c.installed.Find != nil && strings.Contains(routing, "/") {
 		if strategy, found := safeLookup(c.installed.Find, routing); found && strategy.Order != nil {
-			return strategy, true
+			return strategy, true, false
 		}
 	}
-	return Strategy{}, false
+	return Strategy{}, false, false
 }
 
 func (c *Catalog) Served(routing string) bool {

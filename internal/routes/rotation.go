@@ -1,9 +1,6 @@
 package routes
 
-import (
-	"github.com/yetone/magpie/internal/provider"
-	sdk "github.com/yetone/magpie/pkg/extension"
-)
+import "github.com/yetone/magpie/internal/provider"
 
 var rotation = [...]struct {
 	id, name string
@@ -33,14 +30,17 @@ func RotationOptions() []Option {
 	return options
 }
 
-func (c *Catalog) RotationStrategies() []sdk.LinkedRoutingRegistration {
-	declared := make([]sdk.LinkedRoutingRegistration, 0, len(rotation))
+// RegisterRotation binds the built-in strategies to this catalog's state.
+func (c *Catalog) RegisterRotation() (remove func()) {
+	entries := make([]*registration, 0, len(rotation))
 	for _, definition := range rotation {
 		strategy := definition.strategy
 		if order := definition.order; order != nil {
 			strategy.Order = func(pool string, seats []Seat) []int { return order(c, pool, seats) }
 		}
-		declared = append(declared, sdk.LinkedRoutingRegistration{ID: definition.id, Name: definition.name, Strategy: strategy})
+		entries = append(entries, &registration{
+			option: Option{ID: definition.id, Name: definition.name}, strategy: strategy, preview: true,
+		})
 	}
-	return declared
+	return c.register(entries)
 }

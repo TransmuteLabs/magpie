@@ -876,10 +876,15 @@ func (s *Server) planGroupWithWires(g provider.Group, ms []provider.Member, from
 }
 
 func (s *Server) planGroupContext(ctx context.Context, g provider.Group, ms []provider.Member, from provider.Protocol, wires func() map[string]string) ([]candidate, planned) {
+	return s.planGroupAs(ctx, g, ms, from, wires, nil)
+}
+
+// planGroupAs also serves the editor's dry preview.
+func (s *Server) planGroupAs(ctx context.Context, g provider.Group, ms []provider.Member, from provider.Protocol, wires func() map[string]string, preview *groupPlanPreview) ([]candidate, planned) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	pl := planned{routing: g.Routing, grouped: true}
+	pl := planned{routing: g.Routing, grouped: true, preview: preview}
 	var asides []candidate
 	var wAsides []Weighed
 	out := s.planLevel(ctx, g, ms, 0, from, &pl, &asides, &wAsides, nil, wires)
@@ -948,6 +953,17 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 	var current accountIDLookup
 	keys := func(m provider.Member) []candidate {
 		cs, aside, left, barred := perKeyBarredContextWithWires(ctx, m.Provider, m.Model, from, wires)
+		if p := pl.preview; p != nil && p.allows != nil {
+			// Dispatch applies the root hold after planning. Retain the
+			// same order and omit its held seats from either preview list.
+			for _, seats := range [][]candidate{cs, aside, left, barred} {
+				for _, c := range seats {
+					if _, seen := p.hidden[c.rest]; !seen {
+						p.hidden[c.rest] = !p.allows(c.p)
+					}
+				}
+			}
+		}
 		// a group the member is reached through that is held to some
 		// accounts (Group.Accounts) holds it to them: one it leaves out
 		// is said on the plan's left, held, as a gateway key's are
@@ -1003,7 +1019,13 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 		return cs
 	}
 	effectiveRouting := g.Routing
-	strategy, served := s.routingCatalog().Find(g.Routing)
+	var strategy routes.Strategy
+	var served bool
+	if pl.preview != nil {
+		strategy, served = pl.preview.routing.Find(g.Routing)
+	} else {
+		strategy, served = s.routingCatalog().Find(g.Routing)
+	}
 	if !served && g.Routing != provider.Manual {
 		effectiveRouting = provider.Ordered
 	}
@@ -1034,7 +1056,7 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 				for j < len(ms) && len(ms[j].Path) > depth+1 && ms[j].Path[depth] == m.Path[depth] {
 					j++
 				}
-				var sub planned
+				sub := planned{preview: pl.preview}
 				cs := s.planLevel(ctx, m.Via[depth], ms[i:j], depth+1, from, &sub, asides, wAsides, hold, wires)
 				cs, sub.order = s.sinkOwn(m.Via[depth], cs, sub.order)
 				pl.left = append(pl.left, sub.left...)
@@ -1052,7 +1074,7 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 				// in the group does: weighed as one by the first it
 				// would try, and tried whole in its own order (kchen0x
 				// on X: Antigravity in order inside a Smart group)
-				cs, wg := s.weigh(m.Provider, keys(m), m.Model, from)
+				cs, wg := s.weighAs(m.Provider, keys(m), m.Model, from, pl.preview)
 				var order []Weighed
 				for k, c := range cs {
 					w := s.weighed(c, m.Provider, wg, false, from)
@@ -1081,6 +1103,10 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 				seats[i] = routes.Seat{Key: u.member, Weight: g.MemberWeight(u.member), Resting: resting(heads[i])}
 			}
 			var out []candidate
+			orders := strategy.Order != nil
+			if !orders {
+				strategy = routes.Ordered
+			}
 			for i, k := range routes.Apply(strategy, pool, seats) {
 				u := units[k]
 				seat := wrrSeat{round: pool, member: u.member}
@@ -1089,7 +1115,7 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 					out = append(out, c)
 				}
 				order := slices.Clone(u.order)
-				if i == 0 && len(units) > 1 && len(order) > 0 {
+				if orders && i == 0 && len(units) > 1 && len(order) > 0 {
 					order[0].Turn = true
 				}
 				pl.order = append(pl.order, order...)
@@ -1100,7 +1126,7 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 		if routing == provider.Manual {
 			routing = "" // the member picked, its keys or accounts weighed smartly
 		}
-		weighedHeads, wg := s.weigh(provider.Provider{ID: provider.GroupPrefix + g.ID, Routing: routing}, heads, "", from)
+		weighedHeads, wg := s.weighAs(provider.Provider{ID: provider.GroupPrefix + g.ID, Routing: routing}, heads, "", from, pl.preview)
 		var out []candidate
 		for i, c := range weighedHeads {
 			k := at[c.seat()][0]
@@ -1139,7 +1165,7 @@ func (s *Server) planLevel(ctx context.Context, g provider.Group, ms []provider.
 			i = j
 			continue
 		}
-		cs, wg := s.weigh(m.Provider, keys(m), m.Model, from)
+		cs, wg := s.weighAs(m.Provider, keys(m), m.Model, from, pl.preview)
 		for k, c := range cs {
 			w := s.weighed(c, m.Provider, wg, false, from)
 			w.Turn = k == 0 && s.goesRound(m.Provider.Routing) && len(cs) > 1

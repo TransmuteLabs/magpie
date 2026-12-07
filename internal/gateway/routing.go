@@ -3254,7 +3254,11 @@ func learns(c candidate, lefts map[allowanceKey]left) bool {
 // others (sink.go). A group's heads keep the group's order: a member's
 // trial is spent before the next member.
 func (s *Server) weigh(p provider.Provider, cs []candidate, model string, from provider.Protocol) ([]candidate, weighing) {
-	cs, wg := s.weighRouted(p, cs, model, from)
+	return s.weighAs(p, cs, model, from, nil)
+}
+
+func (s *Server) weighAs(p provider.Provider, cs []candidate, model string, from provider.Protocol, preview *groupPlanPreview) ([]candidate, weighing) {
+	cs, wg := s.weighRouted(p, cs, model, from, preview)
 	if p.Routing != provider.Manual && !strings.HasPrefix(p.ID, provider.GroupPrefix) {
 		cs, wg.behind = behindOthers(cs, wg.lefts)
 	}
@@ -3292,7 +3296,7 @@ func (s *Server) goesRound(routing string) bool {
 }
 
 // weighRouted is weigh by the routing alone.
-func (s *Server) weighRouted(p provider.Provider, cs []candidate, model string, from provider.Protocol) ([]candidate, weighing) {
+func (s *Server) weighRouted(p provider.Provider, cs []candidate, model string, from provider.Protocol, preview *groupPlanPreview) ([]candidate, weighing) {
 	var wg weighing
 	if len(cs) == 0 {
 		return cs, wg
@@ -3313,7 +3317,7 @@ func (s *Server) weighRouted(p provider.Provider, cs []candidate, model string, 
 			// model there, as last read from it (#6708, zzh11223311 on X);
 			// read again in the background only when there is another to
 			// weigh it against
-			a, m, free, ok = remoteSeat(c.p, m, len(cs) > 1)
+			a, m, free, ok = remoteSeat(c.p, m, len(cs) > 1 && preview == nil)
 		} else if c.p.Account == nil {
 			// a key that reads its own windows is weighed by them as an
 			// account is; any other key isn't known
@@ -3356,8 +3360,13 @@ func (s *Server) weighRouted(p provider.Provider, cs []candidate, model string, 
 	}
 	// the routing's strategy orders them (internal/routes): Smart, or one
 	// a plugin registered; one not registered leaves them in their order
-	st, ok := s.routingCatalog().Find(p.Routing)
-	if !ok {
+	var st routes.Strategy
+	if preview != nil {
+		st, _ = preview.routing.Find(p.Routing)
+	} else {
+		st, _ = s.routingCatalog().Find(p.Routing)
+	}
+	if st.Order == nil {
 		return cs, wg
 	}
 	seats := make([]routes.Seat, len(cs))

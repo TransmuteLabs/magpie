@@ -678,8 +678,14 @@ func accountAllowed(ctx context.Context, who access.Identity, p provider.Provide
 		return true
 	}
 	if p.IsRemoteMagpie() {
-		if _, held := who.RemoteHeld(p.ID); held && !provider.RemoteHolds(ctx, p) {
-			return false
+		if _, held := who.RemoteHeld(p.ID); held {
+			if preview, _ := ctx.Value(groupPlanPreviewContext{}).(bool); preview {
+				if !provider.CachedRemoteHolds(p) {
+					return false
+				}
+			} else if !provider.RemoteHolds(ctx, p) {
+				return false
+			}
 		}
 	}
 	if who.NamesProvider(p.ID) {

@@ -737,6 +737,7 @@ func groupRoutes(mux *http.ServeMux) {
 	groupTokensRoutes(mux)
 	groupDraftRoute(mux)
 	groupReplayRoute(mux)
+	groupPlanRoute(mux)
 	mux.HandleFunc("GET /api/groups", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, groupsState())
 	})

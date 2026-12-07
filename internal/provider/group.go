@@ -1402,6 +1402,16 @@ func FindGroup(id string) (Group, []Member, bool) {
 // those saved, the group itself in place of its saved self.
 func MembersOf(g Group) []Member {
 	entries := providerEntries()
+	return draftMembers(entries, g)
+}
+
+// PreviewMembersOf expands a checked draft's patterns in its saved order.
+func PreviewMembersOf(g Group) []Member {
+	entries := providerEntries()
+	return draftMembers(entries, withMatches(entries, g.stored()))
+}
+
+func draftMembers(entries []Entry, g Group) []Member {
 	all := slices.DeleteFunc(slices.Clone(sharedGroupsIn(entries)), func(x Group) bool { return x.ID == g.ID })
 	return membersIn(entries, append(all, cloneGroup(g)), cloneGroup(g))
 }

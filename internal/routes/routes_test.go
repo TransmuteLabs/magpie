@@ -9,11 +9,7 @@ import (
 )
 
 func (c *Catalog) ServeRotation() func() {
-	remove, err := c.RegisterLinked(c.RotationStrategies())
-	if err != nil {
-		panic(err)
-	}
-	return remove
+	return c.RegisterRotation()
 }
 
 func seats(n int) []Seat {

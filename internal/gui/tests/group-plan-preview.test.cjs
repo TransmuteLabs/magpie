@@ -1,0 +1,260 @@
+// Run with Node's test runner and Playwright on the module path; see README.md.
+// A group's editor previews where requests would go now under the routing
+// picked (humorce on Discord, as the homepage's routing diagram draws
+// it): under the routing picker, the members' keys and accounts in the
+// order the gateway's own dry plan gives (POST groups/plan), each with the
+// one thing that put it there — its price, its turn, its share, its
+// usage — and those that can't take a request after them, saying why.
+// Picking another routing asks again, once; one the request decides says
+// so instead of an order. At 420px and 1024px, in every language,
+// Chromium and WebKit.
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { test } = require("node:test");
+const { chromium, webkit } = require("playwright");
+
+const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
+const LANGS = ["en", "zh", "zh-TW", "ja", "de"];
+const models = [
+  { id: "a/big", name: "big", provider: "a", providerName: "Alpha", icon: "generic", context: 1000000 },
+  { id: "b/small", name: "small", provider: "b", providerName: "Beta", icon: "generic", context: 128000 },
+];
+const members = models.map((m) => m.id);
+const later = (h) => new Date(Date.now() + h * 3600000).toISOString();
+const BIG = { member: "a/big", id: "a", provider: "a", name: "Alpha", kind: "provider", model: "big" };
+const SMALL = { member: "b/small", id: "b", provider: "b", name: "Beta", kind: "provider", model: "small" };
+// what the gateway's PlanGroup answers for each routing
+const PLANS = {
+  cheap: { routing: "cheap", rows: [{ ...SMALL, price: { input: 0.5, output: 1 } }, { ...BIG, price: { input: 3, output: 15 } }],
+    out: [{ ...BIG, id: "a2", rest: { why: "rate" } }, { ...SMALL, id: "b2", paused: true }] },
+  rotate: { routing: "rotate", rows: [BIG, SMALL] },
+  weight: { routing: "weight", rows: [{ ...SMALL, share: 0.75 }, { ...BIG, share: 0.25 }] },
+  fit: { routing: "fit", depends: "fit", rows: [{ ...SMALL, window: 128000 }, { ...BIG, window: 1000000 }] },
+  "": { routing: "", rows: [{ ...SMALL, known: true, used: 20, renews: [later(3)] }, { ...BIG, known: true, used: 70 }] },
+};
+
+function serve(lang, posts, plans = PLANS, providers = [], rules = []) {
+  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const groups = () => ({ models, pools: [], deciders: [], found: true, links: {}, from: {},
+    groups: [{ id: "duo", name: "Duo", members, routing: "cheap", rules, ready: true, memberInfo: members.map((id) => ({ id, ready: true })) }] });
+  return async (r) => {
+    const url = new URL(r.request().url());
+    const json = (data, status = 200) => r.fulfill({ status, json: data });
+    if (url.pathname === "/boot.js") return r.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
+    if (url.pathname === "/wails/runtime.js") return r.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
+    if (url.pathname === "/api/state") return json(state);
+    if (url.pathname === "/api/plugins") return json({ plugins: [] });
+    if (url.pathname === "/api/gateway/trace") {
+      if (url.searchParams.get("wait")) return new Promise(() => {});
+      return json({ mine: true, now: new Date().toISOString(), seq: 1, totals: { requests: 0, rerouted: 0, errors: 0 }, routes: [] });
+    }
+    if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
+    if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/draft" && r.request().method() === "GET") return r.fulfill({ status: 204 });
+    if (url.pathname === "/api/groups/plan") {
+      const b = JSON.parse(r.request().postData() || "{}");
+      posts.push(b.group);
+      const plan = typeof plans === "function" ? plans(b.group) : plans[b.group.routing];
+      return json(plan || { routing: b.group.routing, rows: [] });
+    }
+    if (url.pathname === "/api/providers") return json({ providers, presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
+    if (url.pathname.startsWith("/api/")) return json({});
+    const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
+    const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
+    await r.fulfill({ body: await fs.readFile(file), contentType });
+  };
+}
+
+const inside = async (width, ...locs) => {
+  for (const l of locs) {
+    const b = await l.boundingBox();
+    assert(b && b.width > 0 && b.x >= 0 && b.x + b.width <= width + 0.5, `${await l.evaluate((e) => e.outerHTML.slice(0, 80))} is off the window: ${JSON.stringify(b)}`);
+  }
+};
+const settled = (loc) => loc.evaluate((b) => Promise.all(b.getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
+
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of LANGS) {
+    for (const width of lang === "en" ? [420, 1024] : [420]) {
+      test(`${engine} ${lang} ${width}px: the editor previews where requests would go by the routing picked`, async (t) => {
+        const errors = [], posts = [];
+        const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+        const page = await (await browser.newContext({ viewport: { width, height: 1400 } })).newPage();
+        t.after(async () => {
+          if (process.env.ARTIFACT_DIR) {
+            await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `group-plan-${engine}-${lang}-${width}.png`), fullPage: true }).catch(() => {});
+          }
+          await browser.close();
+        });
+        page.setDefaultTimeout(5000);
+        page.setDefaultNavigationTimeout(60000);
+        page.on("pageerror", (e) => { if (!/^ResizeObserver loop/.test(e.message)) errors.push(e.stack || e.message); });
+        await page.route("**/*", serve(lang, posts));
+        await page.goto("http://magpie.test/?view=groups");
+        await page.locator('.rt-group[data-id="duo"]').click();
+        const ed = page.locator('.rt-gedit[data-gslot="duo"]');
+        await settled(ed);
+        const say = (k, v) => page.evaluate(([k, v]) => t(k, v), [k, v || {}]);
+        const box = ed.locator(".rt-gplan");
+        // a routing picked, held mid-window: the editor's Save bar sits over its foot
+        const pick = async (v) => {
+          const b = ed.locator(".segs", { has: page.locator('.opt[data-seg="fit"]') }).locator(`.opt[data-seg="${v}"]`);
+          await b.evaluate((x) => x.scrollIntoView({ block: "center" }));
+          await b.click();
+        };
+        const rows = box.locator(".rt-gplan-list > li");
+        const facts = () => rows.locator("em").allTextContents();
+        const names = () => rows.locator(".mn").allTextContents();
+        // the box shows routing's answer once it is in: its first row's
+        // name and the rows' count are what that plan gives
+        const shows = async (routing) => {
+          const want = PLANS[routing], n = want.rows.length + (want.out?.length || 0);
+          const label = (r) => models.find((m) => m.id === r.member).providerName + " · " + r.model;
+          await page.waitForFunction(([n, first, hint]) => {
+            const ls = document.querySelectorAll(".rt-gplan-list > li");
+            return ls.length === n && ls[0].querySelector(".mn")?.textContent === first && !!document.querySelector(".rt-gplan > .hint") === hint;
+          }, [n, label(want.rows[0]), !!want.depends]);
+          await settled(box);
+        };
+
+        // Cheapest first, as saved: the cheaper one first with its price,
+        // then those that can't take it now, saying why
+        await rows.first().waitFor();
+        await settled(box);
+        assert.equal(posts.length, 1);
+        assert.equal(await box.locator(".rt-gplan-note").textContent(), await say("Planned order before request-specific checks"));
+        assert.equal(posts[0].routing, "cheap");
+        assert.deepEqual(posts[0].members, members);
+        assert.deepEqual(await names(), ["Beta · small", "Alpha · big", "Alpha · big", "Beta · small"]);
+        const price = (i, o) => page.evaluate(([i, o]) => t("{in} in, {out} out a million tokens", { in: fmtCost({ cost: i }, "b"), out: fmtCost({ cost: o }, "b") }), [i, o]);
+        assert.deepEqual(await facts(), [await price(0.5, 1), await price(3, 15), await say("rate limited"), await say("paused")]);
+        assert.deepEqual(await rows.evaluateAll((ls) => ls.map((l) => l.className.trim())), ["on", "", "off", "off"]);
+        await inside(width, ...(await rows.all()), ...(await rows.locator("em").all()));
+
+        // In turn: the one next in turn first
+        await pick("rotate");
+        await shows("rotate");
+        assert.deepEqual(await names(), ["Alpha · big", "Beta · small"]);
+        assert.deepEqual(await facts(), [await say("next turn")]);
+
+        // By weight: each member's share
+        await pick("weight");
+        await shows("weight");
+        assert.deepEqual(await facts(), [await say("{n} of requests", { n: "75%" }), await say("{n} of requests", { n: "25%" })]);
+
+        // Small context first: the request decides, and the box says so
+        await pick("fit");
+        await shows("fit");
+        assert.equal(await box.locator(".hint").textContent(), await say("The request's length decides: the smallest window that holds it goes first."));
+        assert.deepEqual(await facts(), [await say("{n} context", { n: "128K" }), await say("{n} context", { n: "1M" })]);
+
+        // Smart: each one's usage, a bar beside it where there's room
+        await pick("");
+        await shows("");
+        const [first, second] = await facts();
+        const [pre] = (await say("{n} used · renews in {d}", { n: "20%", d: "\u0000" })).split("\u0000");
+        assert.ok(first.startsWith(pre) && first.length > pre.length, first);
+        assert.equal(second, await say("{n} used", { n: "70%" }));
+        assert.equal(await rows.locator(".bar").first().isVisible(), width > 520);
+        await inside(width, ...(await rows.locator("em").all()));
+
+        // each pick asked once, each with the draft's routing
+        assert.deepEqual(posts.map((g) => g.routing), ["cheap", "rotate", "weight", "fit", ""]);
+        assert.deepEqual(errors, []);
+      });
+    }
+  }
+
+  for (const action of ["Remove rule", "Send to the model instead"]) {
+    test(`${engine}: ${action} refreshes the routing preview`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await browser.newPage();
+      page.setDefaultTimeout(3500);
+      await page.clock.install();
+      const posts = [];
+      await page.route("**/*", serve("en", posts, (g) => g.rules.some((r) => r.pause)
+        ? { routing: "cheap", rows: [BIG], out: [{ ...SMALL, paused: true }] }
+        : { routing: "cheap", rows: [SMALL, BIG] }, [],
+      [{ use: SMALL.member, pause: true, time: { from: "08:00", to: "11:00" } }]));
+      await page.goto("http://magpie.test/?view=groups");
+      await page.locator('.rt-group[data-id="duo"]').click();
+      const ed = page.locator('.rt-gedit[data-gslot="duo"]');
+      const rows = ed.locator(".rt-gplan-list > li");
+      await rows.nth(1).getByText("paused", { exact: true }).waitFor();
+      assert.equal(posts.length, 1);
+      await ed.locator(".rt-rmore").click();
+      const item = page.getByRole("menuitem", { name: action, exact: true });
+      await item.waitFor();
+      await page.clock.runFor(250); // finish the preview debounce for opening the menu
+      await item.click();
+      await rows.first().getByText("Beta · small", { exact: true }).waitFor();
+      assert.equal(posts.length, 2);
+      assert.deepEqual(posts[1].rules, []);
+      assert.equal(await ed.locator(".rt-rule").count(), action === "Remove rule" ? 0 : 1);
+    });
+  }
+
+  test(`${engine}: a days-only pause is sent with a complete window`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const posts = [];
+    const morning = { from: "08:00", to: "11:00", days: [] };
+    await page.route("**/*", serve("en", posts, PLANS, [], [
+      { use: BIG.member, pause: true, time: { from: "", to: "", days: ["mon"] } },
+      { use: SMALL.member, pause: true, time: morning },
+    ]));
+    await page.goto("http://magpie.test/?view=groups");
+    await page.locator('.rt-group[data-id="duo"]').click();
+    await page.locator('.rt-gedit[data-gslot="duo"] .rt-gplan-list > li').first().waitFor();
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0].rules.map((r) => r.time), [
+      { from: "00:00", to: "00:00", days: ["mon"] }, morning,
+    ]);
+  });
+
+  test(`${engine}: the preview hides account identities and keeps user labels`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const label = "PrivateLoginFixture";
+    const unnamed = { ...BIG, id: "a@" + label, kind: "account", who: label };
+    const named = { ...SMALL, id: "b@named@example.test", kind: "account", who: "named@example.test" };
+    const providers = [{ id: "b", name: "Beta", accountNames: { [named.who]: label } }];
+    await page.addInitScript(() => localStorage.setItem("magpie.maskEmails", "1"));
+    const plan = { routing: "manual", rows: [unnamed, named], approximate: true, depends: "manual", pluginOrder: true };
+    await page.route("**/*", serve("en", [], { cheap: plan }, providers));
+    await page.goto("http://magpie.test/?view=groups");
+    await page.locator('.rt-group[data-id="duo"]').click();
+    const box = page.locator('.rt-gedit[data-gslot="duo"] .rt-gplan');
+    const rows = box.locator(".rt-gplan-list > li");
+    await rows.first().locator(".mn .pii").waitFor();
+    assert.equal(await box.locator(".rt-gplan-note").textContent(), "Approximate order without the serving gateway's state");
+    assert.deepEqual(await box.locator(":scope > .hint").allTextContents(), [
+      "Every request goes to the member picked.",
+      "The plugin orders each request as it comes.",
+    ]);
+    assert.doesNotMatch(await rows.first().locator(".mn").textContent(), new RegExp(label));
+    assert.equal(await rows.nth(1).locator(".mn .own-name").textContent(), label);
+    assert.equal(await rows.first().getAttribute("data-k"), null);
+  });
+}
+
+test("every word the preview says is in each language", async () => {
+  const src = await fs.readFile(path.join(assets, "plugins/routing/i18n.js"), "utf8");
+  const strings = {};
+  globalThis.magpie = { strings: (o) => Object.assign(strings, o) };
+  new Function(src)();
+  // the words the core says too are the core's (i18n-keys: a plugin's words are its own)
+  const core = new Function((await fs.readFile(path.join(assets, "i18n.js"), "utf8")) + ";return I18N")();
+  for (const lang of Object.keys(core)) strings[lang] = { ...core[lang], ...strings[lang] };
+  for (const k of ["The request's length decides: the smallest window that holds it goes first.", "Every request goes to the member picked.", "The plugin orders each request as it comes.",
+    "rate limited · back in {d}", "resting · back in {d}", "rate limited", "resting", "paused", "at its usage cap", "can't take it now", "usage not known",
+    "{in} in, {out} out a million tokens", "no price known", "next turn", "{n} of requests", "free", "paid", "first token {s}s · {n} tokens/s", "first token {s}s",
+    "not measured yet", "in use", "free quota lost in {d}", "{n} context", "{n} used", "{n} used · renews in {d}", "{n} tokens lately"]) {
+    for (const lang of ["zh", "zh-TW", "ja", "de"]) assert.ok(strings[lang]?.[k], `${lang} lacks ${k}`);
+  }
+});

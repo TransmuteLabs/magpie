@@ -1797,6 +1797,16 @@ function routingPage(part) {
     return m && +h < 24 && +mm < 60 ? h.padStart(2, "0") + ":" + mm : "";
   };
 
+  // Days alone describe a full-day window. Undefined means an unfinished
+  // or invalid draft, while null means there is no time condition.
+  function ruleTime(w) {
+    if (!w || !w.from && !w.to && !w.days?.length) return null;
+    if (!w.from && !w.to) return { ...w, from: "00:00", to: "00:00" };
+    const from = clockOf(w.from), to = clockOf(w.to);
+    if (!from || !to || (from === to && !w.days?.length)) return undefined;
+    return { ...w, from, to };
+  }
+
   // how the reasoning a try was sent at came to be
   function effortNote(r, tr) {
     const agent = agentName(r.agent);
@@ -9683,6 +9693,128 @@ function routingPage(part) {
       for (const c of box.children) if (!had.kept.has(c)) fade(c, 40);
     }
   }
+  // groupPlanBox: a group editor's preview of where requests would go
+  // now under the routing picked (humorce on Discord), as the homepage's
+  // routing diagram draws it: each key or account in the order the
+  // gateway's own plan tries them (POST groups/plan: dry, no request
+  // sent, no turn moved), with the one thing that put it there. Asked
+  // again, debounced, when what the draft would send changes
+  function groupPlanBox(body) {
+    const box = el("div", "rt-gplan rt-gplan-editor");
+    box.hidden = true;
+    let sent = "", timer = 0, seq = 0;
+    const show = (g, res) => {
+      const rows = res?.rows || [];
+      if (!rows.length && !res?.out?.length) { box.hidden = true; box.replaceChildren(); return; }
+      const before = new Map([...box.querySelectorAll("li")].map((li) => [li.planKey, li.getBoundingClientRect().top]));
+      const list = el("ol", "rt-gplan-list");
+      const routing = res.routing || "";
+      const pluginOrder = res.depends === "plugin" || res.pluginOrder;
+      // a member's share said once, on its first key or account
+      const said = new Set();
+      rows.forEach((r, i) => { list.append(planRow(g, said.has(r.member) ? { ...r, share: 0 } : r, pluginOrder ? -1 : i, routing, false)); said.add(r.member); });
+      for (const r of res.out || []) list.append(planRow(g, r, -1, routing, true));
+      const note = res.approximate ? t("Approximate order without the serving gateway's state") : t("Planned order before request-specific checks");
+      const kids = [el("div", "rt-gplan-note", note), list];
+      if (res.depends) kids.push(el("div", "hint", t(PLAN_DEPENDS[res.depends])));
+      if (res.pluginOrder) kids.push(el("div", "hint", t(PLAN_DEPENDS.plugin)));
+      const was = !box.hidden;
+      box.hidden = false;
+      box.replaceChildren(...kids);
+      if (still()) return;
+      if (!was) { box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: ENTER }); return; }
+      // a row that moved slides from where it was
+      for (const li of list.children) {
+        const y = before.get(li.planKey);
+        if (y === undefined) { li.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: ENTER }); continue; }
+        const dy = y - li.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1) li.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 220, easing: MOVE });
+      }
+    };
+    const visible = () => !!box.parentElement?.getClientRects().length;
+    const ask = async () => {
+      if (!visible()) return;
+      const g = body(), key = JSON.stringify(g);
+      if (key === sent) return;
+      sent = key;
+      const n = ++seq;
+      if (!g.members.length && !g.match.length) return show(g, null);
+      let res = null;
+      try {
+        res = await api("groups/plan", { group: g });
+      } catch {
+        // a pause rule half typed: the preview without the pauses
+        if (g.rules.length && visible() && key === JSON.stringify(body())) {
+          try { res = await api("groups/plan", { group: { ...g, rules: [] } }); } catch {}
+        }
+      }
+      if (n !== seq) return;
+      if (visible() && key === JSON.stringify(body())) show(g, res);
+      else sent = "";
+    };
+    const soon = () => { clearTimeout(timer); timer = setTimeout(ask, 180); };
+    soon();
+    return { box, soon };
+  }
+  const PLAN_DEPENDS = {
+    fit: "The request's length decides: the smallest window that holds it goes first.",
+    manual: "Every request goes to the member picked.",
+    plugin: "The plugin orders each request as it comes.",
+  };
+  function planRow(g, r, i, routing, out) {
+    const li = el("li", (i === 0 ? "on" : "") + (out || r.rest || r.paused ? " off" : ""));
+    li.planKey = JSON.stringify([out, r.member, r.id, r.provider, r.model, r.fixed]);
+    // who serves it and its model; the account or key it goes out on
+    const member = memberParts(g, r.member);
+    const p = member.pv ? member : { pv: r.name || r.provider, mn: r.model };
+    const name = el("span", "mn", (p.pv ? p.pv + " · " : "") + p.mn);
+    if (r.kind !== "provider" && r.who) {
+      const own = whoOwn(r);
+      if (r.kind === "key" && !own) window.noteAccounts?.({ masked: r.who });
+      name.append(" · ", el("span", own ? "own-name" : "", whoOnly(r)));
+    }
+    li.append(el("span", "dot"), memberIcon(r.member), name);
+    const used = r.known && r.used >= 0 && !r.rest && !r.paused && !out && ["", "pace", "pace-drain", "usage", "drain"].includes(routing);
+    if (used) {
+      const bar = el("span", "bar"), fill = el("i");
+      fill.style.width = Math.min(100, Math.max(0, r.used)) + "%";
+      bar.append(fill);
+      li.append(bar);
+    }
+    const fact = planFact(r, i, routing, out);
+    if (fact) li.append(el("em", "", fact));
+    return li;
+  }
+  // planFact: the one thing that put r where it is in the preview
+  function planFact(r, i, routing, out) {
+    const now = Date.now(), inD = (s) => s && known0(s) && Date.parse(s) > now ? dur(Date.parse(s) - now) : "";
+    if (r.paused) return t("paused");
+    if (r.rest) {
+      const d = inD(r.rest.until);
+      return r.rest.why === "rate" ? (d ? t("rate limited · back in {d}", { d }) : t("rate limited")) : (d ? t("resting · back in {d}", { d }) : t("resting"));
+    }
+    if (out) return r.capped || r.pastCap ? t("at its usage cap") : t("can't take it now");
+    const used = () => {
+      if (!r.known) return r.kind === "key" && r.tokens ? t("{n} tokens lately", { n: tokens(r.tokens) }) : t("usage not known");
+      const d = inD(r.renews?.[0]);
+      return d ? t("{n} used · renews in {d}", { n: pct(r.used), d }) : t("{n} used", { n: pct(r.used) });
+    };
+    const price = () => r.price ? t("{in} in, {out} out a million tokens", { in: fmtCost({ cost: r.price.input }, r.provider), out: fmtCost({ cost: r.price.output }, r.provider) }) : t("no price known");
+    switch (routing) {
+      case "order": case "manual": return "";
+      case "rotate": return i === 0 ? t("next turn") : "";
+      case "weight": return r.share ? t("{n} of requests", { n: pct(r.share * 100) }) : "";
+      case "free": return r.free ? t("free") : t("paid");
+      case "fast": return r.lateTtft ? (r.lateTps ? t("first token {s}s · {n} tokens/s", { s: (r.lateTtft / 1000).toFixed(1), n: Math.round(r.lateTps) }) : t("first token {s}s", { s: (r.lateTtft / 1000).toFixed(1) })) : t("not measured yet");
+      case "cheap": return price();
+      case "drain": case "pace-drain": return i === 0 ? t("in use") : used();
+      case "expiring": { const d = r.free && inD(r.expires); return d ? t("free quota lost in {d}", { d }) : used(); }
+      case "free-cheap": { const d = r.free && inD(r.expires); return d ? t("free quota lost in {d}", { d }) : r.free ? t("free") : price(); }
+      case "fit": { const w = r.window || r.context; return w ? t("{n} context", { n: ctxShort(w) }) : ""; }
+      case "": case "pace": case "usage": return used();
+      default: return "";
+    }
+  }
   // smartTry: "Try on recent requests" — the draft run over the
   // requests the routing history kept (POST groups/replay, the gateway's
   // own rule code, no model asked): where each would go, which no rule
@@ -12009,7 +12141,10 @@ function routingPage(part) {
         : (via ? via + " · " : "") + (res.status ? res.status + " · " : "") + res.error);
       return b;
     };
+    // the routing preview's refresh (groupPlanBox), once it is made
+    let planSoon = () => {};
     const draw = () => {
+      planSoon();
       drawAccounts();
       drawReview();
       drawCtx();
@@ -12506,7 +12641,23 @@ function routingPage(part) {
     const drawFig = () => drawRotFig(rFig, d.routing === "rotate", d.affinity || "");
     drawFig();
     const rw = el("div");
-    rw.append(segs(routeChoices(GROUP_ROUTE_OPTS, d.routing).map(([id, n]) => [id, t(n)]), d.routing, (v) => { d.routing = v; rHint.textContent = gHint(v); drawFig(); draw(); drawRules(); drawSink(); }), rHint, rFig);
+    // The gateway plans the draft against the current routing state.
+    const gPlan = groupPlanBox(() => ({
+      id: idOf(), name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members,
+      match: d.match, routing: d.routing, pick: d.pick || "",
+      sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "",
+      off: d.off.filter((x) => d.members.includes(x)), fast: d.fast.filter((x) => d.members.includes(x)),
+      ultra: d.ultra.filter((x) => d.fast.includes(x) && d.members.includes(x)),
+      weights: Object.fromEntries(Object.entries(d.weights).filter(([x, n]) => d.members.includes(x) && n > 1)),
+      accounts: d.accounts.filter((a) => accountPids().includes(a.slice(0, a.indexOf("/")))),
+      rules: d.rules.flatMap((r) => {
+        if (!r.pause || bareRule(r)) return [];
+        const time = ruleTime(r.time);
+        return time === undefined ? [] : [{ ...r, time }];
+      }),
+    }));
+    planSoon = gPlan.soon;
+    rw.append(segs(routeChoices(GROUP_ROUTE_OPTS, d.routing).map(([id, n]) => [id, t(n)]), d.routing, (v) => { d.routing = v; rHint.textContent = gHint(v); drawFig(); draw(); drawRules(); drawSink(); }), rHint, rFig, gPlan.box);
     rw.append(el("div", "hint", t(GROUP_NEST)));
     advIn.append(el("label", "", t("Routing")), rw);
     // one rate limited with quota left: its place, or the back
@@ -13331,6 +13482,7 @@ function routingPage(part) {
           const from = clockOf(r.time?.from), to = clockOf(r.time?.to);
           if (from && to && to < from) bits.push(t("runs past midnight, into the next day"));
           hint.textContent = bits.join(" · ");
+          if (r.pause) planSoon();
         };
         warn();
         // what it does: send the turn there first, or keep the model out
@@ -13405,6 +13557,7 @@ function routingPage(part) {
       drawClassifier();
       focusCond = null;
       focus?.();
+      planSoon();
     };
     const newRule = () => ({ use: d.members[d.members.length - 1], pause: false, useEffort: "", tokens: 0, images: false, effort: "", agents: [], intent: "", compact: false, folders: [], exceptFolders: [], where: [], time: null });
     // a new rule asks for an intent first, its box focused and the
@@ -13656,13 +13809,10 @@ function routingPage(part) {
       d.rules.forEach((r) => { r.intent = (r.intent || "").trim(); });
       // hours: both times, or none and no days; days alone are all day
       const badTime = d.rules.findIndex((r) => {
-        const w = r.time;
-        if (!w || !w.from && !w.to && !w.days?.length) return r.time = null, false;
-        if (!w.from && !w.to) { w.from = w.to = "00:00"; return false; }
-        const from = clockOf(w.from), to = clockOf(w.to);
-        if (!from || !to) return true;
-        w.from = from; w.to = to;
-        return from === to && !w.days?.length;
+        const time = ruleTime(r.time);
+        if (time === undefined) return true;
+        r.time = time;
+        return false;
       });
       if (badTime >= 0) {
         const w = d.rules[badTime].time;
@@ -13701,6 +13851,9 @@ function routingPage(part) {
     };
     bar.append(cancel, saveBtn);
     ed.append(bar);
+    // a weight typed, an account ticked: the preview asks again only
+    // when what it would send changed
+    for (const k of ["input", "change", "click"]) ed.addEventListener(k, () => planSoon());
     if (!g) setTimeout(() => name.focus({ preventScroll: true }), 0); // WebKit would scroll the page to put it mid-view
     if (gEdit.was == null) gEdit.was = JSON.stringify(d);
     return ed;

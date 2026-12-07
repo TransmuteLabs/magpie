@@ -397,6 +397,70 @@ request, newest first. A changed draft is tried again by itself; a new
 Smart create starts untried. `TestReplay*`, `TestRecentRequests`,
 `TestGroupReplayRoute`, `group-replay.test.cjs`.
 
+### Where requests would go now
+
+A group's editor shows, under the routing picker, where the draft's
+requests would go now by the routing picked (humorce on Discord, as the
+homepage's routing diagram draws it): each key and account in the order a
+request would try them, with the one thing that put it there, and after
+them those that can't take one now, saying why (paused, rate limited,
+resting, at its usage cap). The facts by routing: smart, pace and least
+used say each one's usage and when it renews, with a bar where there is
+room; in turn marks the next turn; by weight each member's share of the
+awake members' weights; free first free or paid; speed first the first
+token's wait and tokens a second lately; cheapest the price a million
+tokens; until used up and pace-drain the one in use, then usage; free
+quota by expiry and free-then-cheapest when the free quota is lost;
+small context first each one's window; order and manual nothing.
+
+`POST /api/groups/plan`
+([`group_draft.go`](../../internal/gui/group_draft.go)) checks the draft
+as a save would (`CheckGroup`; an unnamed draft is `draft`) and answers
+`(*gateway.Server).PlanGroup`
+([`group_plan.go`](../../internal/gateway/group_plan.go)): the group's
+members found as if saved (`provider.PreviewMembersOf`), including
+pattern matches in the draft's placement order, and the pauses that hold
+now for a request naming no agent or folder (`PausedOut`). It then runs
+the same planner a Chat request uses. As dispatch does, it applies the
+root group's account hold to the planned order. Both preview lists omit
+held seats, including their quota rows. If the root hold removes a planned
+seat, the preview omits weight percentages because the live round still
+counts its turn. A root or nested hold on another
+Magpie uses its cached support for account holds and omits that remote
+seat if the evidence is missing or expired.
+
+The preview shows the plan before request-specific rules, session
+affinity, and dispatch admission, including SDK quota availability. It
+uses the serving gateway's routing catalog when available and labels the
+order approximate when that gateway's state is unavailable. It sends no
+inference request, skips remote allowance refreshes, and records no route.
+`routes.PlanPreview` copies a pool's turn, weighted round, drain seat and
+probe counter when first used, so repeated use of that pool advances the
+same private copy and leaves live state alone (`TestPeekMovesNothing`,
+`TestGroupPlanAdvancesRepeatedPoolsOnlyWithinThePreview`).
+
+What decides besides the order is said instead of an order
+(`Depends`): small context first takes the smallest window that holds
+the request (`fit`), manual sends every request to the member picked
+(`manual`), and a routing a plugin serves isn't run for a preview, so a
+plugin's ordering code is skipped for a draft (`plugin`). A nested or
+provider strategy can also affect a plan. If the root already reports
+`fit` or `manual`, `pluginOrder` adds a separate note. `Catalog.FindPreview`
+exposes Smart and the built-in strategies
+that currently serve. A serving plugin remains request-dependent when it
+overrides a built-in ID. With the `rotation` plugin off its methods fall
+back to listed order as they do for requests. Weighing the seats can read an
+account's allowance in the background as routing does (at most once a
+minute, as the Allowance reads setting allows).
+
+The editor asks again, debounced, when what it would send changes (the
+routing, members, weights, accounts, pause rules), and only while
+Advanced is open; a pause rule half typed is left out of the preview.
+Rows that move slide to their new place. Hide accounts applies the same
+masking and user-label rules to the preview as to the routing log.
+`TestGroupPlan*`,
+`TestGroupPlanRoute`, `group-plan-preview.test.cjs`.
+
 ### A group's history
 
 Each version of a group is kept, as git keeps a file's

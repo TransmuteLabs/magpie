@@ -73,6 +73,11 @@ var (
 	remoteAccountsRetry = 30 * time.Second
 )
 
+func (r remoteAccountsRead) fresh() bool {
+	age := time.Since(r.at)
+	return r.err == nil && age < remoteAccountsFresh || r.err != nil && age < remoteAccountsRetry
+}
+
 func remoteAccountsKey(p Provider) string {
 	return strings.ToLower(p.ID) + "\x00" + p.Anthropic + "\x00" + keyID(p.Key)
 }
@@ -89,7 +94,7 @@ func RemoteAccounts(ctx context.Context, p Provider) ([]RemoteAccount, bool, err
 	c.Lock()
 	r, ok := c.m[k]
 	c.Unlock()
-	if ok && (r.err == nil && time.Since(r.at) < remoteAccountsFresh || r.err != nil && time.Since(r.at) < remoteAccountsRetry) {
+	if ok && r.fresh() {
 		return r.accounts, r.holds, r.err
 	}
 	r = readRemoteAccounts(ctx, p)
@@ -152,6 +157,16 @@ func readRemoteAccounts(ctx context.Context, p Provider) remoteAccountsRead {
 func RemoteHolds(ctx context.Context, p Provider) bool {
 	_, holds, _ := RemoteAccounts(ctx, p)
 	return holds
+}
+
+// CachedRemoteHolds uses the same fresh capability evidence as RemoteHolds
+// without refreshing it. Missing or expired evidence leaves the seat out.
+func CachedRemoteHolds(p Provider) bool {
+	c := &remoteAccountsCache
+	c.Lock()
+	r, ok := c.m[remoteAccountsKey(p)]
+	c.Unlock()
+	return ok && r.fresh() && r.holds
 }
 
 // ResolveRemoteAccount is the entry "<remote>/<provider>/<id>" a gateway
