@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
@@ -537,39 +536,48 @@ func TestHeldWaiterTakesTheBuild(t *testing.T) {
 }
 
 func TestHeldWaiterDeadlineDoesNotCancelBuild(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		defer Hold()()
-		release, builder := heldBuilding(t, "t-deadline", "built")
-		defer release()
-		waiter := make(chan string, 1)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		go func() {
-			waiter <- heldOfContext(ctx, "t-deadline", func() string {
-				t.Error("expired waiter started a second build")
-				return "duplicate"
-			})
-		}()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		select {
-		case value := <-waiter:
-			if value != "" {
-				t.Errorf("expired waiter got %q", value)
-			}
-		default:
-			t.Error("expired waiter stayed attached to the build")
-			release()
-			<-waiter
+	defer Hold()()
+	dropHeld()
+	release, builder := heldBuilding(t, "t-deadline", "built")
+	// inFlight waits on a mutex, which keeps a synctest clock from advancing.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	joined := make(chan struct{}, 1)
+	waiter := make(chan string, 1)
+	go func() {
+		value := heldOfContext(&waitCtx{Context: ctx, waiting: joined}, "t-deadline", func() string {
+			t.Error("waiter started a second build")
+			return "duplicate"
+		})
+		if ctx.Err() != context.DeadlineExceeded {
+			t.Errorf("waiter returned with %v, want deadline exceeded", ctx.Err())
 		}
+		waiter <- value
+	}()
+	select {
+	case <-joined:
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		t.Error("waiter did not join the build before its deadline")
+	}
+	select {
+	case value := <-waiter:
+		if value != "" {
+			t.Errorf("expired waiter got %q", value)
+		}
+	case <-time.After(3 * time.Second): // before heldWait can free the waiter itself
+		t.Error("expired waiter stayed attached to the build")
 		release()
-		if value := <-builder; value != "built" {
-			t.Fatalf("another caller's deadline interrupted the builder: %q", value)
-		}
-		if value := heldOf("t-deadline", func() string { return "rebuilt" }); value != "built" {
-			t.Fatalf("another caller's deadline discarded the completed build: %q", value)
-		}
-	})
+		<-waiter
+	}
+	release()
+	if value := <-builder; value != "built" {
+		t.Fatalf("another caller's deadline interrupted the builder: %q", value)
+	}
+	if value := heldOf("t-deadline", func() string { return "rebuilt" }); value != "built" {
+		t.Fatalf("another caller's deadline discarded the completed build: %q", value)
+	}
 }
 
 // A build that never ends, or panics, keeps no one waiting for good: a

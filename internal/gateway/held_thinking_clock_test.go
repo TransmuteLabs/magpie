@@ -160,25 +160,26 @@ func TestHeldOnClockDoesNotKeepAliveBeforeWatchGate(t *testing.T) {
 // onClock releases the held stream with its vendor headers before keepQuiet
 // can commit a notes-only 200 and prepend a keepalive comment.
 func TestHeldOnClockReleasesBeforeKeepQuiet(t *testing.T) {
-	k, w := keepHeldAfter, watchEvery
-	keepHeldAfter, watchEvery = time.Millisecond, 10*time.Millisecond
-	t.Cleanup(func() { keepHeldAfter, watchEvery = k, w })
-
 	const lead = `event: response.created` + "\n" + `data: {"type":"response.created"}` + "\n\n"
 	rec := httptest.NewRecorder()
 	h := newHoldWriter(rec, true)
 	h.streams = true
 	h.alive = &keptAlive{proto: provider.Responses, streams: true, told: time.Now()}
 	h.Header().Set("Content-Type", "text/event-stream")
-	h.Header().Set("X-Vendor-Header", "preserved")
+	h.heardUpstream(http.Header{"X-Request-Id": {"selected"}, "X-Should-Retry": {"true"}})
 	h.WriteHeader(http.StatusOK)
 	h.Write([]byte(lead))
 
+	k, w := keepHeldAfter, watchEvery
+	keepHeldAfter, watchEvery = 0, 10*time.Millisecond // keepQuiet is due on the first watch tick
+	t.Cleanup(func() { keepHeldAfter, watchEvery = k, w })
 	if !watched(h, holdLead+time.Second) {
 		t.Fatal("held stream did not release past holdLead")
 	}
-	if got := rec.Header().Get("X-Vendor-Header"); got != "preserved" {
-		t.Fatalf("vendor header lost to premature keepAlive: got %q body=%q", got, rec.Body.String())
+	reply := rec.Result()
+	defer reply.Body.Close()
+	if reply.Header.Get("X-Request-Id") != "selected" || reply.Header.Get("X-Should-Retry") != "true" {
+		t.Fatalf("selected reply lost its vendor headers: %v", reply.Header)
 	}
 	if strings.Contains(rec.Body.String(), ": keepalive") {
 		t.Fatalf("spurious keepalive before release: %q", rec.Body.String())

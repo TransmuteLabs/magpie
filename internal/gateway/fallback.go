@@ -4081,11 +4081,8 @@ func (h *holdWriter) keepAlive() {
 			log.Printf("claude: cache-mark report timed out before run selection; streaming without the dropped-mark header")
 		}
 		dst := h.w.Header()
-		src := h.notes
-		if h.status != 0 && !h.group {
-			src = h.header
-		}
-		for k, v := range src {
+		// Even a try with a status can still give way to another reply.
+		for k, v := range h.notes {
 			if (!h.group || k == "X-Magpie-Cache-Marks-Dropped") &&
 				k != resetsHeader && k != refusedHeader && k != zdrHeader && k != shapeToldHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader && k != "Content-Length" {
 				dst[k] = slices.Clone(v)
