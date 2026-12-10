@@ -471,6 +471,42 @@ func TestResponsesSocketUpstreamError(t *testing.T) {
 	}
 }
 
+func TestResponsesSocketCompactionKeepsTerminalOperation(t *testing.T) {
+	operations := make(chan string, 1)
+	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Operation string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		select {
+		case operations <- request.Operation:
+		default:
+			t.Error("the SDK executed more than once for a compaction turn")
+		}
+		json.NewEncoder(w).Encode(map[string]string{"chatStream": deepseekCalls(provider.Chat)})
+	})
+	_, ts := sockServer(t)
+	for _, path := range []string{"/v1/responses", "/responses", CodexPath + "/responses"} {
+		c, _, err := dialSock(t, ts, path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := strings.Replace(compactExecRequest, `"model":"MODEL"`, `"type":"response.create","model":"`+id+`/free"`, 1)
+		failure := last(c.turn(frame))
+		var operation string
+		select {
+		case operation = <-operations:
+		default:
+			t.Fatalf("%s: no SDK execution for turn: %s", path, failure)
+		}
+		if failure.Get("type").Str != "error" || failure.Get("status").Int() != http.StatusConflict || failure.Get("error.message").Str == "" ||
+			failure.Get("headers.x-should-retry").Str != "false" || operation == "" || failure.Get("headers.x-magpie-operation").Str != operation ||
+			failure.Get("headers.x-magpie-extension").Str != "fixture.policy" {
+			t.Fatalf("%s: expected a terminal error for operation %q: %s", path, operation, failure)
+		}
+	}
+}
+
 // An interrupt of the reply in flight stops it: response.interrupt
 // .accepted and an interrupted response.incomplete, as OpenAI's socket
 // answers Codex; the provider's request is cancelled, and the socket

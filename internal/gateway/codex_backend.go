@@ -4539,10 +4539,15 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 	r = r.WithContext(withRequestPolicy(budget))
 	r = askWhole(r)
 	r = askCompaction(r)
-	ask := func(r *http.Request, b []byte) (*recorder, compactResult, error) {
-		rec := &recorder{header: http.Header{}, status: 200}
+	var passSelection string
+	ask := func(r *http.Request, b []byte, repair bool) (*recorder, compactResult, error) {
+		rec := &recorder{header: http.Header{}, status: 200, compactRepair: repair, repairSelection: passSelection}
 		ctx, attempt := provider.WithExtensionAttempt(r.Context())
+		if repair {
+			ctx = requestpolicy.WithReplan(ctx)
+		}
 		outcome := s.serve(rec, r.WithContext(ctx), provider.Responses, b)
+		passSelection = rec.passSelection
 		if clientCanceledExtensionOutcome(client, outcome) {
 			rec.status = usage.StatusCanceled
 			return rec, compactResult{}, context.Canceled
@@ -4579,8 +4584,27 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		}
 		writeVendorError(w, provider.Responses, rec.status, compactFailed(who, rec.status, msg), rec.body.Bytes())
 	}
-	stopped := func(rec *recorder) bool {
+	stopped := func(rec *recorder, res compactResult, err error) bool {
 		if rec.status == usage.StatusCanceled && context.Cause(client) == context.Canceled {
+			return true
+		}
+		if rec.passSelection != "" && (rec.status >= 400 || res.Status == "failed") {
+			copyHeaders(w.Header(), rec.header)
+			if standalone && rec.status < 400 {
+				// The summary streamed its failure after HTTP 200. The
+				// standalone endpoint owes the caller a unary error.
+				w.Header().Del("Content-Length")
+				msg := "the summary request failed"
+				if err != nil {
+					msg = err.Error()
+				} else if res.Error != nil && res.Error.Message != "" {
+					msg = res.Error.Message
+				}
+				writeErrorAs(w, provider.Responses, http.StatusBadGateway, errorTypeFor(http.StatusBadGateway), msg, nil, nil)
+			} else {
+				w.WriteHeader(rec.status)
+				w.Write(rec.body.Bytes())
+			}
 			return true
 		}
 		if rec.status < 400 || rec.localQuotaRecovery || rec.header.Get("X-Should-Retry") != "false" {
@@ -4589,8 +4613,8 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		writeFailure(rec)
 		return true
 	}
-	rec, res, err := ask(r, body)
-	if stopped(rec) {
+	rec, res, err := ask(r, body, false)
+	if stopped(rec, res, err) {
 		return
 	}
 	// A relay of the ChatGPT backend takes developer alone: the summary
@@ -4611,14 +4635,17 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 			msg = "broken off: " + err.Error()
 		}
 		log.Printf("codex compaction: %s answered %d (%s); asking again with the roles as the client sent them", who, rec.status, msg)
-		rec, res, err = ask(askAsSent(r), body)
-		if stopped(rec) {
+		rec, res, err = ask(askAsSent(r), body, true)
+		if stopped(rec, res, err) {
 			return
 		}
 	}
 	local := ""
 	if late() {
 		local = lateSummary()
+		rec, res, err = &recorder{header: http.Header{}, status: 200}, compactResult{}, nil
+	} else if rec.repairDenied {
+		local = localSummary(body, requestpolicy.ErrDenied.Error())
 		rec, res, err = &recorder{header: http.Header{}, status: 200}, compactResult{}, nil
 	} else if first := rec.status; !rec.localQuotaRecovery && (lacksEndpoint(first) || itemNotFound(rec) || inputKindRefused(rec, err) || roleRefused(rec, err) || protectionRefused(first, rec.body.Bytes()) ||
 		summaryTooLarge(rec) || err != nil && protectionWords.MatchString(err.Error())) {
@@ -4627,8 +4654,8 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 			msg = "broken off: " + err.Error()
 		}
 		log.Printf("codex compaction: %s answered %d (%s); asking again with the conversation as text", who, first, msg)
-		rec, res, err = ask(r, plainCompact(body))
-		if stopped(rec) {
+		rec, res, err = ask(r, plainCompact(body), true)
+		if stopped(rec, res, err) {
 			return
 		}
 		if late() {
@@ -4724,8 +4751,8 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		who, _ := compactFailure(body, rec)
 		called := answeredWith(res.Output)
 		log.Printf("codex compaction: %s wrote no summary%s; asking again with the conversation as text", who, called)
-		prec, pres, perr := ask(r, plainCompact(body))
-		if stopped(prec) {
+		prec, pres, perr := ask(r, plainCompact(body), true)
+		if stopped(prec, pres, perr) {
 			return
 		}
 		switch {
@@ -5215,6 +5242,7 @@ func compactReply(b []byte) (compactResult, error) {
 		return nil
 	})
 	if failed != "" {
+		res.Status = "failed"
 		return res, errors.New(failed)
 	}
 	if len(items) > 0 {
@@ -5225,13 +5253,52 @@ func compactReply(b []byte) (compactResult, error) {
 
 // recorder keeps a reply for a second look.
 type recorder struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	header          http.Header
+	status          int
+	body            bytes.Buffer
+	compactRepair   bool   // re-entered routing with a repaired summary request
+	repairDenied    bool   // the repair ran out of eligible dispatches
+	passSelection   string // the key/model which answered with errors=pass
+	repairSelection string // a successful tool-only pass answer can be repaired here only
 
 	// Set by serve from its final routing decision before writing the refusal.
 	// An upstream response header cannot grant local compaction recovery.
 	localQuotaRecovery bool
+}
+
+func (r *recorder) canRepair(ctx context.Context, c candidate) bool {
+	if r == nil || !r.compactRepair {
+		return true
+	}
+	if r.repairSelection != "" && r.repairSelection != c.restID() {
+		return false
+	}
+	policy, err := requestPolicy(ctx, c.p.ID)
+	return err == nil && requestpolicy.FromContext(ctx).CanDispatch(ctx, policy)
+}
+
+type compactRefitKey struct{}
+
+// Each forward of a repaired summary needs one admission. The route has
+// paid for the first forward, and the SDK transport can claim its permit.
+func compactForwardPermit(ctx context.Context, providerID string) (context.Context, error) {
+	denied, _ := ctx.Value(compactRefitKey{}).(*atomic.Bool)
+	if denied == nil || !requestpolicy.Replanning(ctx) {
+		return ctx, nil
+	}
+	if !requestpolicy.ConsumeRoutePermit(ctx) {
+		policy, err := requestPolicy(ctx, providerID)
+		if err == nil {
+			err = requestpolicy.FromContext(ctx).Dispatch(ctx, policy)
+		}
+		if err != nil {
+			if errors.Is(err, requestpolicy.ErrDenied) {
+				denied.Store(true)
+			}
+			return ctx, err
+		}
+	}
+	return requestpolicy.WithRoutePermit(ctx), nil
 }
 
 func (r *recorder) noteExhaustedSDKQuota(refusal *requestpolicy.Refusal, decision requestpolicy.Decision) {

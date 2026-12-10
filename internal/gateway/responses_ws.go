@@ -1587,8 +1587,7 @@ func (w *socketTurnWriter) finish() {
 }
 
 // sendHTTPError is an error reply as Codex reads it on a socket: the
-// status, the error object and the headers it acts on (Retry-After, the
-// account's x-codex-* windows).
+// status, the error object, retry instructions and any operation receipt.
 func (w *socketTurnWriter) sendHTTPError() {
 	w.ended = true
 	body := bytes.TrimSpace(w.buf.Bytes())
@@ -1605,7 +1604,8 @@ func (w *socketTurnWriter) sendHTTPError() {
 	headers := map[string]string{}
 	for k := range w.h {
 		lk := strings.ToLower(k)
-		if lk == "retry-after" || lk == "retry-after-ms" || strings.HasPrefix(lk, "x-codex-") ||
+		if lk == "x-should-retry" || lk == "x-magpie-operation" || lk == "x-magpie-extension" ||
+			lk == "retry-after" || lk == "retry-after-ms" || strings.HasPrefix(lk, "x-codex-") ||
 			strings.HasPrefix(lk, "x-ratelimit-") || lk == "x-request-id" || lk == "x-error-json" {
 			headers[lk] = w.h.Get(k)
 		}

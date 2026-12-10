@@ -5151,8 +5151,11 @@ serves it on `/v1/responses`, `/responses` and the Codex backend's
   alone, so its model list recovers (#7129,
   `TestCodexEmbeddedSocketCatalogMetadataOnly`). A whole JSON reply is told
   as its stream would be. A
-  refused turn is an `error` frame with the status, the error object and
-  the headers Codex acts on (`Retry-After`, `x-codex-*`, `x-ratelimit-*`).
+  refused turn is an `error` frame with the HTTP status, the error object
+  and retry headers such as `retry-after`, `x-should-retry`, `x-codex-*`
+  and `x-ratelimit-*`. When the host identifies a terminal SDK operation,
+  the frame's `headers` object also carries `x-magpie-operation` and
+  `x-magpie-extension` with the same values as the HTTP reply.
 - The conversation a turn continues is the socket's own: each completed
   reply's input and output (in the order of `output_item.done`, as Codex
   adds them), the last two kept (`socketKeep`; a warmup's and its first

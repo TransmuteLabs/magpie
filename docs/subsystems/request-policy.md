@@ -121,10 +121,18 @@ limit for that model. Refitting and sending the current request again requires
 one permit from the same budget. At exhaustion the current refusal stands and
 the next request can use the learned limit on its first dispatch.
 
-Responses compaction uses one budget for its summary request. Role repair
-and text fallback share the initial dispatch's operation and consume the
-same retry limits, including when the gateway enters routing again. A local
-summary needs no upstream dispatch.
+Responses compaction uses one operation for the initial summary, role repair,
+and plain-text fallback, including a fallback after a tool-only answer. When
+routing a repair, the gateway skips account/model pairs that have already used
+their `maxRetries`. An unused sibling can take the repair in the route's usual
+order. A refusal from a provider configured with `errors=pass` goes directly
+to the client. If that provider returned a successful tool-only answer, a
+Codex plain-text repair can use only the answering key and model. Every
+additional dispatch consumes `maxTotalRetries`, including the first dispatch
+to a sibling and resending a repaired request with old images removed to meet
+a byte or image-count limit. If the budget prevents the repair, magpie
+builds the checkpoint locally. A terminal SDK operation returns its error to
+the client before any repair.
 
 Models apply after provider/default options, followed by window overrides.
 All applicable exhausted windows constrain eligibility together. When several

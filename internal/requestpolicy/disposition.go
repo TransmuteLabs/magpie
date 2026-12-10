@@ -106,6 +106,9 @@ func (budget *Budget) Dispatch(ctx context.Context, policy Policy) error {
 	defer budget.mu.Unlock()
 	operation := budget.operationOf(ctx)
 	selection := selectionOf(ctx, policy.Provider)
+	if operation.replanExhausted(ctx, policy, selection) {
+		return ErrDenied
+	}
 	if operation.reserved[selection] > 0 {
 		operation.reserved[selection]--
 		operation.executions[selection]++
@@ -131,8 +134,33 @@ func (budget *Budget) CanDispatch(ctx context.Context, policy Policy) bool {
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
 	operation := budget.operationOf(ctx)
-	return !operation.dispatched || operation.reserved[selectionOf(ctx, policy.Provider)] > 0 ||
+	selection := selectionOf(ctx, policy.Provider)
+	if operation.replanExhausted(ctx, policy, selection) {
+		return false
+	}
+	return !operation.dispatched || operation.reserved[selection] > 0 ||
 		budget.checkLocked(ctx, policy, Decision{Retry: true}) == nil
+}
+
+type replanKey struct{}
+
+// WithReplan applies the same-selection retry limit when an operation enters
+// routing again. A child operation keeps its own first dispatch.
+func WithReplan(ctx context.Context) context.Context {
+	if budget := FromContext(ctx); budget != nil {
+		return context.WithValue(ctx, replanKey{}, budget.operationOf(ctx))
+	}
+	return ctx
+}
+
+// Replanning reports whether this operation is routing a repaired request.
+func Replanning(ctx context.Context) bool {
+	budget := FromContext(ctx)
+	return budget != nil && ctx.Value(replanKey{}) == budget.operationOf(ctx)
+}
+
+func (op *operation) replanExhausted(ctx context.Context, policy Policy, selection string) bool {
+	return policy.MaxRetries != nil && ctx.Value(replanKey{}) == op && op.executions[selection] > *policy.MaxRetries
 }
 
 type operation struct {

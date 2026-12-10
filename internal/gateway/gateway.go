@@ -4822,6 +4822,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if briefSession.leave != nil && briefSession.next != i {
 			releaseBriefSession()
 		}
+		if compaction != nil {
+			compaction.repairDenied = false
+			compaction.passSelection = ""
+		}
 		if failedRow != nil {
 			failedRow()
 			failedRow = nil
@@ -4900,6 +4904,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				compaction.noteExhaustedSDKQuota(&refusal, decision)
 			}
 			policyFailureHeaders(w, decision)
+			failTo(w, kept, from, call.Status, call.Error)
+			policyRejected = true
+			break
+		}
+		if !compaction.canRepair(r.Context(), c) {
+			returnHanded()
+			if i+1 < len(cands) {
+				continue
+			}
+			compaction.repairDenied = true
+			call.Status, call.Error = http.StatusTooManyRequests, "Request retry budget exhausted"
 			failTo(w, kept, from, call.Status, call.Error)
 			policyRejected = true
 			break
@@ -6001,6 +6016,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 						policyErr = requestpolicy.FromContext(ctx).Dispatch(ctx, policy)
 					}
 					if policyErr != nil {
+						if compaction != nil && compaction.compactRepair {
+							// The elapsed or shared limit can be reached in the queue.
+							compaction.repairDenied = errors.Is(policyErr, requestpolicy.ErrDenied)
+						}
 						call.Status, call.Error = http.StatusTooManyRequests, "Request retry budget exhausted"
 						policyRejected = true
 						writeError(hw, from, call.Status, call.Error)
@@ -6008,7 +6027,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					}
 					attempted = true
 					defer hw.watch()()
-					call.Status, call.Error = s.attempt(hw, r.WithContext(withRoutePermit(ctx, policy)), from, c.p, c.model, attemptBody, &call)
+					ctx := withRoutePermit(ctx, policy)
+					if compaction != nil {
+						if pass {
+							compaction.passSelection = c.restID()
+						}
+						if compaction.compactRepair {
+							var denied atomic.Bool
+							ctx = context.WithValue(ctx, compactRefitKey{}, &denied)
+							defer func() { compaction.repairDenied = denied.Load() && call.Status >= 400 }()
+						}
+					}
+					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
 			stop()
@@ -8427,6 +8457,21 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 
 // forwardOnce is one request to the provider, as forward makes it.
 func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header) (*http.Response, error) {
+	return s.forwardReplacing(ctx, p, to, path, body, in, nil)
+}
+
+// An image refit keeps its refusal until the replacement is admitted.
+func (s *Server) forwardReplacing(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header, refusal *http.Response) (*http.Response, error) {
+	ctx, err := compactForwardPermit(ctx, p.ID)
+	if refusal != nil {
+		if errors.Is(err, requestpolicy.ErrDenied) {
+			return refusal, nil
+		}
+		refusal.Body.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
 	reqCtx := ctx
 	ctx = s.metered(p.Via(ctx), p, "")
 	body = deepseekToolPatterns(p, to, body)

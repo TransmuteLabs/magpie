@@ -228,9 +228,8 @@ func (s *Server) refitOverCap(ctx context.Context, p provider.Provider, to provi
 			return overCap(res, b, p, len(body), statedCap(b, len(body)), images(to, body), page), nil
 		}
 		log.Printf("%s refused a request of %s (HTTP %d: %s); asking again with the %d oldest images left out (%s)", p.Name, mb(sent), res.StatusCode, provider.APIError(b, ""), left, mb(len(fitted)))
-		res.Body.Close()
-		// fitted is under capNear already, so forwardOnce sends it as it is
-		if res, err = s.forwardOnce(ctx, p, to, path, fitted, in); err != nil {
+		refusal := res
+		if res, err = s.forwardReplacing(ctx, p, to, path, fitted, in, refusal); err != nil || res == refusal {
 			return res, err
 		}
 	}

@@ -117,6 +117,38 @@ func TestConcurrentChildOperationsShareOneRootLimit(t *testing.T) {
 	}
 }
 
+func TestReplanDispatchChecksSelectionAtomically(t *testing.T) {
+	ctx := WithSelection(WithConfig(t.Context(), nil), "vendor/alice/free")
+	budget := FromContext(ctx)
+	policy := Defaults()
+	policy.MaxRetries = ptr(1)
+	if err := budget.Dispatch(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	repair := WithReplan(ctx)
+	if !budget.CanDispatch(repair, policy) {
+		t.Fatal("first repair refused")
+	}
+	var admitted atomic.Int32
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			if err := budget.Dispatch(repair, policy); err == nil {
+				admitted.Add(1)
+			} else if !errors.Is(err, ErrDenied) {
+				t.Error(err)
+			}
+		})
+	}
+	workers.Wait()
+	if admitted.Load() != 1 || budget.CanDispatch(repair, policy) {
+		t.Fatalf("admitted %d repairs with a limit of one", admitted.Load())
+	}
+	if used, _ := budget.Counts(policy.Provider); used != 1 {
+		t.Fatalf("charged %d repairs", used)
+	}
+}
+
 func TestChildCancellationDoesNotRefundOrRestartElapsedBudget(t *testing.T) {
 	now := time.Now()
 	budget := newBudget(func() time.Time { return now }, func() float64 { return 0 })
