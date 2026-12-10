@@ -422,7 +422,9 @@ generation without copying the credentials already prepared for the worker.
 
 When the client interrupts an unfinished outbound provider call, the gateway
 records a canceled request in Usage and keeps the durable uncertain operation.
-That receipt still prevents automatic replay. The provider transport
+A partial streamed reply keeps the output already sent. When the provider read
+ends with the caller cancellation, the translator leaves the stream there and
+the gateway records 499. That receipt still prevents automatic replay. The provider transport
 distinguishes request cancellation from closing its own response body.
 An independent transport failure keeps its original outcome when the client
 disconnects later. A decoded terminal response still waits for its durable

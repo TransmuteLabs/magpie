@@ -1,18 +1,118 @@
 package extension
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/yetone/magpie/internal/filelock"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
+
+func TestProviderCancellationDuringEventScopeRead(t *testing.T) {
+	t.Run("caller", func(t *testing.T) { checkProviderEventScopeReadCancellation(t, nil) })
+	t.Run("internal stop", func(t *testing.T) {
+		checkProviderEventScopeReadCancellation(t, errors.New("fixture retired this attempt"))
+	})
+}
+
+func checkProviderEventScopeReadCancellation(t *testing.T, cause error) {
+	t.Helper()
+	manager, scope := usageManager(t)
+	scope.Operation, scope.Attempt = "cancel-during-event-scope-read", 1
+	deadline, finish := context.WithTimeout(t.Context(), 15*time.Second)
+	defer finish()
+	ctx, cancel := context.WithCancelCause(deadline)
+	defer cancel(nil)
+
+	// Hold the Store after the accepted receipt. The worker's next event
+	// must enter account validation before the request is interrupted.
+	var events []string
+	_, err := manager.Call(ctx, scope.Plugin, sdk.MethodProviderExecute, scope,
+		sdk.ExecuteRequest{Protocol: "chat", Model: "model"}, func(event Event) error {
+			events = append(events, event.Name)
+			if event.Name == "accepted" {
+				unlock := holdPrivateStoreTestLock(t, manager.Store())
+				go func() {
+					defer unlock()
+					stacks := make([]byte, 1<<20)
+					poll := time.NewTicker(5 * time.Millisecond)
+					defer poll.Stop()
+					for {
+						for stack := range bytes.SplitSeq(stacks[:runtime.Stack(stacks, true)], []byte("\n\n")) {
+							if bytes.Contains(stack, []byte("extension.storeWaitLock(")) &&
+								bytes.Contains(stack, []byte("(*Manager).checkInvocationScope(")) {
+								cancel(cause)
+								return
+							}
+						}
+						select {
+						case <-ctx.Done():
+							return
+						case <-poll.C:
+						}
+					}
+				}()
+			}
+			return nil
+		})
+	if len(events) != 1 || events[0] != "accepted" || ctx.Err() != context.Canceled {
+		t.Fatalf("scope-read interruption was not reached: events %v, context %v, call %v", events, ctx.Err(), err)
+	}
+	var outcome *OutcomeError
+	wantCaller := cause == nil
+	if !errors.As(err, &outcome) || outcome.Outcome != "uncertain" || !errors.Is(err, context.Canceled) ||
+		errors.Is(err, ErrProviderRequestCanceled) != wantCaller {
+		t.Fatalf("event scope read returned %v (cause %v), want uncertain cancellation, caller = %t", err, errors.Unwrap(err), wantCaller)
+	}
+	if receipt, err := manager.Store().Operation(scope.Plugin, scope.Operation); err != nil || receipt.Scope != scope || receipt.State != "uncertain" {
+		t.Fatalf("terminal receipt = %+v, %v", receipt, err)
+	}
+}
+
+func TestAccountScopeReadPreservesConcurrentStoreRefusal(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// The Store rejects an invalid account identifier before consulting ctx.
+	err := manager.checkInvocationScope(ctx, sdk.Scope{Plugin: "fixture", Provider: "provider", Account: "invalid\x00account"})
+	if err == nil || err.Error() != "extension account scope was revoked" {
+		t.Fatalf("Store refusal replaced by cancellation: %v", err)
+	}
+}
+
+func TestProviderEventWindowRefusalDuringCancellation(t *testing.T) {
+	manager, scope := usageManager(t)
+	scope.Operation, scope.Attempt = "event-window-refusal", 1
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	accepted, refused := false, false
+	ctx = context.WithValue(ctx, windowAdmissionKey{}, func(context.Context) error {
+		if accepted {
+			refused = true
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	})
+	_, err := manager.Call(ctx, scope.Plugin, sdk.MethodProviderExecute, scope,
+		sdk.ExecuteRequest{Protocol: "chat", Model: "model"}, func(event Event) error {
+			accepted = event.Name == "accepted"
+			return nil
+		})
+	var outcome *OutcomeError
+	if !refused || !errors.As(err, &outcome) || outcome.Outcome != "uncertain" ||
+		!errors.Is(err, context.Canceled) || errors.Is(err, ErrProviderRequestCanceled) {
+		t.Fatalf("event window refusal = %v, refused = %t", err, refused)
+	}
+}
 
 func TestLeaseDispatchWaitRespectsDeadline(t *testing.T) {
 	manager, scope := usageManager(t)

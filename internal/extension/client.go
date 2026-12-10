@@ -42,6 +42,7 @@ func (e *OutcomeError) Unwrap() error { return e.Cause }
 var ErrProviderRequestCanceled = fmt.Errorf("extension provider request canceled: %w", context.Canceled)
 
 var errWorkerAckCanceled = errors.New("extension acknowledgment canceled")
+var errProviderEventScopeCanceled = errors.New("provider event scope check canceled by caller")
 
 func workerCallCanceled(ctx context.Context, method string) error {
 	switch context.Cause(ctx) {
@@ -909,9 +910,26 @@ func (c *workerClient) callWithAdmission(ctx context.Context, method string, sco
 				return nil, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension worker exited")}
 			}
 		}
-		if method == sdk.MethodProviderExecute && ctx.Err() != nil && reply.Kind != "result" {
+		cancelProvider := method == sdk.MethodProviderExecute && ctx.Err() != nil
+		if reply.Kind == "event" && !cancelProvider && consume != nil {
+			switch err := consume(Event{Name: reply.Event, Data: reply.Data}); err {
+			case nil:
+			case errProviderEventScopeCanceled:
+				cancelProvider = true
+			default:
+				if err == ErrProviderRequestCanceled {
+					if method == sdk.MethodProviderExecute && context.Cause(ctx) == context.Canceled {
+						continue
+					}
+					err = context.Canceled
+				}
+				retained = c.cancelPending(id, pending, release)
+				return nil, err
+			}
+		}
+		if cancelProvider && reply.Kind != "result" {
 			// A result already read from the worker keeps its own outcome,
-			// even when cancellation also made this call ready to return.
+			// accounting for an event whose validation was interrupted.
 			var outcome error
 			reply, outcome = c.providerReplyOnCancel(pending, reply.Kind == "event")
 			if outcome != nil {
@@ -923,18 +941,6 @@ func (c *workerClient) callWithAdmission(ctx context.Context, method string, sco
 			}
 		}
 		if reply.Kind == "event" {
-			if consume != nil {
-				if err := consume(Event{Name: reply.Event, Data: reply.Data}); err != nil {
-					if err == ErrProviderRequestCanceled {
-						if context.Cause(ctx) == context.Canceled && method == sdk.MethodProviderExecute {
-							continue
-						}
-						err = context.Canceled
-					}
-					retained = c.cancelPending(id, pending, release)
-					return nil, err
-				}
-			}
 			c.mu.Lock()
 			pending.credit = false
 			ended := pending.ended

@@ -681,6 +681,47 @@ func TestProviderCancellationPreservesQueuedWorkerResult(t *testing.T) {
 	}
 }
 
+func TestProviderEventScopeCancellationWithQueuedResult(t *testing.T) {
+	for _, outcome := range []string{"not-started", "uncertain"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			worker := &workerClient{
+				lifetime: t.Context(), pending: make(map[string]*pendingCall),
+				slots: make(chan struct{}, 1), regularSlots: make(chan struct{}, 1),
+				writes: make(chan workerWrite), cancelFrames: make(chan sdk.Frame, 1),
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := worker.call(ctx, sdk.MethodProviderExecute, sdk.Scope{}, nil, nil, func(Event) error {
+					cancel()
+					return errProviderEventScopeCanceled
+				})
+				done <- err
+			}()
+			// Queue both frames before letting the caller consume the event.
+			work := <-worker.writes
+			pending := worker.pending[work.frame.ID]
+			workerErr := &sdk.Error{Code: "fixture", Outcome: outcome}
+			pending.frames <- sdk.Frame{Kind: "event", Event: "accepted", Seq: 1}
+			pending.frames <- sdk.Frame{Kind: "result", Error: workerErr}
+			work.done <- nil
+			err := <-done
+			worker.cancelWG.Wait()
+			if outcome == "uncertain" {
+				if err != workerErr {
+					t.Fatalf("queued worker failure = %v, want %v", err, workerErr)
+				}
+				return
+			}
+			var fence *OutcomeError
+			if !errors.As(err, &fence) || fence.Outcome != "uncertain" || errors.Is(err, ErrProviderRequestCanceled) {
+				t.Fatalf("not-started behind unvalidated acceptance = %v, want independent uncertain outcome", err)
+			}
+		})
+	}
+}
+
 func TestWorkerWriteCancellationKeepsPublishedResult(t *testing.T) {
 	request, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -1414,6 +1414,11 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 			return errors.New("outside-call history reads are unary")
 		}
 		if err := m.checkInvocationScope(ctx, scope); err != nil {
+			// readAccountAuth returns the call's context error directly.
+			// The interrupted check has not admitted or journaled this event.
+			if method == sdk.MethodProviderExecute && err == context.Canceled && context.Cause(ctx) == context.Canceled {
+				return errProviderEventScopeCanceled
+			}
 			return err
 		}
 		if err := checkWindowAdmission(ctx); err != nil {
@@ -1813,8 +1818,9 @@ func (m *Manager) readAccountAuth(ctx context.Context, scope sdk.Scope, copyAuth
 		return nil, ctx.Err()
 	}
 	account, err := m.store.readAccountContext(ctx, scope.Plugin, scope.Provider, scope.Account, &scope.Generation, copyAuth)
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	// A cancellation racing a concrete Store refusal must preserve the refusal.
+	if ctxErr := ctx.Err(); ctxErr != nil && (err == nil || err == ctxErr) {
+		return nil, ctxErr
 	}
 	if err != nil {
 		var refusal *sdk.Error

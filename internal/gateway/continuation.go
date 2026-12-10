@@ -736,6 +736,11 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					provider.ExtensionResponseProtocolComplete(res)
 				}
 				res.Body.Close()
+				if !ended && !decoding.rejected && failed == "" && !relooped && clientCanceledExtensionOutcome(r.Context(), serr) {
+					// The caller stopped an unfinished stream. A synthetic error frame
+					// would turn that stop into a provider failure at settlement.
+					return canceled(r.Context())
+				}
 				if errors.Is(serr, errStreamCut) || errors.Is(serr, errDoneSaid) {
 					// a cut's error event is in hand; a [DONE] said
 					// the reply over: neither is the read's to fail on

@@ -64,6 +64,11 @@ func main(){
   }
   if reply["waitForCancel"]==true {
    if err:=stream.Emit(ctx,"accepted",sdk.AcceptedEvent{OperationID:call.Scope.Operation});err!=nil{return nil,err}
+   if prefix,ok:=reply["prefix"].(string);ok{
+    headers:=sdk.HeadersEvent{Status:http.StatusOK,Headers:http.Header{"Content-Type":{"text/event-stream"}}}
+    if err:=stream.Emit(ctx,"headers",headers);err!=nil{return nil,err}
+    if err:=stream.Emit(ctx,"data",[]byte(prefix));err!=nil{return nil,err}
+   }
    req,err:=http.NewRequestWithContext(ctx,"POST",auth.URL+"?accepted=1",bytes.NewReader(body));if err!=nil{return nil,err}
    res,err:=http.DefaultClient.Do(req);if err!=nil{return nil,err}
    res.Body.Close()
@@ -1271,6 +1276,91 @@ func TestAcceptedSDKCompactionAndEmbeddingsStopAsCanceled(t *testing.T) {
 		if !record.Canceled() || record.Failed() || record.ErrType != usage.CanceledErrType {
 			t.Errorf("canceled SDK operation recorded as failure: %+v", record)
 		}
+	}
+}
+
+func TestCanceledSDKStreamKeepsUncertainReceipt(t *testing.T) {
+	const prefix = `data: {"type":"message_start","message":{"id":"msg_fixture","model":"free"}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial answer"}}
+
+`
+	for _, tc := range []struct {
+		name, path, body string
+		stream           bool
+	}{
+		{"translated stream", "/v1/responses", `{"model":"group/cancel","stream":true,"input":"hello"}`, true},
+		{"translated whole", "/v1/responses", `{"model":"group/cancel","input":"hello"}`, false},
+		{"relayed stream", "/v1/messages", `{"model":"group/cancel","stream":true,"max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends atomic.Int32
+			ready := make(chan string, 1)
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("accepted") == "1" {
+					var call struct{ Operation string }
+					if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+						t.Error(err)
+						return
+					}
+					ready <- call.Operation
+					<-r.Context().Done()
+					return
+				}
+				sends.Add(1)
+				json.NewEncoder(w).Encode(map[string]any{"waitForCancel": true, "prefix": prefix})
+			}, func(m *sdk.Manifest) {
+				p := &m.Providers[0]
+				p.Protocols = []protocolext.Protocol{"anthropic"}
+				p.Models = []sdk.Model{{ID: "free", Protocols: p.Protocols}, {ID: "other", Protocols: p.Protocols}}
+			})
+			if err := provider.SaveGroup(provider.Group{ID: "cancel", Name: "Cancel", Routing: provider.Ordered, Members: []string{id + "/free", id + "/other"}}); err != nil {
+				t.Fatal(err)
+			}
+			server := New()
+			t.Cleanup(server.idle.stop)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, tc.path, strings.NewReader(tc.body))
+			request.RemoteAddr = "127.0.0.1:54321"
+			request.Header.Set("Content-Type", "application/json")
+			w := saidOn("partial answer")
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				server.Front().ServeHTTP(w, request)
+			}()
+			var operation string
+			select {
+			case operation = <-ready:
+			case <-ctx.Done():
+				<-done
+				t.Fatal("worker did not start the reply")
+			}
+			if tc.stream {
+				select {
+				case <-w.said:
+				case <-ctx.Done():
+					<-done
+					t.Fatalf("client did not see the partial reply: %s", w.Body)
+				}
+			}
+			cancel()
+			<-done
+			route := lastRoute(server)
+			if route.Status != usage.StatusCanceled || !route.Canceled || len(route.Tries) != 1 || sends.Load() != 1 || strings.Contains(w.Body.String(), "response.failed") || w.Header().Get("X-Should-Retry") != "" {
+				t.Errorf("cancellation: route=%d canceled=%t attempts=%d sends=%d wire=%s", route.Status, route.Canceled, len(route.Tries), sends.Load(), w.Body)
+			}
+			entry, err := extensionhost.Default().Store().Operation("fixture.policy", operation)
+			if err != nil || entry.State != "uncertain" {
+				t.Errorf("interrupted stream receipt=%s error=%v", entry.State, err)
+			}
+			var records []usage.Record
+			usage.Visit(time.Time{}, func(record usage.Record) { records = append(records, record) })
+			if len(records) != 1 || !records[0].Canceled() || records[0].Failed() {
+				t.Errorf("interrupted stream usage: %+v", records)
+			}
+		})
 	}
 }
 
