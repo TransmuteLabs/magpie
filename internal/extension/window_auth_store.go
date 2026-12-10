@@ -216,7 +216,7 @@ func (s *Store) reserveWindowAuth(record windowAuthRecord) (windowAuthRecord, bo
 		if err := storeCheckWindowAuthConfig(root, record); err != nil {
 			return err
 		}
-		if err := storeCheckGeneration(root, record.Scope); err != nil {
+		if err := storeCheckGeneration(root, record.Scope, checkAccountGeneration); err != nil {
 			return err
 		}
 		upgradeWindowAuthStore(&records)

@@ -147,7 +147,9 @@ func (m *Manager) checkRequestPolicy(ctx context.Context, invocation *requestPol
 	if lease.closed.Load() || lease.ctx.Err() != nil {
 		return "", errors.New("request policy lease was revoked")
 	}
-	if err := m.checkAccountScope(ctx, invocation.scope); err != nil {
+	// The recovery belongs to a call that already reached its worker, so a
+	// completed credential refresh does not revoke it.
+	if err := m.checkInvocationScope(ctx, invocation.scope); err != nil {
 		return "", err
 	}
 	if err := m.checkActiveConfig(ctx, lease.worker.entry, lease.worker.config); err != nil {

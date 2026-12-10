@@ -31,7 +31,7 @@ func readAccountTaskIntent(root *os.Root, operation string) (accountTaskIntent, 
 
 func (store *Store) reserveAccountTask(scope sdk.Scope, pin string) error {
 	return store.withStore(scope.Plugin, func(root *os.Root) error {
-		if err := storeCheckGeneration(root, scope); err != nil {
+		if err := storeCheckGeneration(root, scope, checkAccountGeneration); err != nil {
 			return err
 		}
 		if _, found, err := readAccountTaskIntent(root, scope.Operation); err != nil {

@@ -89,6 +89,8 @@ export function markInferenceTransportTimeout<T>(signal: AbortSignal, response: 
   error: T, transportDeadline?: AbortSignal): T | Error;
 /** Throw the returned SDKError before publishing any execution event. Magpie owns candidate selection. */
 export function inferenceTransportHandoff(signal: AbortSignal, options: ExecuteOptions | ExecuteRequest["options"], error: unknown): SDKError | null;
+/** Throw the returned SDKError when a granted inference reply ends before any output was relayed. Magpie owns candidate selection. */
+export function inferenceInterruptedHandoff(signal: AbortSignal, options: ExecuteOptions | ExecuteRequest["options"], relayed: number): SDKError | null;
 export interface RequestRecoveryResult {
  step: string; action: "wait" | "next-account" | "terminal";
  totalRetries: number; providerRetries: number;

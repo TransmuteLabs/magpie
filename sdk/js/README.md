@@ -814,6 +814,17 @@ execution event. The host records the attempt as `uncertain` and decides
 whether its remaining routing budget permits another eligible candidate. The
 helpers perform no network I/O or retry.
 
+An inference reply that ends before any output was relayed is reported the
+same way. Call `inferenceInterruptedHandoff(signal, call.params.options, relayed)`
+with the number of execution events already emitted and throw the returned
+`SDKError` when it is not null. The helper reports
+`inference_unpublished_interrupted` with outcome `uncertain` only for a live
+call with the host's grant and no relayed output; any other case returns null
+and follows the adapter's ordinary error path. Magpie hands that reply off as
+it hands off the timeout: the first execution stays `uncertain`, the host
+tries the next eligible selection within the same routing budget and never
+replays the interrupted one.
+
 `decideRequest` validates granted retries: the returned `step` must match the
 exact valid named request, `action` must be `wait`, and the request must carry
 complete response facts for `provider.execute`, `tool.call` or `module.call`

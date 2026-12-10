@@ -66,6 +66,31 @@ func (transport policyRoundTrip) RoundTrip(request *http.Request) (*http.Respons
 	return transport(request)
 }
 
+func TestInferenceInterruptedHandoffRequiresSelectedUnpublishedReply(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, test := range []struct {
+		name    string
+		ctx     context.Context
+		options ExecuteOptions
+		relayed int
+		want    bool
+	}{
+		{"reply ended before its first output", t.Context(), ExecuteOptions{InferenceHandoff: true}, 0, true},
+		{"no host grant", t.Context(), ExecuteOptions{}, 0, false},
+		{"an execution event was relayed", t.Context(), ExecuteOptions{InferenceHandoff: true}, 1, false},
+		{"a negative count proves nothing", t.Context(), ExecuteOptions{InferenceHandoff: true}, -1, false},
+		{"request canceled before handoff", canceled, ExecuteOptions{InferenceHandoff: true}, 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := InferenceInterruptedHandoff(test.ctx, test.options, test.relayed)
+			if (err != nil) != test.want || err != nil && (err.Code != InferenceInterruptedHandoffCode || err.Outcome != "uncertain") {
+				t.Fatalf("handoff=%v, want=%v", err, test.want)
+			}
+		})
+	}
+}
+
 func TestRequestPolicyDriverPreservesRequestAndUsesOnlyPermits(t *testing.T) {
 	host := &policyTestHost{decisions: []RequestRecoveryResult{{Step: "generate", Action: "wait", Retry: true}, {Retry: false, Class: "quota", Scope: "account", Rule: "quota"}}}
 	request, _ := http.NewRequest(http.MethodPost, "https://fixture.invalid/generate", strings.NewReader("same business bytes"))

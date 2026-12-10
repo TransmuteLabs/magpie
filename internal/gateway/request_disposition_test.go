@@ -47,6 +47,21 @@ func main(){
    }
    return nil,&sdk.Error{Code:"inference_unpublished_timeout",Message:"fixture inference timeout",Outcome:"uncertain"}
   }
+  if reply["inferenceInterrupted"]==true {
+   switch reply["event"] {
+   case "accepted":
+    if err:=stream.Emit(ctx,"accepted",sdk.AcceptedEvent{OperationID:call.Scope.Operation});err!=nil{return nil,err}
+   case "headers","data":
+    if err:=stream.Emit(ctx,"headers",sdk.HeadersEvent{Status:http.StatusOK,Headers:http.Header{"Content-Type":{"application/json"}}});err!=nil{return nil,err}
+    if reply["event"]=="data" {
+     if err:=stream.Emit(ctx,"data",[]byte("{\"id\":\"fixture\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"alice\"},\"finish_reason\":\"stop\"}]}"));err!=nil{return nil,err}
+    }
+   }
+   code,outcome:="inference_unpublished_interrupted","uncertain"
+   if said,ok:=reply["code"].(string);ok&&said!=""{code=said}
+   if said,ok:=reply["outcome"].(string);ok&&said!=""{outcome=said}
+   return nil,&sdk.Error{Code:code,Message:"fixture inference interrupted",Outcome:outcome}
+  }
   if reply["waitForCancel"]==true {
    if err:=stream.Emit(ctx,"accepted",sdk.AcceptedEvent{OperationID:call.Scope.Operation});err!=nil{return nil,err}
    req,err:=http.NewRequestWithContext(ctx,"POST",auth.URL+"?accepted=1",bytes.NewReader(body));if err!=nil{return nil,err}
@@ -653,6 +668,190 @@ func TestInferenceTimeoutHandsOffBeforeClientError(t *testing.T) {
 				tries := lastRoute(server).Tries
 				if len(tries) != 2 || tries[0].Status != 504 || tries[0].Rest != nil || tries[0].UpstreamFailure != (usage.UpstreamFailure{}) {
 					t.Fatalf("unexpected timeout routing: %+v", tries)
+				}
+			}
+		})
+	}
+}
+
+// The sibling of TestInferenceTimeoutHandsOffBeforeClientError: a granted
+// inference reply that ended before any output was relayed is handed off by
+// the rule a transport timeout is, and only its rule, status and message
+// differ.
+func TestInferenceInterruptedHandsOffBeforeClientError(t *testing.T) {
+	const message = "Selected route's reply ended before any output was relayed"
+	for _, test := range []struct {
+		name, model, event, client, responsesFlags, code, outcome string
+		noRetries, undeclared, streaming, namedWrite              bool
+		native, legacy, alternateModel, notStarted                bool
+		wantStatus                                                int
+		wantCalls                                                 string
+	}{
+		{name: "sibling answers", model: "free", wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "streamed paid sibling", model: "paid", streaming: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "paid Messages through Chat", model: "paid", client: "messages", wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "paid Responses through Chat", model: "paid", client: "responses", wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "no handoff for a background job", model: "paid", client: "responses", responsesFlags: `,"background":true`, wantStatus: 502, wantCalls: "alice"},
+		{name: "no handoff for a provider conversation", model: "paid", client: "responses", responsesFlags: `,"conversation":"conv_fixture"`, wantStatus: 502, wantCalls: "alice"},
+		{name: "retry budget exhausted", model: "free", noRetries: true, wantStatus: 502, wantCalls: "alice"},
+		{name: "native paid sibling", model: "paid", native: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "ordinary alternate model", model: "free", alternateModel: true, wantStatus: 200, wantCalls: "alice,alice"},
+		{name: "native shared operation fence", model: "free", alternateModel: true, native: true, wantStatus: 502, wantCalls: "alice"},
+		{name: "legacy native free", model: "free", legacy: true, native: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "legacy native paid", model: "paid", legacy: true, native: true, wantStatus: 409, wantCalls: "alice"},
+		{name: "accepted event", model: "free", event: "accepted", wantStatus: 409, wantCalls: "alice"},
+		{name: "headers event", model: "free", event: "headers", wantStatus: 409, wantCalls: "alice"},
+		{name: "data event", model: "free", event: "data", wantStatus: 409, wantCalls: "alice"},
+		{name: "another code", model: "free", code: "inference_unpublished_other", wantStatus: 409, wantCalls: "alice"},
+		{name: "not-started outcome", model: "free", outcome: "not-started", notStarted: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "not-started outcome of the timeout rule", model: "free", code: "inference_unpublished_timeout", outcome: "not-started", notStarted: true, wantStatus: 200, wantCalls: "alice,bob"},
+		{name: "accepted outcome", model: "free", outcome: "accepted", wantStatus: 409, wantCalls: "alice"},
+		{name: "missing capability", model: "free", undeclared: true, wantStatus: 409, wantCalls: "alice"},
+		{name: "named write", model: "fixture-movie", namedWrite: true, wantStatus: 409, wantCalls: "alice"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logs *lockedLog
+			if test.wantStatus == 200 || test.notStarted {
+				logs = catchLog(t)
+			}
+			var mutex sync.Mutex
+			var calls []string
+			var firstOperation string
+			id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				var input struct{ Account, Model, Operation string }
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Error(err)
+					return
+				}
+				mutex.Lock()
+				calls = append(calls, input.Account)
+				if firstOperation == "" {
+					firstOperation = input.Operation
+				}
+				mutex.Unlock()
+				if input.Account == "alice" && (!test.alternateModel || input.Model == test.model) {
+					json.NewEncoder(w).Encode(map[string]any{"inferenceInterrupted": true, "event": test.event, "code": test.code, "outcome": test.outcome})
+					return
+				}
+				if test.streaming || test.client != "" {
+					json.NewEncoder(w).Encode(map[string]string{"chatStream": "data: {\"id\":\"bob\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"bob\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"bob\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"})
+					return
+				}
+				io.WriteString(w, `{}`)
+			}, func(manifest *sdk.Manifest) {
+				if test.namedWrite {
+					videoPolicyManifest(manifest)
+				}
+				if test.responsesFlags != "" {
+					manifest.Providers[0].Protocols = []protocolext.Protocol{"responses"}
+					for i := range manifest.Providers[0].Models {
+						manifest.Providers[0].Models[i].Protocols = []protocolext.Protocol{"responses"}
+					}
+				}
+				manifest.Providers[0].Models[0].Free = true
+				if test.legacy {
+					manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.InboundCodec, sdk.RequestInferenceHandoff)
+					manifest.Inbounds = []sdk.InboundDescriptor{{ID: "fixture", Path: "/fixture/infer"}}
+				} else if !test.undeclared {
+					manifest.Contract.Capabilities = append(manifest.Contract.Capabilities, sdk.RequestInferenceTransportHandoff)
+				}
+			})
+			if test.noRetries {
+				zero := 0
+				current := settings.Load()
+				current.RequestPolicy = &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &zero}}
+				if err := settings.Save(current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			members := []string{id + "/" + test.model}
+			if test.alternateModel {
+				members = []string{provider.WithMemberAccount(id+"/free", "alice"), provider.WithMemberAccount(id+"/paid", "alice")}
+			}
+			if err := provider.SaveGroup(provider.Group{ID: "inference-fixture", Name: "Inference fixture", Routing: "order", Members: members}); err != nil {
+				t.Fatal(err)
+			}
+			server := New()
+			t.Cleanup(server.idle.stop)
+			ctx := t.Context()
+			if test.native {
+				ctx = extensionhost.WithRequestMetadata(ctx, extensionhost.RequestMetadata{
+					Plugin: "fixture.policy", RequestID: "inference-interrupted-fixture", CallerID: "fixture-caller",
+					Value: json.RawMessage(`{"handle":"fixture"}`),
+				})
+			}
+			var response *httptest.ResponseRecorder
+			if test.namedWrite {
+				response = videoFixtureCall(ctx, server.Front(), "", `{"model":"group/inference-fixture","prompt":"continue"}`)
+			} else {
+				path := "/v1/chat/completions"
+				body := fmt.Sprintf(`{"model":"group/inference-fixture","stream":%t,"messages":[{"role":"user","content":"continue"}]}`, test.streaming)
+				switch test.client {
+				case "messages":
+					path = "/v1/messages"
+					body = `{"model":"group/inference-fixture","max_tokens":16,"messages":[{"role":"user","content":"continue"}]}`
+				case "responses":
+					path = "/v1/responses"
+					body = `{"model":"group/inference-fixture","input":"continue"` + test.responsesFlags + "}"
+				}
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(ctx)
+				request.RemoteAddr = "127.0.0.1:12345"
+				response = httptest.NewRecorder()
+				server.Front().ServeHTTP(response, request)
+			}
+			mutex.Lock()
+			gotCalls, operation := strings.Join(calls, ","), firstOperation
+			mutex.Unlock()
+			if response.Code != test.wantStatus || gotCalls != test.wantCalls {
+				t.Fatalf("status=%d calls=%s body=%s", response.Code, gotCalls, response.Body)
+			}
+			wantReceipt := "uncertain"
+			if test.notStarted {
+				wantReceipt = "not-started"
+			}
+			receipt, err := extensionhost.Default().Store().Operation("fixture.policy", operation)
+			if err != nil || receipt.State != wantReceipt {
+				t.Fatalf("original receipt: state=%q want=%q err=%v", receipt.State, wantReceipt, err)
+			}
+			switch {
+			case test.notStarted:
+				// A reply that says the operation never started is not a handoff,
+				// for either rule. The ordinary not-started path serves a sibling
+				// and no unpublished-inference rule is recorded.
+				if body := response.Body.String(); !strings.Contains(body, `"content":"bob"`) || strings.Contains(logs.String(), "unpublished-inference") {
+					t.Fatalf("a not-started reply was handed off or lost: body=%s log=%s", body, logs.String())
+				}
+			case test.wantStatus == 200:
+				wire := response.Body.String()
+				answer := "bob"
+				if test.alternateModel {
+					answer = "alice"
+				}
+				field := "content"
+				if test.client != "" {
+					field = "text"
+				}
+				if !strings.Contains(wire, `"`+field+`":"`+answer+`"`) || strings.Contains(wire, "uncertain") || strings.Contains(wire, "ended before any output") {
+					t.Fatalf("an internal attempt reached the client: %s", wire)
+				}
+				tries := lastRoute(server).Tries
+				if len(tries) != 2 || tries[0].Status != 502 || tries[0].Fail != string(requestpolicy.Outage) || tries[0].Error != message ||
+					tries[0].Rest != nil || tries[0].UpstreamFailure != (usage.UpstreamFailure{}) {
+					t.Fatalf("unexpected interrupted routing: %+v", tries)
+				}
+				if said := logs.String(); !strings.Contains(said, `rule="inference_unpublished_interrupted"`) || !strings.Contains(said, `reason="unpublished-inference-interrupted"`) {
+					t.Fatalf("the first failure's rule and reason were not recorded: %s", said)
+				}
+			case test.wantStatus == 409:
+				if body := response.Body.String(); !strings.Contains(body, "automatic replay stopped") {
+					t.Fatalf("the operation fence was not the 409: %s", body)
+				}
+			case test.wantStatus == 502:
+				// The client reads the gateway's own error in its protocol's
+				// shape, never the provider bridge's internal refusal body.
+				if body := response.Body.String(); !strings.Contains(body, message) || !strings.Contains(body, `"type":"api_error"`) ||
+					strings.Contains(body, "transient-outage") || response.Header().Get("X-Should-Retry") != "false" {
+					t.Fatalf("exhausted route: header=%q body=%s", response.Header().Get("X-Should-Retry"), body)
 				}
 			}
 		})

@@ -56,18 +56,33 @@ func workerCallCanceled(ctx context.Context, method string) error {
 }
 
 type pendingCall struct {
-	ctx          context.Context
-	scope        sdk.Scope
-	frames       chan sdk.Frame
-	seq          uint64
-	credit       bool
-	ended        bool
-	terminal     bool
-	hostID       string
-	processHosts map[int]string
-	hostWG       sync.WaitGroup
-	canceled     bool
-	cancelAt     time.Time
+	ctx      context.Context
+	scope    sdk.Scope
+	frames   chan sdk.Frame
+	seq      uint64
+	credit   bool
+	ended    bool
+	terminal bool
+	hosts    []*hostService
+	hostWG   sync.WaitGroup
+	canceled bool
+	cancelAt time.Time
+}
+
+// hostService is one host service of a worker call that has not returned
+// yet, in the order the call asked for them. The Go runtime gives up on a
+// service at the call's own deadline while the host is still running it, so
+// the call's next service of the same lane waits for that one. superseded
+// says nobody waits for its reply any more, and done is closed once it
+// returned.
+type hostService struct {
+	frame      sdk.Frame
+	lane       int
+	ctx        context.Context
+	cancel     context.CancelFunc
+	after      *hostService
+	superseded bool
+	done       chan struct{}
 }
 
 type workerWrite struct {
@@ -592,7 +607,12 @@ func (c *workerClient) read() {
 			pending.seq = frame.Seq
 			pending.credit = true
 		} else if pending != nil {
-			if pending.ended || (pending.credit || pending.hostID != "" || len(pending.processHosts) != 0) && !pending.canceled && frame.Error == nil {
+			// A host service may outlive its caller's reply. The Go runtime
+			// returns from one whose own deadline passed while the host is
+			// still running it. The caller waits for that service before it
+			// returns, and the service's reply is dropped once the call ended.
+			unacknowledged := pending.credit && !pending.canceled && frame.Error == nil
+			if pending.ended || unacknowledged {
 				c.mu.Unlock()
 				c.fail(errors.New("extension ended before its stream was acknowledged"))
 				return
@@ -643,21 +663,15 @@ func (c *workerClient) dispatchHost(frame sdk.Frame) bool {
 	parent := c.pending[frame.Parent]
 	valid := parent != nil && !parent.ended && frame.ID != frame.Parent && c.pending[frame.ID] == nil &&
 		(frame.Scope == (sdk.Scope{}) || frame.Scope == parent.scope) && c.hostCounts[lane] < sdk.MaxConcurrent
-	if valid {
-		if lane == sdk.ProcessLaneCount {
-			valid = parent.hostID == ""
-		} else {
-			valid = parent.processHosts[lane] == ""
-		}
-	}
+	var after *hostService
 	if valid {
 		for _, pending := range c.pending {
-			if pending.hostID == frame.ID {
-				valid = false
-			}
-			for _, id := range pending.processHosts {
-				if id == frame.ID {
+			for _, service := range pending.hosts {
+				if service.frame.ID == frame.ID {
 					valid = false
+				}
+				if pending == parent && service.lane == lane {
+					after = service
 				}
 			}
 		}
@@ -667,61 +681,100 @@ func (c *workerClient) dispatchHost(frame sdk.Frame) bool {
 		c.mu.Unlock()
 		return draining
 	}
+	service := &hostService{frame: frame, lane: lane, after: after, done: make(chan struct{})}
 	if valid {
+		service.ctx, service.cancel = context.WithCancel(parent.ctx)
+		parent.hosts = append(parent.hosts, service)
 		parent.hostWG.Add(1)
 		c.hostCounts[lane]++
-		if lane == sdk.ProcessLaneCount {
-			parent.hostID = frame.ID
-		} else {
-			if parent.processHosts == nil {
-				parent.processHosts = make(map[int]string)
-			}
-			parent.processHosts[lane] = frame.ID
+		if after != nil {
+			after.superseded = true
 		}
 	}
 	c.mu.Unlock()
 	if !valid {
 		return false
 	}
+	if after != nil {
+		// That service's runtime gave it up. Stop it, so the service still
+		// waited for does not wait out its delay as well.
+		after.cancel()
+	}
 	c.hostWG.Add(1)
-	go func() {
-		defer c.hostWG.Done()
-		defer parent.hostWG.Done()
-		var result any
-		err := parent.ctx.Err()
-		if err == nil {
-			result, err = c.hostCall(parent.ctx, parent.scope, frame.Method, frame.Params)
-		}
-		reply := sdk.Frame{Kind: "host.result", ID: frame.ID, Parent: frame.Parent}
-		if err != nil {
-			reply.Error = &sdk.Error{Code: "host_error", Message: "scoped host operation failed"}
-		} else {
-			reply.Result, err = json.Marshal(result)
-			if err != nil {
-				reply.Error = &sdk.Error{Code: "host_error", Message: "invalid host operation result"}
-			}
-		}
-		c.mu.Lock()
-		c.hostCounts[lane]--
-		if lane == sdk.ProcessLaneCount {
-			parent.hostID = ""
-		} else {
-			delete(parent.processHosts, lane)
-		}
-		ended := parent.ended
-		c.mu.Unlock()
-		if ended || parent.ctx.Err() != nil {
+	go c.serveHost(parent, service)
+	return true
+}
+
+// serveHost runs one host service, after an earlier service of the same lane
+// returned. A service that waited there starts only while the caller's
+// runtime still waits for its reply.
+func (c *workerClient) serveHost(parent *pendingCall, service *hostService) {
+	defer c.hostWG.Done()
+	defer parent.hostWG.Done()
+	defer service.cancel()
+	if service.after != nil {
+		select {
+		case <-service.after.done:
+		case <-parent.ctx.Done():
+			c.finishHostService(parent, service)
 			return
 		}
-		if processParent(parent.ctx) != nil {
-			replyCtx, cancelReply := context.WithTimeout(parent.ctx, 15*time.Second)
-			defer cancelReply()
-			_ = c.send(replyCtx, reply)
-		} else {
-			_ = c.write(reply)
+	}
+	var result any
+	err := parent.ctx.Err()
+	served := err == nil
+	if served && service.after != nil {
+		served = !c.givenUp(parent, service)
+	}
+	if served {
+		result, err = c.hostCall(service.ctx, parent.scope, service.frame.Method, service.frame.Params)
+	}
+	c.finishHostService(parent, service)
+	if !served {
+		return
+	}
+	reply := sdk.Frame{Kind: "host.result", ID: service.frame.ID, Parent: service.frame.Parent}
+	if err != nil {
+		reply.Error = &sdk.Error{Code: "host_error", Message: "scoped host operation failed"}
+	} else {
+		reply.Result, err = json.Marshal(result)
+		if err != nil {
+			reply.Error = &sdk.Error{Code: "host_error", Message: "invalid host operation result"}
 		}
-	}()
-	return true
+	}
+	c.mu.Lock()
+	ended, superseded := parent.ended, service.superseded
+	c.mu.Unlock()
+	if ended || superseded || parent.ctx.Err() != nil {
+		return
+	}
+	if processParent(parent.ctx) != nil {
+		replyCtx, cancelReply := context.WithTimeout(parent.ctx, 15*time.Second)
+		defer cancelReply()
+		_ = c.send(replyCtx, reply)
+	} else {
+		_ = c.write(reply)
+	}
+}
+
+// givenUp reports that the caller's runtime stopped waiting for a service:
+// the caller's reply arrived, or the service's own deadline passed.
+func (c *workerClient) givenUp(parent *pendingCall, service *hostService) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return parent.ended || service.frame.Deadline != 0 && time.Now().UnixMilli() >= service.frame.Deadline
+}
+
+// finishHostService takes the service off its caller's list, frees its place
+// in the lane and lets the caller's next service of that lane start.
+func (c *workerClient) finishHostService(parent *pendingCall, service *hostService) {
+	c.mu.Lock()
+	c.hostCounts[service.lane]--
+	if index := slices.Index(parent.hosts, service); index >= 0 {
+		parent.hosts = slices.Delete(parent.hosts, index, index+1)
+	}
+	c.mu.Unlock()
+	close(service.done)
 }
 
 func (c *workerClient) call(ctx context.Context, method string, scope sdk.Scope, auth json.RawMessage,
@@ -944,8 +997,8 @@ func (c *workerClient) providerReplyOnCancel(pending *pendingCall, skippedEvent 
 			return sdk.Frame{}, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension worker exited")}
 		}
 	}
-	if reply.Error != nil && (reply.Error.Outcome == "not-started" || reply.Error.Code == sdk.InferenceHandoffCode) &&
-		(skipped || skippedEvent) {
+	if reply.Error != nil && (reply.Error.Outcome == "not-started" || reply.Error.Code == sdk.InferenceHandoffCode ||
+		reply.Error.Code == sdk.InferenceInterruptedHandoffCode) && (skipped || skippedEvent) {
 		// An unread event may have accepted the operation already.
 		return sdk.Frame{}, &OutcomeError{Outcome: "uncertain", Cause: errors.New("extension result followed unread provider output")}
 	}

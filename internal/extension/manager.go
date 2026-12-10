@@ -1413,7 +1413,7 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		if method == sdk.MethodProviderCalls {
 			return errors.New("outside-call history reads are unary")
 		}
-		if err := m.checkAccountScope(ctx, scope); err != nil {
+		if err := m.checkInvocationScope(ctx, scope); err != nil {
 			return err
 		}
 		if err := checkWindowAdmission(ctx); err != nil {
@@ -1792,6 +1792,22 @@ func (m *Manager) checkAccountScope(ctx context.Context, scope sdk.Scope) error 
 	return err
 }
 
+// checkInvocationScope revalidates the selected account of a call that has
+// already reached its worker. A completed credential refresh does not revoke
+// that call: it left with the previous credentials, and the refresh receipt
+// names the generation the same account moved to. Every other change keeps
+// the strict answer, so work that has not left yet still needs the new one.
+func (m *Manager) checkInvocationScope(ctx context.Context, scope sdk.Scope) error {
+	err := m.checkAccountScope(ctx, scope)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if _, receipt := m.store.readRefreshedAccount(ctx, scope, storeSync, false); receipt != nil {
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) readAccountAuth(ctx context.Context, scope sdk.Scope, copyAuth bool) (json.RawMessage, error) {
 	if scope.Account == "" {
 		return nil, ctx.Err()
@@ -1824,7 +1840,7 @@ func (m *Manager) hostCall(ctx context.Context, scope sdk.Scope, method string, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := m.checkAccountScope(ctx, scope); err != nil {
+	if err := m.checkInvocationScope(ctx, scope); err != nil {
 		return nil, err
 	}
 	if sdk.IsBudgetMethod(authority.method) {
@@ -1932,7 +1948,7 @@ func (m *Manager) hostCall(ctx context.Context, scope sdk.Scope, method string, 
 		if !decodeHostParams(raw, &request) {
 			return nil, errors.New("invalid state request")
 		}
-		get := m.store.StateGetContext
+		get := m.store.stateGetForInvocation
 		if temporary, ok := ctx.Value(savedSignInStateKey{}).(*savedSignInState); ok {
 			get = temporary.get
 		}
@@ -1970,7 +1986,7 @@ func (m *Manager) hostCall(ctx context.Context, scope sdk.Scope, method string, 
 				return nil, errors.New("invalid state revision")
 			}
 		}
-		get, cas := m.store.StateGetContext, m.store.StateCASContext
+		get, cas := m.store.stateGetForInvocation, m.store.stateCASForInvocation
 		if temporary, ok := ctx.Value(savedSignInStateKey{}).(*savedSignInState); ok {
 			get, cas = temporary.get, temporary.cas
 		}

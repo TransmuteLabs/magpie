@@ -45,7 +45,8 @@ func TestStreamErrorSaysItPasses(t *testing.T) {
 			t.Errorf("%d %q is told %q", c.status, c.msg, got)
 		}
 	}
-	for _, msg := range []string{"Upstream rate limit exceeded, please retry later", "503: Service temporarily unavailable", "connection error"} {
+	for _, msg := range []string{"Upstream rate limit exceeded, please retry later", "503: Service temporarily unavailable", "connection error",
+		"Selected route's reply ended before any output was relayed"} {
 		if got := saysPassing(503, msg); got != msg {
 			t.Errorf("%q, already said, is told %q", msg, got)
 		}

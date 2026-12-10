@@ -112,7 +112,7 @@ func (s *Store) bindWindowIntent(ctx context.Context, scope sdk.Scope, binding s
 	digest := sha256.Sum256(compact.Bytes())
 	record := windowIntentRecord{Schema: 1, Scope: scope, Binding: binding, Fingerprint: hex.EncodeToString(digest[:])}
 	return s.withStoreContext(ctx, scope.Plugin, func(root *os.Root) error {
-		if err := storeCheckGeneration(root, scope); err != nil {
+		if err := storeCheckGeneration(root, scope, checkAccountGeneration); err != nil {
 			return err
 		}
 		directory, err := storeDirectory(root, "window-intents")

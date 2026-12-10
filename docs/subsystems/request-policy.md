@@ -241,6 +241,11 @@ Executors that negotiate `request-inference-transport-handoff` receive
 HTTP transport timeout before response headers. An adapter can return
 `inference_unpublished_timeout` with outcome `uncertain` before publishing
 any execution event, for inference without separately executed effects.
+An adapter can also return `inference_unpublished_interrupted` with outcome
+`uncertain` when a granted inference reply ended before any output was
+relayed, still before any execution event. The host treats that reply as it
+treats the timeout: only the rule, the decision reason
+(`unpublished-inference-interrupted`), the status and the message differ.
 The grant excludes token counts. The host keeps pass-through error settings and
 only hands off requests with portable history and no background job or
 provider-owned conversation write.
@@ -251,6 +256,22 @@ fence other models on the same account. The route trace retains the first
 failure. An exhausted route returns a timeout and this disposition creates
 no quota window. Earlier paired adapters can still negotiate their existing
 `request-inference-handoff` capability.
+
+Trigger and observable change for the interrupted reply: before, a granted
+inference reply that ended before any output was relayed reached the client as
+`409` and no other selection was tried. Now it is handed off as the timeout
+is. The journal keeps that first execution uncertain, the host tries the next
+eligible selection within the same dispatch budget and never replays the
+interrupted one. A reply that published an event first keeps the `409`
+operation fence. Pass-through, a background job or a provider-owned
+conversation does not advance. An exhausted route answers `502` with the
+message "Selected route's reply ended before any output was relayed",
+`X-Should-Retry: false`, and the body in the client protocol's own error
+shape, as the `504` timeout answer does. A reply whose outcome is not
+`uncertain` is not a handoff and follows the ordinary path for that outcome.
+
+The interrupted reply is handed off under the legacy `request-inference-handoff`
+free grant as well.
 
 The common selector distinguishes bounded same-account waiting, moving to the
 next already eligible candidate, and terminal refusal. Request/content refusal

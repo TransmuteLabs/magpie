@@ -50,6 +50,26 @@ func InferenceTransportHandoff(ctx context.Context, options ExecuteOptions, err 
 	return &Error{Code: InferenceHandoffCode, Outcome: "uncertain", Message: timeout.Error()}
 }
 
+// InferenceInterruptedHandoffCode declares a selected inference call whose
+// reply ended before any output was relayed. The operation stays uncertain,
+// as a transport timeout does, and a host may spend its existing retry budget
+// on a different selection without replaying it.
+const InferenceInterruptedHandoffCode = "inference_unpublished_interrupted"
+
+const inferenceInterruptedMessage = "inference reply ended before any output was relayed"
+
+// InferenceInterruptedHandoff reports a reply that ended before its first
+// output was relayed. relayed counts the execution events the executor
+// already emitted, and any count other than zero grants nothing. Return it
+// before emitting any execution event, accepted included, and only for
+// inference without separately executed effects.
+func InferenceInterruptedHandoff(ctx context.Context, options ExecuteOptions, relayed int) *Error {
+	if !options.InferenceHandoff || ctx.Err() != nil || relayed != 0 {
+		return nil
+	}
+	return &Error{Code: InferenceInterruptedHandoffCode, Outcome: "uncertain", Message: inferenceInterruptedMessage}
+}
+
 // RequestFailureFacts contains extracted response facts, never a raw body or
 // credentials. Complete is false after truncation or malformed envelope fields.
 type RequestFailureFacts struct {

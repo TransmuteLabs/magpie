@@ -16,6 +16,7 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/settings"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 func withRequestPolicy(ctx context.Context) context.Context {
@@ -344,6 +345,9 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 	if refusal.InferenceHandoff {
 		decision.Action = requestpolicy.ActionNext
 		decision.Reason = "unpublished-inference-timeout"
+		if refusal.Rule == sdk.InferenceInterruptedHandoffCode {
+			decision.Reason = "unpublished-inference-interrupted"
+		}
 	} else if refusal.Handoff {
 		if refusal.NoEffect {
 			decision.Action = requestpolicy.ActionNext
@@ -418,6 +422,9 @@ func policyMemberCandidates(members []provider.Member) []candidate {
 }
 func finalPolicyMessage(refusal *requestpolicy.Refusal) string {
 	if refusal.InferenceHandoff {
+		if refusal.Rule == sdk.InferenceInterruptedHandoffCode {
+			return "Selected route's reply ended before any output was relayed"
+		}
 		return "Selected route timed out waiting for inference"
 	}
 	if refusal.Handoff {

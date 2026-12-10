@@ -4,6 +4,8 @@ const namedStep = value => typeof value === "string" && value.length <= 128 && /
 
 export const inferenceHandoffCode = "inference_unpublished_timeout";
 const inferenceTimeoutMessage = "inference transport timed out before response headers";
+export const inferenceInterruptedHandoffCode = "inference_unpublished_interrupted";
+const inferenceInterruptedMessage = "inference reply ended before any output was relayed";
 class InferenceTransportTimeout extends Error {}
 const inferenceDeadlines = new WeakSet();
 
@@ -36,6 +38,14 @@ export function inferenceTransportHandoff(signal, options, error) {
     error = error.cause;
   }
   return null;
+}
+
+// Call when the selected inference reply ends before its first output was
+// relayed. relayed counts the execution events already emitted; a published
+// reply, a canceled call or a request without the host's grant grants nothing.
+export function inferenceInterruptedHandoff(signal, options, relayed) {
+  if (signal?.aborted !== false || options?.inferenceHandoff !== true || relayed !== 0) return null;
+  return new SDKError(inferenceInterruptedHandoffCode, inferenceInterruptedMessage, "uncertain");
 }
 
 function validPermit(request, result) {

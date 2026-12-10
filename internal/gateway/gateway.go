@@ -11385,6 +11385,14 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 				// it was the image tool: not offered there again
 				s.markUnfit(p.ID, imageToolRefused, to)
 			}
+			if err == nil && p.IsExtension() {
+				// a plugin's vendor may answer the streamed ask with one whole
+				// reply, which the plugin publishes as it came: read as the
+				// stream it stands for, as a reply asked whole is. Failed as
+				// "did not stream" it ended the request 409 at the execution
+				// fence, the plugin having accepted the operation
+				res = streamedWhole(to, res)
+			}
 			return res, to, err
 		}
 		if p.PassesErrors() {
@@ -14362,8 +14370,9 @@ func saidOverloaded(status int, msg string) bool {
 // passingSaid matches the words an agent that reads only an error's text
 // takes for a failure worth asking again (Pi's isRetryableError, #2372):
 // one of the usual statuses, a timeout, a rate limit, a busy or
-// unreachable server.
-var passingSaid = lazyre.New(`(?i)\b(429|500|502|503|504)\b|timed? ?out|rate.?limit|too many requests|overloaded|service.?unavailable|server.?error|internal.?error|connection.?(error|refused|reset)|retry your request|try your request again`)
+// unreachable server, or a final refusal that says its own rule: the
+// unpublished-inference answers come with X-Should-Retry: false.
+var passingSaid = lazyre.New(`(?i)\b(429|500|502|503|504)\b|timed? ?out|rate.?limit|too many requests|overloaded|service.?unavailable|server.?error|internal.?error|connection.?(error|refused|reset)|retry your request|try your request again|reply ended before any output`)
 
 // saysPassing is msg, an error sent in a stream whose status the agent
 // can no longer be told, with the status said in it when it is one a

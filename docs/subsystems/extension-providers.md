@@ -379,9 +379,25 @@ the following request reads the new account even in that case.
 
 A request that already captured a revoked account generation stays fenced:
 `RefreshedAccount` may follow only a proven refresh successor, never a manual
-replacement. Signing/preflight records a terminal selection failure on the
-existing `ExtensionAttempt`, so a stale local generation is returned as a
-non-retryable conflict rather than entering generic upstream outage patience.
+replacement. An execution that already reached its worker keeps publishing
+after a completed credential refresh, until the account's next refresh is
+claimed. Its events, result, `diagnostics.emit`, `network.proxy` and
+`request.recover` revalidate through `Manager.checkInvocationScope`
+([`manager.go`](../../internal/extension/manager.go)), and its `state.get` and
+`state.cas` through `checkInvocationGeneration`
+([`store.go`](../../internal/extension/store.go)); both follow that same proven
+successor, and the call keeps the state partition of the generation it left
+with. The other account-bound services keep the strict check and answer
+`host_error` under the old generation: `usage.invalidate`, `usage.append`,
+`catalog.read`, `component.call` and `process.*`. A manual replacement or a
+sign-out still ends it as uncertain, and work under the old generation is
+refused before dispatch (`TestWorkerProviderStreamSurvivesCompletedRefresh`,
+`TestStoreInvocationStateFollowsOnlyTheCompletedRefresh`,
+`TestRequestPolicyWorkerRecoversAfterCompletedRefresh`).
+Signing/preflight
+records a terminal selection failure on the existing `ExtensionAttempt`, so a
+stale local generation is returned as a non-retryable conflict rather than
+entering generic upstream outage patience.
 This is a not-started policy rejection, not a fabricated accepted/uncertain
 write receipt, and it cannot overwrite an earlier durable terminal outcome.
 The next request discovers a new binding and uses its current `Frame.Auth`.

@@ -175,6 +175,32 @@ func helperModule() sdk.Module {
 			if err := stream.Emit(ctx, "data", answer); err != nil {
 				return nil, err
 			}
+			if request.Model == "bounded-host-call" || request.Model == "chained-host-call" {
+				// A trailing host service under the handler's own deadline, the
+				// way a plugin reports its final diagnostic.
+				bounded, cancel := context.WithTimeout(ctx, trailingHostDeadline)
+				var value sdk.StateValue
+				_ = stream.HostCall(bounded, sdk.MethodStateGet, sdk.StateGetRequest{Key: "trailing"}, &value)
+				cancel()
+			}
+			if request.Model == "persist-state" || request.Model == "chained-host-call" {
+				// State written after the reply's output, the way devin
+				// records where a native reply came from. After a bounded
+				// service it is also the call's next service of that lane.
+				var value sdk.StateValue
+				if err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: "origins"}, &value); err != nil {
+					return nil, err
+				}
+				var swapped sdk.StateCASResult
+				if err := stream.HostCall(ctx, sdk.MethodStateCAS, sdk.StateCASRequest{
+					Key: "origins", Version: value.Version, Value: json.RawMessage(`"recorded"`),
+				}, &swapped); err != nil {
+					return nil, err
+				}
+				if !swapped.Swapped {
+					return nil, errors.New("fixture state write was refused")
+				}
+			}
 			return sdk.ExecuteResult{Outcome: "completed", Usage: &sdk.Usage{InputTokens: 3, OutputTokens: 4}}, nil
 		},
 		sdk.MethodProviderModels: func(context.Context, sdk.Call, *sdk.Stream) (any, error) {
@@ -631,6 +657,7 @@ func TestProviderCancellationPreservesQueuedWorkerResult(t *testing.T) {
 		{"uncertain", "fixture", "uncertain"},
 		{"not-started", "fixture", "not-started"},
 		{"inference handoff", sdk.InferenceHandoffCode, "uncertain"},
+		{"interrupted inference handoff", sdk.InferenceInterruptedHandoffCode, "uncertain"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			independent := &sdk.Error{Code: test.code, Outcome: test.outcome}
@@ -641,7 +668,7 @@ func TestProviderCancellationPreservesQueuedWorkerResult(t *testing.T) {
 				}
 				pending.frames <- sdk.Frame{Kind: "result", Error: independent}
 				reply, err := worker.providerReplyOnCancel(pending, eventAlreadyRead)
-				if test.outcome == "not-started" || test.code == sdk.InferenceHandoffCode {
+				if test.outcome == "not-started" || test.code == sdk.InferenceHandoffCode || test.code == sdk.InferenceInterruptedHandoffCode {
 					var fence *OutcomeError
 					if !errors.As(err, &fence) || fence.Outcome != "uncertain" {
 						t.Fatalf("unread event allowed replay: reply=%+v error=%v", reply, err)

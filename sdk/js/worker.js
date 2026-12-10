@@ -12,7 +12,7 @@ import { validateOwnCall, validateOutsideCallsRequest, validateOutsideCallsResul
 import { validateAccountTaskSchedule, validateAccountTaskCancel, accountTaskUsageAllowed, validateAccountTaskUsage } from "./account-tasks.js";
 import { validateDiagnostic } from "./diagnostics.js";
 import { validateCatalogRead } from "./catalog-projection.js";
-import { inferenceHandoffCode } from "./request-policy.js";
+import { inferenceHandoffCode, inferenceInterruptedHandoffCode } from "./request-policy.js";
 import { STORAGE_HOST_METHODS, STORAGE_METHODS } from "./storage-source.js";
 import { PROCESS_HOST_METHODS, processHostLane } from "./process.js";
 
@@ -527,7 +527,7 @@ export async function serve(module, { input = process.stdin, output = process.st
       } catch (error) {
         // An unawaited emit may still be queued in the writer when stopCall cancels it.
         if (call.method === "provider.execute" && call.params?.options?.inferenceHandoff === true &&
-            error instanceof SDKError && error.code === inferenceHandoffCode &&
+            error instanceof SDKError && (error.code === inferenceHandoffCode || error.code === inferenceInterruptedHandoffCode) &&
             (record.seq > 0 || controller.signal.aborted))
           error = new SDKError("uncertain", "Inference execution may have started", "uncertain");
         stopCall(record, error instanceof SDKError ? error : internal());

@@ -31,6 +31,9 @@ func main() {
 			if request.Protocol == "responses" {
 				return streamResponsesFixture(ctx, call, stream, request)
 			}
+			if request.Protocol == "anthropic" {
+				return streamMessagesFixture(ctx, call, stream, request)
+			}
 			bodyText := string(request.Body)
 			if manifest.ID == "opencode" && strings.Contains(bodyText, "project-fixture-") {
 				code := "project_required"
@@ -123,4 +126,55 @@ func streamResponsesFixture(ctx context.Context, call sdk.Call, stream *sdk.Stre
 		}
 	}
 	return sdk.ExecuteResult{Status: http.StatusOK, Outcome: "completed", Usage: &sdk.Usage{InputTokens: 13, OutputTokens: 6}}, nil
+}
+
+// streamMessagesFixture answers as a Messages API plugin whose vendor
+// streams (ZCode's): accepted, SSE headers, then Anthropic's events. For
+// "whole reply" the vendor answered one whole JSON message instead, which
+// the plugin publishes as it came.
+func streamMessagesFixture(ctx context.Context, call sdk.Call, stream *sdk.Stream, request sdk.ExecuteRequest) (any, error) {
+	const text = "sdk messages answer"
+	if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {
+		return nil, err
+	}
+	if strings.Contains(string(request.Body), "not a reply") {
+		// A 200 body that is no reply of the protocol's at all.
+		if err := stream.Emit(ctx, "headers", sdk.HeadersEvent{Status: http.StatusOK,
+			Headers: http.Header{"Content-Type": {"application/json"}}}); err != nil {
+			return nil, err
+		}
+		if err := stream.Emit(ctx, "data", []byte(`{"ok":true}`)); err != nil {
+			return nil, err
+		}
+		return sdk.ExecuteResult{Status: http.StatusOK, Outcome: "completed"}, nil
+	}
+	if strings.Contains(string(request.Body), "whole reply") {
+		if err := stream.Emit(ctx, "headers", sdk.HeadersEvent{Status: http.StatusOK,
+			Headers: http.Header{"Content-Type": {"application/json"}}}); err != nil {
+			return nil, err
+		}
+		message := fmt.Sprintf(`{"id":"msg_fixture","type":"message","role":"assistant","model":%q,"content":[{"type":"text","text":"%s"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":4}}`, request.Model, text)
+		if err := stream.Emit(ctx, "data", []byte(message)); err != nil {
+			return nil, err
+		}
+		return sdk.ExecuteResult{Status: http.StatusOK, Outcome: "completed", Usage: &sdk.Usage{InputTokens: 10, OutputTokens: 4}}, nil
+	}
+	if err := stream.Emit(ctx, "headers", sdk.HeadersEvent{Status: http.StatusOK,
+		Headers: http.Header{"Content-Type": {"text/event-stream"}}}); err != nil {
+		return nil, err
+	}
+	events := []string{
+		`event: message_start` + "\n" + fmt.Sprintf(`data: {"type":"message_start","message":{"id":"msg_fixture","type":"message","role":"assistant","model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}`, request.Model),
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + text + `"}}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}`,
+		`event: message_delta` + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}`,
+		`event: message_stop` + "\n" + `data: {"type":"message_stop"}`,
+	}
+	for _, event := range events {
+		if err := stream.Emit(ctx, "data", []byte(event+"\n\n")); err != nil {
+			return nil, err
+		}
+	}
+	return sdk.ExecuteResult{Status: http.StatusOK, Outcome: "completed", Usage: &sdk.Usage{InputTokens: 10, OutputTokens: 4}}, nil
 }

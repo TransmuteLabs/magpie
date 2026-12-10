@@ -1,5 +1,5 @@
 import { decideRequest, requestWithPolicy, refusedExecution, handoffExecution, inferenceTransportDeadline,
-  markInferenceTransportTimeout, inferenceTransportHandoff, type SDKError, type Capability, type ExecuteOptions,
+  markInferenceTransportTimeout, inferenceTransportHandoff, inferenceInterruptedHandoff, type SDKError, type Capability, type ExecuteOptions,
   type ExecuteRequest, type Stream, type RequestRecoveryRequest, type RequestRecoveryResult, type RequestPolicyHost } from "../index.js";
 declare const stream: Stream;
 declare const signal: AbortSignal;
@@ -12,9 +12,14 @@ const marked = markInferenceTransportTimeout(signal, undefined, new Error(), dea
 const report: SDKError | null = inferenceTransportHandoff(signal, execute.options, marked);
 void inferenceTransportHandoff(signal, selected, marked);
 void inferenceTransportHandoff(signal, legacy, marked);
+const interrupted: SDKError | null = inferenceInterruptedHandoff(signal, execute.options, 0);
+void inferenceInterruptedHandoff(signal, selected, 0);
+void inferenceInterruptedHandoff(signal, legacy, 0);
+// @ts-expect-error The relayed frame count is a number.
+void inferenceInterruptedHandoff(signal, selected, "0");
 // @ts-expect-error Handoff options on the typed caller must be boolean.
 const invalidGrant: ExecuteOptions = { ...selected, inferenceHandoff: "true" };
-void [capabilities, report, invalidGrant];
+void [capabilities, report, interrupted, invalidGrant];
 const refusal: RequestRecoveryRequest = {
   step:"asset",facts:{status:429,code:"pace",operation:"tool.call",phase:"response",complete:true},
   evidence:"",rules:[{id:"pace",status:[429],code:"pace",class:"transient-rate",scope:"account"}],

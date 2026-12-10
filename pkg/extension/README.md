@@ -793,6 +793,19 @@ this before emitting an execution event and only to inference without
 separately executed effects. Magpie keeps the first operation uncertain and
 owns fallback across eligible selections within its routing budget.
 
+The same executor can return `InferenceInterruptedHandoff(ctx, options, relayed)`
+when its granted inference reply ended before any output was relayed. Pass the
+number of execution events already emitted; the helper reports
+`inference_unpublished_interrupted` with outcome `uncertain` only when that
+count is zero. Return it before any execution event and only to inference
+without separately executed effects. Magpie hands it off as it hands off the
+timeout: the journal keeps the first execution uncertain, the host tries the
+next eligible selection within the same dispatch budget and never replays the
+interrupted one. A reply that published an event first keeps the `409`
+operation fence, a background job or a provider-owned conversation does not
+advance, and an exhausted route answers `502` with "Selected route's reply
+ended before any output was relayed".
+
 `DecideRequest` validates a granted retry before returning it: `Step` must
 match the exact valid named request, `Action` must be `wait`, and the request
 must carry complete response facts for `provider.execute`, `tool.call` or

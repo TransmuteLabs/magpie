@@ -148,6 +148,17 @@ func (s *Store) StateGet(scope sdk.Scope, key string) (VersionedValue, error) {
 }
 
 func (s *Store) StateGetContext(ctx context.Context, scope sdk.Scope, key string) (VersionedValue, error) {
+	return s.stateGet(ctx, scope, key, checkAccountGeneration)
+}
+
+// stateGetForInvocation reads for a call that has already reached its
+// worker, so a completed credential refresh during that call does not
+// revoke the state partition it left with.
+func (s *Store) stateGetForInvocation(ctx context.Context, scope sdk.Scope, key string) (VersionedValue, error) {
+	return s.stateGet(ctx, scope, key, checkInvocationGeneration)
+}
+
+func (s *Store) stateGet(ctx context.Context, scope sdk.Scope, key string, generation func(storeAccounts, sdk.Scope) error) (VersionedValue, error) {
 	var result VersionedValue
 	if !storeValidScope(scope) || !storeToken(key) {
 		return result, storeInvalid()
@@ -158,7 +169,7 @@ func (s *Store) StateGetContext(ctx context.Context, scope sdk.Scope, key string
 			if err != nil {
 				return err
 			}
-			if err := checkAccountGeneration(records, scope); err != nil {
+			if err := generation(records, scope); err != nil {
 				return err
 			}
 		}
@@ -177,6 +188,16 @@ func (s *Store) StateCAS(scope sdk.Scope, key string, expected uint64, value jso
 }
 
 func (s *Store) StateCASContext(ctx context.Context, scope sdk.Scope, key string, expected uint64, value json.RawMessage) (VersionedValue, error) {
+	return s.stateCAS(ctx, scope, key, expected, value, checkAccountGeneration)
+}
+
+// stateCASForInvocation writes for a call that has already reached its
+// worker, under the same account rule as stateGetForInvocation.
+func (s *Store) stateCASForInvocation(ctx context.Context, scope sdk.Scope, key string, expected uint64, value json.RawMessage) (VersionedValue, error) {
+	return s.stateCAS(ctx, scope, key, expected, value, checkInvocationGeneration)
+}
+
+func (s *Store) stateCAS(ctx context.Context, scope sdk.Scope, key string, expected uint64, value json.RawMessage, generation func(storeAccounts, sdk.Scope) error) (VersionedValue, error) {
 	var result VersionedValue
 	if !storeValidScope(scope) || !storeToken(key) {
 		return result, storeInvalid()
@@ -185,7 +206,7 @@ func (s *Store) StateCASContext(ctx context.Context, scope sdk.Scope, key string
 		return result, storeError("invalid_state", "Extension state must be bounded JSON.")
 	}
 	err := s.withStoreContext(ctx, scope.Plugin, func(root *os.Root) error {
-		if err := storeCheckGeneration(root, scope); err != nil {
+		if err := storeCheckGeneration(root, scope, generation); err != nil {
 			return err
 		}
 		var err error
@@ -766,13 +787,26 @@ func storeDecodeAccounts(data []byte, plugin string) (storeAccounts, error) {
 	return records, nil
 }
 
-func storeCheckGeneration(root *os.Root, scope sdk.Scope) error {
+func storeCheckGeneration(root *os.Root, scope sdk.Scope, generation func(storeAccounts, sdk.Scope) error) error {
 	if scope.Account == "" {
 		return nil
 	}
 	records, err := storeReadAccounts(root, scope.Plugin)
 	if err != nil {
 		return err
+	}
+	return generation(records, scope)
+}
+
+// checkInvocationGeneration accepts the generation a call left with and the
+// one a completed credential refresh moved the same account to. State is
+// partitioned by generation, so a call that outlives its refresh keeps its
+// own partition. Every other change keeps the strict answer.
+func checkInvocationGeneration(records storeAccounts, scope sdk.Scope) error {
+	for _, record := range records.Accounts {
+		if record.Provider == scope.Provider && record.ID == scope.Account && refreshSuccessor(record, scope) {
+			return nil
+		}
 	}
 	return checkAccountGeneration(records, scope)
 }

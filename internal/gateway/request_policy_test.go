@@ -62,6 +62,49 @@ func TestSharedPolicyGatewayDisable(t *testing.T) {
 	}
 }
 
+// Both unpublished-inference rules hand the request to the next eligible
+// selection without waiting on the selected route or spending its retry
+// budget. Each decision, status and message names the rule that was reported.
+func TestInferenceHandoffFinalPolicyNamesTheReportedRule(t *testing.T) {
+	for _, test := range []struct {
+		name, rule, reason, message string
+		status                      int
+	}{
+		{"timeout", sdk.InferenceHandoffCode, "unpublished-inference-timeout", "Selected route timed out waiting for inference", http.StatusGatewayTimeout},
+		{"interrupted", sdk.InferenceInterruptedHandoffCode, "unpublished-inference-interrupted", "Selected route's reply ended before any output was relayed", http.StatusBadGateway},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			budget := 1
+			ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &budget}})
+			selected := candidateOf(provider.Provider{ID: "fixture"}, "free")
+			refusal := &requestpolicy.Refusal{
+				Classification: requestpolicy.Classification{Class: requestpolicy.Outage, Scope: "request", Rule: test.rule},
+				Step:           "inference", Status: test.status, InferenceHandoff: true,
+			}
+			for _, hasNext := range []bool{true, false} {
+				decision := resolveFinalPolicy(ctx, selected, refusal, hasNext, func(context.Context, time.Duration) error {
+					t.Fatal("an unpublished-inference handoff waited on the selected route")
+					return nil
+				})
+				want, reason := requestpolicy.ActionNext, test.reason
+				if !hasNext {
+					want, reason = requestpolicy.ActionTerminal, noEligiblePolicyAccount
+				}
+				if decision.Action != want || decision.Reason != reason || decision.Class != requestpolicy.Outage ||
+					decision.Scope != "request" || decision.Rule != test.rule || decision.Retry || decision.Delay != 0 {
+					t.Fatalf("hasNext=%v decision=%+v", hasNext, decision)
+				}
+			}
+			if total, _ := requestpolicy.FromContext(ctx).Counts("fixture"); total != 0 {
+				t.Fatal("the handoff spent the selected route's retry budget", total)
+			}
+			if policyStatus(refusal) != test.status || finalPolicyMessage(refusal) != test.message {
+				t.Fatalf("status=%d message=%q", policyStatus(refusal), finalPolicyMessage(refusal))
+			}
+		})
+	}
+}
+
 func TestSharedPolicyShortWaitBeyondDeadlineUsesReadySibling(t *testing.T) {
 	shortWait, maxDelay := 45000, 60000
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

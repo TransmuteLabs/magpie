@@ -58,7 +58,7 @@ func (s *Store) reserveCheckin(ctx context.Context, scope sdk.Scope, day string)
 		return selected, false, storeInvalid()
 	}
 	err := s.withStoreContext(ctx, scope.Plugin, func(root *os.Root) error {
-		if err := storeCheckGeneration(root, scope); err != nil {
+		if err := storeCheckGeneration(root, scope, checkAccountGeneration); err != nil {
 			return err
 		}
 		dir, err := storeDirectory(root, "checkins")

@@ -534,6 +534,22 @@ finishing. Ordinary execution, native response encoding and operation control
 have separate admission credits. A provider stream cannot consume the credits
 needed to encode its own output.
 
+A host service may outlive the moment its caller's runtime gave it up. The
+Go runtime returns from a service at the caller's own deadline while the host
+is still running it, which is how plugins report a diagnostic under a bounded
+wait. The reply is accepted and the service's reply is dropped
+([`read`](../../internal/extension/client.go),
+`TestWorkerReplyOutlivesAbandonedHostCall`). The call's next service of the
+same lane waits for that one, and the abandoned one is stopped, so the next
+does not wait out its delay too
+([`dispatchHost`](../../internal/extension/client.go),
+`TestWorkerServesHostServiceAfterAnAbandonedOne`). A service that had to
+wait starts only while its caller still waits for it: one whose turn comes
+after the caller's reply, or after its own deadline, never runs. The caller
+waits for its services before it returns, and a service still waiting on the
+host store is canceled with its caller, so a trailing diagnostic is best
+effort. A result behind an unacknowledged stream event still stops the worker.
+
 Cancellation reaches component contexts. While a canceled call drains, the
 host discards an in-flight callback with its matching authority. Invalid
 callback frames still stop the worker. Exec/Bun processes can be retired

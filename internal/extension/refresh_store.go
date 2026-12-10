@@ -82,6 +82,18 @@ func refreshReceipt(account storeAccount, scope sdk.Scope) (*sdk.AuthResult, err
 	return nil, nil
 }
 
+// refreshSuccessor reports that a completed credential refresh moved the
+// account from the call's generation to the generation it still has. It is
+// the same proof readRefreshedAccount asks for, answered from records the
+// caller already holds.
+func refreshSuccessor(account storeAccount, scope sdk.Scope) bool {
+	if account.Deleted || account.Generation != scope.Generation+1 {
+		return false
+	}
+	receipt, err := refreshReceipt(account, scope)
+	return err == nil && receipt != nil && receipt.ExpiresAt == account.ExpiresAt
+}
+
 func (s *Store) refreshStatus(scope sdk.Scope) (*sdk.AuthResult, error) {
 	return s.refreshStatusContext(context.Background(), scope)
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { requestWithPolicy, decideRequest, refusedExecution, handoffExecution, validateManifest,
   inferenceTransportDeadline, inferenceTransportHandoff, markInferenceTransportTimeout } from "../index.js";
+import * as sdk from "../index.js";
 import { harness, manifest, moduleFor } from "./helpers.js";
 
 function inferenceManifest(capability = "request-inference-transport-handoff") {
@@ -73,6 +74,69 @@ test("inference transport handoff verifies the exact expiry of the selected tran
   assert.equal(inferenceTransportHandoff(parent.signal, { inferenceHandoff: true }, marked)?.outcome, "uncertain");
   parent.abort();
   assert.equal(mark(deadline.reason, deadline), deadline.reason);
+});
+
+test("inference interrupted handoff requires a live grant and no relayed output", () => {
+  const { inferenceInterruptedHandoff } = sdk;
+  assert.equal(typeof inferenceInterruptedHandoff, "function");
+  const controller = new AbortController(), { signal } = controller;
+  const grant = { inferenceHandoff: true };
+  const report = inferenceInterruptedHandoff(signal, grant, 0);
+  assert.equal(report.code, "inference_unpublished_interrupted");
+  assert.equal(report.outcome, "uncertain");
+  assert.equal(report.message, "inference reply ended before any output was relayed");
+  for (const options of [undefined, {}, { freeInferenceHandoff: true }, { inferenceHandoff: false }, { inferenceHandoff: "true" }])
+    assert.equal(inferenceInterruptedHandoff(signal, options, 0), null);
+  for (const relayed of [1, -1, "0", 0.5, null, undefined, NaN])
+    assert.equal(inferenceInterruptedHandoff(signal, grant, relayed), null);
+  assert.equal(inferenceInterruptedHandoff(undefined, grant, 0), null);
+  controller.abort();
+  assert.equal(inferenceInterruptedHandoff(signal, grant, 0), null);
+});
+
+test("inference interrupted handoff returns one uncertain worker result and fences attempted output", async () => {
+  const { inferenceInterruptedHandoff } = sdk;
+  assert.equal(typeof inferenceInterruptedHandoff, "function");
+  let attempts = 0;
+  const ended = new Error("private reply ended");
+  const worker = harness({ manifest: inferenceManifest(), handlers: {
+    async "provider.execute"(ctx, call, stream) {
+      attempts++;
+      let relayed = 0;
+      if (call.id === "pending") void stream.emit("flush");
+      if (call.id === "relayed") {
+        await stream.emit("accepted", { operationId: call.scope.operation });
+        relayed = 1;
+      }
+      throw inferenceInterruptedHandoff(ctx.signal, call.params.options, relayed) ?? ended;
+    },
+  } });
+  try {
+    worker.send({ kind: "call", id: "configure", method: "component.configure",
+      params: { component: "primary", instance: "instance", contract: {}, config: { version: "1", values: {} } } });
+    assert.equal((await worker.received.next()).error, undefined);
+    for (const id of ["unpublished", "relayed", "pending", "legacy-only"]) {
+      worker.send({ kind: "call", id, method: "provider.execute", scope: { plugin: "fixture", provider: "vendor", operation: id },
+        params: { model: "chosen", protocol: "chat", options: id === "legacy-only" ? { freeInferenceHandoff: true } : { inferenceHandoff: true } } });
+      let reply = await worker.received.next();
+      if (id === "relayed" || id === "pending") {
+        assert.equal(reply.event, id === "relayed" ? "accepted" : "flush");
+        if (id === "relayed") worker.send({ kind: "ack", id, seq: reply.seq });
+        reply = await worker.received.next();
+      }
+      assert.equal(reply.kind, "result");
+      assert.equal(reply.id, id);
+      if (id === "unpublished") assert.deepEqual(reply.error, {
+        code: "inference_unpublished_interrupted", message: "inference reply ended before any output was relayed", outcome: "uncertain",
+      });
+      else if (id === "relayed" || id === "legacy-only") assert.equal(reply.error.code, "internal");
+      else {
+        assert.equal(reply.error.code, "uncertain");
+        assert.equal(reply.error.outcome, "uncertain");
+      }
+    }
+    assert.equal(attempts, 4);
+  } finally { await worker.close(); }
 });
 
 test("inference transport handoff returns one uncertain worker result and fences attempted output", async () => {

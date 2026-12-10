@@ -58,7 +58,10 @@ func (binding *extensionAccount) permitsFreeInferenceHandoff(ctx context.Context
 func (binding *extensionAccount) inferenceHandoff(ctx context.Context, scope sdk.Scope, model string, options sdk.ExecuteOptions, err error) *requestpolicy.Refusal {
 	var rpc *sdk.Error
 	attempt := extensionAttemptOf(ctx)
-	if attempt == nil || ctx.Err() != nil || !errors.As(err, &rpc) || rpc.Code != sdk.InferenceHandoffCode ||
+	// A transport timeout and a reply cut before its first output are the two
+	// unpublished-inference rules an adapter may report.
+	if attempt == nil || ctx.Err() != nil || !errors.As(err, &rpc) ||
+		!(rpc.Code == sdk.InferenceHandoffCode || rpc.Code == sdk.InferenceInterruptedHandoffCode) ||
 		rpc.Outcome != "uncertain" || binding.checkSelected(ctx, true) != nil {
 		return nil
 	}
@@ -71,14 +74,33 @@ func (binding *extensionAccount) inferenceHandoff(ctx context.Context, scope sdk
 		return nil
 	}
 	refusal := &requestpolicy.Refusal{
-		Classification: requestpolicy.Classification{Class: requestpolicy.Outage, Scope: "request", Rule: sdk.InferenceHandoffCode},
+		Classification: requestpolicy.Classification{Class: requestpolicy.Outage, Scope: "request", Rule: rpc.Code},
 		Step:           "inference", Module: scope.Plugin, Provider: scope.Provider, Account: scope.Account,
 		Generation: scope.Generation, Operation: scope.Operation, Attempt: scope.Attempt, Model: model,
-		Status: http.StatusGatewayTimeout, InferenceHandoff: true, ObservedAt: time.Now(),
+		Status: inferenceHandoffStatus(rpc.Code), InferenceHandoff: true, ObservedAt: time.Now(),
 		SharedInferenceOperation: options.RequestID != "",
 	}
 	attempt.refusal = refusal
 	return refusal
+}
+
+// inferenceHandoffStatus answers the client status of an unpublished-inference
+// handoff. A transport that never answered is a gateway timeout; a reply that
+// was cut before its first output is a bad gateway.
+func inferenceHandoffStatus(rule string) int {
+	if rule == sdk.InferenceHandoffCode {
+		return http.StatusGatewayTimeout
+	}
+	return http.StatusBadGateway
+}
+
+// inferenceHandoffMessage names the unpublished-inference rule the adapter
+// reported.
+func inferenceHandoffMessage(rule string) string {
+	if rule == sdk.InferenceInterruptedHandoffCode {
+		return "Selected route's reply ended before any output was relayed"
+	}
+	return "Selected route timed out waiting for inference"
 }
 
 func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope sdk.Scope, model string, result sdk.ExecuteResult, raw json.RawMessage, published bool, config sdk.ConfigSnapshot) (*requestpolicy.Refusal, error) {
@@ -182,7 +204,7 @@ func refusalResponseBody(refusal *requestpolicy.Refusal) []byte {
 		message = "Selected route exhausted local admission capacity"
 	}
 	if refusal.InferenceHandoff {
-		message = "Selected route timed out waiting for inference"
+		message = inferenceHandoffMessage(refusal.Rule)
 	}
 	body, _ := json.Marshal(map[string]any{"error": map[string]string{"type": string(refusal.Class), "code": refusal.Rule, "message": message}})
 	return body

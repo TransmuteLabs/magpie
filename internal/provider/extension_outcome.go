@@ -85,9 +85,7 @@ func (attempt *ExtensionAttempt) CompletedFor(p Provider) bool {
 	}
 	attempt.mu.Lock()
 	defer attempt.mu.Unlock()
-	return attempt.dispatchCompleted && attempt.err == nil && attempt.scope.Plugin == scope.Plugin &&
-		attempt.scope.Provider == scope.Provider && attempt.scope.Account == scope.Account &&
-		attempt.scope.Generation == scope.Generation
+	return attempt.dispatchCompleted && attempt.err == nil && attempt.ofScope(scope)
 }
 
 func (attempt *ExtensionAttempt) UsageFor(p Provider) *sdk.Usage {
@@ -100,11 +98,20 @@ func (attempt *ExtensionAttempt) UsageFor(p Provider) *sdk.Usage {
 	}
 	attempt.mu.Lock()
 	defer attempt.mu.Unlock()
-	if attempt.usage == nil || attempt.scope.Plugin != scope.Plugin || attempt.scope.Provider != scope.Provider ||
-		attempt.scope.Account != scope.Account || attempt.scope.Generation != scope.Generation {
+	if attempt.usage == nil || !attempt.ofScope(scope) {
 		return nil
 	}
 	return attempt.usage.Clone()
+}
+
+// ofScope says the execution belongs to the plugin, provider and account the
+// provider serves now. That account may be ahead of the generation the
+// execution left with: a completed credential refresh moves it there while
+// an execution is still running, and a later request already selects by the
+// new generation. It is never behind it.
+func (attempt *ExtensionAttempt) ofScope(scope sdk.Scope) bool {
+	return attempt.scope.Plugin == scope.Plugin && attempt.scope.Provider == scope.Provider &&
+		attempt.scope.Account == scope.Account && attempt.scope.Generation <= scope.Generation
 }
 
 func (attempt *ExtensionAttempt) Operation() (string, string) {

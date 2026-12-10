@@ -99,4 +99,16 @@ func TestExtensionAttemptUsageMatchesSelectedScope(test *testing.T) {
 			}
 		})
 	}
+	// A completed credential refresh moves the provider to the account's next
+	// generation while this execution is still the one that answered.
+	extensionBegin(ctx, scope)
+	extensionUsage(ctx, &sdk.Usage{InputTokens: 64})
+	selected.Account.extension.generation.Store(scope.Generation + 1)
+	if used := view.UsageFor(selected); used == nil || used.InputTokens != 64 {
+		test.Fatalf("the refreshed provider lost its execution's usage: %+v", used)
+	}
+	extensionCompleted(ctx)
+	if !attempt.CompletedFor(selected) {
+		test.Fatal("the refreshed provider lost its execution's completion")
+	}
 }
