@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	extensionhost "github.com/yetone/magpie/internal/extension"
@@ -117,13 +118,17 @@ func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope 
 		if err != nil {
 			return nil, err
 		}
-		classification = selectedPolicy.ClassifyVendor(final.Facts, final.Rules)
+		classification, err = final.ClassifyResponse(selectedPolicy, result.Usage)
+		if err != nil {
+			return nil, err
+		}
 	}
 	observed := time.Now()
-	refusal := &requestpolicy.Refusal{Classification: classification, Step: final.Step, Module: scope.Plugin, Provider: scope.Provider, Account: scope.Account, Generation: scope.Generation, Operation: scope.Operation, Attempt: scope.Attempt, Status: result.Status, Model: model, ObservedAt: observed,
+	refusal := &requestpolicy.Refusal{Classification: classification, Step: final.Step, Module: scope.Plugin, Provider: scope.Provider, Account: scope.Account, Generation: scope.Generation, Operation: scope.Operation, Attempt: scope.Attempt, Status: result.Status, Model: model, SentModel: extensionSentModel(result.SentModel), ObservedAt: observed,
 		Handoff:  handoff,
 		Windows:  final.Windows,
 		NoEffect: final.Evidence == "rejected-before-effect" && final.Facts.Complete && final.Facts.Validate() == nil && classification.Class != requestpolicy.Unknown && classification.Scope != "unknown"}
+	refusal.WireModelLookup = refusal.RefusesModel() && result.WireModelLookup && refusal.SentModel != "" && binding.manifest.Contract.Has(sdk.ModelDiscovery)
 	if !handoff && final.Facts.Complete && final.Facts.Validate() == nil {
 		refusal.Observation = requestpolicy.ObserveResponse(final.Facts.Status, final.Facts.Code, final.Facts.Type)
 	}
@@ -141,6 +146,7 @@ func (binding *extensionAccount) finalRequestRefusal(ctx context.Context, scope 
 	attempt := extensionAttemptOf(ctx)
 	if attempt != nil {
 		attempt.mu.Lock()
+		refusal.SharedInferenceOperation = attempt.native.operation != ""
 		attempt.refusal = refusal
 		attempt.mu.Unlock()
 	}
@@ -235,3 +241,90 @@ func FinalRequestRefusal(ctx context.Context) *requestpolicy.Refusal {
 	return extensionAttemptOf(ctx).FinalRefusal()
 }
 func ClearFinalRequestRefusal(ctx context.Context) { extensionAttemptOf(ctx).ClearFinalRefusal() }
+
+type refusedWireModelsKey struct{}
+type refusedWireModels struct {
+	refusals []requestpolicy.Refusal
+	policy   requestpolicy.Policy
+}
+
+// WithRefusedWireModels leaves dispatch admission to the selected SDK transport.
+func WithRefusedWireModels(ctx context.Context, refused []requestpolicy.Refusal, policy requestpolicy.Policy) context.Context {
+	return context.WithValue(ctx, refusedWireModelsKey{}, refusedWireModels{refusals: refused, policy: policy})
+}
+
+// A lookup belongs to the prepared account and uses only the effort controls
+// from its actual outgoing body. In particular, discovery receives no prompt.
+func (binding *extensionAccount) lookupAllowedWireModel(ctx context.Context, refused []requestpolicy.Refusal, model, protocol string, body []byte) (string, *requestpolicy.Refusal) {
+	latest := refused[len(refused)-1]
+	if latest.Module != binding.scope.Plugin || latest.Provider != binding.scope.Provider {
+		return "", nil
+	}
+	controls := wireModelControls(protocol, body)
+	query := sdk.ModelsRequest{LookupWireModel: &sdk.WireModelLookup{Model: model, Protocol: protocol, Controls: controls}}
+	var result struct {
+		WireModel string `json:"wireModel"`
+	}
+	if len(controls) > 0 {
+		lookup, err := extensionNetworkContext(ctx, binding.scope)
+		if err == nil {
+			raw, err := binding.host.Call(extensionhost.WithModelLookupSelection(lookup), binding.scope.Plugin, sdk.MethodProviderModels, binding.scope, query, nil)
+			if err == nil && json.Unmarshal(raw, &result) == nil && extensionSentModel(result.WireModel) != "" {
+				for _, prior := range refused {
+					if prior.Module == latest.Module && prior.Provider == latest.Provider && prior.SentModel == result.WireModel {
+						prior.WireModelSkipped = true
+						return "", &prior
+					}
+				}
+				return result.WireModel, nil
+			}
+		}
+	}
+	// An unresolved sibling cannot use the last permit ahead of a known alternative.
+	latest.WireModelSkipped = true
+	return "", &latest
+}
+
+func wireModelControls(protocol string, body []byte) json.RawMessage {
+	// Decode each protocol separately so a field unrelated to its resolver
+	// cannot change model selection or enter the discovery request.
+	if protocol == "chat" {
+		var controls struct {
+			Effort string `json:"reasoning_effort,omitempty"`
+		}
+		if json.Unmarshal(body, &controls) != nil {
+			return nil
+		}
+		raw, _ := json.Marshal(controls)
+		return raw
+	}
+	if protocol != "anthropic" {
+		return nil
+	}
+	type effort struct {
+		Effort string `json:"effort,omitempty"`
+	}
+	type turn struct {
+		Role         string  `json:"role"`
+		OutputConfig *effort `json:"output_config,omitempty"`
+	}
+	var controls struct {
+		Thinking *struct {
+			Type   string  `json:"type"`
+			Budget *uint64 `json:"budget_tokens,omitempty"`
+		} `json:"thinking,omitempty"`
+		OutputConfig *effort `json:"output_config,omitempty"`
+		Messages     []turn  `json:"messages,omitempty"`
+	}
+	if json.Unmarshal(body, &controls) != nil {
+		return nil
+	}
+	controls.Messages = slices.DeleteFunc(controls.Messages, func(t turn) bool { return t.OutputConfig == nil })
+	for _, turn := range controls.Messages {
+		if turn.Role != "system" {
+			return nil
+		}
+	}
+	raw, _ := json.Marshal(controls)
+	return raw
+}

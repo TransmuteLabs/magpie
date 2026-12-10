@@ -737,7 +737,19 @@ func (m *Manager) CallModuleRead(ctx context.Context, scope sdk.Scope, revision,
 	return m.Call(ctx, scope.Plugin, sdk.MethodModuleCall, scope, request, nil)
 }
 
+type modelLookupSelectionKey struct{}
+
+// WithModelLookupSelection pins a refusal-time model lookup to its prepared
+// execution, including when a native request already holds a worker lease.
+func WithModelLookupSelection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, modelLookupSelectionKey{}, providerExecuteSelection(ctx, sdk.MethodProviderExecute))
+}
+
 func callGenerationSelection(ctx context.Context, method string) *expectedGeneration {
+	if method == sdk.MethodProviderModels {
+		selected, _ := ctx.Value(modelLookupSelectionKey{}).(*expectedGeneration)
+		return selected
+	}
 	if method == sdk.MethodModuleCall {
 		selected, _ := ctx.Value(moduleReadSelectionKey{}).(*expectedGeneration)
 		return selected
@@ -1481,7 +1493,10 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		}
 	}
 	admit := m.subscriptionAdmission(ctx, manifest, method, scope, authMutation)
-	if method == sdk.MethodProviderExecute && (manifest.Contract.Version.Minor >= 1 || expected != nil || scope.Account != "") {
+	// A refusal-time lookup uses the candidate's credentials. Recheck its
+	// prepared selection and current login policy at the worker send boundary.
+	guardedLookup := method == sdk.MethodProviderModels && expected != nil
+	if guardedLookup || method == sdk.MethodProviderExecute && (manifest.Contract.Version.Minor >= 1 || expected != nil || scope.Account != "") {
 		admit = l.providerExecuteAdmission(scope, expected != nil, admit)
 	}
 	if effect && scope.Provider != "" && manifest.Contract.Version.Minor >= 8 && manifest.Contract.Has(sdk.UsageReporter) &&
@@ -1558,7 +1573,7 @@ func (l *Lease) callSelected(ctx context.Context, method string, scope sdk.Scope
 		}
 		if method != sdk.MethodModuleCall && !sdk.IsGatewayMethod(method) && err == nil && json.Unmarshal(result, &declared) == nil {
 			if method == sdk.MethodProviderExecute && len(declared.Refusal) > 0 && !bytes.Equal(declared.Refusal, []byte("null")) {
-				err = checkFinalExecutionRefusal(ctx, manifest, result)
+				err = m.checkFinalExecutionRefusal(ctx, manifest, result)
 			}
 			switch declared.Outcome {
 			case "accepted", "uncertain":

@@ -289,6 +289,46 @@ func nextPolicyCandidate(ctx context.Context, candidates []candidate, start int)
 	return -1
 }
 
+// refusedSelection matches the same provider/model across accounts, protocols
+// and configured upstream names. A native inbound request ID also names one
+// journal operation across the models of its selected SDK account.
+func refusedSelection(selected candidate, refusal *requestpolicy.Refusal, wires map[string]string) func(candidate) bool {
+	model := selected.p.OwnModelID(selected.model)
+	matches := func(id string) bool {
+		return id != "" && (id == model || id == refusal.Model || id == refusal.SentModel)
+	}
+	return func(next candidate) bool {
+		if refusal.SharedInferenceOperation {
+			scope, ok := next.p.ExtensionScope()
+			if ok && scope.Plugin == refusal.Module && scope.Provider == refusal.Provider && scope.Account == refusal.Account {
+				return true
+			}
+		}
+		return next.p.ID == selected.p.ID && (matches(next.p.OwnModelID(next.model)) ||
+			matches(provider.UpstreamNameIn(wires, next.p.ID, next.model)))
+	}
+}
+
+// Keep any deferred trace rows paired with the candidates as elsewhereWeighed does.
+func withoutRefusedCandidates(candidates []candidate, weights []Weighed, blocked func(candidate) bool) ([]candidate, []Weighed) {
+	var left []candidate
+	var rows []Weighed
+	paired := len(candidates) == len(weights)
+	for i, c := range candidates {
+		if blocked(c) {
+			continue
+		}
+		left = append(left, c)
+		if paired {
+			rows = append(rows, weights[i])
+		}
+	}
+	if !paired {
+		rows = weights
+	}
+	return left, rows
+}
+
 func policyStatus(refusal *requestpolicy.Refusal) int {
 	if refusal.Status >= 400 {
 		return refusal.Status
@@ -310,6 +350,14 @@ const noEligiblePolicyAccount = "no-eligible-account"
 // resolveFinalPolicy consumes only a final refusal published by the provider
 // bridge. Callback diagnostics never enter routing or availability decisions.
 func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *requestpolicy.Refusal, hasNext bool, wait func(context.Context, time.Duration) error) requestpolicy.Decision {
+	return resolveFinalRoute(ctx, selected, refusal, finalPolicyRoutes{next: hasNext}, wait)
+}
+
+// A different model is an option only after the conversation router has removed
+// the refusing selection and checked the destination's dispatch budget.
+type finalPolicyRoutes struct{ next, differentModel bool }
+
+func resolveFinalRoute(ctx context.Context, selected candidate, refusal *requestpolicy.Refusal, routes finalPolicyRoutes, wait func(context.Context, time.Duration) error) requestpolicy.Decision {
 	budget := requestpolicy.FromContext(ctx)
 	terminal := requestpolicy.Decision{Classification: refusal.Classification, Action: requestpolicy.ActionTerminal, Reason: "policy-unavailable", NextAllowed: refusal.NextAllowed}
 	if budget == nil || provider.ExtensionOutcome(ctx, true) != nil {
@@ -348,6 +396,9 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 		if refusal.Rule == sdk.InferenceInterruptedHandoffCode {
 			decision.Reason = "unpublished-inference-interrupted"
 		}
+	} else if refusal.RefusesModel() && routes.differentModel {
+		decision.Action = requestpolicy.ActionNext
+		decision.Reason = "selected-model-refused"
 	} else if refusal.Handoff {
 		if refusal.NoEffect {
 			decision.Action = requestpolicy.ActionNext
@@ -377,7 +428,7 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 			decision.Retry = false
 			decision.Action = requestpolicy.ActionTerminal
 			decision.Reason = "budget-exhausted"
-			if hasNext {
+			if routes.next {
 				decision.Action = requestpolicy.ActionNext
 				decision.Reason = "wait-budget-exceeded"
 			}
@@ -392,7 +443,7 @@ func resolveFinalPolicy(ctx context.Context, selected candidate, refusal *reques
 			}
 		}
 	}
-	if decision.Action == requestpolicy.ActionNext && !hasNext {
+	if decision.Action == requestpolicy.ActionNext && !routes.next {
 		decision.Action = requestpolicy.ActionTerminal
 		decision.Reason = noEligiblePolicyAccount
 	}

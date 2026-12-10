@@ -37,7 +37,7 @@ func main(){
  sdk.MethodProviderExecute:func(ctx context.Context,call sdk.Call,stream *sdk.Stream)(any,error){
   var request sdk.ExecuteRequest;if err:=json.Unmarshal(call.Params,&request);err!=nil{return nil,err}
   var auth struct{URL string};if err:=json.Unmarshal(call.Auth,&auth);err!=nil{return nil,err}
-  body,_:=json.Marshal(map[string]any{"account":call.Scope.Account,"generation":call.Scope.Generation,"model":request.Model,"operation":call.Scope.Operation,"protocol":request.Protocol,"body":request.Body})
+  body,_:=json.Marshal(map[string]any{"account":call.Scope.Account,"generation":call.Scope.Generation,"model":request.Model,"operation":call.Scope.Operation,"protocol":request.Protocol,"body":request.Body,"options":request.Options})
   req,_:=http.NewRequestWithContext(ctx,"POST",auth.URL,bytes.NewReader(body));res,err:=http.DefaultClient.Do(req);if err!=nil{return nil,err}
   raw,err:=io.ReadAll(res.Body);res.Body.Close();if err!=nil{return nil,err}
   var reply map[string]any;if err:=json.Unmarshal(raw,&reply);err!=nil{return nil,err}
@@ -127,6 +127,19 @@ func main(){
   return sdk.ExecuteResult{Status:200,Outcome:"completed",Usage:usage},nil
  }}}
  if manifest.Contract.Has(sdk.ModelDiscovery){module.Handlers[sdk.MethodProviderModels]=func(ctx context.Context,call sdk.Call,_ *sdk.Stream)(any,error){
+  var query sdk.ModelsRequest;json.Unmarshal(call.Params,&query)
+  if q:=query.LookupWireModel;q!=nil {
+   wire:=q.Model
+   if call.Scope.Account!="bob" || q.Protocol!="chat" {return nil,&sdk.Error{Code:"invalid_params",Message:"wrong lookup binding"}}
+   if wire=="paused-probe" {
+    var auth struct{URL string};if err:=json.Unmarshal(call.Auth,&auth);err!=nil{return nil,err}
+    req,_:=http.NewRequestWithContext(ctx,"POST",auth.URL+"?lookup="+call.Scope.Account,nil);res,err:=http.DefaultClient.Do(req);if err!=nil{return nil,err};res.Body.Close()
+   }
+   if wire=="unresolved" {return nil,&sdk.Error{Code:"invalid_params",Message:"model absent from account catalog"}}
+   var controls map[string]string; if err:=json.Unmarshal(q.Controls,&controls);err!=nil{return nil,err}
+   if wire=="swe-2" {switch controls["reasoning_effort"] {case "low":wire="swe-2-low";case "high", "":wire="swe-2-high";default:return nil,&sdk.Error{Code:"invalid_params",Message:"unexpected effort"}}}
+   return map[string]string{"wireModel":wire},nil
+  }
   if manifest.ID!="fixture.codex-etag" {return sdk.ModelsResult{Models:manifest.Providers[0].Models},nil}
   var auth struct{URL string};if err:=json.Unmarshal(call.Auth,&auth);err!=nil{return nil,err}
   request,err:=http.NewRequestWithContext(ctx,"POST",auth.URL,nil);if err!=nil{return nil,err}

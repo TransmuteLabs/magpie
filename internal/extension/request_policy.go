@@ -72,25 +72,81 @@ type ExecutionRefusal struct {
 	Windows  []requestpolicy.Window `json:"windows"`
 }
 
-func checkFinalExecutionRefusal(ctx context.Context, manifest sdk.Manifest, raw json.RawMessage) error {
+func (m *Manager) checkFinalExecutionRefusal(ctx context.Context, manifest sdk.Manifest, raw json.RawMessage) error {
 	var result sdk.ExecuteResult
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return errors.New("invalid final execution result")
 	}
 	var model string
 	var published bool
-	if invocation, ok := ctx.Value(requestPolicyKey{}).(*requestPolicyInvocation); ok {
+	invocation, _ := ctx.Value(requestPolicyKey{}).(*requestPolicyInvocation)
+	if invocation != nil {
 		invocation.mu.Lock()
 		model, published = invocation.model, invocation.output
 		invocation.mu.Unlock()
 	}
-	_, err := DecodeFinalExecutionRefusal(manifest, result, raw, model, published)
+	final, err := DecodeFinalExecutionRefusal(manifest, result, raw, model, published)
+	if err != nil || final == nil || final.Evidence != "rejected-before-effect" || !modelRefusalHasEffect(result.Usage) {
+		return err
+	}
+	// Resolve the same public provider and wire-model override used at dispatch.
+	// A transferred subscription is pinned to its owner revision for this call.
+	if invocation == nil {
+		return errors.New("metered final refusal requires its selected execution")
+	}
+	var owners []SubscriptionOwner
+	if revision, _ := SubscriptionOwnerRevision(ctx); revision != "" {
+		owners, err = m.store.SubscriptionOwners(ctx)
+		if err != nil {
+			return err
+		}
+		if err := checkSubscriptionOwner(ctx, invocation.scope, owners); err != nil {
+			return err
+		}
+	}
+	provider := ResolveSubscriptionLogin(owners, invocation.scope).Provider
+	policy, err := requestpolicy.FromContext(ctx).PolicyFor(provider, model, "", requestpolicy.Defaults())
+	if err != nil {
+		return err
+	}
+	_, err = final.ClassifyResponse(policy, result.Usage)
 	return err
 }
 
+// ClassifyResponse applies the selected response policy before the journal or
+// provider bridge can publish a model refusal as a no-effect execution.
+func (final *ExecutionRefusal) ClassifyResponse(policy requestpolicy.Policy, usage *sdk.Usage) (requestpolicy.Classification, error) {
+	class := policy.ClassifyVendor(final.Facts, final.Rules)
+	if class.Class == requestpolicy.Request && class.Scope == "model" && final.Evidence == "rejected-before-effect" && modelRefusalHasEffect(usage) {
+		return class, errors.New("model refusal contradicted current execution usage")
+	}
+	return class, nil
+}
+
+// modelRefusalHasEffect checks current execution work that contradicts a
+// model handoff. Prompt inspection and deferred counts from an earlier step
+// can accompany a rejection before execution.
+func modelRefusalHasEffect(totals *sdk.Usage) bool {
+	if totals == nil {
+		return false
+	}
+	if totals.OutputTokens > 0 || totals.CacheWriteTokens > 0 || totals.Cost > 0 {
+		return true
+	}
+	facts := totals.Facts
+	if facts == nil {
+		return false
+	}
+	for _, count := range []*int64{facts.OutputTokens, facts.ReasoningTokens, facts.CacheWriteTokens, facts.CacheWrite1hTokens} {
+		if count != nil && *count > 0 {
+			return true
+		}
+	}
+	return facts.Credits != nil && *facts.Credits > 0 || facts.Cost != nil && facts.Cost.Amount > 0
+}
+
 // DecodeFinalExecutionRefusal checks the same boundary for journal completion
-// and route disposition. Classification and availability publication belong to
-// the provider bridge.
+// and route disposition.
 func DecodeFinalExecutionRefusal(manifest sdk.Manifest, result sdk.ExecuteResult, raw json.RawMessage, model string, published bool) (*ExecutionRefusal, error) {
 	if result.Refusal == nil {
 		return nil, nil

@@ -154,3 +154,58 @@ func TestProviderOperationUsesLeasedGenerationBeforeJournal(t *testing.T) {
 		t.Fatalf("pinned worker lost its own declared operation after replacement: %v", err)
 	}
 }
+
+func TestRefusalWireLookupUsesPreparedGeneration(t *testing.T) {
+	manager, installed := fixtureManager(t)
+	id := installed.Manifest.ID
+	old, err := manager.Acquire(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	source := fixturePackage(t)
+	manifest := installed.Manifest.Clone()
+	manifest.Version = "2.0.0"
+	catalogTestWriteManifest(t, source, manifest)
+	if _, err := manager.Install(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	current, err := manager.Acquire(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	scope := sdk.Scope{Plugin: id, Provider: "provider"}
+	selection := func(lease *Lease) context.Context {
+		return WithProviderExecuteConfig(t.Context(), lease.Revision(), lease.worker.config, lease.worker.entry.EnableGeneration)
+	}
+	query := sdk.ModelsRequest{LookupWireModel: &sdk.WireModelLookup{Model: "model", Protocol: "chat", Controls: json.RawMessage(`{}`)}}
+	for _, tc := range []struct {
+		name     string
+		selected *Lease
+		held     *Lease
+		guard    bool
+		wantErr  bool
+	}{
+		{"changed before lookup", old, nil, true, true}, {"old inbound lease", current, old, true, true}, {"replaced pinned inbound lease", old, old, true, true},
+		{"current binding", current, nil, true, false}, {"current inbound lease", current, current, true, false}, {"ordinary discovery", old, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := selection(tc.selected)
+			params := sdk.ModelsRequest{}
+			if tc.guard {
+				ctx = WithModelLookupSelection(ctx)
+				params = query
+			}
+			var err error
+			if tc.held != nil {
+				_, err = tc.held.Call(ctx, sdk.MethodProviderModels, scope, params, nil)
+			} else {
+				_, err = manager.Call(ctx, id, sdk.MethodProviderModels, scope, params, nil)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("lookup error=%v, want error=%v", err, tc.wantErr)
+			}
+		})
+	}
+}

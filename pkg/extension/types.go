@@ -75,6 +75,7 @@ type ExecuteCaller struct {
 }
 
 type ExecuteOptions struct {
+	ResolvedWireModel    string          `json:"resolvedWireModel,omitempty"` // selected by this account’s request-local model lookup
 	Method               string          `json:"method"`
 	Path                 string          `json:"path"`
 	Query                string          `json:"query"`
@@ -88,12 +89,13 @@ type ExecuteOptions struct {
 }
 
 type ExecuteResult struct {
-	Refusal   *RequestRefusal `json:"refusal,omitempty"`
-	Status    int             `json:"status,omitempty"`
-	Headers   http.Header     `json:"headers,omitempty"`
-	SentModel string          `json:"sentModel,omitempty"`
-	Usage     *Usage          `json:"usage,omitempty"`
-	Outcome   string          `json:"outcome,omitempty"`
+	WireModelLookup bool            `json:"wireModelLookup,omitempty"` // opts a final model refusal into selected-account wire lookup
+	Refusal         *RequestRefusal `json:"refusal,omitempty"`
+	Status          int             `json:"status,omitempty"`
+	Headers         http.Header     `json:"headers,omitempty"`
+	SentModel       string          `json:"sentModel,omitempty"`
+	Usage           *Usage          `json:"usage,omitempty"`
+	Outcome         string          `json:"outcome,omitempty"`
 }
 
 type AcceptedEvent struct {
@@ -137,8 +139,17 @@ type ModelPrice struct {
 	CacheWrite1h float64 `json:"cacheWrite1h,omitempty"`
 }
 
+// WireModelLookup asks the selected account to resolve one inference model.
+// Controls contains only the outgoing protocol's effort selectors.
+type WireModelLookup struct {
+	Model    string          `json:"model"`
+	Protocol string          `json:"protocol"`
+	Controls json.RawMessage `json:"controls"`
+}
+
 type ModelsRequest struct {
-	Credentials json.RawMessage `json:"credentials,omitempty"`
+	LookupWireModel *WireModelLookup `json:"lookupWireModel,omitempty"`
+	Credentials     json.RawMessage  `json:"credentials,omitempty"`
 }
 
 type ModelsResult struct {

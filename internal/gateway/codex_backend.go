@@ -5277,7 +5277,7 @@ func (r *recorder) canRepair(ctx context.Context, c candidate) bool {
 	return err == nil && requestpolicy.FromContext(ctx).CanDispatch(ctx, policy)
 }
 
-type compactRefitKey struct{}
+type compactRefitKey struct{ sdkLookup bool }
 
 // Each forward of a repaired summary needs one admission. The route has
 // paid for the first forward, and the SDK transport can claim its permit.

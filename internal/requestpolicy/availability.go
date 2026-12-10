@@ -51,17 +51,23 @@ type Refusal struct {
 	ResponseNotBefore                    time.Time
 	Status                               int
 	Observation                          Observation
-	Model                                string
+	Model, SentModel                     string
 	NoEffect                             bool
 	Handoff                              bool
 	InferenceHandoff                     bool
 	SharedInferenceOperation             bool
+	WireModelLookup, WireModelSkipped    bool
 	FinalRetrySettings                   *sdk.FinalRetrySettings
 	ObservedAt                           time.Time
 	NextAllowed                          time.Time
 	Windows                              []Window
 	bounds                               retryBounds
 	responseBounds                       retryBounds
+}
+
+// RefusesModel reports a proved rejection of this request on the selected model.
+func (refusal Refusal) RefusesModel() bool {
+	return refusal.NoEffect && refusal.Class == Request && refusal.Scope == "model"
 }
 
 func (refusal *Refusal) SetTiming(facts Facts) {
@@ -103,7 +109,7 @@ type Availability struct {
 }
 
 func (availability *Availability) Remember(identity string, refusal Refusal) {
-	if !refusal.NoEffect || refusal.Scope == "request" || refusal.Scope == "unknown" {
+	if !refusal.NoEffect || refusal.RefusesModel() || refusal.Scope == "request" || refusal.Scope == "unknown" {
 		return
 	}
 	var observations []availabilityWindow

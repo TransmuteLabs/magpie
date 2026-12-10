@@ -4739,6 +4739,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		handed.waited = 0
 	}
 	policyRejected := false
+	var refusedWires map[string][]requestpolicy.Refusal
 	// the conversation counted on the try's key or account, for its
 	// provider's MaxSessions (session_cap.go): let go as the next try
 	// begins, as one never answered there, and kept on the one that
@@ -6012,7 +6013,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					}()
 					defer notePhase(ctx, "upstream")()
 					policy, policyErr := requestPolicy(ctx, c.p.ID)
-					if policyErr == nil {
+					guarded := c.p.IsExtension() && len(refusedWires[c.p.ID]) != 0
+					if policyErr == nil && !guarded {
 						policyErr = requestpolicy.FromContext(ctx).Dispatch(ctx, policy)
 					}
 					if policyErr != nil {
@@ -6027,18 +6029,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					}
 					attempted = true
 					defer hw.watch()()
-					ctx := withRoutePermit(ctx, policy)
+					dispatch := ctx
+					if guarded {
+						// The SDK resolves the serialized model and effort before spending a permit.
+						dispatch = provider.WithRefusedWireModels(ctx, refusedWires[c.p.ID], policy)
+					} else {
+						dispatch = withRoutePermit(ctx, policy)
+					}
 					if compaction != nil {
 						if pass {
 							compaction.passSelection = c.restID()
 						}
 						if compaction.compactRepair {
 							var denied atomic.Bool
-							ctx = context.WithValue(ctx, compactRefitKey{}, &denied)
+							dispatch = context.WithValue(dispatch, compactRefitKey{sdkLookup: guarded}, &denied)
 							defer func() { compaction.repairDenied = denied.Load() && call.Status >= 400 }()
 						}
 					}
-					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
+					call.Status, call.Error = s.attempt(hw, r.WithContext(dispatch), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
 			stop()
@@ -6135,11 +6143,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if refusal := extensionAttempt.FinalRefusal(); refusal != nil {
 			observation := hw.upstreamFailure.snapshot()
 			canAdvance := true
-			if refusal.InferenceHandoff {
-				// A published reply, an explicit pass-through setting or
-				// provider-owned state makes this request ineligible.
+			if refusal.RefusesModel() || refusal.InferenceHandoff {
+				// A published reply, pass-through errors and provider-owned
+				// history, background jobs or conversation writes stay on this route.
 				canAdvance = !hw.passing && !pass && prevLost(r) == "" &&
 					(from != provider.Responses || (!topGet(body, "background").Bool() && topGet(body, "conversation").Type == gjson.Null))
+			}
+			if refusal.RefusesModel() {
+				canAdvance = canAdvance && pin == "" && (from != provider.Responses || topGet(body, "previous_response_id").String() == "")
+				if canAdvance && !refusal.WireModelSkipped {
+					// Later tries may restore a candidate or reserve its permit from
+					// one of the deferred pools even after it left the active list.
+					blocked := refusedSelection(c, refusal, wires())
+					remaining, _ := withoutRefusedCandidates(cands[i+1:], nil, blocked)
+					cands = append(slices.Clip(cands[:i+1]), remaining...)
+					for _, pool := range []*[]candidate{&all, &briefLeft, &strictLeft, &pl.held, &pl.capped} {
+						*pool, _ = withoutRefusedCandidates(*pool, nil, blocked)
+					}
+					small, smallW = withoutRefusedCandidates(small, smallW, blocked)
+					unlisted, unlistedW = withoutRefusedCandidates(unlisted, unlistedW, blocked)
+					busyNow = slices.DeleteFunc(busyNow, func(b busyTry) bool { return blocked(b.c) })
+				}
+			}
+			if refusal.InferenceHandoff {
 				// Never replay the timed-out selection. Requests with an
 				// inbound operation identity also share it across models on
 				// the same account.
@@ -6154,7 +6180,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if canAdvance {
 				next = nextPolicyCandidate(r.Context(), cands, i+1)
 			}
-			decision := resolveFinalPolicy(r.Context(), c, refusal, next >= 0, func(ctx context.Context, delay time.Duration) error {
+			routes := finalPolicyRoutes{next: next >= 0, differentModel: next >= 0 && refusal.RefusesModel()}
+			decision := resolveFinalRoute(r.Context(), c, refusal, routes, func(ctx context.Context, delay time.Duration) error {
 				if pauseAlive(ctx, w, kept, streams, start, delay, nil) {
 					return nil
 				}
@@ -6188,11 +6215,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 			if decision.Action == requestpolicy.ActionNext {
+				if refusal.WireModelLookup && !refusal.WireModelSkipped {
+					if refusedWires == nil {
+						refusedWires = make(map[string][]requestpolicy.Refusal)
+					}
+					refusedWires[c.p.ID] = append(refusedWires[c.p.ID], *refusal)
+				}
 				extensionAttempt.ClearFinalRefusal()
 				i = next - 1
 				continue
 			}
-			if !refusal.InferenceHandoff || !hw.passing {
+			if !hw.passing || !refusal.InferenceHandoff && !refusal.RefusesModel() {
 				if !kept.sent {
 					compaction.noteExhaustedSDKQuota(refusal, decision)
 				}
@@ -8462,6 +8495,21 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 
 // An image refit keeps its refusal until the replacement is admitted.
 func (s *Server) forwardReplacing(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header, refusal *http.Response) (*http.Response, error) {
+	if denied, _ := ctx.Value(compactRefitKey{sdkLookup: true}).(*atomic.Bool); denied != nil && requestpolicy.Replanning(ctx) {
+		// Only the SDK knows whether this wire needs a dispatch. Keep the
+		// refit's original response until that admission has happened.
+		res, err := s.sendForward(ctx, p, to, path, body, in)
+		if errors.Is(err, requestpolicy.ErrDenied) {
+			denied.Store(true)
+			if refusal != nil {
+				return refusal, nil
+			}
+		}
+		if refusal != nil {
+			refusal.Body.Close()
+		}
+		return res, err
+	}
 	ctx, err := compactForwardPermit(ctx, p.ID)
 	if refusal != nil {
 		if errors.Is(err, requestpolicy.ErrDenied) {
@@ -8472,6 +8520,10 @@ func (s *Server) forwardReplacing(ctx context.Context, p provider.Provider, to p
 	if err != nil {
 		return nil, err
 	}
+	return s.sendForward(ctx, p, to, path, body, in)
+}
+
+func (s *Server) sendForward(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header) (*http.Response, error) {
 	reqCtx := ctx
 	ctx = s.metered(p.Via(ctx), p, "")
 	body = deepseekToolPatterns(p, to, body)

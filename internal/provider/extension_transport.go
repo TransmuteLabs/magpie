@@ -125,6 +125,15 @@ func ExtensionResponseBindingIdentity(response *http.Response) string {
 	return ""
 }
 
+func extensionSentModel(model string) string {
+	if len(model) > 200 || strings.ContainsFunc(model, func(char rune) bool {
+		return unicode.IsSpace(char) || unicode.IsControl(char) || char == unicode.ReplacementChar
+	}) {
+		return ""
+	}
+	return model
+}
+
 func ExtensionSentModel(response *http.Response) string {
 	if response.Request != nil {
 		if body, ok := response.Request.Context().Value(extensionResponseKey{}).(*extensionResponseBody); ok {
@@ -360,6 +369,15 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 	if policyErr != nil {
 		return nil, policyErr
 	}
+	if guard, ok := ctx.Value(refusedWireModelsKey{}).(refusedWireModels); ok && operation == "" &&
+		guard.policy.Provider == identity.provider && len(guard.refusals) > 0 {
+		wire, refusal := binding.lookupAllowedWireModel(ctx, guard.refusals, model, protocol, body)
+		if refusal != nil {
+			return cachedRefusalResponse(ctx, request, scope, *refusal), nil
+		}
+		optionsValue.ResolvedWireModel = wire
+		selectedPolicy = guard.policy
+	}
 	if !requestpolicy.ConsumeRoutePermit(ctx) {
 		if err := requestpolicy.FromContext(ctx).Dispatch(ctx, selectedPolicy); err != nil {
 			return nil, err
@@ -516,12 +534,7 @@ func (binding *extensionAccount) execute(request *http.Request) (*http.Response,
 			delete(headers, name)
 		}
 	}
-	if model := value.headers.SentModel; len(model) <= 200 &&
-		!strings.ContainsFunc(model, func(char rune) bool {
-			return unicode.IsSpace(char) || unicode.IsControl(char) || char == unicode.ReplacementChar
-		}) {
-		responseBody.sentModel = model
-	}
+	responseBody.sentModel = extensionSentModel(value.headers.SentModel)
 	responseContext := context.WithValue(request.Context(), extensionResponseKey{}, responseBody)
 	if value.observation != nil {
 		responseContext = context.WithValue(responseContext, extensionRefusalResponseKey{}, *value.observation)

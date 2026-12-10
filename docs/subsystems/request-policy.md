@@ -152,8 +152,9 @@ machine codes. Diagnostics retain the rule ID, not the raw message or headers.
 
 Classes are unknown, transient-rate, quota, auth-refusal, request-refusal,
 content-refusal and transient-outage. Scope is request, model, account or
-unknown. Model scope means the selected account/model pair; it does not disable
-that model on all accounts. Unknown scope is terminal. In particular, a
+unknown. For availability, model scope identifies the selected account/model
+pair. For a final request refusal, model scope identifies the provider/model
+that rejected this request. Unknown scope is terminal. In particular, a
 source-IP limit is not automatically an account limit. This contract does not
 claim a proved egress identity or global shared-bucket authority.
 
@@ -282,8 +283,49 @@ The interrupted reply is handed off under the legacy `request-inference-handoff`
 free grant as well.
 
 The common selector distinguishes bounded same-account waiting, moving to the
-next already eligible candidate, and terminal refusal. Request/content refusal
-never enumerates the pool. Quota/auth/model entitlement can select an eligible
+next already eligible candidate, and terminal refusal. A final SDK
+`request-refusal` with `model` scope and whole-execution rejection evidence
+previously ended the entire conversation request. The conversation gateway
+now skips every account and protocol for that provider/model, including local
+names that resolve to the requested wire ID or the validated concrete
+`sentModel` the SDK reports in its final result. It can dispatch the next
+eligible model in the existing route order using the shared request budget.
+The destination can be another model on the same provider or another provider,
+including a built-in. A native inbound request ID shared across models also
+excludes that SDK account because its operation receipt already exists.
+
+An executor that resolves model families per account can offer `wireModelLookup`
+alongside its final `sentModel`. After a proved model rejection the host asks
+that provider's `provider.models` for a `wireModel`, using `lookupWireModel` with
+the next account, its prepared worker generation, and the final outgoing
+protocol and effort controls. At worker admission the host rechecks account
+discovery, login policy and the selected generation. The lookup excludes
+prompt content and uses no
+inference permit or operation receipt. A matching UID or failed lookup skips
+this candidate. A different UID is passed back in `options.resolvedWireModel`
+when the gateway admits its dispatch. The original model remains in the request
+body. These fields are optional and this lookup never populates catalog storage.
+
+A result that reports output, reasoning, cache writes or charges for the
+current execution contradicts a proved model rejection. The host checks the
+selected public provider’s wire-model policy before it closes the operation,
+records an `uncertain` receipt and returns a terminal 409. Prompt inspection, cached
+input, deferred counts from an earlier step and diagnostic metadata can
+accompany a model rejection before execution.
+
+An explicit account pin, pass-through errors, an unresolved previous response,
+a background response or a provider-owned conversation keeps the refusal on its
+selected route. An agent's account setting restricts that provider. Session
+affinity keeps the preferred account first. Strict affinity on an established
+session admits other models only on its retained account.
+When no eligible alternative has a permit, the original
+refusal reaches the client. This exclusion lasts for the current request even
+when the vendor provides a retry time. Request refusals with any other scope,
+content refusals, and classifications without whole-execution rejection proof
+remain terminal. The [group regression](../../internal/gateway/model_refusal_test.go)
+exercises the [live routing path](../../internal/gateway/gateway.go).
+
+Quota/auth/model entitlement can select an eligible
 sibling only with whole-execution rejection evidence. The module never supplies
 replacement credentials or chooses the account. Known unavailable windows skip
 only matching selections; a free-model refusal leaves an independent paid model
