@@ -382,8 +382,17 @@ func saveSticks() {
 		}
 	}
 	sticks.Unlock()
-	slices.SortFunc(ks, func(a, b keptStick) int { return b.at.Compare(a.at) })
-	ks = ks[:min(len(ks), sticksKept)]
+	if len(ks) > sticksKept {
+		slices.SortFunc(ks, func(a, b keptStick) int {
+			if order := b.at.Compare(a.at); order != 0 {
+				return order
+			}
+			return strings.Compare(a.key, b.key)
+		})
+		ks = ks[:sticksKept]
+	}
+	// Match the key order of the JSON map written by earlier versions.
+	slices.SortFunc(ks, func(a, b keptStick) int { return strings.Compare(a.key, b.key) })
 	path := sticksPath()
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return

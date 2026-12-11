@@ -249,9 +249,9 @@ func QuotaReport(ctx context.Context, now time.Time) []Quota {
 	if waiting {
 		proof, stop := keptQuotaProof(ctx)
 		defer stop()
-		return keptQuotaReport(proof, now, nil, true)
+		return keptQuotaReport(proof, now, nil, true, true)
 	}
-	return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, nil)
+	return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, true, nil)
 }
 
 // keptQuotaProof gives a caller that stopped waiting a short budget to
@@ -277,12 +277,17 @@ func KeptQuotaReportContext(ctx context.Context, now time.Time) []Quota {
 func ScopedQuotaReport(ctx context.Context, now time.Time, kept bool, allows func(context.Context, string, string) bool) []Quota {
 	if !kept {
 		subs, plans, balances := quotas(ctx)
-		return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, allows)
+		return buildQuotaReport(ctx, withKeyNames(subs), withKeyNames(plans), withKeyNames(balances), now, true, allows)
 	}
-	return keptQuotaReport(ctx, now, allows, false)
+	return keptQuotaReport(ctx, now, allows, false, true)
 }
 
-func keptQuotaReport(ctx context.Context, now time.Time, allows func(context.Context, string, string) bool, waiting bool) []Quota {
+// KeptQuotaLines skips the usage log scan for status lines that only show readings.
+func KeptQuotaLines(ctx context.Context, now time.Time) []Quota {
+	return keptQuotaReport(ctx, now, nil, false, false)
+}
+
+func keptQuotaReport(ctx context.Context, now time.Time, allows func(context.Context, string, string) bool, waiting, holds bool) []Quota {
 	cards := CachedCardsContext(ctx, now)
 	if ctx.Err() != nil {
 		return nil
@@ -301,19 +306,19 @@ func keptQuotaReport(ctx context.Context, now time.Time, allows func(context.Con
 	if waiting {
 		stillReading(subs)
 	}
-	return buildQuotaReport(ctx, subs, plans, balances, now, allows)
+	return buildQuotaReport(ctx, subs, plans, balances, now, holds, allows)
 }
 
 func quotaReport(ctx context.Context, subs, plans, balances []SubscriptionQuota, now time.Time) []Quota {
-	return buildQuotaReport(ctx, subs, plans, balances, now, nil)
+	return buildQuotaReport(ctx, subs, plans, balances, now, true, nil)
 }
 
-func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQuota, now time.Time, allows func(context.Context, string, string) bool) []Quota {
+func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQuota, now time.Time, holds bool, allows func(context.Context, string, string) bool) []Quota {
 	if ctx.Err() != nil {
 		return nil
 	}
 	readings := slices.Concat(subs, plans, balances)
-	if allows == nil && ReckonHolds != nil {
+	if holds && allows == nil && ReckonHolds != nil {
 		readings = ReckonHolds(ctx, readings, now)
 		if ctx.Err() != nil {
 			return nil
@@ -343,6 +348,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 	if ctx.Err() != nil {
 		return nil
 	}
+	var pins cardPins
 	out := make([]Quota, 0, len(checked))
 	for index, q := range checked {
 		if allows != nil {
@@ -350,7 +356,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 		}
 		last := readings[index].LastServedAt
 		r := Quota{Provider: q.Provider, Name: q.Name, Kind: q.Kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadWhenAsked: q.ReadWhenAsked, ReadError: q.ReadError,
-			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat,
+			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat, Pin: pins.pin(ctx, q),
 			LastServedAt: last, Last: last != nil && last.Equal(latest)}
 		// a pool's own windows stand in for the models' drawing on it,
 		// as the usage page shows them

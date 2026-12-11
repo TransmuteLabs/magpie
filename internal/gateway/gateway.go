@@ -1736,7 +1736,8 @@ func (s *Server) quotas(w http.ResponseWriter, r *http.Request) {
 	}
 	// ?kept=1: what was last read, no vendor asked (magpie statusline,
 	// run on every message, #1997)
-	report := scope.quotaReport(ctx, time.Now(), r.URL.Query().Get("kept") == "1")
+	q := r.URL.Query()
+	report := scope.quotaReport(ctx, time.Now(), q.Get("kept") == "1", q.Get("holds") != "0")
 	if !quotaRequestDone(ctx, w, r) {
 		writeJSON(w, 200, map[string]any{"object": "list", "data": report})
 	}
@@ -2398,10 +2399,7 @@ func retrievalListed(r *http.Request, kind string) []listedModel {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
-		for _, m := range RetrievalModels(p, kind) {
-			if _, off := modelOff(p, m.ID, p.ID+"/"+m.ID); off {
-				continue
-			}
+		for _, m := range apiListed(p, kind) {
 			if held && (!modelAllowed(who, p, m.ID) || !keys.accountServes(p, m.ID)) {
 				continue
 			}
@@ -2417,7 +2415,8 @@ func retrievalListed(r *http.Request, kind string) []listedModel {
 // vendor's list's and the preset's), its embedding or rerank models as
 // their routes take them (RetrievalModels).
 func servedModels(p provider.Provider, kind string) []catalog.Model {
-	if kind != catalog.ServesSpeech && kind != catalog.ServesTranscription {
+	// An SDK provider must advertise the requested operation as well as the model.
+	if p.IsExtension() || (kind != catalog.ServesSpeech && kind != catalog.ServesTranscription) {
 		return RetrievalModels(p, kind)
 	}
 	if p.ServesNone() {

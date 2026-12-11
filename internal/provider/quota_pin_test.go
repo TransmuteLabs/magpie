@@ -46,7 +46,7 @@ func TestCardPinNotThisComputers(t *testing.T) {
 		{Provider: "no-such-provider-9883"},
 		{},
 	} {
-		if got := c.pin(q); got != "" {
+		if got := c.pin(t.Context(), q); got != "" {
 			t.Errorf("%+v: pin %q", q, got)
 		}
 	}

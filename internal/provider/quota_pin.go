@@ -1,6 +1,9 @@
 package provider
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 // A quota card's Pin is the account or key it is of, as GET
 // /v1/magpie/accounts lists it (pin, "<provider>/<id>") and
@@ -33,13 +36,13 @@ type cardPins struct {
 }
 
 // pin is q's Pin, "" when it isn't known.
-func (c *cardPins) pin(q SubscriptionQuota) string {
+func (c *cardPins) pin(ctx context.Context, q SubscriptionQuota) string {
 	if q.From != "" || q.Provider == "" || q.GatewayKey != nil {
 		return ""
 	}
 	if c.ps == nil {
 		c.ps, c.refs = map[string]*Provider{}, map[string][]AccountRef{}
-		all := sharedAll()
+		all := sharedAllContext(ctx)
 		for i := range all {
 			c.ps[all[i].ID] = &all[i]
 		}
@@ -50,7 +53,7 @@ func (c *cardPins) pin(q SubscriptionQuota) string {
 	}
 	refs, ok := c.refs[p.ID]
 	if !ok {
-		refs = p.AccountIDs()
+		refs = p.AccountIDsContext(ctx)
 		c.refs[p.ID] = refs
 	}
 	if id := cardAccountIn(*p, refs, q); id != "" {

@@ -96,7 +96,7 @@ func (s *Server) statusline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now()
-	qs := scope.quotaReport(ctx, now, true)
+	qs := scope.quotaReport(ctx, now, true, q.Get("format") == "json")
 	if ctx.Err() != nil {
 		return
 	}

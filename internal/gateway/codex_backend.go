@@ -1280,6 +1280,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 	}
 	ctx, requestText := withRequestText(r.Context())
 	r = r.WithContext(withRequestPolicy(ctx))
+	originalModel := bodyModel()
 	policyProvider := "codex"
 	if on != nil {
 		policyProvider = on.ID
@@ -1289,7 +1290,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		if on != nil {
 			selected = *on
 		}
-		model := selected.OwnModelID(bodyModel())
+		model := selected.OwnModelID(originalModel)
 		r = r.WithContext(requestpolicy.WithSelection(r.Context(), candidateOf(selected, model).restID(), model))
 	}
 	// a gateway key's turn on Codex's own sign-in waits for its key's slot
@@ -1327,7 +1328,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		if !ok && rest == "/responses" && base == provider.CodexBase && on == nil {
 			// the model the backend said is overloaded, past the turn's
 			// retries, rests on the one account (noteCodexOverload)
-			h, ok = codexHeld(codexOverKey(holdKey, modelOf(fallbackBody())), start)
+			h, ok = codexHeld(codexOverKey(holdKey, originalModel), start)
 		}
 		if ok {
 			if rest == "/responses" && base == provider.CodexBase && on == nil && s.codexFallsBack(r, fallbackBody()) {
@@ -1414,7 +1415,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 	restOver := func(status int, header http.Header, msg []byte) {
 		if overload && !overRested && vendorOverloaded(status, msg) {
 			overRested = true
-			noteCodexOverload(holdKey, modelOf(fallbackBody()), status, header, msg)
+			noteCodexOverload(holdKey, originalModel, status, header, msg)
 		}
 	}
 	streams := bodyStream()
@@ -2181,7 +2182,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 	}
 	if overload && call.Status < 400 && call.Error == "" {
 		// answered: an overload after this is a new spell (restOverload)
-		codexOverloadAnswered(holdKey, modelOf(body0))
+		codexOverloadAnswered(holdKey, originalModel)
 	}
 	if line := codexEndedEarly(res, sniff, call.Model, callerOf(r).agent, began, passed, readErr, writeErr, r.Context()); line != "" {
 		log.Print(line)

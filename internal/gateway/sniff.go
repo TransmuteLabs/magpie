@@ -83,10 +83,11 @@ func (s *usageSniffer) write(b []byte) {
 			b = rest
 			continue
 		}
-		if len(s.buf)+len(line) > 1<<20 {
-			if s.probe != nil {
-				s.probe.invalid = true
-			}
+		size := len(s.buf) + len(line)
+		if s.probe != nil && size > 1<<20 {
+			s.probe.invalid = true
+		}
+		if size > sniffEventMost {
 			s.buf, s.data, s.end = nil, nil, jsonEnd{}
 			s.skipLine = !ended
 			b = rest

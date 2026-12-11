@@ -189,8 +189,11 @@ func writeCards(ctx context.Context, w http.ResponseWriter, r *http.Request, s *
 	}
 }
 
-func (s *quotaScope) quotaReport(ctx context.Context, now time.Time, kept bool) []provider.Quota {
+func (s *quotaScope) quotaReport(ctx context.Context, now time.Time, kept, holds bool) []provider.Quota {
 	if s == nil {
+		if kept && !holds {
+			return provider.KeptQuotaLines(ctx, now)
+		}
 		return provider.ScopedQuotaReport(ctx, now, kept, nil)
 	}
 	return provider.ScopedQuotaReport(ctx, now, kept, s.card)

@@ -843,13 +843,15 @@ func (draft *desktopDraft) seedProfile(p desktopPaths, ssh bool) error {
 	for _, seed := range []struct {
 		mark, name string
 		value      any
+		enabled    bool
 	}{
-		{desktopImport, "claudeAiImport", desktopImportOn},
-		{desktopSearch, "toolSearchEnabled", true},
-		{desktopLong, "modelPrefer1mContext", true},
-		{desktopSSH, "sshHostAllowlist", []string{"*"}},
+		{desktopImport, "claudeAiImport", desktopImportOn, true},
+		{desktopSearch, "toolSearchEnabled", true, true},
+		{desktopLong, "modelPrefer1mContext", true, true},
+		{desktopNoUpd, "disableAutoUpdates", true, p.key == desktopIsolatedKey},
+		{desktopSSH, "sshHostAllowlist", []string{"*"}, ssh},
 	} {
-		if draft.saved[seed.mark+p.key] != "" || seed.mark == desktopSSH && !ssh {
+		if !seed.enabled || draft.saved[seed.mark+p.key] != "" {
 			continue
 		}
 		if _, exists := fields[seed.name]; !exists {

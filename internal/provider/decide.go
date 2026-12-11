@@ -1006,7 +1006,7 @@ func decidersContext(ctx context.Context, keep func(id string) bool) []Entry {
 // IsDecider reports whether a classifier ("provider/model") is a decision
 // provider's model.
 func IsDecider(id string) bool {
-	p, model, ok := Resolve(id)
+	p, model, _, ok := resolveRef(id)
 	if ok && p.IsExtension() {
 		return p.ExtensionListsDecisionModel(model)
 	}

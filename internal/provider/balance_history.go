@@ -159,16 +159,12 @@ func (o *ourBalanceHist) keep(path string, h balanceHist) bool {
 	return true
 }
 
-// readBalanceHist reads a mutable draft under the writer lock. A request
-// can hold the display's memo while another magpie replaces the file.
+// readBalanceHist reads the writer's current snapshot even when a display
+// request holds an older memo. Callers copy the map and any series they change.
 func readBalanceHist() balanceHist {
 	path := balanceHistPath()
 	if h := balanceHistOurs.of(path); h != nil {
-		out := make(balanceHist, len(h))
-		for k, pts := range h {
-			out[k] = slices.Clone(pts)
-		}
-		return out
+		return h
 	}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -347,7 +343,10 @@ func noteBalancePoints(ctx context.Context, qs []SubscriptionQuota, now time.Tim
 	if ctx.Err() != nil {
 		return nil, false
 	}
-	shared := balanceHistShared()
+	shared := readBalanceHist()
+	if shared == nil {
+		return nil, false
+	}
 	var h balanceHist // shared, copied at the first change; its keys changed are its own
 	mustWrite := false
 	cur := func() balanceHist {

@@ -178,8 +178,8 @@ func (p Provider) PluginModelsServing(kind string) []string {
 	}
 	var ids []string
 	for _, model := range p.Account.plugin.Models {
-		if catalog.ServesOf(model.ID) == kind {
-			ids = append(ids, p.ListedModelID(model.ID))
+		if local := p.ListedModelID(model.ID); p.ServesOf(local) == kind {
+			ids = append(ids, local)
 		}
 	}
 	return ids

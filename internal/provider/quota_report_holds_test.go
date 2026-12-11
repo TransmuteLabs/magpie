@@ -59,7 +59,7 @@ func TestQuotaReportTellsWindowHolds(t *testing.T) {
 	if b, _ := json.Marshal(r[1]); strings.Contains(string(b), "holds") {
 		t.Errorf("a window told nothing says holds: %s", b)
 	}
-	scoped := buildQuotaReport(t.Context(), subs, plans, balances, time.Now(), func(_ context.Context, id, _ string) bool {
+	scoped := buildQuotaReport(t.Context(), subs, plans, balances, time.Now(), true, func(_ context.Context, id, _ string) bool {
 		return id == "codex"
 	})
 	if calls != 1 || len(scoped) != 1 || scoped[0].Provider != "codex" || len(scoped[0].Windows) != 2 {
