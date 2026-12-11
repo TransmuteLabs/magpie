@@ -15,9 +15,11 @@ import (
 // Quotas is what is left everywhere magpie can ask: the signed-in
 // subscriptions' windows, the plans bought with a key, and the keys'
 // balances, as the Usage page shows them. The vendors are asked at once;
-// what doesn't answer before ctx ends comes back with an error.
+// what doesn't answer before ctx ends comes back with an error. A read on
+// a timer (ReadEvery) another read has covered, or one kept only
+// (KeptOnly), gives what was read last instead (quota_clock.go).
 func Quotas(ctx context.Context) []SubscriptionQuota {
-	subs, plans, balances := quotas(ctx)
+	subs, plans, balances := quotas(timedRead(ctx, time.Now()))
 	return ValidateSubscriptionQuotas(ctx, cardsServed(ctx, subs, plans, balances, LastServed()))
 }
 
@@ -148,6 +150,12 @@ type Quota struct {
 	// of the key plan whose card this account's stands in for (#1515).
 	Alias string `json:"alias,omitempty"`
 	Seat  string `json:"seat,omitempty"`
+	// Pin is the account or key the card is of, "<provider>/<id>", as GET
+	// /v1/magpie/accounts names it (pin) and X-Magpie-Account takes it:
+	// what a client matches a model's accounts to their cards by (#9883).
+	// "" when no one account of this computer's is known to be it
+	// (quota_pin.go).
+	Pin string `json:"pin,omitempty"`
 }
 
 // QuotaSpan is one window of an allowance: how much of it is used and
@@ -187,9 +195,17 @@ type QuotaSpan struct {
 	// Outlasts is how much of what is left outlasts the reset
 	// (QuotaWindow.Outlasts)
 	Outlasts float64 `json:"outlasts,omitempty"`
+	// Free: what is left was given for nothing (QuotaWindow.Free)
+	Free bool `json:"free,omitempty"`
 	// Balance is how much is left in Unit, a prepaid wallet's reading
 	// (QuotaWindow.Balance, #3950): Used and Remaining are then no share.
 	Balance *float64 `json:"balance,omitempty"`
+	// BalanceText is the plugin's own words for Balance
+	// (QuotaWindow.BalanceText, #9532)
+	BalanceText string `json:"balanceText,omitempty"`
+	// Marker is where the meter draws its plugin's line
+	// (QuotaWindow.Marker, #9314)
+	Marker *float64 `json:"marker,omitempty"`
 	// Spent is what magpie counted such a wallet spending since
 	// SpentSince, its period's first reading (QuotaWindow.Spent, #5770).
 	Spent      *float64   `json:"spent,omitempty"`
@@ -341,7 +357,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 		for _, w := range PooledWindows(q.Windows) {
 			span := QuotaSpan{Unlimited: w.Unlimited, Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, Display: w.Display, Text: w.Text, Lane: w.Lane,
 				AsOf: w.AsOf, Error: w.Error, Unknown: w.Unknown, NotReadSince: w.NotReadSince,
-				Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Balance: w.Balance,
+				Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Free: w.Free, Balance: w.Balance, BalanceText: w.BalanceText, Marker: w.Marker,
 				amountPresence: w.amountPresence,
 				Spent:          w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Spend: w.Spend, SpendWhy: w.SpendWhy, Aside: w.Aside, Credits: w.Credits, Group: w.Group}
 			if allows != nil {
@@ -373,6 +389,16 @@ func BalanceText(b float64, unit string) string {
 		whole = "-" + whole
 	}
 	return strings.TrimSpace(whole+" "+unit) + " left"
+}
+
+// WalletText is a wallet window's figure as it is said: the plugin's own
+// words for it when it gave them (QuotaWindow.BalanceText, #9532), else
+// BalanceText's.
+func WalletText(b float64, unit, said string) string {
+	if said = strings.TrimSpace(said); said != "" {
+		return said
+	}
+	return BalanceText(b, unit)
 }
 
 // ResetClock is when a window starts again, on the clock: "14:30" today,

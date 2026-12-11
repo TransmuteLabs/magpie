@@ -26,9 +26,9 @@ import (
 // left out: Vertex has one type a node, nullable apart. A node whose
 // branches have more than one type, or a $ref or union whose types can't
 // be told, is left as it came: no one type is right for it. One that says
-// nothing ({} or only a description) is a string, the value that carries
-// anything; a tool's root is an object. "not" and "if" are left alone: a
-// type there would turn the rule round. The type is written in place,
+// nothing ({} or only a description) goes as a string of JSON text
+// (geminiToolJSON); a tool's root is an object. "not" and "if" are left
+// alone: a type there would turn the rule round. The type is written in place,
 // after the schema's brace, so the rest of the body and a cache's prefix
 // stay as they were; every other model's body goes as it came.
 //
@@ -43,23 +43,31 @@ func geminiToolTypes(body []byte) []byte {
 	return body
 }
 
+func geminiFreeObjectsForModel(body []byte) ([]byte, map[string][]freeArgPath) {
+	if !geminiNamed(topGet(body, "model").String()) {
+		return body, nil
+	}
+	return geminiFreeObjects(geminiSchemaShapes(body))
+}
+
 // geminiTypes is geminiToolTypes, with keepUnions leaving a union node
 // (anyOf or oneOf) without the type written beside it: Copilot's Gemini
 // turns the request away over `type: string` next to a nullable
 // `anyOf: [string, null]` (#4374, isolated by one field in a live request),
 // whatever the union's branches say, so a union goes as its client wrote it.
 // Its branches are typed as ever.
-func geminiTypes(body []byte, keepUnions bool) ([]byte, map[string][][]string) {
+func geminiTypes(body []byte, keepUnions bool) ([]byte, map[string][]freeArgPath) {
+	body, free := geminiFreeObjectsForModel(body)
+	return geminiFillTypes(body, keepUnions), free
+}
+
+func geminiFillTypes(body []byte, keepUnions bool) []byte {
 	if !geminiNamed(topGet(body, "model").String()) {
-		return body, nil
+		return body
 	}
-	body = geminiSchemaShapes(body)
-	// an object of any fields, which Gemini's Schema can't say, as JSON
-	// text in a string (gemini_free_objects.go, #7363)
-	body, free := geminiFreeObjects(body)
 	tools := topGet(body, "tools")
 	if !tools.IsArray() || tools.Index <= 0 {
-		return body, free
+		return body
 	}
 	var ins []typeInsert
 	tools.ForEach(func(_, tool gjson.Result) bool {
@@ -70,17 +78,19 @@ func geminiTypes(body []byte, keepUnions bool) ([]byte, map[string][][]string) {
 		}
 		return true
 	})
-	return withTypes(body, ins), free
+	return withTypes(body, ins)
 }
 
-// geminiNamed is whether a model id names a Gemini model: gemini-…, or
-// a relay's or router's vendor/gemini-… (google/gemini-3.8-flash,
-// vertex_ai/gemini-…).
+// geminiNamed is whether a model id names a Gemini model: gemini-…, a
+// relay's or router's vendor/gemini-… (google/gemini-3.8-flash,
+// vertex_ai/gemini-…), or one in a dotted namespace: Databricks AI
+// Gateway serves system.ai.gemini-4-neon (#9460).
 func geminiNamed(id string) bool {
 	if i := strings.LastIndexByte(id, '/'); i >= 0 {
 		id = id[i+1:]
 	}
-	return strings.HasPrefix(strings.ToLower(id), "gemini")
+	id = strings.ToLower(id)
+	return strings.HasPrefix(id, "gemini") || strings.Contains(id, ".gemini-")
 }
 
 // collectGeminiUntyped adds, for node and each schema under it that has no

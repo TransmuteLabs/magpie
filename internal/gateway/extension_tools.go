@@ -106,7 +106,7 @@ func RunPluginToolResultOf(ctx context.Context, name, tool string, args json.Raw
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(toolResult(text, false))
+		return json.Marshal(map[string]any{"content": text.Parts(), "isError": false})
 	}
 	spec, err := selectedPluginTool(ctx, name, tool)
 	if err != nil {

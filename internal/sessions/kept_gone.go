@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"log"
@@ -59,8 +60,9 @@ func forgetGoneSeen() {
 
 // keepGone keeps the calls of the cached sessions not listed (on) whose
 // files are surely gone: each orphan shard in root (shards are the listed
-// ones') and each packed session. It gives the orphan shards whose calls
-// couldn't be kept, for the sweep to leave until the next.
+// ones') and each packed session. It gives the orphan shards and the packs
+// whose calls couldn't be kept, by name, for the sweep to leave until the
+// next: a pack swept with them took the only copy (#9585, ManTouMT).
 func keepGone(root string, on map[string]struct{}, shards map[string]bool) (hold map[string]bool) {
 	return keepGoneForHistory(InspectCallHistory(), root, on, shards)
 }
@@ -288,7 +290,8 @@ func frameHead(in io.Reader) (path, agent string) {
 
 // dropRelisted drops the kept calls a listed file (fs) has again: a file
 // moved or put back, read under its new name. Only the files of a session
-// some kept call is of are read, and those are read anyway.
+// some kept call is of are read, and each only until it has been matched
+// against the kept calls as they are (relistedSeen).
 func dropRelisted(fs []file) {
 	dropRelistedForHistory(InspectCallHistory(), fs)
 }
@@ -297,27 +300,95 @@ func dropRelistedForHistory(history CallHistory, fs []file) {
 	if !history.known {
 		return
 	}
-	idx := keptSessionsFor(history)
+	months := keptMonthFilesFor(history)
+	idx := keptSessionsIn(months)
 	if len(idx) == 0 {
 		return
 	}
+	stamp := keptStamp(months)
 	var live []Call
+	var read []file
 	for _, f := range fs {
 		ss, sid := idx[f.agent], strings.TrimPrefix(f.key, f.agent+":")
-		if ss == nil || f.cold || sid == "" || sid == f.key || !ss[sid] {
+		if ss == nil || f.cold || sid == "" || sid == f.key || !ss[sid] || relistedSeen.has(f, stamp) {
 			continue
 		}
 		if !history.allows(f.agent) {
 			continue
 		}
-		for _, c := range readCalls(f).Calls {
-			if history.allows(c.Agent) {
-				live = append(live, c)
+		callsMu.Lock()
+		_, cached := callCache[f.path]
+		callsMu.Unlock()
+		st := readRelisted(f, !cached)
+		for _, call := range st.Calls {
+			if history.allows(call.Agent) {
+				live = append(live, call)
 			}
 		}
+		if st.Size == f.size && st.Mod == f.mod.UnixNano() {
+			read = append(read, f)
+		}
+		if !cached {
+			// read for this match only: the Requests page keeps its own
+			// copy of them (ReadCallSource lets go of its read too)
+			letGoCalls(f.path, st)
+		}
 	}
-	if len(live) == 0 || !history.Current() {
+	if len(read) == 0 && len(live) == 0 || !history.Current() {
 		return
 	}
-	keptDrop(live)
+	// a file is marked only when nothing changed the kept calls since they
+	// were listed: neither this drop nor a file going meanwhile
+	if keptDrop(live) && keptStamp(keptMonthFilesFor(history)) == stamp {
+		relistedSeen.mark(read, stamp)
+	}
+}
+
+var readRelisted = readCallsFor // the tests count the reads
+
+// relistedSeen is each listed file dropRelisted matched against the kept
+// calls and found none of to drop: its size and time then, while the kept
+// month files are as they were (stamp). Every Requests page lists the call
+// sources, and each listing read every such file's calls again, copied
+// them and made a key of each call to look for: a session with calls
+// kept from a file it was in before paid that on every page, and left
+// its calls in the row cache beside Requests' own copy.
+var relistedSeen relisted
+
+type relisted struct {
+	sync.Mutex
+	stamp uint64
+	files map[string][2]int64
+}
+
+func (r *relisted) has(f file, stamp uint64) bool {
+	r.Lock()
+	defer r.Unlock()
+	at, ok := r.files[f.path]
+	return ok && r.stamp == stamp && at == [2]int64{f.size, f.mod.UnixNano()}
+}
+
+func (r *relisted) mark(fs []file, stamp uint64) {
+	r.Lock()
+	defer r.Unlock()
+	if r.stamp != stamp || r.files == nil || fs == nil {
+		r.stamp, r.files = stamp, map[string][2]int64{}
+	}
+	for _, f := range fs {
+		r.files[f.path] = [2]int64{f.size, f.mod.UnixNano()}
+	}
+}
+
+// keptStamp is the kept month files as listed: their paths, sizes and
+// times, any of which a change to the kept calls changes.
+func keptStamp(months []keptListed) uint64 {
+	h := fnv.New64a()
+	var b [16]byte
+	for _, m := range months {
+		h.Write([]byte(m.path))
+		binary.LittleEndian.PutUint64(b[:8], uint64(m.size))
+		binary.LittleEndian.PutUint64(b[8:], uint64(m.mod.UnixNano()))
+		h.Write(b[:])
+	}
+	return h.Sum64()
 }

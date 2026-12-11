@@ -229,8 +229,8 @@ func TestExtensionToolUsesHostScope(t *testing.T) {
 	scope := sdk.Scope{Plugin: "tool.module", Provider: "vendor", Account: "chosen", Generation: 7, Session: "session", Operation: "operation", Attempt: 2}
 	ctx := extension.WithToolScope(t.Context(), scope)
 	text, err := RunTool(ctx, "extension:tool.module", "echo", json.RawMessage(`{"value":"hello"}`), "claude")
-	if err != nil || text != "hello\nagain" {
-		t.Fatalf("SDK text tool = %q, %v", text, err)
+	if err != nil || text.Text != "hello\nagain" {
+		t.Fatalf("SDK text tool = %q, %v", text.Text, err)
 	}
 	if fake.calls != 1 || fake.scope != scope || fake.module != "tool.module" || fake.method != sdk.MethodToolCall ||
 		fake.request.ID != "echo" || string(fake.request.Arguments) != `{"value":"hello"}` || !fake.deadline {

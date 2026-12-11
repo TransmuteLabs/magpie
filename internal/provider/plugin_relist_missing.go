@@ -230,6 +230,9 @@ type missingRead struct {
 var missingReads struct {
 	sync.Mutex
 	of map[string]*missingRead
+	// waiting counts the requests that waited on a read another started,
+	// for a test to know they have joined it before it ends
+	waiting int
 }
 
 // RelistForMissing reads again the list of each plugin provider whose
@@ -267,6 +270,7 @@ func relistMissing(ctx context.Context, id, asked string) bool {
 		missingReads.of[id] = s
 	}
 	if c := s.running; c != nil {
+		missingReads.waiting++
 		missingReads.Unlock()
 		select {
 		case <-c:

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -159,7 +160,8 @@ func TestDigestUsesLinkedComposer(t *testing.T) {
 	save(t, "Use the Codex runner", Rule, "agent:codex")
 	save(t, "Use the Claude runner", Rule, "agent:claude")
 	project := save(t, "Run project checks", Rule, "project:fixture")
-	if err := NoteProject(&Project{Key: "fixture", Name: "Fixture", Roots: []string{"/fixture"}}); err != nil {
+	root := t.TempDir()
+	if err := NoteProject(&Project{Key: "fixture", Name: "Fixture", Roots: []string{root}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Publish(); err != nil {
@@ -169,7 +171,7 @@ func TestDigestUsesLinkedComposer(t *testing.T) {
 	t.Cleanup(func() { linkedDigestRenderer = original })
 	linkedDigestRenderer.Compose = func(request sdk.MemoryDigestDeliveryRequest) (string, error) {
 		want := sdk.MemoryDigestProject{
-			Scope: "project:fixture", Location: "/fixture", Markdown: "Rules:\n- Run project checks", Updated: project.Updated,
+			Scope: "project:fixture", Location: root, Markdown: "Rules:\n- Run project checks", Updated: project.Updated,
 		}
 		if request.Agent != "Rules:\n- Use the Codex runner" || request.Global != "Rules:\n- Use the shared build" ||
 			request.Budget != allBudget || !slices.Equal(request.Projects, []sdk.MemoryDigestProject{want}) {
@@ -191,8 +193,9 @@ func TestDigestUsesLinkedComposer(t *testing.T) {
 
 func TestDigestPartsAndBudget(t *testing.T) {
 	at := fresh(t)
+	root := t.TempDir()
 	old := allBudget
-	allBudget = 230 // all but the older long fact, with every heading
+	allBudget = 230 + utf8.RuneCountInString(root) - len("/w/magpie") // include the real root's heading
 	t.Cleanup(func() { allBudget = old })
 
 	save(t, strings.Repeat("a", 60), Fact, Global)
@@ -204,7 +207,7 @@ func TestDigestPartsAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	save(t, "only codex sees this", Rule, "agent:codex")
-	p := &Project{Key: "github.com/yetone/magpie", Name: "magpie", Roots: []string{"/w/magpie"}}
+	p := &Project{Key: "github.com/yetone/magpie", Name: "magpie", Roots: []string{root}}
 	if _, _, err := Save(Input{Text: str("tests run on mote"), Kind: str(Rule), Scope: str(ScopeOf(p))}, FromAgent, nil, p); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +219,7 @@ func TestDigestPartsAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, _ := Digest("codex")
-	for _, want := range []string{"pinned one", strings.Repeat("b", 60), "Only for you:\n" + "Rules:\n- only codex sees this", "When working in /w/magpie:\nRules:\n- tests run on mote"} {
+	for _, want := range []string{"pinned one", strings.Repeat("b", 60), "Only for you:\n" + "Rules:\n- only codex sees this", "When working in " + root + ":\nRules:\n- tests run on mote"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("digest lacks %q:\n%s", want, d)
 		}

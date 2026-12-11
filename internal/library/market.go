@@ -3,7 +3,6 @@ package library
 import (
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -404,24 +403,28 @@ var homepages = map[string]string{
 	"figma-desktop":   "https://developers.figma.com/docs/figma-mcp-server/local-server-installation/",
 }
 
-func init() {
-	for i := range featured {
-		m := &featured[i]
-		if m.Homepage == "" {
-			m.Homepage = homepages[m.ID]
+var featuredOnce sync.Once
+
+// featuredServers initializes featured's derived homepage, inputs and address
+// index on first use rather than on every CLI launch.
+func featuredServers() []MarketServer {
+	featuredOnce.Do(func() {
+		for i := range featured {
+			m := &featured[i]
+			if m.Homepage == "" {
+				m.Homepage = homepages[m.ID]
+			}
+			if m.Inputs == nil {
+				m.Inputs = []Input{}
+			}
+			m.addrs = addrsOf(m.Homepage, m.server.URL, packageOf(&m.server))
 		}
-		if m.Inputs == nil {
-			m.Inputs = []Input{}
-		}
-		m.addrs = addrsOf(m.Homepage, m.server.URL, packageOf(&m.server))
-	}
+	})
+	return featured
 }
 
 // registryURL is the MCP Registry's; a variable for tests.
 var registryURL = "https://registry.modelcontextprotocol.io/v0/servers"
-
-//go:embed market_servers.json
-var serversSnapshot []byte
 
 // popularServers are the registry's servers whose repositories have the
 // most stars on GitHub, most first, offered after the featured ones before
@@ -435,7 +438,7 @@ var popularServers = func() []MarketServer {
 }
 
 var marketSnapshot = sync.OnceValues(func() ([]MarketServer, []registryOwner) {
-	return readMarketSnapshot(serversSnapshot)
+	return readMarketSnapshot(serversSnapshot())
 })
 
 func readMarketSnapshot(b []byte) ([]MarketServer, []registryOwner) {
@@ -445,7 +448,7 @@ func readMarketSnapshot(b []byte) ([]MarketServer, []registryOwner) {
 	}
 	out := []MarketServer{}
 	shown := map[string]string{}
-	for _, m := range featured {
+	for _, m := range featuredServers() {
 		key := serverKey(&m.server)
 		if _, exists := shown[key]; !exists {
 			shown[key] = m.Icon
@@ -514,10 +517,10 @@ func MarketServers(q string) ([]MarketServer, error) {
 	var err error
 	switch {
 	case q == "":
-		add(featured)
+		add(featuredServers())
 		add(popularServers())
 	case addr != "":
-		add(pick(featured))
+		add(pick(featuredServers()))
 		add(pick(popularServers()))
 		var found []MarketServer
 		found, err = searchAt(raw, addr)
@@ -526,7 +529,7 @@ func MarketServers(q string) ([]MarketServer, error) {
 		found, ferr := searchWords(q)
 		err = ferr
 		var ranked []scored
-		for _, list := range [][]MarketServer{featured, found, popularServers()} {
+		for _, list := range [][]MarketServer{featuredServers(), found, popularServers()} {
 			for _, m := range list {
 				if score, ok := marketScore(m, q); ok {
 					ranked = append(ranked, scored{m: m, score: score})
@@ -1006,8 +1009,9 @@ func githubOwner(u string) string {
 }
 
 func marketServer(id string) (MarketServer, bool) {
-	if i := slices.IndexFunc(featured, func(m MarketServer) bool { return m.ID == id }); i >= 0 {
-		return featured[i], true
+	fs := featuredServers()
+	if i := slices.IndexFunc(fs, func(m MarketServer) bool { return m.ID == id }); i >= 0 {
+		return fs[i], true
 	}
 	list := popularServers()
 	if i := slices.IndexFunc(list, func(m MarketServer) bool { return m.ID == id }); i >= 0 {
@@ -1120,7 +1124,7 @@ func serverIcon(l *Library, s *Server) string {
 		return own
 	}
 	k := serverKey(s)
-	for _, m := range featured {
+	for _, m := range featuredServers() {
 		if serverKey(&m.server) == k {
 			return m.Icon
 		}
@@ -1135,7 +1139,7 @@ func serverIcon(l *Library, s *Server) string {
 		}
 		return u
 	}
-	for _, m := range featured {
+	for _, m := range featuredServers() {
 		if strings.EqualFold(m.ID, s.Name) {
 			return m.Icon
 		}
@@ -1219,7 +1223,7 @@ func publisherIcon(s *Server) string {
 // after; "" for the rest.
 func serverAbout(s *Server) string {
 	k := serverKey(s)
-	for _, m := range featured {
+	for _, m := range featuredServers() {
 		if serverKey(&m.server) == k {
 			return m.Description
 		}
@@ -1237,7 +1241,7 @@ func serverAbout(s *Server) string {
 		}
 	}
 	seenServers.Unlock()
-	for _, m := range featured {
+	for _, m := range featuredServers() {
 		if strings.EqualFold(m.ID, s.Name) {
 			return m.Description
 		}
@@ -1310,9 +1314,6 @@ type skillsShEntry struct {
 // skillsShURL is skills.sh; a variable for tests.
 var skillsShURL = "https://www.skills.sh"
 
-//go:embed market_skills.json
-var skillsSnapshot []byte
-
 var repoRe = lazyre.New(`^[\w.-]+/[\w.-]+$`)
 
 var popular = struct {
@@ -1349,7 +1350,7 @@ func popularSkills() []skillsShEntry {
 	}
 	var list []skillsShEntry
 	if b, err := os.ReadFile(cache); err != nil || json.Unmarshal(b, &list) != nil || len(list) == 0 {
-		_ = json.Unmarshal(skillsSnapshot, &list)
+		_ = json.Unmarshal(skillsSnapshot(), &list)
 	}
 	popular.list, popular.at = list, time.Now().Add(-6*time.Hour+5*time.Minute) // try again in a while
 	return list
@@ -1587,6 +1588,16 @@ func InstallMarketSkill(source, id string, agents []string) (*Result, error) {
 // InstallMarketSkillCtx is InstallMarketSkill whose download ctx stops;
 // once the library's change begins it goes on.
 func InstallMarketSkillCtx(ctx context.Context, source, id string, agents []string) (*Result, error) {
+	return installMarketSkillInto(ctx, source, id, agents, "")
+}
+
+// InstallMarketSkillInProjectCtx is InstallMarketSkillCtx into the project
+// at dir, for the agents named there (intoProject).
+func InstallMarketSkillInProjectCtx(ctx context.Context, source, id, dir string, agents []string) (*Result, error) {
+	return installMarketSkillInto(ctx, source, id, agents, dir)
+}
+
+func installMarketSkillInto(ctx context.Context, source, id string, agents []string, dir string) (*Result, error) {
 	p, i, err := marketSkillCandidate(ctx, source, id)
 	if err != nil {
 		return nil, err
@@ -1594,7 +1605,9 @@ func InstallMarketSkillCtx(ctx context.Context, source, id string, agents []stri
 	if !dlInstalling(ctx) {
 		return nil, ErrCancelled
 	}
-	if agents == nil {
+	// none named: every agent that can have skills; into a project, the
+	// agents named there (intoProject)
+	if agents == nil && dir == "" {
 		for _, t := range Targets() {
 			if t.Skills != "" {
 				agents = append(agents, t.Agent.ID)
@@ -1604,7 +1617,17 @@ func InstallMarketSkillCtx(ctx context.Context, source, id string, agents []stri
 	// the market showed this one skill: the repository's others are
 	// offered as new by a check, beside it
 	path := p.Candidates[i].Path
-	return installChange(func(l *Library, in *installed) error { return installFrom(l, p, []string{path}, agents, false, in) })
+	return installChange(func(l *Library, in *installed) error {
+		give, global, err := l.intoProject(dir, agents)
+		if err != nil {
+			return err
+		}
+		if err := installFrom(l, p, []string{path}, global, false, in); err != nil {
+			return err
+		}
+		give(in)
+		return nil
+	})
 }
 
 // marketSkillCandidate is the market skill id of the GitHub repository source,
@@ -1662,7 +1685,7 @@ func offered(u string) bool {
 	if !strings.HasPrefix(u, "https://") {
 		return false
 	}
-	if slices.ContainsFunc(featured, func(m MarketServer) bool { return m.Icon == u }) || slices.ContainsFunc(popularServers(), func(m MarketServer) bool { return m.Icon == u }) {
+	if slices.ContainsFunc(featuredServers(), func(m MarketServer) bool { return m.Icon == u }) || slices.ContainsFunc(popularServers(), func(m MarketServer) bool { return m.Icon == u }) {
 		return true
 	}
 	if rest, ok := strings.CutPrefix(u, "https://github.com/"); ok && strings.HasSuffix(rest, ".png?size=96") && !strings.Contains(strings.TrimSuffix(rest, ".png?size=96"), "/") {

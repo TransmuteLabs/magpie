@@ -215,14 +215,16 @@ func GrokURL(a *Agent) string {
 	if a == nil {
 		return ""
 	}
-	value, _ := filememo.ReadCurrent("Grok model URL", a.Path, func(raw []byte) (string, error) {
-		had, err := builtingrok.ReadModelSettings(raw)
-		if err != nil {
-			return "", err
-		}
-		return had.FirstURL(), nil
-	})
+	value, _ := filememo.ReadCurrent("Grok model URL", a.Path, grokURLOf)
 	return value
+}
+
+func grokURLOf(raw []byte) (string, error) {
+	had, err := builtingrok.ReadModelSettings(raw)
+	if err != nil {
+		return "", err
+	}
+	return had.FirstURL(), nil
 }
 
 // grokOwnOptions are the models Grok Build offers its signed-in account: as

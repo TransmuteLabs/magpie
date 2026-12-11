@@ -19,6 +19,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // fake is an upstream that records what it got and replies with a script.
@@ -80,8 +81,8 @@ func setup(t *testing.T, proto provider.Protocol, handler http.Handler) *httptes
 	t.Helper()
 	noRests()
 	t.Cleanup(noRests)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", testenv.TempDir(t))
+	t.Setenv("XDG_CACHE_HOME", testenv.TempDir(t))
 	up := httptest.NewServer(withoutAnonymousFixtureProbe(handler))
 	t.Cleanup(up.Close)
 	p := provider.Provider{ID: "fake", Name: "Fake", Key: "k", Models: []string{"m1"}}
@@ -112,7 +113,7 @@ func noRests() {
 	restingUntil.askedResting = nil
 	restingUntil.Unlock()
 	codexHolds.Lock()
-	codexHolds.m = nil
+	codexHolds.m, codexHolds.over = nil, nil
 	codexHolds.Unlock()
 	limitNotices.Lock()
 	limitNotices.m = map[string]LimitNotice{}

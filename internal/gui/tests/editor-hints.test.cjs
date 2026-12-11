@@ -146,7 +146,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // a key reaching Certificate's box shows its card
       const box = cert.locator("input").first();
       await box.focus();
-      const tab = engine === "webkit" ? "Alt+Tab" : "Tab";
+      // macOS WebKit, like Safari and the app's WKWebView, tabs past a
+      // checkbox unless Option is held or full keyboard access is on (#6156)
+      const tab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
       await page.keyboard.press("Shift+" + tab);
       await page.keyboard.press(tab);
       assert.equal(await cert.evaluate((r) => r.contains(document.activeElement)), true, "Tab didn't come back to Certificate's box");

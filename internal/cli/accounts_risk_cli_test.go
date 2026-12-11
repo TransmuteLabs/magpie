@@ -38,7 +38,7 @@ func askWith(t *testing.T, id, answer string) (string, error) {
 // window's risk step does (WdBlink_ on X: an agy-cli account was suspended
 // after use from Claude Code).
 func TestAgyCLISignInSaysTheRiskFirst(t *testing.T) {
-	for _, id := range []string{provider.AgyCLIID, provider.AgyCLIID + "-plugin"} {
+	for _, id := range []string{provider.AgyCLIID, provider.AgyCLIID + "-plugin", provider.AgyTUIID, provider.AgyTUIID + "-plugin"} {
 		t.Run(id, func(t *testing.T) {
 			out, err := askWith(t, id, "n\n")
 			if err == nil {

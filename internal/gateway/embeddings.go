@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/requestpolicy"
 	"github.com/yetone/magpie/internal/usage"
@@ -138,7 +139,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 	}
 	if !ok {
-		msg := unknownModel(r, asked, "")
+		msg := unknownRetrieval(r, asked, kind)
 		if off, isOff := provider.SwitchedOff(asked); isOff && nameTold(r, asked) {
 			msg = switchedOff(off, asked)
 		}
@@ -454,10 +455,16 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	}
 }
 
-// resolveRetrievalModel also finds a preset plan's embedding or rerank
-// model, of kind's, by its bare id. Such models stay out of agents'
+// resolveRetrievalModel also finds a model of kind's that a list of
+// kind's models shows (servedModels: /v1/models?kind=, an agent's
+// embedding picker, EmbeddingModelsFor) and a preset plan's, by
+// provider/model or by its bare id. Such models stay out of agents'
 // chat-model lists, so the general resolver does not otherwise see them
-// there.
+// there. That includes a provider set to Select none, which serves no
+// chat model while its embedding and rerank models are listed and handed
+// to agents: Alma's Memory asked for Qwen (China)'s by the id magpie gave
+// it and was told magpie knew no such model (南京最清纯 on Discord). An
+// image model of such a key is served the same way (resolveDrawing).
 func resolveRetrievalModel(id, kind string) (provider.Provider, string, bool) {
 	if p, model, ok := mediaGroupFirst(id, kind); ok {
 		return p, model, true
@@ -465,20 +472,28 @@ func resolveRetrievalModel(id, kind string) (provider.Provider, string, bool) {
 	if p, model, ok := provider.Resolve(id); ok {
 		return p, model, true
 	}
-	if strings.Contains(id, "/") {
+	if pid, model, ok := strings.Cut(id, "/"); ok && !bareRef(id) {
+		if p, err := provider.Find(pid); err == nil && p.On() && !p.DecideOnly() && listsRetrieval(*p, kind, model) {
+			return *p, model, true
+		}
 		return provider.Provider{}, "", false
 	}
 	for _, p := range provider.All() {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
-		for _, m := range p.PlanRetrieval(kind) {
-			if m.ID == id {
-				return p, id, true
-			}
+		if listsRetrieval(p, kind, id) || slices.ContainsFunc(p.PlanRetrieval(kind), func(m catalog.Model) bool { return m.ID == id }) {
+			return p, id, true
 		}
 	}
 	return provider.Provider{}, "", false
+}
+
+// listsRetrieval is whether a list of kind's models shows p's model
+// (servedModels), unticked or not: one unticked is still served when
+// named.
+func listsRetrieval(p provider.Provider, kind, model string) bool {
+	return slices.ContainsFunc(servedModels(p, kind), func(m catalog.Model) bool { return m.ID == model })
 }
 
 // retrieveFrom posts body to url as the provider signs its requests, and
@@ -557,6 +572,11 @@ func (s *Server) retrieveOpenSigned(ctx context.Context, p provider.Provider, pr
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
 	res, err := p.Do(s.client, req)
+	if err == nil && sign == nil && proto == provider.Gemini {
+		// a relay's Gemini API that takes the key as a Bearer token alone
+		// (provider/gemini_relay.go, #9764)
+		res, err = provider.RetryGeminiBearer(p, req, res, func(q *http.Request) (*http.Response, error) { return p.Do(s.client, q) })
+	}
 	heardReply(ctx, p, res)
 	if err != nil {
 		code := http.StatusBadGateway

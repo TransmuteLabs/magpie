@@ -28,7 +28,7 @@ func libraryCommandsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		printLibraryResult(result)
+		printLibraryResult(result, false)
 		return nil
 	default:
 		return fmt.Errorf("usage:\n  %s", libraryUsage)

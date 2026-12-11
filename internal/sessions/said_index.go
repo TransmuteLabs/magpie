@@ -140,11 +140,26 @@ func SearchSaid(ctx context.Context, needle, agent string, limit int) (SaidFound
 	return SearchSaidSince(ctx, needle, agent, time.Time{}, limit)
 }
 
+// SearchSaidExcept finds needle in what was said in every agent's
+// sessions, or in agent's alone when it is given, leaving out not's when
+// it is given: at most limit hits. not's are left out before limit
+// counts, so that the Sessions page's Other agents isn't filled by the
+// agent shown above it (cryingLiu on X: 30 newer Codex sessions took
+// every hit, and the one older Claude Code session wasn't shown on the
+// Codex page).
+func SearchSaidExcept(ctx context.Context, needle, agent, not string, limit int) (SaidFound, error) {
+	return searchSaid(ctx, needle, saidPick{agent: agent, not: not}, limit)
+}
+
 // SearchSaidSince is SearchSaid of the sessions last used at since or
 // after (`magpie sessions search --days`), leaving out the sessions it
 // is run from (not, CallersOf): those that say needle are named in
 // LeftOut instead.
 func SearchSaidSince(ctx context.Context, needle, agent string, since time.Time, limit int, not ...Caller) (SaidFound, error) {
+	return searchSaid(ctx, needle, saidPick{agent: agent, since: since}, limit, not...)
+}
+
+func searchSaid(ctx context.Context, needle string, pick saidPick, limit int, not ...Caller) (SaidFound, error) {
 	if err := ctx.Err(); err != nil {
 		return SaidFound{Hits: []SaidHit{}}, err
 	}
@@ -152,7 +167,7 @@ func SearchSaidSince(ctx context.Context, needle, agent string, since time.Time,
 		return SaidFound{Hits: []SaidHit{}}, ErrNoWords
 	}
 	prepareSourcesBeforeReadContext(ctx)
-	return saidIdx.searchSince(ctx, needle, agent, since, limit, true, not...)
+	return saidIdx.searchPick(ctx, needle, pick, limit, not...)
 }
 
 // SearchSaidOnce refreshes the index for a standalone command and then
@@ -520,17 +535,29 @@ func saidReadContext(ctx context.Context, db *sql.DB, key string, ss saidSession
 			return err
 		}
 	}
-	for _, c := range chunks {
-		r, err := tx.ExecContext(ctx, `INSERT INTO chunks(key) VALUES(?)`, key)
+	if len(chunks) > 0 {
+		insChunk, err := tx.PrepareContext(ctx, `INSERT INTO chunks(key) VALUES(?)`)
 		if err != nil {
 			return err
 		}
-		id, err := r.LastInsertId()
+		defer insChunk.Close()
+		insSaid, err := tx.PrepareContext(ctx, `INSERT INTO said(rowid, t) VALUES(?, ?)`)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO said(rowid, t) VALUES(?, ?)`, id, c); err != nil {
-			return err
+		defer insSaid.Close()
+		for _, c := range chunks {
+			r, err := insChunk.ExecContext(ctx, key)
+			if err != nil {
+				return err
+			}
+			id, err := r.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if _, err := insSaid.ExecContext(ctx, id, c); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO files(key, path, sig, upto) VALUES(?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET path = excluded.path, sig = excluded.sig, upto = excluded.upto`, key, ss.s.Path, saidFormat(ss.s)+ss.sig, upto); err != nil {
@@ -715,10 +742,26 @@ func saidKeys(ctx context.Context, db *sql.DB, terms []string) (map[string]bool,
 const saidReadMost = 6 * time.Second
 
 func (x *saidIndex) search(ctx context.Context, needle, agent string, limit int) (SaidFound, error) {
-	return x.searchSince(ctx, needle, agent, time.Time{}, limit, true)
+	return x.searchPick(ctx, needle, saidPick{agent: agent}, limit)
 }
 
-func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since time.Time, limit int, refresh bool, not ...Caller) (out SaidFound, err error) {
+func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since time.Time, limit int, refresh bool, not ...Caller) (SaidFound, error) {
+	return x.searchPick(ctx, needle, saidPick{agent: agent, since: since, once: !refresh}, limit, not...)
+}
+
+// saidPick is which sessions a search reads: agent's alone when it is
+// given, none of not's when it is, and those last used at since or after.
+type saidPick struct {
+	agent, not string
+	since      time.Time
+	once       bool
+}
+
+func (p saidPick) has(s Session) bool {
+	return (p.agent == "" || s.Agent == p.agent) && (p.not == "" || s.Agent != p.not) && !s.Last.Before(p.since)
+}
+
+func (x *saidIndex) searchPick(ctx context.Context, needle string, pick saidPick, limit int, not ...Caller) (out SaidFound, err error) {
 	out = SaidFound{Hits: []SaidHit{}}
 	terms := saidTerms(needle)
 	if len(terms) == 0 {
@@ -760,7 +803,7 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 	if err != nil {
 		return out, err
 	}
-	if refresh {
+	if !pick.once {
 		x.fresh(ctx, db, saidWait, false)
 	}
 	keys, err := saidKeys(ctx, db, terms)
@@ -770,7 +813,7 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 	x.mu.Lock()
 	var found, self []saidSession
 	for k := range keys {
-		if ss, ok := x.sessions[k]; ok && (agent == "" || ss.s.Agent == agent) && !ss.s.Last.Before(since) && Reads(ss.s.Agent) {
+		if ss, ok := x.sessions[k]; ok && pick.has(ss.s) && Reads(ss.s.Agent) {
 			// left out before the reads, so that limit counts other
 			// sessions only
 			if calledFrom(ss.s, not) {

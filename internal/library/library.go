@@ -74,6 +74,11 @@ type Library struct {
 	// git repository has changed (0xYaCo on X, skill_autoupdate.go). This
 	// computer's own: Collect doesn't carry it
 	AutoUpdateSkills bool `json:"autoUpdateSkills,omitempty"`
+	// SkillOwnWay is how an agent's own skill by a library skill's name
+	// is settled: OwnKeep, OwnLibrary, or OwnAsk ("" until the user
+	// chooses; #9872, skill_ownway.go). This computer's own: Collect
+	// doesn't carry it
+	SkillOwnWay string `json:"skillOwnWay,omitempty"`
 	// MCPHub gives each agent that can reach it magpie's one MCP server,
 	// which hands each call on to the library's servers ticked for it, in
 	// place of their own entries (#2679, mcp_hub.go)
@@ -158,6 +163,10 @@ type Library struct {
 	// olds are the old copies of skills found in each folder this
 	// change looked in, by skill (skills_old.go)
 	olds map[string]map[string][]string
+	// instrFiles are the agents' instructions files as instrFile found
+	// them this change, by path, and instrStats those that are there
+	instrFiles map[string]string
+	instrStats []instrStat
 	// from is the file it was read from, and save writes there: a sync or
 	// a read holds what it read through slow work (an agent's files in
 	// WSL, a remote magpie that doesn't answer), and with the file named
@@ -598,6 +607,9 @@ func changeLocked(f func(l *Library) error, mcp bool, lockPublication func() (fu
 	} else {
 		res = l.sync()
 	}
+	// a plugin given to or taken from an agent with plugins of its own
+	// is installed or taken out there in the background (plugin_native.go)
+	l.kickNative()
 	return res, l.save()
 }
 

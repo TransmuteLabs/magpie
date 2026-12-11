@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/appdir"
@@ -140,8 +141,9 @@ func Filtered(f func(path string, data []byte) []byte, fn func() error) error {
 // never leave a half-written config behind. File mode and group are
 // preserved. When path is a symlink (a config kept in a dotfiles repo) the
 // file it points at is written and the link stays; a file with other hard
-// links is written in place, see writeInPlace. Once written, temp files
-// earlier writes of path left behind go, see steady.RemoveStaleTemps.
+// links or a file bind mount is written in place, see writeInPlace. Once
+// written, temp files earlier writes of path left behind go, see
+// steady.RemoveStaleTemps.
 func WriteAtomic(path string, data []byte) error {
 	return WriteAtomicChecked(path, data, nil, nil)
 }
@@ -166,6 +168,9 @@ func (b *Batch) Reap() {
 	steady.RemoveStaleTemps(b.written...)
 	b.written = nil
 }
+
+// rename is replaceable to exercise file bind mounts in tests.
+var rename = steady.Rename
 
 func reapWritten(path string) { steady.RemoveStaleTemps(path) }
 
@@ -217,26 +222,29 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 	// what was held of every file (a catalog sync writes each agent's
 	// files each round, almost always as they are)
 	defer filememo.Forget()
+	publishInPlace := func(f *os.File) error {
+		var info fs.FileInfo
+		if published != nil {
+			info, err = f.Stat()
+			if err != nil {
+				f.Close()
+				return err
+			}
+		}
+		written, truncated, err := writeInPlace(f, data, check)
+		if published != nil && (written > 0 || truncated) {
+			*published = AtomicPublication{Info: info, Body: data[:written], RetainedTail: !truncated}
+		}
+		if err != nil {
+			return err
+		}
+		onWrite(path)
+		return nil
+	}
 	if hardLinked(path) {
 		f, err := os.OpenFile(path, os.O_WRONLY, 0)
 		if err == nil {
-			var info fs.FileInfo
-			if published != nil {
-				info, err = f.Stat()
-				if err != nil {
-					f.Close()
-					return err
-				}
-			}
-			written, truncated, err := writeInPlace(f, data, check)
-			if published != nil && (written > 0 || truncated) {
-				*published = AtomicPublication{Info: info, Body: data[:written], RetainedTail: !truncated}
-			}
-			if err != nil {
-				return err
-			}
-			onWrite(path)
-			return nil
+			return publishInPlace(f)
 		}
 		// A file that can't be opened for writing (mode 0444, or read-only
 		// on Windows) is renamed over as before hard links were written in
@@ -307,8 +315,22 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 		cleanup()
 		return err
 	}
-	if err := steady.RenameChecked(tmpName, path, check); err != nil {
+	if check == nil {
+		err = rename(tmpName, path)
+	} else {
+		err = steady.RenameChecked(tmpName, path, check)
+	}
+	if err != nil {
 		cleanup()
+		// A file bind mount cannot be replaced by rename (#8820). Keep the
+		// mount, with the same recovery copy as a hard-linked config.
+		if errors.Is(err, syscall.EBUSY) && statErr == nil && st.Mode().IsRegular() {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			return publishInPlace(f)
+		}
 		return err
 	}
 	if published != nil {
@@ -319,8 +341,8 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 }
 
 // writeInPlace writes data into f, opened for writing, and closes it: for
-// a file that has other names too (a hard link, as Orca keeps omp's
-// models.yml in its overlay), where a new file renamed over one name would
+// a file bind mount or a file that has other names too (a hard link, as Orca
+// keeps omp's models.yml in its overlay), where a new file renamed over one name would
 // split it from the others, each left with its own text. Every name sees
 // the write, so does a copy a backup tool made as a hard link (rsnapshot,
 // cp -al, rsync --link-dest): that copy changes with it. It is the trade

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -239,15 +240,19 @@ func publishSnapshot(f *file, at time.Time) (bool, error) {
 }
 
 // Digest is the published digest an agent is given: the global part, the
-// agent's own, and each project's under the folders it was seen in, held
+// agent's own, and each project's known here under its recorded folders, held
 // to the whole budget, the projects with the newest memories first. ""
 // when there is nothing, or memory can't be read (unknown: the
 // caller keeps what the agent has).
 func Digest(agent string) (string, error) {
-	f, err := view()
+	f, err := viewShared()
 	if err != nil {
 		return "", err
 	}
+	return composeDigest(f, agent)
+}
+
+func composeDigest(f *file, agent string) (string, error) {
 	sections := f.Digest
 	if personal, ok := f.DigestFor[agent]; agent != "" && ok {
 		sections = personal
@@ -255,12 +260,36 @@ func Digest(agent string) (string, error) {
 	if len(sections) == 0 {
 		return "", nil
 	}
+	// Keep every project in the published snapshot, including those synced from another machine.
+	request := digestDelivery(f, sections, agent)
+	request.Projects = slices.DeleteFunc(request.Projects, func(p sdk.MemoryDigestProject) bool {
+		return !projectHere(f.Projects[strings.TrimPrefix(p.Scope, "project:")])
+	})
 	renderer := linkedDigestRenderer
-	content, err := renderer.Compose(digestDelivery(f, sections, agent))
+	content, err := renderer.Compose(request)
 	if err != nil {
 		return "", fmt.Errorf("compose Memory digest with %s: %w", renderer.Source, err)
 	}
 	return content, nil
+}
+
+// projectHere keeps projects with a local directory or unknown roots
+// Only roots known to be missing or not directories rule a project out
+func projectHere(p *Project) bool {
+	if p == nil || len(p.Roots) == 0 {
+		return true
+	}
+	for _, root := range p.Roots {
+		info, err := os.Stat(root)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		} else if info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func digestDelivery(f *file, sections map[string]string, agent string) sdk.MemoryDigestDeliveryRequest {

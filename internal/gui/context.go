@@ -689,7 +689,7 @@ func contextOfRecsFor(routes []ctxRec, days int, only string) ctxJSON {
 		}
 	}
 	if len(codexIDs) > 0 {
-		titles := sessions.CodexTitles(codexIDs)
+		titles := sessions.CodexNames(codexIDs)
 		for i := range out.Sessions {
 			if out.Sessions[i].Agent == "codex" {
 				out.Sessions[i].Title = titles[out.Sessions[i].Key]
@@ -918,7 +918,8 @@ func contextRecs(r *http.Request, days int) (out []ctxRec, stamp string) {
 }
 
 func contextRecsLocked(r *http.Request, days int) (out []ctxRec, stamp string) {
-	now := time.Now()
+	// the history's days, cut in this magpie's zone (gateway.HistoryZone)
+	now := time.Now().In(gateway.HistoryZone())
 	list := make([]string, 0, days)
 	for i := days - 1; i >= 0; i-- {
 		list = append(list, now.AddDate(0, 0, -i).Format("2006-01-02"))
@@ -999,11 +1000,13 @@ func contextSession(r *http.Request, agent, id string, from, to time.Time) *ctxS
 	if to.IsZero() || to.After(now) {
 		to = now
 	}
-	// day by day at noon, which a change of clocks never moves to another day
-	y, m, dd := from.Local().Date()
-	last := to.Local().Format("2006-01-02")
+	// day by day at noon, which a change of clocks never moves to another
+	// day, in the zone the history's days are cut in
+	zone := gateway.HistoryZone()
+	y, m, dd := from.In(zone).Date()
+	last := to.In(zone).Format("2006-01-02")
 	var list []string
-	for d := time.Date(y, m, dd, 12, 0, 0, 0, time.Local); len(list) < ctxSessionDays; d = d.AddDate(0, 0, 1) {
+	for d := time.Date(y, m, dd, 12, 0, 0, 0, zone); len(list) < ctxSessionDays; d = d.AddDate(0, 0, 1) {
 		day := d.Format("2006-01-02")
 		list = append(list, day)
 		if day >= last {

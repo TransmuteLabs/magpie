@@ -83,7 +83,7 @@ stdout.write = line => {
 const rl = new EventEmitter()
 const scope = new AsyncLocalStorage()
 const context = vm.createContext({
-  Buffer, Headers, AbortController, DOMException, ReadableStream,
+  Buffer, Headers, AbortController, DOMException, ReadableStream, URL,
   process: { stdout, stdin: {}, exit: () => { throw Error('unexpected exit') } },
   readline: { createInterface: () => rl },
   options: async () => ({ opts: { fetch: async () => context.reply }, saved: context.savedAuth() }),
@@ -101,6 +101,8 @@ const run = code => vm.runInContext(code, context)
 run(section('const rpcWrite =', '// A plugin writing to stdout'))
 run('const hooks = []; const inflight = new Map(); const handlers = {}; let loaderGen = 0')
 run(section('const AUTH_EPOCH =', '// authCopy is'))
+run(section('function hostOf(', 'function loopback('))
+run(section('// The codes Bun gives a fetch whose connection closed', '// The reads of a reply'))
 run(section('async function doFetch(', '// ---- the loop'))
 run(section('// Everything waits for init;'))
 const message = value => rl.emit('line', JSON.stringify(value))

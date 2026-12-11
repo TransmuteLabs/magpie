@@ -65,6 +65,8 @@ func slowFile(b []byte, gap time.Duration, stallAfter int) http.HandlerFunc {
 
 // urlGateway answers every images request with the URLs, whatever
 // response_format asked (#1576's relay ignores it), and keeps the bodies.
+// The image MCP server's own asks, a tool call's report among them, are
+// no images request: a report can come before the job's request (#5964).
 type urlGateway struct {
 	mu   sync.Mutex
 	urls []string

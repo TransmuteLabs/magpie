@@ -5,9 +5,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
+	builtinomp "github.com/yetone/magpie/internal/extension/builtin/omp"
 	builtinpi "github.com/yetone/magpie/internal/extension/builtin/pi"
 	builtinstepcode "github.com/yetone/magpie/internal/extension/builtin/stepcode"
+	"github.com/yetone/magpie/internal/filememo"
+	"gopkg.in/yaml.v3"
 )
 
 // An enabledModels list (Pi's and its forks', StepCode's, omp's) names
@@ -219,4 +223,104 @@ func stepcodeScopeSynced(at place, path, modelsPath, mem string, state *stepcode
 		scopeGoneSave(mem, *remembered)
 	}
 	return nil
+}
+
+// ompScopeSynced is piScopeSynced for omp's enabledModels (config.yml),
+// whose plain entries alone it reads; an entry scoped to folders is the
+// user's list for those projects and stays as it is. offered is what
+// models.yml's magpie provider gives omp.
+func ompScopeSynced(cfg, modelsYML, mem string) error {
+	ms, err := filememo.ReadNow("omp offered ids", modelsYML, ompOfferedIDs)
+	if err != nil || ms == nil {
+		return nil
+	}
+	offered := offeredSet(len(ms), func(i int) string { return ms[i] })
+	if offered == nil {
+		return nil
+	}
+	g := scopeGoneLoad(mem)
+	var out scopeGone
+	var made []string
+	err = edit.EditYAMLNode(cfg, "enabledModels", func(n *yaml.Node) (bool, bool) {
+		if n == nil {
+			if g.Emptied {
+				made, _, out, _ = scopeSynced(nil, false, offered, g, ompBare)
+			}
+			return false, false
+		}
+		if n.Kind != yaml.SequenceNode {
+			out = g
+			return false, false
+		}
+		plain := builtinomp.PlainScope(n)
+		if len(plain) == 0 && !g.Emptied {
+			// none holds a session to them (ompScopeTakes); one put here
+			// would, unless the sync took the plain entries there were
+			out = g
+			return false, false
+		}
+		next, _, o, changed := scopeSynced(plain, true, offered, g, ompBare)
+		out = o
+		if !changed {
+			return false, false
+		}
+		gone := map[string]bool{}
+		for _, p := range plain {
+			if !slices.Contains(next, p) {
+				gone[p] = true
+			}
+		}
+		kept := n.Content[:0:0]
+		for _, c := range n.Content {
+			if c.Kind == yaml.ScalarNode && c.ShortTag() == "!!str" && gone[c.Value] {
+				continue
+			}
+			kept = append(kept, c)
+		}
+		for _, p := range next {
+			if !slices.Contains(plain, p) {
+				kept = append(kept, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: p})
+			}
+		}
+		out.Emptied = !slices.ContainsFunc(kept, func(c *yaml.Node) bool { return c.Kind == yaml.ScalarNode && c.ShortTag() == "!!str" }) && len(out.Entries) > 0
+		if len(kept) == 0 {
+			return false, true
+		}
+		n.Content = kept
+		return true, false
+	})
+	if err != nil {
+		return err
+	}
+	if len(made) > 0 {
+		if err := edit.SetYAML(cfg, edit.KV{Path: "enabledModels", Value: made}); err != nil {
+			return err
+		}
+	}
+	scopeGoneSave(mem, out)
+	return nil
+}
+
+// ompOfferedIDs is the ids of the models magpie's provider in omp's
+// models.yml lists, kept with the file (filememo): each sync round decoded
+// all of it (3.5 MB with a real one of 165 KB) for these alone. nil is a
+// file that isn't YAML; a file with no models of magpie's gives none, not
+// nil.
+func ompOfferedIDs(b []byte) ([]string, error) {
+	var doc struct {
+		Providers map[string]struct {
+			Models []struct {
+				ID string `yaml:"id"`
+			} `yaml:"models"`
+		} `yaml:"providers"`
+	}
+	if yaml.Unmarshal(edit.TrimBOM(b), &doc) != nil {
+		return nil, nil
+	}
+	ms := doc.Providers[magpieID].Models
+	ids := make([]string, len(ms))
+	for i, m := range ms {
+		ids[i] = m.ID
+	}
+	return ids, nil
 }

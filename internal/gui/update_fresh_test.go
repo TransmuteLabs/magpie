@@ -51,6 +51,7 @@ func TestUpdateStaleSigningOffersFreshDownload(t *testing.T) {
 type freshFeed struct {
 	srv       *httptest.Server
 	latest    atomic.Value
+	notes     atomic.Value // the latest's notes
 	downloads atomic.Int32
 	asked     atomic.Int32 // the feed's answers
 	mu        sync.Mutex
@@ -66,6 +67,7 @@ func newFreshFeed(t *testing.T) *freshFeed {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(h, ".cache"))
 	f := &freshFeed{}
 	f.latest.Store("0.1.11")
+	f.notes.Store("")
 	body := []byte("new magpie")
 	sum := sha256.Sum256(body)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +88,7 @@ func newFreshFeed(t *testing.T) *freshFeed {
 		}
 		f.asked.Add(1)
 		v := f.latest.Load().(string)
-		json.NewEncoder(w).Encode(update.Release{Version: v, URL: "https://example.invalid/v" + v, Assets: map[string]update.Asset{
+		json.NewEncoder(w).Encode(update.Release{Version: v, Notes: f.notes.Load().(string), URL: "https://example.invalid/v" + v, Assets: map[string]update.Asset{
 			update.BinaryAsset(): {URL: "http://" + r.Host + "/asset", Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])},
 		}})
 	}))
@@ -389,6 +391,16 @@ func TestUpdaterBackgroundLookupStopJoins(t *testing.T) {
 	})
 }
 
+// char1es_lu on X: Restart to update put in the version downloaded a
+// while ago, and the new version's first check had them update again at
+// once. With downloads automatic, every restart asks the feed first, and a
+// newer version out is downloaded in place of one waiting that was the
+// newest stagedFor ago (one just in is gone into, KaCli on Discord:
+// TestRestartGoesIntoTheReadyOne) and is what the restart goes into: the
+// page's click, the tray's, and the restart Settings' AutoRestart waits
+// for. The page's restart once that download
+// is in doesn't ask again (elis_pina on X), and the dialog that shows the
+// update names the one waiting.
 func TestRestartTakesTheNewestOut(t *testing.T) {
 	busy := &fakeBusy{}
 	u, stop := freshUpdater(t, true)
@@ -396,6 +408,7 @@ func TestRestartTakesTheNewestOut(t *testing.T) {
 	quick(t, busy, u)
 	waitRecheck = (*updater).recheck
 	f := newFreshFeed(t)
+	later := holdUpdateClock(t)
 	u.checkByClock()
 	if j := u.json(); j.State != "ready" || j.Latest != "0.1.11" || f.downloads.Load() != 1 {
 		t.Fatalf("the clock's check: %+v, %d downloads", j, f.downloads.Load())
@@ -409,6 +422,7 @@ func TestRestartTakesTheNewestOut(t *testing.T) {
 
 	// the page's Restart to update, 0.1.12 out: 0.1.12 is downloaded
 	f.latest.Store("0.1.12")
+	later(stagedFor)
 	postInstall(t, &quitCount{})
 	is("the page's click", "0.1.12", 2)
 	// and the page's restart once it is in goes into it, 0.1.13 out by
@@ -443,6 +457,7 @@ func TestRestartTakesTheNewestOut(t *testing.T) {
 	u.check()
 	is("Settings' Check", "0.1.13", 3)
 	f.latest.Store("0.1.14")
+	later(stagedFor)
 	u.restartAsked(restart)
 	restartedInto("the tray", "0.1.14")
 	is("the tray", "0.1.14", 4)
@@ -452,6 +467,7 @@ func TestRestartTakesTheNewestOut(t *testing.T) {
 	u.check()
 	is("Settings' Check", "0.1.15", 5)
 	f.latest.Store("0.1.16")
+	later(stagedFor)
 	u.waitIdle(restart, false)
 	restartedInto("AutoRestart", "0.1.16")
 	is("AutoRestart", "0.1.16", 6)
@@ -596,13 +612,16 @@ func TestRestartClickOutlastsASlowFeed(t *testing.T) {
 	oldTicks, oldTick := recheckTicks, recheckTick
 	recheckTicks, recheckTick = 3, time.Millisecond
 	t.Cleanup(func() { recheckTicks, recheckTick = oldTicks, oldTick })
+	later := holdUpdateClock(t)
 	u.checkByClock()
 	if j := u.json(); j.State != "ready" || j.Latest != "0.1.11" || f.downloads.Load() != 1 {
 		t.Fatalf("the clock's check: %+v, %d downloads", j, f.downloads.Load())
 	}
 
-	// 0.1.12 out, and the feed slow to say so
+	// 0.1.12 out, 0.1.11 waiting for three days, and the feed slow to say
+	// so
 	f.latest.Store("0.1.12")
+	later(stagedFor)
 	hold := make(chan struct{})
 	f.mu.Lock()
 	f.hold = hold

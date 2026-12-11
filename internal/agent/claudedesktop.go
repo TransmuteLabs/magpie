@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/desktopdir"
+	"github.com/yetone/magpie/internal/desktopiso"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
@@ -196,6 +197,10 @@ func claudeDesktop(home string) *Agent {
 		},
 		Notice: func() string {
 			if iso {
+				// taken away by the user's Disconnect (Left)
+				if !desktopIsolatedOn() && desktopiso.Here(home) == "" {
+					return noticeClaudedesktopIsolatedGone.String()
+				}
 				if desktopWiredAny(ps) {
 					return noticeClaudedesktopIsolated.String()
 				}
@@ -220,6 +225,9 @@ func claudeDesktop(home string) *Agent {
 			}
 			return ""
 		},
+		// Claude Magpie.app goes with the user's Disconnect: off magpie it
+		// is a Desktop signed in to nothing, left in Applications
+		Left:    func() error { return desktopTwinLeave(home) },
 		Gateway: desktopGateway,
 		Fields: append([]Field{{
 			Key: "provider", Label: "provider",
@@ -569,12 +577,13 @@ const (
 	desktopImport  = "claude-desktop.import"
 	desktopSearch  = "claude-desktop.tool-search"
 	desktopLong    = "claude-desktop.prefer-1m"
+	desktopNoUpd   = "claude-desktop.no-updates"
 	desktopSSH     = "claude-desktop.ssh-hosts"
 	desktopMCP     = "claude-desktop.mcp"
 	desktopMCPSeen = "claude-desktop.mcp-seen"
 )
 
-var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopModes, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark, desktopKeyMark, desktopImported}
+var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopModes, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopNoUpd, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark, desktopKeyMark, desktopImported}
 
 // desktopImportOn is Desktop's own "Claude.ai data import" policy
 // (claudeAiImport, a 3p-only key of Desktop 1.28929 and later) turned on,
@@ -652,4 +661,6 @@ var (
 	// user's Claude.app stays signed in with Anthropic
 	noticeClaudedesktopIsolated    = newNotice("Open Claude Magpie from Applications to use Claude Desktop on magpie. Your own Claude Desktop stays signed in with Anthropic.")
 	noticeClaudedesktopIsolatedOff = newNotice("Quit Claude Magpie if it is open: it no longer runs on magpie.")
+	// Claude Magpie.app taken away with the user's Disconnect
+	noticeClaudedesktopIsolatedGone = newNotice("Claude Magpie is removed from Applications; its chats are kept.")
 )

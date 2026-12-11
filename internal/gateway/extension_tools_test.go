@@ -447,7 +447,7 @@ func TestExtensionToolsHubPreparesSameScope(t *testing.T) {
 	groups := []plugin.PluginTools{{Spec: "extension:tool.module", Tools: []plugin.Tool{{Name: "echo"}}}}
 	fakePluginTools(t, groups)
 	called := 0
-	runPluginTool = func(ctx context.Context, spec, name string, args json.RawMessage, agent string) (string, error) {
+	runPluginTool = func(ctx context.Context, spec, name string, args json.RawMessage, agent string) (plugin.ToolAnswer, error) {
 		called++
 		if scope := extension.ToolScopeFrom(ctx); scope.Plugin != "tool.module" || scope.Provider != "vendor" ||
 			scope.Account != "selected" || scope.Generation != 1 || scope.Session != "hub-session" {
@@ -456,13 +456,13 @@ func TestExtensionToolsHubPreparesSameScope(t *testing.T) {
 		if string(args) != `{"value":1}` || agent != "claude" {
 			t.Errorf("hub arguments = %s, agent %s", args, agent)
 		}
-		return "hub answer", nil
+		return plugin.ToolAnswer{Text: "hub answer"}, nil
 	}
 	ctx := context.WithValue(t.Context(), callerCtx{}, caller{session: "hub-session"})
 	text, err := RunPluginToolOf(ctx, groups[0].Spec, "echo",
 		json.RawMessage(`{"value":1,"_magpie":{"provider":"vendor","account":"selected"}}`), "claude")
-	if err != nil || text != "hub answer" || called != 1 {
-		t.Fatalf("hub result = %q, %v; calls %d", text, err, called)
+	if err != nil || text.Text != "hub answer" || called != 1 {
+		t.Fatalf("hub result = %q, %v; calls %d", text.Text, err, called)
 	}
 	ctx = access.WithIdentity(ctx, access.Identity{Models: []string{"vendor/model"}})
 	if _, err := RunPluginToolOf(ctx, groups[0].Spec, "echo",

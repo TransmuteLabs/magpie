@@ -1,12 +1,10 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -309,38 +307,14 @@ func (p *socketTurnPlan) conversationID(in http.Header) string {
 	if len(elementsOf(fields.Messages)) != 0 || len(elementsOf(fields.Contents)) != 0 {
 		return conversationID(in, p.envelope)
 	}
-	items := make([]json.RawMessage, 0, p.prior.count()+p.freshCount)
-	p.eachInputItem(func(it []byte) bool {
-		items = append(items, it)
-		return true
-	})
-	if len(items) == 0 {
+	opening, first := openingFromItems(p.eachInputItem, false)
+	if first == nil {
 		return conversationID(in, p.materialize())
 	}
-	opening := [][]byte{items[0]}
-	for i, it := range items {
-		var r struct {
-			Role string `json:"role"`
-		}
-		if decodeJSONView(it, &r) == nil && r.Role == "user" {
-			opening = conversationOpening(items[i:], false)
-			break
-		}
+	if opening == nil {
+		opening = [][]byte{first}
 	}
-	h := sha256.New()
-	if len(opening) == 1 {
-		h.Write(opening[0])
-	} else {
-		w := bufio.NewWriterSize(h, 512)
-		for i, msg := range opening {
-			if i > 0 {
-				w.WriteByte('\n')
-			}
-			writeOpening(w, msg)
-		}
-		w.Flush()
-	}
-	return "magpie-" + hex.EncodeToString(h.Sum(nil)[:12])
+	return openingItemsID(opening)
 }
 
 func (p *socketTurnPlan) convOf(in http.Header) string {

@@ -405,7 +405,6 @@ func listAgent(agent string, all []file) []Managed {
 }
 
 func listAgentWith(agent string, all []file, quick bool) []Managed {
-	groups := byKey(all, func(f *file) bool { return f.agent == agent })
 	var mine []file
 	for _, f := range all {
 		if f.agent == agent {
@@ -414,6 +413,10 @@ func listAgentWith(agent string, all []file, quick bool) []Managed {
 	}
 	pending, done := readFor(mine, all, quick)
 	defer done()
+	if agent == "antigravity" {
+		mine = antigravityUsage(mine)
+	}
+	groups := byKey(mine, nil)
 	identities := map[string]CodexIdentity(nil)
 	taskTitles := map[codexTaskTitle]string(nil)
 	if agent == "codex" {

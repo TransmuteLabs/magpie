@@ -193,14 +193,14 @@ func PluginToolsOf(ctx context.Context, name string) ([]plugin.Tool, error) {
 // RunPluginToolOf runs tool of the plugin called name for agent, as the
 // MCP hub calls it: the text it answered, or why it couldn't run. The hub
 // has held the call to the caller's key limit already.
-func RunPluginToolOf(ctx context.Context, name, tool string, args json.RawMessage, agent string) (string, error) {
+func RunPluginToolOf(ctx context.Context, name, tool string, args json.RawMessage, agent string) (plugin.ToolAnswer, error) {
 	spec, err := selectedPluginTool(ctx, name, tool)
 	if err != nil {
-		return "", err
+		return plugin.ToolAnswer{}, err
 	}
 	ctx, args, err = extensionToolContext(ctx, spec, args)
 	if err != nil {
-		return "", err
+		return plugin.ToolAnswer{}, err
 	}
 	return runPluginTool(ctx, spec, tool, args, agent)
 }
@@ -314,5 +314,5 @@ func (s *Server) toolsMCPRun(r *http.Request, t mcpTool, args json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
-	return toolResult(text, false), nil
+	return map[string]any{"content": text.Parts(), "isError": false}, nil
 }

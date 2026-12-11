@@ -154,7 +154,7 @@ func remoteKeyCardOf(ctx context.Context, p Provider, name, key string, fresh bo
 	c.Lock()
 	r, ok := c.m[id]
 	c.Unlock()
-	if !ok || fresh || time.Since(r.at) >= remoteCardsFor {
+	if !ok || fresh || time.Since(r.at) >= remoteCardsFor && !keptOnly(ctx) {
 		got, err := askRemoteKeyLimit(ctx, p, key)
 		if !remoteReadCanceled(ctx, err) {
 			r.at = time.Now()
@@ -278,7 +278,7 @@ func askRemoteKeyLimit(ctx context.Context, p Provider, key string) (*remoteKeyA
 	p.signRemote(req, key)
 	res, err := p.Do(http.DefaultClient, req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), err)
+		return nil, fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), WithRemoteReachHint(p, err))
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))

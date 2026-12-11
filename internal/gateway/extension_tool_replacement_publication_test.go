@@ -31,7 +31,8 @@ func TestExtensionToolReplacementOrdinaryPaths(test *testing.T) {
 			case "MCP":
 				output, err = fixture.run(test.Context(), replacementToolArgs)
 			case "Library text":
-				output, err = RunPluginToolOf(test.Context(), refreshToolSpec, "echo", replacementToolArgs, "fixture")
+				answer, callErr := RunPluginToolOf(test.Context(), refreshToolSpec, "echo", replacementToolArgs, "fixture")
+				output, err = answer.Text, callErr
 			case "Library result":
 				output, err = RunPluginToolResultOf(test.Context(), refreshToolSpec, "echo", replacementToolArgs, "fixture")
 			}

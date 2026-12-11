@@ -252,6 +252,14 @@ func (p Provider) decidesModelContext(ctx context.Context, model string) bool {
 	if p.IsExtension() {
 		return p.Account.extension.decisionModelContext(ctx, p.OwnModelID(model), false)
 	}
+	return p.decidesModel(ctx, model, func() bool {
+		return slices.ContainsFunc(catalog.LiveByID(p.ID, model), func(m catalog.Model) bool { return m.Decides })
+	})
+}
+
+// decidesModel is DecidesModel, marked saying whether p's own list marks
+// model a decision model (OpenCode Go's "type": "decision").
+func (p Provider) decidesModel(ctx context.Context, model string, marked func() bool) bool {
 	if !p.Decides() {
 		return false
 	}
@@ -284,7 +292,7 @@ func (p Provider) decidesModelContext(ctx context.Context, model string) bool {
 	}
 	// a provider that marks decision models in the same list as its chat
 	// models (OpenCode Go's "type": "decision")
-	if slices.ContainsFunc(catalog.LiveByID(p.ID, model), func(m catalog.Model) bool { return m.Decides }) {
+	if marked() {
 		return true
 	}
 	return jevID(model) || p.DecideVia() == ViaCloudflare && CloudflareClef(model)
@@ -376,11 +384,48 @@ func (p Provider) openRouterVariant(model string) bool {
 	if openRouterDecisions(p.Decide) == "" {
 		return false
 	}
+	base, ok := variantBase(model)
+	return ok && len(catalog.LiveByIDShared(decisionsID(p.ID), base)) > 0
+}
+
+// variantBase is the model a variant of OpenRouter's names
+// (openRouterVariant): inception/mercury-decide for …:free.
+func variantBase(model string) (string, bool) {
 	i := strings.LastIndexByte(model, ':')
 	if i <= 0 || i == len(model)-1 || strings.Contains(model[i:], "/") {
-		return false
+		return "", false
 	}
-	return len(catalog.LiveByID(decisionsID(p.ID), model[:i])) > 0
+	return model[:i], true
+}
+
+// decisionTest is isDecision for every model of a list of p's: what
+// DecidesModel reads again for each model, the user's settings and the
+// decision list (three reads of it for one of OpenRouter's :free ids),
+// is read once. A provider that keeps no decision list beside its chat
+// models is asked as before.
+func (p Provider) decisionTest() func(m catalog.Model) bool {
+	if !p.Decides() || p.IsRemoteMagpie() || p.IsPlugin() || p.DecideOnly() || p.bailianApart() || !p.listsDecisions() {
+		return p.isDecision
+	}
+	byID := catalog.LiveByIDs(decisionsID(p.ID))
+	if len(byID) == 0 {
+		return p.isDecision
+	}
+	var set map[string]bool
+	for _, m := range p.decideSetModels() {
+		if set == nil {
+			set = map[string]bool{}
+		}
+		set[m.ID] = true
+	}
+	variants := openRouterDecisions(p.Decide) != ""
+	return func(m catalog.Model) bool {
+		if set[m.ID] || len(byID[m.ID]) > 0 {
+			return true
+		}
+		base, ok := variantBase(m.ID)
+		return variants && ok && len(byID[base]) > 0
+	}
 }
 
 // decisionsID is where a provider that serves conversations too keeps the
@@ -406,7 +451,7 @@ func (p Provider) DecisionModels() []catalog.Model {
 // liveMarksDecisions reports whether p's fetched model list marks any of
 // its conversation provider's models as decision models.
 func (p Provider) liveMarksDecisions() bool {
-	live, _, ok := catalog.Live(p.ID)
+	live, _, ok := catalog.LiveShared(p.ID) // only read: no copy
 	return ok && slices.ContainsFunc(live, func(m catalog.Model) bool { return m.Decides })
 }
 
@@ -428,7 +473,8 @@ func (p Provider) decideListDue() bool {
 	} else {
 		return false
 	}
-	live, _, ok := catalog.Live(id)
+	// only read, every minute (KeepNewListed): the list as read, no copy
+	live, _, ok := catalog.LiveShared(id)
 	if p.serverMarksDecisions() {
 		// a server with no decision model loaded lists none, for good
 		return !ok
@@ -548,7 +594,7 @@ func (p Provider) Jev() string {
 	// (OpenCode Zen's jev-1.13): the one its list has, the free one where
 	// it is asked with no key of the user's
 	if !p.DecideOnly() {
-		if live, _, ok := catalog.Live(p.ID); ok {
+		if live, _, ok := catalog.LiveShared(p.ID); ok { // only read
 			var jevs []string
 			for _, m := range live {
 				if jevID(m.ID) {
@@ -628,7 +674,9 @@ func decideFactOf(id string) (decideFact, bool) {
 // withDecideFacts fills in the window and images of the decision models
 // it knows that a list left unsaid; what a list said is kept.
 func withDecideFacts(ms []catalog.Model) []catalog.Model {
-	ms = slices.Clone(ms)
+	// in place: each caller hands it a list of its own (decideListed's are
+	// built or copied for the call), and a copy of it was a third of what
+	// the deciders cost each load of the Routing page
 	for i, m := range ms {
 		f, ok := decideFactOf(m.ID)
 		if !ok {
@@ -670,13 +718,24 @@ func (p Provider) decideListed() []catalog.Model {
 		}
 		return []catalog.Model{{ID: OpenRouterJev, Name: "Jev"}}
 	}
-	if live, _, ok := catalog.Live(p.ID); ok && len(live) > 0 {
-		if p.DecideOnly() {
+	if p.DecideOnly() {
+		if live, _, ok := catalog.Live(p.ID); ok && len(live) > 0 {
 			return live
+		}
+	} else if live, _, ok := catalog.LiveShared(p.ID); ok && len(live) > 0 {
+		// the few decision models among a gateway's chat ones, read from
+		// the list as read: a copy of it all, and the list looked through
+		// again for each model's marker, was ~3 MB each time the deciders
+		// were listed for a gateway of 300 models
+		marked := map[string]bool{}
+		for _, m := range live {
+			if m.Decides {
+				marked[m.ID] = true
+			}
 		}
 		var out []catalog.Model
 		for _, m := range live {
-			if p.DecidesModel(m.ID) {
+			if p.decidesModel(context.Background(), m.ID, func() bool { return marked[m.ID] }) {
 				out = append(out, m)
 			}
 		}
@@ -910,19 +969,22 @@ func decidersContext(ctx context.Context, keep func(id string) bool) []Entry {
 		if !p.Decides() || !p.On() || p.ServesNone() && !p.DecideOnly() {
 			continue
 		}
+		// Exposed only where it is what's offered: built for a provider
+		// whose decideModels are offered instead, it was its whole list
+		// decorated for nothing, twice a load of the Routing page
 		var ms []catalog.Model
-		if !p.DecideOnly() && (len(p.Models) == 0 || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
+		if p.DecideOnly() || !(len(p.Models) == 0 || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
+			ms = p.exposedContext(ctx)
+		} else {
 			ms = p.decideModelsContext(ctx) // the conversation picker's limit does not hide Jev
 			// a vendor's own one decision model (Bailian's, Ark's) is no
 			// list to pick from: its chat models picked, it is offered
 			// still, as nothing in the picks says it isn't wanted
 			if keep != nil && len(p.Models) > 0 && !p.bailianApart() {
-				ms = slices.DeleteFunc(slices.Clone(ms), func(m catalog.Model) bool {
+				ms = slices.DeleteFunc(ms, func(m catalog.Model) bool { // decideModels' own list
 					return !slices.Contains(p.Models, m.ID) && !keep(p.ID+"/"+m.ID)
 				})
 			}
-		} else {
-			ms = p.exposedContext(ctx)
 		}
 		for _, m := range ms {
 			if p.isDecisionContext(ctx, m) && !off(p.ID, m.ID) { // a disabled one isn't offered (#1867)
@@ -1304,7 +1366,7 @@ func (p Provider) AskSystemOne(ctx context.Context, model string) error {
 		"state":     map[string]any{"text": "ping"},
 		"questions": map[string]any{"ok": map[string]any{"type": "noul", "instructions": "Is this a test?"}}})
 	via := p.DecideVia()
-	body = p.DecisionRequest(via, model, body)
+	body, names := p.DecisionRequestNamed(via, model, body)
 	req, err := http.NewRequestWithContext(probelog.WithModel(ctx, model), http.MethodPost, u, strings.NewReader(string(body)))
 	if err != nil {
 		return err
@@ -1321,7 +1383,10 @@ func (p Provider) AskSystemOne(ctx context.Context, model string) error {
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	status, b := DecideResult(via, res.StatusCode, b)
+	status, b := DecideResult(via, model, res.StatusCode, b)
+	if status < 300 {
+		b = names.Answer(b)
+	}
 	if status != http.StatusOK {
 		return p.decideFailed(http.MethodPost, u, status, b)
 	}

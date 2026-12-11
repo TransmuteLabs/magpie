@@ -713,8 +713,9 @@ func lanGuard(next http.Handler) http.Handler {
 				return
 			}
 			if proxied(r) {
-				log.Printf("refused %s %s through a proxy or tunnel: magpie isn't shared", r.Method, r.URL.Path)
-				http.Error(w, "this request came through a proxy or tunnel (it carries a forwarding header such as X-Forwarded-For or Cf-Connecting-IP), so magpie answers it as one from another machine: only while Settings → Network and sharing → Share on local network is on, with an enabled gateway key (Gateway → Gateway keys) sent as Authorization: Bearer <key> or x-api-key", http.StatusForbidden)
+				seen := forwardSeen(r)
+				log.Printf("refused %s %s through a proxy or tunnel (%s): magpie isn't shared", r.Method, r.URL.Path, seen)
+				http.Error(w, "this request came through a proxy or tunnel (it carries "+seen+"), so magpie answers it as one from another machine. An app whose servers make its model calls, with its client on this computer passing them on, arrives the same way (Trae CN does this for a custom model). It is answered only while Settings → Network and sharing → Share on local network is on, with an enabled gateway key (Gateway → Gateway keys) sent as Authorization: Bearer <key> or x-api-key", http.StatusForbidden)
 				return
 			}
 			http.Error(w, "magpie isn't shared on the local network", http.StatusForbidden)
@@ -1086,7 +1087,9 @@ func managedKey(r *http.Request) bool {
 // refusedKey says why a caller's key was turned away: none came, or the
 // one that came (its last four characters, and only of a long one) is no enabled
 // gateway key, so a client that drops its key is told apart from a wrong
-// key (#545).
+// key (#545). It says where the keys are: a magpie sending this one's key
+// as a remote-magpie provider shows the text to its user, who has to find
+// them on this computer (EKvan on Discord, after a backup imported here).
 func refusedKey(key string) string {
 	if key == "" {
 		return "no API key was sent: send a magpie gateway key as Authorization: Bearer <key> (or x-api-key)"
@@ -1095,7 +1098,7 @@ func refusedKey(key string) string {
 	if len(key) >= 12 { // a short one isn't named, so as not to give most of it away
 		which = "the API key ending in " + key[len(key)-4:]
 	}
-	return which + " is not an enabled magpie gateway key: it is disabled, removed or mistyped"
+	return which + " is not an enabled magpie gateway key: it is disabled, removed or mistyped (the magpie answering lists its keys under Gateway → Gateway keys)"
 }
 
 // local is a request from this computer: one that reached the gateway on
@@ -1133,6 +1136,27 @@ func proxied(r *http.Request) bool {
 		return false
 	}
 	return slices.ContainsFunc(forwardHeaders, func(h string) bool { return r.Header.Get(h) != "" })
+}
+
+// forwardSeen names the forwarding headers a proxied request carries,
+// each with its value (cut at 64 bytes), so a refusal says what it saw:
+// a user with no proxy of their own learns which header came, and from
+// what (#3439, #5073: Trae CN's custom models are called from Trae's
+// servers and replayed here by its client, with X-Forwarded-For set to
+// an address on Trae's side). It never decides anything.
+func forwardSeen(r *http.Request) string {
+	var seen []string
+	for _, h := range forwardHeaders {
+		v := r.Header.Get(h)
+		if v == "" {
+			continue
+		}
+		if len(v) > 64 {
+			v = strings.ToValidUTF8(v[:64], "") + "…"
+		}
+		seen = append(seen, h+": "+v)
+	}
+	return strings.Join(seen, ", ")
 }
 
 func trustProxy() bool {

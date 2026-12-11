@@ -162,7 +162,7 @@ func TestAffinitySnapshotWireFormat(t *testing.T) {
 	}
 }
 
-func BenchmarkSaveSticks(b *testing.B) {
+func BenchmarkSaveSticksWriteBehind(b *testing.B) {
 	fillAffinitySnapshot(b)
 	b.ReportAllocs()
 	for b.Loop() {

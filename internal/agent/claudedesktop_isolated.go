@@ -302,7 +302,7 @@ var saveDesktopIsolated = settings.SetDesktopIsolation
 // SetDesktopIsolated turns the isolated Desktop on or off for home. On:
 // Claude Magpie.app is made (made new, with a Claude Code folder of its
 // own: desktopIsoClaudeDefault), and a Desktop on magpie moves there: the
-// user's own Desktop is put back as it was before magpie (desktopOff),
+// user's own Desktop is put back as it was before magpie (desktopDisconnect),
 // and Claude-Magpie-3p gets magpie's 3p mode. Off: the app is taken away,
 // and Claude-Magpie-3p goes off magpie; the wiring goes back to the
 // user's own Desktop only if it came from there (desktopIsolatedFrom), so
@@ -410,6 +410,66 @@ func SetDesktopIsolated(home string, on bool) (string, error) {
 	}
 	desktopClaudeSync(home)
 	return "", nil
+}
+
+// Keep the launcher if saving the new isolation setting fails.
+var desktopIsoRemove = func(home string) (string, error) {
+	return desktopiso.RemoveWithCommit(home, func() error {
+		if !desktopIsolatedOn() {
+			return nil
+		}
+		return saveDesktopIsolated(false, false, false)
+	})
+}
+
+// desktopTwinLeave takes Claude Magpie away after the user disconnected
+// Claude Desktop (Agent.Left), as turning the Separate app off does:
+// Claude-Magpie-3p off magpie, the app removed (a Desktop running from its
+// copy quit first) and the choice saved off, so the row is Claude Desktop
+// again with Use Claude Magpie beside it. Before, the app stayed in
+// Applications, Spotlight and Launchpad, a Desktop on no gateway and
+// signed in to nothing (Armitage on Discord: "Claude Magpie是什么，如何从
+// Spotlight中删除"). Nothing of the user's own Desktop is put on magpie,
+// whichever Desktop the wiring came from. Claude-Magpie-3p, with its
+// chats, stays, for Use Claude Magpie to find again. The app goes before
+// the choice is saved: one that can't go (still running) leaves the
+// Separate app on, its switch there to try again.
+func desktopTwinLeave(home string) error {
+	iso, ok := desktopIsolatedSet(desktopdir.OS, home, os.Getenv)
+	if !ok || !desktopIsolatedOn() && desktopiso.Here(home) == "" {
+		return nil
+	}
+	commit := func() error {
+		_, err := desktopIsoRemove(home)
+		return err
+	}
+	if err := desktopSettingsAction([]desktopPaths{iso}, commit, func(draft *desktopDraft) error {
+		if err := desktopDisconnect(draft, iso); err != nil {
+			return err
+		}
+		delete(draft.saved, desktopIsolatedFrom)
+		delete(draft.saved, desktopPostQuit3p+iso.key)
+		return nil
+	}); err != nil {
+		return err
+	}
+	desktopClaudeSync(home)
+	return nil
+}
+
+// LeaveClaudeMagpie takes Claude Magpie away as magpie is uninstalled,
+// connected or not (desktopTwinLeave): uninstalling disconnects only the
+// agents on magpie, and one turned on with Desktop off magpie stayed in
+// Applications. It says whether there was one.
+func LeaveClaudeMagpie() (bool, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || desktopdir.Isolated(desktopdir.OS, home) == "" {
+		return false, nil
+	}
+	if !desktopIsolatedOn() && desktopiso.Here(home) == "" {
+		return false, nil
+	}
+	return true, desktopTwinLeave(home)
 }
 
 // desktopInstance says whether a Claude.app process's command line is the

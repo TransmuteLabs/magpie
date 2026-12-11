@@ -211,9 +211,9 @@ func readCodexParent(file *os.File) (map[cxCheckpoint]bool, map[string]bool, os.
 	for {
 		line, err := reader.ReadSlice('\n')
 		header := line[:min(len(line), 1024)]
-		top, payload := typeAfter(header, cxType), typeAfter(header, cxPayload)
-		turn := top == "turn_context" || top == "event_msg" && payload == "task_started"
-		checkpoint := top == "event_msg" && payload == "token_count" && !bytes.Contains(header, cxInfo)
+		top, payload := typeAfterBytes(header, cxType), typeAfterBytes(header, cxPayload)
+		turn := string(top) == "turn_context" || string(top) == "event_msg" && string(payload) == "task_started"
+		checkpoint := string(top) == "event_msg" && string(payload) == "token_count" && !bytes.Contains(header, cxInfo)
 		if err == bufio.ErrBufferFull {
 			if turn || checkpoint {
 				line, err = readLongLine(reader, line)

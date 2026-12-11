@@ -93,6 +93,9 @@ func servesKind(kind string) func(p provider.Provider, model string) bool {
 			if marked := p.ModelKind(model); marked != "" {
 				return marked == kind && slices.Contains(p.KindModels(kind), model)
 			}
+			if _, found := provider.PluginServing(p, model); found {
+				return p.ServesOf(model) == kind
+			}
 		}
 		if slices.ContainsFunc(catalog.LiveServing(p.ID, kind), func(m catalog.Model) bool { return is(m, model) }) {
 			return true

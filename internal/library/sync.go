@@ -127,6 +127,7 @@ func (l *Library) syncMCPOnly() *Result {
 			if claudeCode(t) {
 				defer l.claudeAside()()
 			}
+			defer l.nativeAside(t)()
 			l.cindyLeftovers(t, b, res)
 			l.syncMCP(t, b, res)
 		}()
@@ -190,6 +191,8 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 				// (claude_native_overlap.go)
 				defer l.claudeAside()()
 			}
+			// nor one magpie installed in its own plugins (plugin_native.go)
+			defer l.nativeAside(t)()
 			l.syncInstructions(t, all, b, res, true)
 			l.cindyLeftovers(t, b, res)
 			l.syncMCP(t, b, res)
@@ -227,7 +230,10 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			switch {
 			case t.Desktop != nil:
 				if !first {
-					steps = append(steps, func(l *Library) { l.syncDesktopSkills(t, res) })
+					steps = append(steps, func(l *Library) {
+						defer l.nativeAside(t)()
+						l.syncDesktopSkills(t, res)
+					})
 				}
 			case t.OMB != "":
 				// after Claude Code's and Codex's, whose folders its
@@ -240,6 +246,7 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 					if claudeCode(t) {
 						defer l.claudeAside()()
 					}
+					defer l.nativeAside(t)()
 					l.syncSkills(t, res, all)
 				})
 			}
@@ -310,6 +317,10 @@ func syncSavedLibrary() (*Result, error) {
 	if err := step(func(l *Library) { all, _, gone = selectTargets(false, l.hasTarget); npxDirs = l.npxDirs() }); err != nil {
 		return nil, err
 	}
+	// the plugins given whole to the agents with plugins of their own,
+	// by their commands, without the lock; the steps after leave their
+	// parts out there (plugin_native.go)
+	syncNative(all, res)
 	for _, f := range syncSteps(all, gone, b, res) {
 		if err := step(f); err != nil {
 			return nil, err
@@ -648,6 +659,10 @@ type ServerView struct {
 	// SignIn is magpie's sign-in to a streamable HTTP server, which the
 	// agents then use (#615)
 	SignIn *mcpauth.Status `json:"signIn,omitempty"`
+	// Dead are its tools, one of magpie's own, that can only say how to
+	// set them up while a Remote magpie's router is in the Library: the
+	// router gives its copy of them (deadOwn), and its row says so
+	Dead []string `json:"dead,omitempty"`
 }
 
 // SkillView is a library skill as the page shows it.
@@ -765,6 +780,9 @@ type View struct {
 	// AutoUpdateSkills: the skills from GitHub and git repositories are
 	// updated by themselves (skill_autoupdate.go)
 	AutoUpdateSkills bool `json:"autoUpdateSkills"`
+	// SkillOwnWay: how an agent's own skill by a library skill's name is
+	// settled, "" until the user chooses (skill_ownway.go)
+	SkillOwnWay string `json:"skillOwnWay"`
 	// MCPHub: the agents are given magpie's one MCP server in place of
 	// the library's (#2679), at HubPath<agent> on the gateway
 	MCPHub  bool   `json:"mcpHub"`
@@ -935,7 +953,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	// the agents are found once for the whole read: finding them looks
 	// through every agent's folders, in WSL too (#1624)
 	targets, asleep, gone := selectTargets(false, l.hasTarget)
-	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, SharedSkills: l.SharedSkills, SharedDir: sharedSkillsDir(), AutoUpdateSkills: l.AutoUpdateSkills, MCPHub: l.MCPHub, SkillRouter: l.SkillRouter, SkillRouterName: l.routerName(), SkillRouterNamed: l.SkillRouterName != "", HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), HubAllTools: settings.Shared().RouterAllTools, HubCode: !settings.Shared().RouterNoCode, MCPNoTrack: !settings.Shared().MCPTelemetry, HubFindsItself: hubFindsItself(), HubOnDemandOver: gateway.HubOnDemandOver, HubOnDemandQuery: gateway.HubOnDemandQuery, Partial: kind == readGlance}
+	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, SharedSkills: l.SharedSkills, SharedDir: sharedSkillsDir(), AutoUpdateSkills: l.AutoUpdateSkills, SkillOwnWay: l.SkillOwnWay, MCPHub: l.MCPHub, SkillRouter: l.SkillRouter, SkillRouterName: l.routerName(), SkillRouterNamed: l.SkillRouterName != "", HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), HubAllTools: settings.Shared().RouterAllTools, HubCode: !settings.Shared().RouterNoCode, MCPNoTrack: !settings.Shared().MCPTelemetry, HubFindsItself: hubFindsItself(), HubOnDemandOver: gateway.HubOnDemandOver, HubOnDemandQuery: gateway.HubOnDemandQuery, Partial: kind == readGlance}
 	if kind != readMCP {
 		v.Instructions = l.instructionsView(targets, asleep)
 	}
@@ -1042,6 +1060,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 		}
 		return m
 	}
+	bridged := slices.ContainsFunc(l.MCP, func(s *Server) bool { return s.Bridge != "" })
 	for _, s := range l.MCP {
 		// one on no agent yet has none, not null, for the page to look in
 		if s.Agents == nil {
@@ -1050,6 +1069,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			s = &c
 		}
 		sv := ServerView{Server: s, Icon: serverIcon(l, s), Problems: of("mcp:" + s.Name)}
+		if r := ownRoute(s); bridged && r != "" {
+			sv.Dead = gateway.OwnDeadTools(r)
+		}
 		if s.Transport == "http" {
 			st := mcpauth.StatusOf(s.Name, s.URL)
 			sv.SignIn = &st
@@ -1177,6 +1199,8 @@ func SaveServer(old string, s Server) (*Result, error) {
 	if err := s.check(); err != nil {
 		return nil, err
 	}
+	// saved, even as it was, it is checked again if it had failed
+	defer forgetFailed(s.Name)
 	return changeMCP(func(l *Library) error {
 		if s.Name != old && l.server(s.Name) != nil {
 			return fmt.Errorf("the library already has a server called %s", s.Name)

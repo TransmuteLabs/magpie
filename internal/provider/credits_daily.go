@@ -51,6 +51,7 @@ import (
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // DailyCredits is what one of an account's credits windows went to day
@@ -288,7 +289,7 @@ func noteDailyCredits(ctx context.Context, qs []SubscriptionQuota, now time.Time
 	path := creditsPath()
 	var accts map[string]*creditsAccount
 	var current func(SubscriptionQuota) bool
-	day := now.Local().Format("2006-01-02")
+	day := now.In(settings.Location()).Format("2006-01-02")
 	changed := false
 	for _, q := range qs {
 		ws := creditWindows(q)
@@ -391,7 +392,7 @@ func noteDailyCredits(ctx context.Context, qs []SubscriptionQuota, now time.Time
 	if !changed || ctx.Err() != nil {
 		return
 	}
-	cut := now.Local().AddDate(0, 0, -creditsKept).Format("2006-01-02")
+	cut := now.In(settings.Location()).AddDate(0, 0, -creditsKept).Format("2006-01-02")
 	for _, a := range accts {
 		for d := range a.Days {
 			if d < cut {
@@ -452,7 +453,7 @@ func withDailyCredits(qs []SubscriptionQuota, now time.Time) []SubscriptionQuota
 	if err != nil {
 		return qs
 	}
-	cut := now.Local().AddDate(0, 0, -creditsShown).Format("2006-01-02")
+	cut := now.In(settings.Location()).AddDate(0, 0, -creditsShown).Format("2006-01-02")
 	out := slices.Clone(qs)
 	for i, q := range out {
 		var all []*DailyCredits

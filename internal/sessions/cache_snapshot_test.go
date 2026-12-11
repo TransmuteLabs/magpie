@@ -20,7 +20,6 @@ func sessionCacheSnapshotFixture() *state {
 		Agent: "claude", Cwd: "/original", Title: "original", Size: 2, Start: at, Last: at,
 		Codex:         &codexUsageState{Models: map[string]string{"transient": "model"}},
 		CodexIdentity: &CodexIdentity{ID: "session", Role: "agent"},
-		Total:         &Tokens{Input: 2},
 		Models:        named[Tokens]{{"model", Tokens{Input: 2}}},
 		Days: named[*day]{{"2026-11-01", &day{Models: named[Tokens]{{"model", Tokens{Input: 2}}},
 			Hours: hours{1}, Tools: named[int]{{"tool", 1}}, Skills: named[int]{{"skill", 1}}}}},
@@ -44,7 +43,6 @@ func sessionCacheSnapshotFixture() *state {
 func changeSessionCacheSnapshotFixture(value *state) {
 	value.Cwd, value.Title, value.Named = "/changed", "changed", "changed"
 	value.CodexIdentity.Role = "changed"
-	value.Total.Input++
 	value.Models[0].v.Input++
 	daily := value.Days[0].v
 	daily.Models[0].v.Input++

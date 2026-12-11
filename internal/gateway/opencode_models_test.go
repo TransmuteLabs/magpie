@@ -36,7 +36,11 @@ func TestOpenCodeModelsList(t *testing.T) {
 		asked = append(asked, two)
 		apis = append(apis, api)
 		callers = append(callers, caller)
-		return "opencode", []OpenCodeModel{
+		agent := "opencode"
+		if caller == "openchamber" {
+			agent = "openchamber"
+		}
+		return agent, []OpenCodeModel{
 			{ID: "other/plain", Entry: map[string]any{"name": "Plain", "two": two}},
 			{ID: "ds/big", Entry: map[string]any{"name": "Big"}},
 			{ID: "nowhere/x", Entry: map[string]any{"name": "not in OpenCode's catalog"}},
@@ -95,5 +99,21 @@ func TestOpenCodeModelsList(t *testing.T) {
 	}
 	if ids := get(OpenCodeFormat, secrets[0]); !slices.Equal(ids, []string{"ds/big"}) {
 		t.Fatalf("a key held to ds/* is told of %v", ids)
+	}
+
+	// OpenChamber's OpenCode, on OpenCode's config (plugins#2239): the
+	// client is handed over, and the list is kept to the catalog of the
+	// agent whose models they are, with the models taken out of its own
+	if err := provider.SetHiddenModels("openchamber", []string{"other/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := get(OpenCode2Format+"&client=openchamber", local); !slices.Equal(ids, []string{"ds/big"}) {
+		t.Fatalf("OpenChamber's lists %v", ids)
+	}
+	if ids := get(OpenCode2Format+"&client=opencode", local); !slices.Equal(ids, []string{"other/plain", "ds/big"}) {
+		t.Fatalf("OpenCode's lists %v after OpenChamber's were picked", ids)
+	}
+	if !slices.Equal(callers[len(callers)-2:], []string{"openchamber", "opencode"}) || callers[0] != "opencode" {
+		t.Fatalf("callers %q", callers)
 	}
 }

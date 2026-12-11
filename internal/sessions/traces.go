@@ -137,7 +137,8 @@ func nativeTraceFiles(authority historyPublication) []file {
 		}
 	}
 	if authority.native("claude") {
-		for _, dir := range ClaudeDirs() {
+		dirs := ClaudeDirs()
+		for _, dir := range append(slices.Clip(dirs), orcaClaudeOwnDirs(dirs)...) {
 			files = append(files, ccFiles("claude", dir)...)
 		}
 	}

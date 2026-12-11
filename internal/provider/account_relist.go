@@ -123,7 +123,7 @@ func relistDecisions(ctx context.Context, now time.Time) []string {
 		case !p.DecideOnly():
 			id = decisionsID(p.ID)
 		}
-		_, at, ok := catalog.Live(id)
+		_, at, ok := catalog.LiveShared(id)
 		if !ok || now.Sub(at) < decideListAge {
 			continue
 		}

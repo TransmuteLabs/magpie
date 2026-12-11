@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/clientapp"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
@@ -43,11 +45,52 @@ var (
 func init() {
 	usageapi.Clients = func() []usageapi.Client {
 		var out []usageapi.Client
-		for _, a := range agent.Looks() {
+		for _, a := range slices.Concat(agent.Looks(), namedClients()) {
 			out = append(out, usageapi.Client{ID: a.ID, Name: a.Name, Icon: a.Icon})
 		}
 		return out
 	}
+}
+
+// namedClients are the clients the user named from a request's details
+// (settings.ClientLooks), and the apps found holding a caller's
+// connection (clientapp.Found), as agent looks: a client magpie knows as
+// an agent is left out, so its own name stands. What the user gave wins,
+// name and icon each: a found app's name or icon is the client's only
+// where the user gave none. One with no icon at all is drawn by the
+// generic one.
+func namedClients() []agent.Look {
+	m := settings.ClientLooksNow()
+	found := clientapp.Found()
+	if len(m) == 0 && len(found) == 0 {
+		return nil
+	}
+	looks := make(map[string]settings.ClientLook, len(m)+len(found))
+	for id, f := range found {
+		looks[id] = settings.ClientLook{Name: f.Name, Icon: f.Icon}
+	}
+	for id, l := range m {
+		f := looks[id]
+		if l.Name == "" {
+			l.Name = f.Name
+		}
+		if l.Icon == "" {
+			l.Icon = f.Icon
+		}
+		looks[id] = l
+	}
+	out := make([]agent.Look, 0, len(looks))
+	for id, l := range looks {
+		if usage.IsAgent(id) || usage.IsAgent(strings.ToLower(id)) || l.Name == "" {
+			continue
+		}
+		if l.Icon == "" {
+			l.Icon = "generic"
+		}
+		out = append(out, agent.Look{ID: id, Name: l.Name, Shared: l.Name, Icon: l.Icon})
+	}
+	slices.SortFunc(out, func(a, b agent.Look) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
 
 // csvStamp names the selected day, or, when no day is selected, the period
@@ -370,12 +413,17 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, qs)
 	}
+	// &open=1 is the tray panel's Allowances opened: with the background
+	// refresh on (provider.QuotaEvery), what it read last comes back at
+	// once, and no vendor is asked (Axel Burks on Discord).
 	mux.HandleFunc("GET /api/usage/quotas", func(rw http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		if ctx.Err() != nil {
 			return
 		}
-		if q := r.URL.Query(); q.Get("asked") != "" {
+		if q := r.URL.Query(); q.Get("open") != "" && provider.QuotaEvery() > 0 {
+			ctx = provider.KeptOnly(ctx)
+		} else if q.Get("asked") != "" {
 			if q.Get("all") != "" {
 				provider.AskEveryClaudeUsage()
 			} else {

@@ -154,6 +154,9 @@ func foldRefs(f file, s *settings.Settings) map[string][]string {
 		for _, m := range g.Ultra {
 			note(at+"ultra", m)
 		}
+		for _, m := range g.Standard {
+			note(at+"standard", m)
+		}
 		for _, m := range g.Off {
 			note(at+"off", m)
 		}
@@ -372,6 +375,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		}
 		g.Fast = compact(mapEach(g.Fast, ref))
 		g.Ultra = compact(mapEach(g.Ultra, ref))
+		g.Standard = compact(mapEach(g.Standard, ref))
 		g.Placed = compact(mapEach(g.Placed, ref))
 		g.Seen = compact(mapEach(g.Seen, ref))
 		g.Off = compact(mapEach(g.Off, ref))

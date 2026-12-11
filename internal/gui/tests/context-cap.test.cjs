@@ -85,6 +85,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await field.press("Enter");
       await page.getByText(w.bad).waitFor();
       assert.deepEqual(posted, []);
+      // A save draws the field anew once its post answers. Until then the
+      // old field reads "272k" too, and "off" typed into it is lost with it
+      // (#6514), so wait for the field drawn after the save.
+      await row.locator("input.context-cap").evaluate((f) => { f.dataset.beforeSave = "1"; });
       await row.locator("input.context-cap").fill("272k");
       const beforeSave = await field.elementHandle();
       const saved = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings/context-cap" && response.request().method() === "POST");

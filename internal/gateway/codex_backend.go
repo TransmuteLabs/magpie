@@ -503,7 +503,7 @@ func sealedTaskError(model, lead, earlier string) string {
 // it; on, a thread still sealing its tasks is on V2 all the same: begun
 // before it was on, or held there by Codex's own features.multi_agent_v2.
 func sealedWayOut() string {
-	if settings.Load().CodexAgentsV1 {
+	if settings.Shared().CodexAgentsV1 {
 		return ` "Codex subagents on any model" is on in Codex's settings on magpie's Agents page, but this thread runs Codex's multi-agent V2, whose tasks are sealed: it began before the setting was turned on, or Codex's own features.multi_agent_v2 is on in its config. Start a new thread, with features.multi_agent_v2 off.`
 	}
 	return ` For subagents on any model while the lead is on a ChatGPT model, turn on "Codex subagents on any model" in Codex's settings on magpie's Agents page and start a new thread: the lead then hands its subagents their tasks as text.`
@@ -732,6 +732,13 @@ func leadFirst(scope, parent string, cands []candidate, pl planned) ([]candidate
 
 // Only native sealed agent tasks need this guidance. Other encrypted_content
 // fields (including ordinary model history) keep their existing handling.
+//
+// It is asked of every Responses request, up to three times, and almost
+// none has an agent message. The input is walked in place (inputItems), not
+// listed, and an item is decoded only when its bytes could spell
+// agent_message: the type's letters and underscore are written as they
+// are or escaped as \uXXXX, so an item with neither can't have that type.
+// Decoding every item cost a long Codex request about 560 KB each time.
 func hasSealedAgentMessage(body []byte) bool {
 	if !mayHoldSealedAgentMessage(body) {
 		return false
@@ -741,26 +748,30 @@ func hasSealedAgentMessage(body []byte) bool {
 		if !maybeSealedAgentItem(raw) {
 			return true
 		}
-		var item struct {
-			Type    string          `json:"type"`
-			Content json.RawMessage `json:"content"`
-		}
-		if decodeJSONView(raw, &item) != nil || item.Type != "agent_message" {
-			return true
-		}
-		for _, content := range elementsOf(trimJSON(item.Content)) {
-			var part struct {
-				Type             string `json:"type"`
-				EncryptedContent string `json:"encrypted_content"`
-			}
-			if decodeJSON(content, &part) == nil && part.Type == "encrypted_content" && nativeSealedAgentPayload.MatchString(part.EncryptedContent) {
-				found = true
-				return false
-			}
-		}
-		return true
+		found = sealedAgentItem(raw)
+		return !found
 	})
 	return found
+}
+
+func sealedAgentItem(raw []byte) bool {
+	var item struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if decodeJSONView(raw, &item) != nil || item.Type != "agent_message" {
+		return false
+	}
+	for _, content := range elementsOf(trimJSON(item.Content)) {
+		var part struct {
+			Type             string `json:"type"`
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if decodeJSON(content, &part) == nil && part.Type == "encrypted_content" && nativeSealedAgentPayload.MatchString(part.EncryptedContent) {
+			return true
+		}
+	}
+	return false
 }
 
 func mayHoldSealedAgentMessage(body []byte) bool {
@@ -1015,22 +1026,23 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 // (compactOn, or the account that sealed it) is held at on's usage cap,
 // as serve holds a turn there (nearCapHeld): at the cap, or short of it
 // by what a turn there is taken to spend. sealed: only on can read the
-// compaction, so the words say no other account is asked.
+// compaction, so the words say no other account is asked. Near its cap,
+// it reads again first when turns came back that no reading is known to
+// have, as a turn does (nearCapAgain): held on them without, a compact
+// was refused at 84% of a 98% cap on turns the every-minute reading had
+// already counted (baranwang on X).
 func (s *Server) compactCapped(ctx context.Context, on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
 	c := candidate{p: *on, model: model, rest: on.ID}
-	// Native compaction has no handed-off account lane at this point.
-	h := s.nearCapHeld(c, time.Now(), 0)
-	if h != nil && h.ahead > 0 {
-		// A completed turn without a reply reading may already be in the
-		// allowance. Capture the completed count before asking again so
-		// turns still out during the reading keep their projected spend.
-		who := c.who()
-		_, _, back := s.lanes.out(who)
-		if back > s.lanes.inReading(who) && refreshCapUsage(ctx, on.Account) {
-			s.lanes.readThrough(who, back)
-			h = s.nearCapHeld(c, time.Now(), 0)
+	s.nearCap.check.Lock()
+	used, ahead, near := s.nearCapOf(c, time.Now(), 0)
+	s.nearCap.check.Unlock()
+	if near {
+		_, ended, back := s.lanes.out(c.who())
+		if nearCapAgain(ctx, c, used, ahead, false, ended, back > s.lanes.inReading(c.who())) {
+			s.readTold(c.who(), back)
 		}
 	}
+	h := s.nearCapHeld(c, time.Now(), 0)
 	if h == nil {
 		return "", time.Time{}, false
 	}
@@ -1311,7 +1323,13 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 	holdKey := ""
 	if r.Method == http.MethodPost && (rest == "/responses" || rest == "/responses/compact") {
 		holdKey = codexHoldKey(base, on)
-		if h, ok := codexHeld(holdKey, start); ok {
+		h, ok := codexHeld(holdKey, start)
+		if !ok && rest == "/responses" && base == provider.CodexBase && on == nil {
+			// the model the backend said is overloaded, past the turn's
+			// retries, rests on the one account (noteCodexOverload)
+			h, ok = codexHeld(codexOverKey(holdKey, modelOf(fallbackBody())), start)
+		}
+		if ok {
 			if rest == "/responses" && base == provider.CodexBase && on == nil && s.codexFallsBack(r, fallbackBody()) {
 				// Codex's own sign-in held, and somewhere for the turn to
 				// go on to: the fallbacks answer, as they did the refusal
@@ -1387,8 +1405,18 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 	// nothing yet (#1418), which Codex doesn't ask again for — is asked
 	// again of it, as the accounts loop asks its last account, the same
 	// bytes with the same sign-in, and then of the subscription's
-	// fallbacks; nobody rests for it (夜松云 on Discord)
+	// fallbacks (夜松云 on Discord). One its vendor said is overloaded
+	// past those retries rests the model on the account (restOver), and
+	// the turns after it are answered from that rest (#9333)
 	overload := r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
+	overRested := false
+	// restOver rests the model after an overload the turn ends on, once
+	restOver := func(status int, header http.Header, msg []byte) {
+		if overload && !overRested && vendorOverloaded(status, msg) {
+			overRested = true
+			noteCodexOverload(holdKey, modelOf(fallbackBody()), status, header, msg)
+		}
+	}
 	streams := bodyStream()
 	kept := &keptAlive{proto: provider.Responses, told: start, streams: streams}
 	busyAgain := 0     // times the turn was asked again for an overload
@@ -1707,6 +1735,12 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				for _, v := range accept {
 					req.Header.Add("Accept", v)
 				}
+				// what holds for the sign-in's account alone stays with
+				// the sign-in, as in codexHeader: its plan's allowance
+				// used up, its turn's routing, its workspace residency
+				for _, k := range []string{"x-openai-codex-luna-reserve", "x-codex-turn-state", "x-openai-account-routing-override"} {
+					req.Header.Del(k)
+				}
 			}
 			if rest == "/responses" && base == provider.CodexBase {
 				// the model and tier the turn goes at, which magpie may
@@ -1936,6 +1970,9 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			// its credits and resets looked at above, a 429 that names
 			// when the account is back holds it till then (codexHolds)
 			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on))
+			if codexBusy(res.StatusCode, msg) {
+				restOver(res.StatusCode, res.Header, msg)
+			}
 			if overload && codexBusy(res.StatusCode, msg) && s.codexFallsBack(r, materializeBody()) {
 				// still too busy once asked again: the fallbacks answer
 				said := provider.APIError(msg, res.Status)
@@ -2063,6 +2100,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 				}
 				continue
 			}
+			restOver(hw.failure, res.Header, hw.errBody())
 			if s.codexFallsBack(r, materializeBody()) {
 				res.Body.Close()
 				handOn(hw.failure, said, 0)
@@ -2129,6 +2167,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		// the backend's response.failed (or error event) under a 200:
 		// what it said, as serve tells a routed reply's (#4866)
 		call.Error, errType = sniff.failed, uu.ErrType
+		restOver(streamStatus(sniff.failed), res.Header, []byte(sniff.failed))
 	} else if said := codexStreamCut(res, sniff, began, r.Context()); said != "" {
 		// the stream's bytes stopped mid-reply, no failure said and no
 		// last event reached: the client still there hears it as the
@@ -2139,6 +2178,10 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		// take the events streamError writes into its data (#2446, #2580)
 		w.Write([]byte("\n\n"))
 		streamError(w, provider.Responses, call.Model, call.Status, said)
+	}
+	if overload && call.Status < 400 && call.Error == "" {
+		// answered: an overload after this is a new spell (restOverload)
+		codexOverloadAnswered(holdKey, modelOf(body0))
 	}
 	if line := codexEndedEarly(res, sniff, call.Model, callerOf(r).agent, began, passed, readErr, writeErr, r.Context()); line != "" {
 		log.Print(line)
@@ -2771,12 +2814,16 @@ func hopHeader(k string) bool {
 // the session. Never a sign-in: the account's own goes in its place, and
 // Codex's device attestation is its own sign-in's. Nor what holds for
 // Codex's own account alone: x-openai-codex-luna-reserve, which says its
-// plan's allowance is used up (another account's may not be), and
-// x-codex-turn-state, the backend's routing of the turn for that account.
+// plan's allowance is used up (another account's may not be),
+// x-codex-turn-state, the backend's routing of the turn for that account,
+// and x-openai-account-routing-override, the data residency of its
+// workspace (codex-rs sends it for "us" and "us_cr"), which a pool
+// account's workspace may not have (#9325).
 func codexHeader(k string) bool {
 	k = strings.ToLower(k)
 	if strings.Contains(k, "authorization") || k == "x-oai-attestation" ||
-		k == "x-openai-codex-luna-reserve" || k == "x-codex-turn-state" {
+		k == "x-openai-codex-luna-reserve" || k == "x-codex-turn-state" ||
+		k == "x-openai-account-routing-override" {
 		return false
 	}
 	switch k {
@@ -2819,6 +2866,9 @@ func callKind(h http.Header) string {
 	}
 	if v == "" && h.Get("User-Agent") == AdvisorAgent {
 		v = usage.KindAdvisor // Claude Code's advisor, run by magpie (advise)
+	}
+	if v == "" && h.Get("User-Agent") == ReviewAgent {
+		v = usage.KindGroupReview
 	}
 	if v == "" && h.Get("x-openai-codex-luna-reserve") != "" {
 		v = "luna_reserve"
@@ -3119,17 +3169,22 @@ func codexMerged(own []any, cached bool) []any {
 	// them (#674); a cached entry, which keeps what magpie handed Codex
 	// last, takes the account's own list's back when none is set
 	window, capAt := provider.CodexNativeWindow(cached), settings.Shared().ContextCap
+	// and the thresholds the user set there, which Codex compacts at
+	// within that window
+	compact := provider.CodexNativeCompact()
 	for _, m := range own {
 		if o, ok := m.(map[string]any); ok {
 			slug, _ := o["slug"].(string)
 			base, _ := o["context_window"].(float64) // decoded backend or cache JSON
-			if n, most, ok := window(slug, int(base)); ok {
+			top, _ := o["max_context_window"].(float64)
+			if n, most, ok := window(slug, int(base), int(top)); ok {
 				codexcat.Window(o, n, most)
 			} else {
 				// none the user set: the longest context for every model
 				// holds (settings.ContextCap)
 				codexcat.Cap(o, capAt)
 			}
+			codexcat.Compacts(o, compact(slug), cached)
 		}
 	}
 	// The backend lists every model the ChatGPT account can reach. When the

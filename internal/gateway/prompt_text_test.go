@@ -3,8 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
+	"hash/maphash"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -127,7 +127,7 @@ func TestPromptTextKeepsOnlyTheLastBodies(t *testing.T) {
 	}
 	total := 0
 	for _, b := range tr.bodies {
-		total += len(b.body)
+		total += b.n
 	}
 	_, done, ok := tr.keptBodyOf(203)
 	done()
@@ -258,7 +258,7 @@ func TestArchivePreviewPrivacyInvalidatesCacheAndInFlightMask(t *testing.T) {
 	imageKept := func(image string) bool {
 		keptImages.Lock()
 		defer keptImages.Unlock()
-		_, ok := keptImages.bySum[sha256.Sum256([]byte(image))]
+		_, ok := keptImages.bySum[maphash.Bytes(keptSeed, []byte(image))]
 		return ok
 	}
 	archiveKept := func() bool {

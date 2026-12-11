@@ -596,6 +596,10 @@ func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, ef
 			continue
 		}
 		proj := memory.ProjectOf(s.Cwd)
+		// who said what is all keep needs of the transcript: taken now,
+		// the parts (megabytes for a long session) aren't held through
+		// the model call
+		w := said(tr)
 		codec := linkedDistillationCodec
 		request := sdk.MemoryDistillationRequest{Conversation: text, Known: known(proj)}
 		if proj != nil {
@@ -613,7 +617,7 @@ func run(ctx context.Context, ss []sessions.Session, oldest time.Time, model, ef
 		}
 		r.Read++
 		r.done[key(s)] = s.Last
-		r.Added += keep(codec.DistillationReply(reply), s, proj, said(tr), active)
+		r.Added += keep(codec.DistillationReply(reply), s, proj, w, active)
 	}
 	return r, nil
 }
@@ -801,6 +805,9 @@ func keep(fs []sdk.MemoryDistillationProposal, s sessions.Session, proj *memory.
 			status = memory.Active
 		}
 		src := &memory.Source{Agent: s.Agent, Session: s.ID, Dir: s.Cwd, Quote: cut(strings.TrimSpace(f.Quote), 300), By: by}
+		if proj != nil {
+			src.Project = proj.Key
+		}
 		_, added, err := memory.Owner().Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Why: &why, Status: &status}, memory.FromInferred, src, p)
 		if err == nil && added {
 			n++

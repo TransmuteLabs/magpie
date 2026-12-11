@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -29,9 +30,12 @@ type OpenCodeModel struct {
 
 // OpenCodeModels is magpie's models for OpenCode, in OpenCode 2's words
 // when two, their variants for the protocol api (the provider's in
-// OpenCode's config, "" for Chat Completions); set by the agent package,
+// OpenCode's config, "" for Chat Completions), for the OpenCode the app
+// client started ("" when the plugin doesn't say): OpenChamber runs one on
+// OpenCode's config, and is listed the models picked for it (plugins#2239).
+// agent is the agent whose models they are. Set by the agent package,
 // which writes OpenCode's config.
-var OpenCodeModels func(two bool, api string) []OpenCodeModel
+var OpenCodeModels func(client string, two bool, api string) (agent string, models []OpenCodeModel)
 
 // OpenCodeModelsForCaller also returns the catalog identity used to generate
 // the list, so visibility and key filtering use that same catalog.
@@ -56,15 +60,17 @@ func openCodeCatalogCaller(r *http.Request) string {
 // JSON object's integer-like keys come first in JavaScript). Only the
 // models of OpenCode's catalog the key asking may use (keyListed). api
 // is the protocol the plugin's provider is on, its variants in that
-// protocol's words.
+// protocol's words; client the app that started the OpenCode asking
+// (OpenChamber's is "openchamber"), whose models they are where the agent
+// package says so, kept to that agent's catalog.
 func openCodeModels(w http.ResponseWriter, r *http.Request, two bool) {
 	agent := "opencode"
 	list := []OpenCodeModel{}
 	api := r.URL.Query().Get("api")
 	if OpenCodeModelsForCaller != nil {
-		agent, list = OpenCodeModelsForCaller(r.Context(), openCodeCatalogCaller(r), two, api)
+		agent, list = OpenCodeModelsForCaller(r.Context(), cmp.Or(r.URL.Query().Get("client"), openCodeCatalogCaller(r)), two, api)
 	} else if OpenCodeModels != nil {
-		list = OpenCodeModels(two, api)
+		agent, list = OpenCodeModels(r.URL.Query().Get("client"), two, api)
 	}
 	shown, _ := provider.CatalogFor(agent)
 	may := map[string]bool{}

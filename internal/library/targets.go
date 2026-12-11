@@ -775,6 +775,22 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = filepath.Join(d, "steering", "AGENTS.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "settings", "mcp.json"), Format: fmtKiro}
 		t.Skills = filepath.Join(d, "skills")
+	case "juggler":
+		// Juggler reads its MCP servers from mcp.json in its config folder
+		// (agent.jugglerDir: JUGGLER_CONFIG_DIR, else ~/.juggler on macOS
+		// and Windows, $XDG_CONFIG_HOME/juggler on Linux), again each time
+		// its MCP manager lists, starts or calls one, and writes it back
+		// keeping every key it doesn't know (cmd/juggler/mcp config.go,
+		// manager.go reconcile, juggler-ai/juggler v0.8.5). Its skills are
+		// the folders in skills there and in ~/.agents/skills, but its scan
+		// keeps an entry only when os.ReadDir says it is a folder
+		// (discoverSkills in cmd/juggler/core/skills.go), so a link to the
+		// library's skill is skipped: it gets copies (takesCopies), and
+		// isn't a reader of ~/.agents/skills here, where magpie's entries
+		// are links
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtJuggler}
+		t.Skills = filepath.Join(a.Dir, "skills")
+		t.Copy = takesCopies(a.ID)
 	case "trae-cn":
 		// TRAE CN 2.3.105403 reads its skills from <home>/<dataFolderName>/
 		// skills, ~/.trae-cn/skills (docs.trae.cn/ide_skills), and the
@@ -1159,7 +1175,7 @@ func wslOpened(t *Target) {
 var ownFolder = map[string]bool{
 	"hermes": true, "omp": true, "opencode": true, "mimocode": true, "droid": true,
 	"grok": true, "kigi": true, "commandcode": true, "atomcode": true, "qoder": true, "qoder-cn": true,
-	"minimax-code": true, "fx": true, "dsh": true, "qwen": true,
+	"minimax-code": true, "fx": true, "dsh": true, "qwen": true, "openclaw": true,
 }
 
 // wslOwnFolder is the target of a, an agent in a running WSL distro that
@@ -1278,16 +1294,39 @@ func targetsAsleep(gone bool) ([]*Target, []*agent.Agent) {
 	return out, asleep
 }
 
+// knownTargets is Targets, and the names of the agents left out of it only
+// because a look at whether they are here hasn't answered (agent's
+// detectWait): such an agent may be here, with a config nothing read.
+func knownTargets() (out []*Target, unknown []string) {
+	proc.Steady(func() { out, _, _, unknown = selectTargetsNow(false, nil) })
+	return out, unknown
+}
+
+// here is whether a is here or its shared folder is (Detected or
+// SharedHere), and whether that is known: a "no" is known only when
+// both looks answered.
+func here(a *agent.Agent) (ok, known bool) {
+	d, dk := a.DetectedAnswer()
+	if d {
+		return true, true
+	}
+	sh, sk := a.SharedHereAnswer()
+	if sh {
+		return true, true
+	}
+	return false, dk && sk
+}
+
 // selectTargets chooses each canonical location once for both active writes
 // and cleanup. A blocked selected location still excludes any alternative.
 // has, when set, identifies gone local targets that need cleanup only.
 // All command lookups share one PATH stamp (proc.Steady).
 func selectTargets(gone bool, has func(string) bool) (out []*Target, asleep []*agent.Agent, held []*Target) {
-	proc.Steady(func() { out, asleep, held = selectTargetsNow(gone, has) })
+	proc.Steady(func() { out, asleep, held, _ = selectTargetsNow(gone, has) })
 	return out, asleep, held
 }
 
-func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep []*agent.Agent, held []*Target) {
+func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep []*agent.Agent, held []*Target, unknown []string) {
 	own := map[string]bool{}
 	appTargets := apps()
 	for _, a := range appTargets {
@@ -1319,7 +1358,11 @@ func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep [
 		// the agents here, and a folder an agent shares with its vendor's
 		// other app when only that app is here: the Cursor editor reads
 		// ~/.cursor's mcp.json and skills with no cursor-agent installed
-		active := a.Detected() || a.SharedHere()
+		active, known := here(a)
+		if !known {
+			unknown = append(unknown, a.Name)
+			continue
+		}
 		// an app magpie also sets up as an agent (Claude Desktop) keeps its
 		// MCP servers where apps says, once
 		if own[a.ID] {
@@ -1331,8 +1374,12 @@ func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep [
 		// unless an app of its vendor's reads the folder too: VS Code's
 		// Copilot reads ~/.copilot's copilot-instructions.md with no
 		// Copilot CLI here
-		if active && !gone && a.CLIMissing() && !a.SharedRead() {
-			active = false
+		if active && !gone && a.CLIMissing() {
+			active, known = a.SharedReadAnswer()
+			if !known {
+				unknown = append(unknown, a.Name)
+				continue
+			}
 		}
 		// Gone WSL targets are never opened by local cleanup.
 		if !active && a.WSL != "" {
@@ -1349,7 +1396,12 @@ func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep [
 		if selected[a.ID] {
 			continue
 		}
-		add(a, a.Detected() || a.SharedHere())
+		active, known := here(a)
+		if !known {
+			unknown = append(unknown, a.Name)
+			continue
+		}
+		add(a, active)
 	}
 	agySharedBoth(out)
 	readsWith(out)
@@ -1359,7 +1411,7 @@ func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep [
 			keepShape(t)
 		}
 	}
-	return out, asleep, held
+	return out, asleep, held, unknown
 }
 
 // hasTarget keeps a gone local target listed while the Library records
@@ -1410,8 +1462,8 @@ func projectCopies(id string) bool {
 // own folder and a project's, on every system: TRAE CN's skills are read
 // by its Rust agent (modules/ai-agent, 2.3.105403), which can't be seen
 // to follow a link, so it gets real folders rather than links it may
-// skip.
-func takesCopies(id string) bool { return id == "trae-cn" }
+// skip. Juggler skips one (targetOf's juggler).
+func takesCopies(id string) bool { return id == "trae-cn" || id == "juggler" }
 
 // readsShared are the agents that read ~/.agents/skills as well as their
 // own folder (each one's docs or source): Kimi Code's own is

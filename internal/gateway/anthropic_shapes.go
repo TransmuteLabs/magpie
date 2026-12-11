@@ -43,6 +43,13 @@ import (
 // provider that refuses one is sent its system messages' text at the end of
 // the top-level system, and an empty one left out.
 //
+// Command Code's Anthropic endpoint refuses the top-level thinking field
+// with "Invalid input at thinking", naming no part of it: a display other
+// than summarized or omitted (Claude Code's "updates") goes first, and the
+// whole field only when that was not it. A provider that refuses one is
+// asked again without it, and sent it so from then on (shapeDisplayNew,
+// shapeThinking).
+//
 // Copilot's Messages API turns away auto mode's `safeguards` (automode.go)
 // on its Claude models: 400 "safeguards: Extra inputs are not permitted"
 // (#1756, claude-opus-5.5). A provider that refuses it is sent none, and
@@ -103,6 +110,7 @@ import (
 const (
 	shapeDisplayNew = "shape:thinking.display=new" // a display other than summarized or omitted
 	shapeDisplay    = "shape:thinking.display"     // display at all
+	shapeThinking   = "shape:thinking"             // the top-level field itself
 	shapeTurnEffort = "shape:messages[].output_config"
 	shapeTurnSystem = "shape:messages[].role=system"
 	shapeSafeguards = "shape:safeguards"
@@ -114,12 +122,16 @@ const (
 var (
 	displayValueRefused = lazyre.New(`thinking\.(?:adaptive|enabled)\.display:? Input should be`)
 	displayRefused      = lazyre.New(`thinking\.(?:adaptive|enabled)\.display:? Extra inputs are not permitted`)
-	turnEffortRefused   = lazyre.New(`messages\.\d+\.output_config:? Extra inputs are not permitted|Mid-conversation reasoning effort \(configuration_update\) is not supported`)
-	turnRoleRefused     = lazyre.New(`messages\.(\d+)\.role\b`)
-	turnContentRefused  = lazyre.New(`messages\.(\d+)\.content(?:$|[^.\[\w])`)
-	safeguardsRefused   = lazyre.New(`\bsafeguards:? Extra inputs are not permitted`)
-	deferredRefused     = lazyre.New("messages\\[\\d+\\]\\.content: unknown variant `(?:tool_addition|tool_removal|tool_definition|tool_reference)`")
-	refsOnlyRefused     = lazyre.New("missing field `content`")
+	// a refusal of the whole top-level field, naming none of it: Command
+	// Code's "Invalid input at thinking", over an adaptive display it
+	// doesn't know ("updates") or a field it takes in no shape
+	thinkingRefused    = lazyre.New(`\bInvalid input at thinking(?:$|[^.\[\w])`)
+	turnEffortRefused  = lazyre.New(`messages\.\d+\.output_config:? Extra inputs are not permitted|Mid-conversation reasoning effort \(configuration_update\) is not supported`)
+	turnRoleRefused    = lazyre.New(`messages\.(\d+)\.role\b`)
+	turnContentRefused = lazyre.New(`messages\.(\d+)\.content(?:$|[^.\[\w])`)
+	safeguardsRefused  = lazyre.New(`\bsafeguards:? Extra inputs are not permitted`)
+	deferredRefused    = lazyre.New("messages\\[\\d+\\]\\.content: unknown variant `(?:tool_addition|tool_removal|tool_definition|tool_reference)`")
+	refsOnlyRefused    = lazyre.New("missing field `content`")
 	// a refusal of tool_reference in words, not in a request echoed back
 	// (no brace between); refsRefused leaves out one that names it as what
 	// was expected (DeepSeek's "expected `tool_reference`" is about a
@@ -152,6 +164,21 @@ func (s *Server) refuseShapes(p provider.Provider, errBody, body []byte) bool {
 			mark(shapeDisplay)
 		} else if displayValueRefused.Match(errBody) && !knownDisplay(d.String()) {
 			mark(shapeDisplayNew)
+		}
+	}
+	// the top-level field itself, named in no more words (Command Code's
+	// "Invalid input at thinking"): a display it doesn't know goes first,
+	// the rest of the field only when that was not it. A provider with a
+	// shape that explains the refusal (a display's own words, a turn's
+	// effort) keeps it.
+	if !named && thinkingRefused.Match(errBody) {
+		sent := s.withoutRefusedShapes(p, s.thinkingAsTaken(p, body))
+		if th := topGet(sent, "thinking"); th.Exists() {
+			if d := th.Get("display"); d.Exists() && !knownDisplay(d.String()) && s.fits(p.ID, shapeDisplayNew, provider.Anthropic) {
+				mark(shapeDisplayNew)
+			} else {
+				mark(shapeThinking)
+			}
 		}
 	}
 	if turnEffortRefused.Match(errBody) && hasTurnEffort(body) {
@@ -267,6 +294,9 @@ func (s *Server) withoutRefusedShapes(p provider.Provider, body []byte) []byte {
 	}
 	if !s.fits(p.ID, shapeSafeguards, provider.Anthropic) && topGet(body, "safeguards").Exists() {
 		body = withoutFields(body, "safeguards")
+	}
+	if !s.fits(p.ID, shapeThinking, provider.Anthropic) {
+		body = withoutFields(body, "thinking")
 	}
 	if !bodyHas(body, `"display"`) && !bodyHas(body, `"output_config"`) {
 		return body
@@ -404,6 +434,48 @@ func withoutTurnEffort(body []byte) []byte {
 		out = append(out, b)
 	}
 	return withFields(body, map[string]any{"messages": out})
+}
+
+// withTurnEffortAs is body with every effort its messages' output_config
+// names (Claude Code's {role: "system"} message) set to level: a level
+// magpie asks in place of the agent's, which a turn's own effort would
+// otherwise win over, read after the request's (turnEffort) and by
+// Anthropic for that turn (#7389). The rest of each message goes as sent.
+func withTurnEffortAs(body []byte, level string) []byte {
+	if level == "" || !hasTurnEffort(body) {
+		return body
+	}
+	var v struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return body
+	}
+	want, _ := json.Marshal(level)
+	changed := false
+	for i, raw := range v.Messages {
+		if e := topGet(raw, "output_config").Get("effort"); !e.Exists() || e.String() == level {
+			continue
+		}
+		var m, oc map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) != nil || json.Unmarshal(m["output_config"], &oc) != nil || oc == nil {
+			continue
+		}
+		oc["effort"] = want
+		b, err := marshalPlain(oc)
+		if err != nil {
+			return body
+		}
+		m["output_config"] = b
+		if b, err = marshalPlain(m); err != nil {
+			return body
+		}
+		v.Messages[i], changed = b, true
+	}
+	if !changed {
+		return body
+	}
+	return withFields(body, map[string]any{"messages": v.Messages})
 }
 
 // withSystemOnTop is body with no system message inside messages: the text

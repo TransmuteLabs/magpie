@@ -39,6 +39,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/dirent"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/lastgood"
@@ -110,6 +111,7 @@ type source struct {
 	Agent   string `yaml:"agent,omitempty"`
 	Session string `yaml:"session,omitempty"`
 	Dir     string `yaml:"dir,omitempty"`
+	Project string `yaml:"project,omitempty"`
 	File    string `yaml:"file,omitempty"`
 	Quote   string `yaml:"quote,omitempty"`
 	By      string `yaml:"by,omitempty"`
@@ -146,7 +148,7 @@ func encode(m *Memory) ([]byte, error) {
 	fr := front{Kind: m.Kind, Scope: m.Scope, Status: m.Status, Origin: m.Origin, Pinned: m.Pinned, Tags: m.Tags, Why: m.Why,
 		SupersededBy: m.SupersededBy, Skill: m.Skill, Created: stamp(m.Created), Updated: stamp(m.Updated), Edited: stamp(m.Edited)}
 	for _, s := range m.Sources {
-		fr.Sources = append(fr.Sources, source{Agent: s.Agent, Session: s.Session, Dir: s.Dir, File: s.File, Quote: s.Quote, By: s.By, At: stamp(s.At)})
+		fr.Sources = append(fr.Sources, source{Agent: s.Agent, Session: s.Session, Dir: s.Dir, Project: s.Project, File: s.File, Quote: s.Quote, By: s.By, At: stamp(s.At)})
 	}
 	var b bytes.Buffer
 	b.WriteString("---\n")
@@ -206,7 +208,7 @@ func decode(id string, b []byte, mod time.Time) (*Memory, error) {
 		if err != nil {
 			return nil, err
 		}
-		m.Sources = append(m.Sources, Source{Agent: src.Agent, Session: src.Session, Dir: src.Dir, File: src.File, Quote: src.Quote, By: src.By, At: at})
+		m.Sources = append(m.Sources, Source{Agent: src.Agent, Session: src.Session, Dir: src.Dir, Project: src.Project, File: src.File, Quote: src.Quote, By: src.By, At: at})
 	}
 	if err := check(m); err != nil {
 		return nil, err
@@ -346,12 +348,224 @@ func (scan *noteRead) finish(broken map[string]bool) {
 	}
 }
 
-// read reads memory from Dir, under mu: a change a journal holds is
-// finished first, memory.json moved in when Dir has none yet. A memory
-// file that can't be read is unknown: left out, and never written over
-// nor removed (f.broken). meta.json that can't be read is an error.
-func read() (*file, error) {
+type mdStamp struct {
+	name string
+	size int64
+	mod  time.Time
+}
+
+// memSnap is the last bounded, readable snapshot under mu. Matching stamps
+// narrow the check, but an editor can preserve both size and modification time.
+var memSnap struct {
+	dir       string
+	metaExist bool
+	metaSize  int64
+	metaMod   time.Time
+	md        []mdStamp
+	file      *file
+}
+
+func cloneFileDeep(src *file) *file {
+	if src == nil {
+		return nil
+	}
+	out := *src
+	if src.Memories != nil {
+		out.Memories = make([]*Memory, len(src.Memories))
+		for i, m := range src.Memories {
+			out.Memories[i] = cloneRecord(m)
+		}
+	}
+	if src.Projects != nil {
+		out.Projects = make(map[string]*Project, len(src.Projects))
+		for k, p := range src.Projects {
+			if p == nil {
+				out.Projects[k] = nil
+				continue
+			}
+			c := *p
+			c.Roots = slices.Clone(p.Roots)
+			out.Projects[k] = &c
+		}
+	}
+	out.Digest = maps.Clone(src.Digest)
+	if src.DigestFor != nil {
+		out.DigestFor = make(map[string]map[string]string, len(src.DigestFor))
+		for k, v := range src.DigestFor {
+			out.DigestFor[k] = maps.Clone(v)
+		}
+	}
+	out.Dismissed = slices.Clone(src.Dismissed)
+	out.Removed = maps.Clone(src.Removed)
+	out.Declined = slices.Clone(src.Declined)
+	out.seen = maps.Clone(src.seen)
+	out.broken = maps.Clone(src.broken)
+	out.written = maps.Clone(src.written)
+	out.counts = nil
+	out.wordIdx = nil
+	return &out
+}
+
+func cloneRecord(m *Memory) *Memory {
+	c := *m
+	c.Tags = slices.Clone(m.Tags)
+	c.Sources = slices.Clone(m.Sources)
+	c.Reinforced = slices.Clone(m.Reinforced)
+	return &c
+}
+
+func snapshotMatches(dir string, es []os.DirEntry) bool {
+	if memSnap.file == nil || memSnap.dir != dir {
+		return false
+	}
+	metaExist := false
+	var metaSize int64
+	var metaMod time.Time
+	hasMetaOther := false
+	mi := 0
+	for _, e := range es {
+		name := e.Name()
+		if name == journalName {
+			return false
+		}
+		if name == metaName {
+			info, err := e.Info()
+			if err != nil {
+				return false
+			}
+			metaExist, metaSize, metaMod = true, info.Size(), info.ModTime()
+			continue
+		}
+		if strings.HasPrefix(name, metaName) {
+			hasMetaOther = true
+			continue
+		}
+		id, ok := strings.CutSuffix(name, ".md")
+		if e.IsDir() || !ok || !validID(id) {
+			continue
+		}
+		if mi >= len(memSnap.md) || memSnap.md[mi].name != name {
+			return false
+		}
+		info, err := e.Info()
+		if err != nil || info.Size() != memSnap.md[mi].size || !info.ModTime().Equal(memSnap.md[mi].mod) {
+			return false
+		}
+		mi++
+	}
+	if mi != len(memSnap.md) || metaExist != memSnap.metaExist {
+		return false
+	}
+	if !metaExist {
+		if hasMetaOther {
+			return false
+		}
+		if _, err := os.Stat(Path()); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		return true
+	}
+	return metaSize == memSnap.metaSize && metaMod.Equal(memSnap.metaMod)
+}
+
+// listedMatches is snapshotMatches from one bulk listing of dir
+// (getattrlistbulk on macOS) instead of a ReadDir and an lstat of every
+// file: readShared runs on each search, digest and publish check, and with
+// a few hundred memories those lstats were ~4.5 MB of a live idle
+// gateway's 5 minutes. listed is false where the system has no such
+// listing, the folder couldn't be read, or an entry the snapshot judges by
+// its lstat isn't a regular file; the caller then asks snapshotMatches.
+func listedMatches(dir string) (match, listed bool) {
+	if memSnap.file == nil || memSnap.dir != dir {
+		return false, false
+	}
+	metaExist, hasMetaOther, journal, odd := false, false, false, false
+	var metaSize, metaMod int64
+	seen := 0
+	same := true
+	ok := dirent.Each(dir, func(name string, s dirent.Stat) bool {
+		switch {
+		case name == journalName:
+			journal = true
+			return false
+		case name == metaName:
+			if s.Mode != 0 {
+				odd = true
+				return false
+			}
+			metaExist, metaSize, metaMod = true, s.Size, s.Mod
+			return true
+		case strings.HasPrefix(name, metaName):
+			hasMetaOther = true
+			return true
+		}
+		id, ok := strings.CutSuffix(name, ".md")
+		if s.Mode == fs.ModeDir || !ok || !validID(id) {
+			return true
+		}
+		if s.Mode != 0 {
+			odd = true
+			return false
+		}
+		i, found := slices.BinarySearchFunc(memSnap.md, name, func(m mdStamp, name string) int { return strings.Compare(m.name, name) })
+		if !found || memSnap.md[i].size != s.Size || memSnap.md[i].mod.UnixNano() != s.Mod {
+			same = false
+			return false
+		}
+		seen++
+		return true
+	})
+	switch {
+	case journal:
+		return false, true
+	case odd || !ok:
+		return false, false
+	case !same || seen != len(memSnap.md) || metaExist != memSnap.metaExist:
+		return false, true
+	case !metaExist:
+		if hasMetaOther {
+			return false, true
+		}
+		_, err := os.Stat(Path())
+		return errors.Is(err, fs.ErrNotExist), true
+	}
+	return metaSize == memSnap.metaSize && metaMod == memSnap.metaMod.UnixNano(), true
+}
+
+// snapshotContentMatches catches in-place edits and replacements with the
+// same file stamps. A failed read falls back to normal recovery and reporting.
+func snapshotContentMatches(dir string) bool {
+	var scratch []byte
+	if memSnap.metaExist {
+		data, err := steady.ReadThereInto(filepath.Join(dir, metaName), scratch)
+		if err != nil || !bytes.Equal(data, memSnap.file.metaB) {
+			return false
+		}
+		scratch = data[:0]
+	}
+	for _, stamp := range memSnap.md {
+		data, err := steady.ReadThereInto(filepath.Join(dir, stamp.name), scratch)
+		if err != nil || hashOf(data) != memSnap.file.seen[strings.TrimSuffix(stamp.name, ".md")] {
+			return false
+		}
+		scratch = data[:0]
+	}
+	return true
+}
+
+// readShared returns a read-only snapshot under mu.
+func readShared() (*file, error) {
+	dir := Dir()
+	match, listed := listedMatches(dir)
+	if !listed && memSnap.file != nil && memSnap.dir == dir {
+		es, err := os.ReadDir(dir)
+		match = err == nil && snapshotMatches(dir, es)
+	}
+	if match && snapshotContentMatches(dir) {
+		return memSnap.file, nil
+	}
 	if err := replay(); err != nil {
+		memSnap.file = nil
 		return nil, err
 	}
 	f := &file{Version: 1, seen: map[string]string{}, broken: map[string]bool{}, written: map[string]string{}}
@@ -359,9 +573,11 @@ func read() (*file, error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if _, err := os.Stat(Path()); !errors.Is(err, fs.ErrNotExist) {
+			memSnap.file = nil
 			return migrate()
 		}
 	case err != nil:
+		memSnap.file = nil
 		return nil, err
 	default:
 		f.metaB = data
@@ -372,10 +588,10 @@ func read() (*file, error) {
 			f.written = mt.Written
 		}
 	}
-	dir := Dir()
 	notes := memoryNoteRead(dir)
 	es, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		memSnap.file = nil
 		return nil, err
 	}
 	if parsedMemories.dir != dir {
@@ -384,8 +600,21 @@ func read() (*file, error) {
 		parsedMemories.bytes = 0
 	}
 	var scratch []byte
+	stamps := make([]mdStamp, 0, len(es))
+	metaExist := false
+	var metaSize int64
+	var metaMod time.Time
+	cacheable := true
 	for _, e := range es {
 		name := e.Name()
+		if name == metaName {
+			if info, ierr := e.Info(); ierr == nil {
+				metaExist, metaSize, metaMod = true, info.Size(), info.ModTime()
+			} else {
+				cacheable = false
+			}
+			continue
+		}
 		id, ok := strings.CutSuffix(name, ".md")
 		if e.IsDir() || !ok || !validID(id) {
 			continue
@@ -396,14 +625,17 @@ func read() (*file, error) {
 		}
 		if err != nil {
 			f.broken[id] = true
+			cacheable = false
 			continue
 		}
+		stamps = append(stamps, mdStamp{name: name, size: info.Size(), mod: info.ModTime()})
 		cached := parsedMemories.entries[id]
 		current, err := readMemoryFile(&notes, id, info.ModTime(), &scratch, cached)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				f.broken[id], f.seen[id] = true, current.hash
 			}
+			cacheable = false
 			continue
 		}
 		if current.memory != cached.memory {
@@ -445,7 +677,26 @@ func read() (*file, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	memSnap.dir = dir
+	if cacheable && len(parsedMemories.entries) == len(f.Memories) && (metaExist || f.metaB == nil) {
+		f.wordIdx = &wordIndex{}
+		memSnap.metaExist, memSnap.metaSize, memSnap.metaMod = metaExist, metaSize, metaMod
+		memSnap.md = stamps
+		memSnap.file = f
+	} else {
+		memSnap.file = nil
+	}
 	return f, nil
+}
+
+// read reads memory from Dir, under mu, returning an isolated copy safe for
+// callers to mutate.
+func read() (*file, error) {
+	f, err := readShared()
+	if err != nil {
+		return nil, err
+	}
+	return cloneFileDeep(f), nil
 }
 
 func dropParsedMemory(id string) {
@@ -508,6 +759,7 @@ type journal struct {
 // disk since read (a hand edit made meanwhile) is left as it is: the
 // user's edit stays, and the next read takes it.
 func write(f *file) error {
+	memSnap.file = nil
 	written := maps.Clone(f.written)
 	if written == nil {
 		written = map[string]string{}
@@ -782,6 +1034,16 @@ func view() (*file, error) {
 	}
 	defer mu.Unlock()
 	return read()
+}
+
+// viewShared returns the cached read-only snapshot under mu. Callers must not
+// mutate the returned file, its slices, maps, or *Memory values.
+func viewShared() (*file, error) {
+	if !mu.LockChecked() {
+		return nil, errStoreLock
+	}
+	defer mu.Unlock()
+	return readShared()
 }
 
 // Modified is when memory last changed, zero when there is none: for a

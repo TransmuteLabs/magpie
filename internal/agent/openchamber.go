@@ -159,6 +159,39 @@ func openChamberOnMagpie() bool {
 	return usesMagpie(s.model(), s.small())
 }
 
+// openCodeListOf is the agent whose models magpie's provider in this
+// machine's OpenCode config lists, for an OpenCode started by client: the
+// OPENCODE_CLIENT it runs with, which magpie's plugin tells the gateway
+// (?client=), "" when not told. OpenChamber runs its OpenCode with
+// OPENCODE_CLIENT=openchamber (prepareManagedOpenCodeEnv in
+// packages/web/server/lib/opencode/managed-opencode-env.ts at v2.9.1, on
+// the desktop, web and VS Code alike) on the config OpenCode reads, while
+// each has its own models picked on its page. So with OpenChamber on
+// magpie, its OpenCode lists OpenChamber's (mlf6669, plugins#2239: it
+// listed OpenCode's 24 for the 9 picked for OpenChamber), and so does
+// one that doesn't say, an OpenChamber's run as a shared service or
+// OpenCode's own, while OpenCode itself is off magpie: the provider is
+// there for OpenChamber alone. Otherwise OpenCode's.
+func openCodeListOf(client string) string {
+	if !openChamberOnMagpie() {
+		return "opencode"
+	}
+	if client == "openchamber" || !openCodeOnMagpie() {
+		return "openchamber"
+	}
+	return "opencode"
+}
+
+// openCodeOnMagpie says whether this machine's OpenCode config sends one
+// of magpie's models itself: its model, or its small model in either
+// OpenCode's words.
+func openCodeOnMagpie() bool {
+	home, cfg := homes()
+	path := opencode(home, cfg).Path
+	m, _ := edit.GetJSON(path, "model")
+	return usesMagpie(m, ocFile{path: path}.small(), ocFile{path: path, two: true}.small())
+}
+
 func openChamber(home, cfg string) *Agent {
 	s := ocStore{openChamberDir(home)}
 	oc := opencode(home, cfg)
@@ -179,7 +212,12 @@ func openChamber(home, cfg string) *Agent {
 			if value != "" && !usesMagpie(value) {
 				return set(value)
 			}
-			return withOpenCode(func() error { return set(value) })
+			return withOpenCode(func() error {
+				if err := set(value); err != nil || value == "" {
+					return err
+				}
+				return file().sync(false)
+			})
 		}
 	}
 	opts := func(key string) func(map[string]string) []Option {
@@ -187,12 +225,16 @@ func openChamber(home, cfg string) *Agent {
 			return withVia(ownOptions(auth, cur[key]), "opencode", magpieID+"/")
 		}
 	}
+	// whose models magpie's provider in the OpenCode config lists follows
+	// whether OpenChamber is on magpie (openCodeListOf): a change of model
+	// writes it again with them
+	relist := func() error { return file().sync(false) }
 	// stepped off magpie: its provider goes too, when nothing else in the
 	// OpenCode config names one of its models
 	tidy := func() error {
 		m, _ := edit.GetJSON(ocPath, "model")
 		if usesMagpie(m, file().small(), s.model(), s.small()) {
-			return nil
+			return relist()
 		}
 		if err := edit.DelJSON(ocPath, "provider."+magpieID, openCodeNativeKey); err != nil {
 			return err

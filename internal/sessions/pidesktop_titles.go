@@ -188,6 +188,14 @@ func scanPIDesktopTitles() {
 	piDesktopTitles.names, piDesktopTitles.stamp = names, stamp
 }
 
+// forgetPIDesktopTitles lets the names read go: a new start (Reset) reads
+// them again.
+func forgetPIDesktopTitles() {
+	piDesktopTitles.Lock()
+	piDesktopTitles.names, piDesktopTitles.stamp, piDesktopTitles.at = nil, "", time.Time{}
+	piDesktopTitles.Unlock()
+}
+
 // isPIDesktop says whether a gateway session's agent may be PI-Desktop's:
 // its own name, or Pi's, which it goes by unless given a User-Agent of
 // its own (#1966).

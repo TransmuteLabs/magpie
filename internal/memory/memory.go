@@ -144,6 +144,8 @@ type file struct {
 	// counts are what this change does, counted once it is written
 	// (stats.go)
 	counts *Day
+	// wordIdx caches tokenized postings and norm(Text) for a cached snapshot.
+	wordIdx *wordIndex
 }
 
 // maxDismissed is how many dismissed texts are kept.
@@ -334,8 +336,10 @@ func norm(s string) string {
 //
 // One distilled from a conversation (FromInferred) is not added when the
 // user threw the same text away before (dismissed), or set it aside in
-// that scope: m is nil then, or the one set aside, and added false.
-// A distilled candidate is confirmed by sources from two distinct conversations.
+// that scope: m is nil then, or the one set aside, and added false. One
+// that is waiting To review, distilled, gets the source once a session
+// (Confirms), and is in use once it is confirmed: Confirms sessions of the
+// user's proposed it, from Confirms projects when it is global (#8712).
 func Save(in Input, origin string, src *Source, proj *Project) (*Memory, bool, error) {
 	return saveRecord(context.Background(), in, origin, src, proj)
 }
@@ -407,7 +411,7 @@ func saveRecord(ctx context.Context, in Input, origin string, src *Source, proj 
 			}
 			o.Sources = keepSources(append(o.Sources, m.Sources...))
 			tagDriven(o)
-			if origin == FromInferred && o.Origin == FromInferred && o.Status == Candidate && sessionsOf(o.Sources) >= Confirms {
+			if origin == FromInferred && o.Origin == FromInferred && o.Status == Candidate && confirmed(o.Scope, o.Sources) {
 				o.Status = Active
 			}
 			o.Updated = t
@@ -436,8 +440,32 @@ func saveRecord(ctx context.Context, in Input, origin string, src *Source, proj 
 
 // Confirms is how many conversations must propose a distilled memory for
 // it to be in use without the user keeping it: a second one saying the
-// same is what tells a fact from one remark (#8712).
+// same is what tells a fact from one remark (#8712). A global one needs
+// them in as many projects (confirmed).
 const Confirms = 2
+
+// confirmed says ss put a distilled memory of scope in use without the
+// user keeping it: Confirms sessions whose words the user wrote said it.
+// A program's words (Source.By) confirm nothing: a scheduled or headless
+// run's prompt says the same every time. A global memory is given to
+// every agent in every project, so its sessions come from Confirms
+// projects too: text planted in one repository (a README, an issue)
+// that the assistant says back in two of its conversations, with any
+// words of the user's as the quote, stays To review. A source from
+// before projects were recorded counts toward neither.
+func confirmed(scope string, ss []Source) bool {
+	sessions, projects := map[string]bool{}, map[string]bool{}
+	for _, s := range ss {
+		if s.Session == "" || s.By != "" {
+			continue
+		}
+		sessions[s.Agent+"/"+s.Session] = true
+		if s.Project != "" {
+			projects[s.Project] = true
+		}
+	}
+	return len(sessions) >= Confirms && (scope != Global || len(projects) >= Confirms)
+}
 
 // fromSession says s is from a session one of ss is from.
 func fromSession(ss []Source, s Source) bool {
@@ -445,17 +473,6 @@ func fromSession(ss []Source, s Source) bool {
 		return false
 	}
 	return slices.ContainsFunc(ss, func(o Source) bool { return o.Agent == s.Agent && o.Session == s.Session })
-}
-
-// sessionsOf counts the sessions ss come from.
-func sessionsOf(ss []Source) int {
-	seen := map[string]bool{}
-	for _, s := range ss {
-		if s.Session != "" {
-			seen[s.Agent+"/"+s.Session] = true
-		}
-	}
-	return len(seen)
 }
 
 // errSkip ends a change without writing it.

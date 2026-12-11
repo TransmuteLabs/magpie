@@ -286,6 +286,9 @@ func (s *Server) keySessions(mux *routeMux, next http.Handler) http.Handler {
 			}
 			r.ContentLength = int64(len(b))
 			body = b
+			// the session a Messages body names in metadata.user_id,
+			// as the handler names it (claude_user_session.go)
+			r = claudeBodySession(r, protoOfPath(r.URL.Path), body)
 		}
 		if session == "" {
 			session = capSession(c.agent, r.Header, body)

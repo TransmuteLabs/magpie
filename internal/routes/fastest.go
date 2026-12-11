@@ -1,6 +1,9 @@
 package routes
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Speed first: of the same model on several providers, or of a
 // provider's keys, the one that has answered fastest lately goes first
@@ -23,7 +26,17 @@ import "sort"
 // measured lately first: the probe's turn goes round them, so a seat
 // that answers without telling its speed (a reply that isn't streamed)
 // doesn't hold the turn from the others. When none is measured, they go
-// in their order, and the first's answer measures it.
+// in their order, and the first's answer measures it; and as that answer
+// may tell no speed either, one request in ProbeEvery still goes round
+// the others then, or a pool whose first is never measured would never
+// try another (lileo on Discord: Speed first stayed on the first model).
+//
+// The count is of the requests the order decides. One whose conversation
+// affinity keeps where it was (the gateway's affinity.go) went where the
+// order said nothing of: ProbeKept takes it back, and a probe's turn it
+// was given goes to the next, as Weighted gives a kept request's round
+// back (MoveRound). Counted, a long conversation spent the turns on its
+// own kept requests and a new one was seldom given one.
 //
 // Speed only orders the awake: one resting after a failure goes behind
 // them, in its listed order, and one all but used up (UsedShare) behind
@@ -35,8 +48,9 @@ import "sort"
 // tool calls and short answers, where the first token is most of the wait.
 const RefTokens = 200
 
-// ProbeEvery: of a pool's requests with a seat measured and one not, one
-// in this many gives the turn to one not measured lately.
+// ProbeEvery: of a pool's requests with a seat measured and one not, or
+// none measured and two or more, one in this many gives the turn to one
+// not measured lately (probeTurns).
 const ProbeEvery = 5
 
 // alike is the band within which seats count as alike: a tenth slower than
@@ -48,9 +62,9 @@ type probe struct {
 	turns int // probes given: whose turn the next is
 }
 
-// Fastest orders a pool by speed lately, as above.
-func (c *Catalog) fastest(pool string, seats []Seat) []int {
-	var fast, unmeasured, resting, spent []int
+// kinds is seats as Fastest weighs them: those measured lately, those
+// not, those resting, those all but used up.
+func kinds(seats []Seat) (fast, unmeasured, resting, spent []int) {
 	for i, s := range seats {
 		switch {
 		case s.Resting:
@@ -63,6 +77,61 @@ func (c *Catalog) fastest(pool string, seats []Seat) []int {
 			unmeasured = append(unmeasured, i)
 		}
 	}
+	return
+}
+
+// probeTurns are the seats a probe's turn goes round: those not measured
+// lately, when one is; else all but the first not measured, which goes
+// first anyway. None: the request isn't counted toward a probe.
+func probeTurns(fast, unmeasured []int) []int {
+	if len(fast) > 0 {
+		return unmeasured
+	}
+	if len(unmeasured) > 1 {
+		return unmeasured[1:]
+	}
+	return nil
+}
+
+// Probing says whether Fastest counted a request with seats toward its
+// pool's next probe, and whether order, the order it gave them, is a
+// probe's: one of the probe's turns put first.
+func Probing(seats []Seat, order []int) (counted, probed bool) {
+	fast, unmeasured, _, _ := kinds(seats)
+	turns := probeTurns(fast, unmeasured)
+	if len(turns) == 0 {
+		return false, false
+	}
+	return true, len(order) > 0 && slices.Contains(turns, order[0])
+}
+
+// ProbeKept takes back what a request counted toward pool's next probe,
+// its conversation kept where it was by affinity: the order decided
+// nothing. A probe's turn it was given goes to the next request counted,
+// for the same seat.
+func (c *Catalog) ProbeKept(pool string, probed bool) {
+	state := &c.registered.rotation
+	state.Lock()
+	defer state.Unlock()
+	p, ok := state.probes[pool]
+	if !ok {
+		return
+	}
+	switch {
+	case probed:
+		if p.turns > 0 {
+			p.turns--
+		}
+		p.n = max(p.n, ProbeEvery-1)
+	case p.n > 0:
+		p.n--
+	}
+	state.probes[pool] = p
+}
+
+// Fastest orders a pool by speed lately, as above.
+func (c *Catalog) fastest(pool string, seats []Seat) []int {
+	fast, unmeasured, resting, spent := kinds(seats)
 	// a seat that told no pace counts at the middle pace of those that
 	// did, so lacking it neither helps nor hurts; none told, the first
 	// token alone decides
@@ -101,13 +170,13 @@ func (c *Catalog) fastest(pool string, seats []Seat) []int {
 		return fast[a] < fast[b]
 	})
 	awake := append(fast, unmeasured...)
-	if len(fast) > 0 && len(unmeasured) > 0 {
+	if turns := probeTurns(fast, unmeasured); len(turns) > 0 {
 		state := &c.registered.rotation
 		state.Lock()
 		p := state.probes[pool]
 		p.n++
 		if p.n >= ProbeEvery {
-			k := unmeasured[p.turns%len(unmeasured)]
+			k := turns[p.turns%len(turns)]
 			p.n, p.turns = 0, p.turns+1
 			awake = append([]int{k}, deleted(awake, k)...)
 		}

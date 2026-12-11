@@ -67,7 +67,7 @@ func TestTUIFieldOwnerCannotWhitelistCoincidentNativeTuple(t *testing.T) {
 	if err != nil || len(fields) != 1 || fields[0].Label != label {
 		t.Fatalf("dynamic declaration hid native label: fields=%v error=%v", fields, err)
 	}
-	if translated, exists := zh[label]; exists && strings.TrimSpace(translated) != "" {
+	if translated, exists := zhWords()[label]; exists && strings.TrimSpace(translated) != "" {
 		t.Fatal("unknown native negative accidentally has a translation")
 	}
 }
@@ -90,7 +90,7 @@ func TestTUIFieldOwnerKeepsUnknownAdoptedBaseLabel(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(fields, func(field agent.Field) bool { return field.Label == base.Fields[0].Label }) {
 		t.Fatalf("SDK takeover erased unknown native field: fields=%v error=%v", fields, err)
 	}
-	if _, exists := zh[base.Fields[0].Label]; exists {
+	if _, exists := zhWords()[base.Fields[0].Label]; exists {
 		t.Fatal("unknown adopted native negative accidentally has a translation")
 	}
 }

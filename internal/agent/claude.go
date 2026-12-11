@@ -13,15 +13,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/desktopdir"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/extension"
 	builtinclaude "github.com/yetone/magpie/internal/extension/builtin/claude"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 // Claude Code reads its endpoint from the `env` block of settings.json.
@@ -623,6 +627,30 @@ func claudeLight(main string) string {
 
 func tierEnv(tier string) string { return builtinclaude.TierModelEnv(tier) }
 
+func budgetKey(id string) string { return builtinclaude.BudgetKey(id) }
+
+// budgetsRead keeps the original model IDs for matching saved claims. Only
+// user-owned windows are compared by Claude Code's normalized budgetKey.
+func budgetsRead(raw string) map[string]string {
+	var per map[string]map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &per) != nil {
+		return nil
+	}
+	windows := make(map[string]string, len(per))
+	for id, fields := range per {
+		value, ok := fields["autoCompactWindow"]
+		if !ok {
+			continue
+		}
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			text = string(value)
+		}
+		windows[id] = text
+	}
+	return windows
+}
+
 // claudeModelEnv are the keys of Claude Code's env that name a model, each
 // written as Claude Code is given it (provider.ClaudeSpelled).
 var claudeModelEnv = []string{
@@ -796,7 +824,7 @@ func claudeIn(at place) *Agent {
 		if keepSignIn() {
 			return ""
 		}
-		return at.gwKey()
+		return at.claudeKey()
 	}
 	// the gateway address magpie last wrote as Claude Code's base URL
 	wroteAt := at.key("claude" + wiredAt)
@@ -806,7 +834,7 @@ func claudeIn(at place) *Agent {
 	// of the user's own is theirs, though magpie once kept the sign-in.
 	keyOurs := func() bool {
 		tok, has := edit.GetJSON(path, "env.ANTHROPIC_AUTH_TOKEN")
-		if ourKey(tok) {
+		if ourKey(tok) || tok == at.claudeKey() {
 			return true
 		}
 		st := stashLoad()
@@ -1013,6 +1041,74 @@ func claudeIn(at place) *Agent {
 		}
 		return at.id == "" && desktopWiredAny(desktopSets(desktopdir.OS, at.home, os.Getenv))
 	}
+	// reclaimBudgets takes back the modelSettings windows magpie wrote for
+	// Claude Desktop's ids whose record (budgetsKey) is gone: lost to a
+	// write of stash.json by another magpie before it was locked across
+	// processes, or a cleared stash. Read as the user's, they were never
+	// written again nor taken out, and held a 1M model Desktop lists to
+	// 272000 with Full window on (#4574). Only a row nobody else writes
+	// is taken back: one under an id magpie makes for Desktop
+	// (gateway.MagpieAlias) whose value is one magpie writes whatever its
+	// settings, its working window or Long conversations' value as
+	// written, as reclaim takes the auto-compact window back. A row with
+	// a record, any other value (an /autocompact the user ran under that
+	// id), and every row when the stash can't be read for sure, are left
+	// as they are.
+	reclaimBudgets := func() {
+		raw, ok := edit.GetJSON(path, "modelSettings")
+		if !ok {
+			return
+		}
+		long := claudeCompactCap(settings.Load().ForAgent("claude").Compact())
+		ours := func(v string) bool {
+			return v == strconv.Itoa(settings.WorkingWindow) || long > 0 && v == strconv.Itoa(long)
+		}
+		budgetsKey := at.key("claude.model_budgets")
+		windows := budgetsRead(raw)
+		marked := claudeWindowOptions(at, "", false).Previous.Budgets
+		pending := false
+		for k, v := range windows {
+			if _, has := marked[k]; !has && ours(v) && gateway.MagpieAlias(k) {
+				pending = true
+				break
+			}
+		}
+		if !pending || isGenKey(budgetsKey) {
+			return
+		}
+		// the stash read again, for sure: one that can't be read is no
+		// proof a record is gone. Hold the lock through the merge so
+		// another writer's claims cannot be lost.
+		stashMu.Lock()
+		defer stashMu.Unlock()
+		m, err := stashLoadChecked()
+		if err != nil {
+			return
+		}
+		var rec map[string]int
+		if s := m[budgetsKey]; s != "" && json.Unmarshal([]byte(s), &rec) != nil {
+			return
+		}
+		if rec == nil {
+			rec = map[string]int{}
+		}
+		took := false
+		for k, v := range windows {
+			if _, has := rec[k]; has || !ours(v) || !gateway.MagpieAlias(k) {
+				continue
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				continue
+			}
+			rec[k], took = n, true
+		}
+		if took {
+			b, _ := json.Marshal(rec)
+			m[budgetsKey] = string(b)
+			_ = stashWrite(m)
+		}
+	}
 	// reclaim takes back the window and the auto-compact window an older
 	// magpie wrote whose record its stash lost (written before the stash
 	// was locked, 270b52573a, or by a magpie whose stash.json was cleared):
@@ -1034,7 +1130,11 @@ func claudeIn(at place) *Agent {
 		sh := stashShared()
 		_, hc := sh[compactKey]
 		_, hw := sh[windowKey]
-		if (cv == "" || hc) && (wv == "" || hw) || !routed() && !desktopOn() {
+		if !routed() && !desktopOn() {
+			return
+		}
+		reclaimBudgets()
+		if (cv == "" || hc) && (wv == "" || hw) {
 			return
 		}
 		// the stash read again, for sure: one that can't be read is no
@@ -1130,7 +1230,9 @@ func claudeIn(at place) *Agent {
 					case claudeName(id) == "":
 						models = append(models, b)
 					case claudeModel(e.ID) || provider.ClaudeGroup(e.ID):
-						b.named, b.behaves = true, false
+						// a window the user typed for it is the one it runs
+						// to, which Claude Code would not take told (#7970)
+						b.named, b.behaves = true, (e.WindowSet || provider.WindowTyped(e.ID)) && e.Context > 0
 						named = append(named, b)
 					}
 				}
@@ -1157,7 +1259,10 @@ func claudeIn(at place) *Agent {
 				}
 				b := claudeBudget{id: spell(v), window: window[bare], long: strings.HasSuffix(v, "[1m]"), compact: work(bare, false, provider.WindowTypedFor("claude", bare))}
 				if claudeModel(bare) || provider.ClaudeGroup(bare) {
-					b.named = true
+					// Claude Code runs a Claude name at the window it knows
+					// it by, not at the one magpie has: one the user typed
+					// gets its own entry whatever that is (#7970)
+					b.named, b.behaves = true, claudeTypedWindow(v) > 0
 					named = append(named, b)
 					continue
 				}
@@ -1179,8 +1284,20 @@ func claudeIn(at place) *Agent {
 			def = 0
 			base, _ = strconv.Atoi(current.Default)
 		}
-		if def > 0 {
+		// only under magpie's own window: the user's top-level one is
+		// theirs, a Claude model's included. With none of magpie's (a
+		// Claude main, Full window) a Claude model still runs to a window
+		// typed for it or a threshold set for it, which writeCompact's
+		// variable gave a Claude main before the plan dropped it (#7970)
+		switch {
+		case def > 0:
 			models = append(models, named...)
+		case !current.UserDefault:
+			for _, b := range named {
+				if b.behaves || b.compact > 0 {
+					models = append(models, b)
+				}
+			}
 		}
 		top, entries = claudePlan(models, base, current.UserBudgets)
 		return top, def, entries
@@ -1210,6 +1327,48 @@ func claudeIn(at place) *Agent {
 				continue
 			}
 			if window[m] > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	// pickerBelow says a model Claude Code may run on through magpie, on a
+	// tier or offered in /model (pickerRefs), has a known window below the
+	// one Claude Code is told for the main: the main's, or 1M for a main
+	// marked [1m] beside no tier that isn't. One value serves every model
+	// Claude Code doesn't know, so a 200K model picked in /model beside a
+	// [1m] GLM, or a 256K one beside a 1M main, ran to the main's window
+	// and compacted past its own (#4509, xiaodankasi's codefuse aliases).
+	// Each then gets its own window through desktopPlan, the largest told
+	// (claudePlan). A model marked [1m], or known to Claude Code as
+	// Claude's, runs to its own already.
+	pickerBelow := func(main string, tiers map[string]string) bool {
+		if main == "" {
+			return false
+		}
+		told := claudeWindow(main, tiers)
+		if told == 0 && claudeLongMain(main) {
+			told = claudeLong
+		}
+		if told <= 0 {
+			return false
+		}
+		window := map[string]int{}
+		for _, m := range sharedModels("claude") {
+			window[m.ID] = m.Context
+		}
+		refs := pickerRefs()
+		for _, t := range claudeTiers {
+			refs = append(refs, tiers[t])
+		}
+		for _, v := range refs {
+			m, _ := tierAt(v)
+			if m == "" || strings.HasSuffix(m, "[1m]") || claudeModel(m) || provider.ClaudeGroup(m) {
+				continue
+			}
+			// one too small for any Claude Code turn (claudeDesktopWindow)
+			// is no reason to
+			if w := window[m]; w >= claudeCompactMin && w < told {
 				return true
 			}
 		}
@@ -1278,7 +1437,7 @@ func claudeIn(at place) *Agent {
 		options.Choose = func(current builtinclaude.WindowState) builtinclaude.WindowChoice {
 			var choice builtinclaude.WindowChoice
 			if !current.UserContext && (desktop || mode == claudeRouteWindows) {
-				if !current.UserCompact && (desktop || claudeLongMain(main) && claudeWindow(main, tiers) > 0 || pickerApart(main, tiers)) {
+				if !current.UserCompact && (desktop || claudeLongMain(main) && claudeWindow(main, tiers) > 0 || pickerApart(main, tiers) || pickerBelow(main, tiers)) {
 					top, def, entries := desktopPlan(main, tiers, desktop, false, current)
 					if top > 0 {
 						return builtinclaude.WindowChoice{Context: top, Default: def, Budgets: entries}
@@ -1297,6 +1456,9 @@ func claudeIn(at place) *Agent {
 			}
 			if mode == claudeRouteWindows && !current.UserCompact && choice.Default == 0 {
 				choice.Compact = provider.CompactSet(main)
+				if choice.Compact == 0 && !current.UserCompactSetting {
+					choice.Compact = claudeTypedWindow(main)
+				}
 				if s := settings.Load().ForAgent("claude"); choice.Compact == 0 && !claudeModel(main) && !provider.ClaudeGroup(main) {
 					choice.Compact, choice.Long = s.Compact(), true
 					if s.CompactAt == 0 && (current.UserCompactSetting || provider.WindowTypedFor("claude", main)) {
@@ -1968,7 +2130,7 @@ func claudeIn(at place) *Agent {
 			if err != nil {
 				return err
 			}
-			token := at.gwKey()
+			token := at.claudeKey()
 			if v == "claudeai" && signInHere() {
 				token = ""
 			}
@@ -2039,6 +2201,32 @@ func claudeIn(at place) *Agent {
 			}
 			// connected before magpie marked the first run done
 			onboard()
+			// Migrate only a folder still using the plain gateway key.
+			// A caller key or a sign-in chosen since wiring takes precedence.
+			if k := wiredKey(); k != "" && k != at.gwKey() && rawEnv("ANTHROPIC_AUTH_TOKEN") == at.gwKey() {
+				claims, err := claudeRouteClaims(stashShared()[routeClaimsKey])
+				if err != nil {
+					return err
+				}
+				var claim string
+				err = extension.ApplyLinkedAgentPlan(k, func(token string, snapshot sdk.ActionSettings) (sdk.AgentPlan, error) {
+					body := jsonc.ToJSON(edit.TrimBOM(snapshot.Files[0].Body))
+					if gjson.GetBytes(body, "env.ANTHROPIC_AUTH_TOKEN").String() != at.gwKey() {
+						return sdk.AgentPlan{}, nil
+					}
+					plan, fingerprint, err := builtinclaude.PlanRouteLogin(token, snapshot)
+					claim = fingerprint
+					return plan, err
+				}, extension.LinkedActionFile{Name: "settings.json", Path: path})
+				if err != nil {
+					return err
+				}
+				if claims != nil && claim != "" {
+					claims["env.ANTHROPIC_AUTH_TOKEN"] = claim
+					owned, _ := json.Marshal(claims)
+					stash(map[string]string{routeClaimsKey: string(owned)})
+				}
+			}
 			// subagents an older magpie pinned to the main model at an
 			// effort of theirs follow it again, the effort kept unwritten
 			if subagentFollowing() != "" {
@@ -2151,7 +2339,13 @@ func claudeIn(at place) *Agent {
 				}
 				return where + " " + how + ", so Claude Code sends magpie its claude.ai sign-in, if it has one, not magpie's key — to keep it so, set its sign-in to claude.ai"
 			}
-			return wiringOff("Claude Code", path, getEnv, "ANTHROPIC_AUTH_TOKEN", at.gwKey())
+			// the plain key an older magpie wrote a config folder's Claude
+			// Code still reaches it; the next sync writes the folder's own
+			want := at.claudeKey()
+			if tok == at.gwKey() {
+				want = tok
+			}
+			return wiringOff("Claude Code", path, getEnv, "ANTHROPIC_AUTH_TOKEN", want)
 		},
 		// an administrator's base URL, which wins over the one magpie
 		// writes, or a provider switch in managed settings, .claude.json or
@@ -2429,6 +2623,25 @@ func claudeModel(ref string) bool {
 	return provider.ClaudeModel(strings.TrimSuffix(ref, "[1m]"))
 }
 
+// claudeTypedWindow is the window the user typed for ref, a Claude model
+// or a group of them (provider.WindowTypedFor, this agent's Context window
+// included), 0 when they typed none or ref is marked "[1m]", which Claude
+// Code runs at 1M by the mark. Claude Code takes no window told for a
+// Claude name (claudeContextEnv), so the typed one reaches it only as an
+// auto-compact window (#7970).
+func claudeTypedWindow(ref string) int {
+	m, _ := tierAt(ref)
+	if m == "" || strings.HasSuffix(m, "[1m]") || !claudeModel(m) && !provider.ClaudeGroup(m) || !provider.WindowTypedFor("claude", m) {
+		return 0
+	}
+	for _, e := range sharedModels("claude") {
+		if e.ID == m {
+			return e.Context
+		}
+	}
+	return 0
+}
+
 // claudeLongMain says main is a model of magpie's Claude Code takes for 1M
 // by its "[1m]", not one of Claude's own, which Anthropic runs to its own.
 func claudeLongMain(main string) bool {
@@ -2664,6 +2877,11 @@ func claudeStandInAt(at place, path, model string) string {
 	m := strings.ToLower(model)
 	tier := func(k string) string {
 		if v := env(k); v != "" && bare(v) != bare(model) {
+			// nor does one on a provider deleted or turned off: the
+			// tier is left as set, for when the provider is back (#9089)
+			if ref := bare(v); strings.Contains(ref, "/") && !isMagpie(ref) {
+				return ""
+			}
 			return v
 		}
 		return ""
@@ -2684,6 +2902,21 @@ func claudeStandInAt(at place, path, model string) string {
 	return main
 }
 
+// claudeKey is the key magpie gives the Claude Code at a place: for a
+// config folder's row (claude#<name>, claude_dirs.go) the one naming the
+// row (agentKeyAt), so the gateway tells the folder apart and holds it to
+// the account the row is set to in a provider's Accounts by agent
+// (FremontDango on Discord: a Claude Code per folder, each on a Claude
+// subscription account of its own, was set so in vain: every folder sent
+// the plain key and was held as the claude row). The claude row, and
+// claude-magpie's launch folder, keep the plain key (gwKey).
+func (p place) claudeKey() string {
+	if !strings.HasPrefix(p.id, "claude#") || p.id == ClaudeLaunchID {
+		return p.gwKey()
+	}
+	return agentKeyAt(p.id, p.gw())
+}
+
 // claudeKeyed says what the Claude Code at a place (its settings at path)
 // sends is for magpie: a key the gateway takes (keyHolds, as Check asks of
 // it), or none where it keeps its claude.ai sign-in through magpie, which
@@ -2696,7 +2929,7 @@ func claudeKeyed(at place, path string) bool {
 
 func claudeKeyedToken(at place, tok string) bool {
 	if tok != "" {
-		return keyHolds(tok, at.gwKey())
+		return keyHolds(tok, at.gwKey()) || keyHolds(tok, at.claudeKey())
 	}
 	st := stashLoad()
 	return at.gwKey() == gateway.Token && st[at.key("claude.login")] == "claudeai" && st[at.key("claude"+wiredAt)] != ""

@@ -18,11 +18,13 @@ type MemoryInput struct {
 }
 
 // MemorySource identifies where a memory was said or found. Dir is the
-// working directory and File is an imported memory's original file.
+// working directory, Project its key when the session was read, and File
+// an imported memory's original file.
 type MemorySource struct {
 	Agent   string `json:"agent,omitempty"`
 	Session string `json:"session,omitempty"`
 	Dir     string `json:"dir,omitempty"`
+	Project string `json:"project,omitempty"`
 	File    string `json:"file,omitempty"`
 	Quote   string `json:"quote,omitempty"`
 	// By names the program that wrote the source. Empty denotes a person or unknown.
