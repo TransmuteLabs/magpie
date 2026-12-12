@@ -355,7 +355,9 @@ func (controller *extensionController) apply(ctx context.Context, plan *extensio
 		}
 	}
 	if prior.Revision == 0 {
+		stashMu.Lock()
 		legacy, err := extensionLegacyAgentOwner(controller.item.Plugin, controller.item.Agent.ID)
+		stashMu.Unlock()
 		if err != nil {
 			return err
 		}

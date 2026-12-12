@@ -8,9 +8,9 @@ import (
 	"os"
 )
 
+// Discovery reads one complete stash snapshot. Taking the writer lock
+// here would create stash.json.lock even for an inactive profile.
 func extensionLegacyAgentOwner(plugin, id string) (string, error) {
-	stashMu.Lock()
-	defer stashMu.Unlock()
 	info, err := os.Lstat(stashPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
