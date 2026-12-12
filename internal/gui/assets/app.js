@@ -21249,16 +21249,14 @@ function renderAgentPrefs() {
   // said under it (agentcompact.js: Claude Code kept 272K in Docker)
   if (Object.keys(s.agentCompacts || {}).length) modDraw("compactOwnLines", () => import("./agentcompact.js"), () => compactOwnLines(hb, s));
   $("#fullContextSegs").replaceChildren(hb);
-  // Codex's background compaction (#2490), drawn by agentcompact.js
-  modDraw("drawCodexAsync", () => import("./agentcompact.js"), () => drawCodexAsync(s));
+  // Codex's background compaction and the models used for its side requests.
+  modDraw("drawCodexAsync", () => import("./agentcompact.js"), () => {
+    drawCodexAsync(s);
+    drawCodexSideModels(s);
+  });
   renderCodexServiceTier(s);
   renderCodexClient(s);
   renderCodexOpen(s);
-  renderCodexTitles(s);
-  renderCodexDescriptions(s);
-  renderCodexPredictions(s);
-  renderCodexSuggestions(s);
-  renderCodexAutoReview(s);
   renderCodexMemories();
   renderCodexSubagentModel();
 }
@@ -21339,33 +21337,6 @@ function condButton(aria) {
   return b;
 }
 
-// codexPick is the picker for the model one of Codex's side requests goes
-// on: the first options (as Codex sends it, off, the session's) or a model
-// of magpie's, posted to settings/<path>
-function codexPick(s, key, aria, path, first) {
-  const models = s.titleModels || [];
-  const v = s[key] || "";
-  const o = first.find((x) => x.value === v);
-  const b = condButton(aria);
-  if (o) b.append(...(o.icon ? [icon(o.icon)] : []), el("span", "", o.label));
-  else b.append(icon(models.find((x) => x.id === v)?.icon || "generic"), el("span", "", namedIn(models)(v)));
-  b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key, label: "model", value: v, options: [...first, ...models.map(modelOpt)],
-  onPick: (id) => {
-    if (id === v) return;
-    prefWrite(api("settings/" + path, { model: id }));
-  } }, b, ev);
-  $("#" + key + "Pick").replaceChildren(b);
-}
-
-// descriptions, predictions and titles: as Codex sends it, off, or a model
-const codexSidePick = (s, key, aria, none, path) => codexPick(s, key, aria, path, [
-  { value: "", label: t(SAME_SESSION), note: t("as Codex sends them when the session is on Codex’s own model"), icon: "generic", reset: true },
-  { value: "off", label: t("Off"), note: t(none), reset: true }]);
-
-// suggestions and auto-review: Codex's own pick unless one is set here
-const codexOwnPick = (s, key, aria, path, more = []) => codexPick(s, key, aria, path, [
-  { value: "", label: t("Codex’s own pick"), note: t("as Codex picks it"), icon: "openai", reset: true }, ...more]);
-
 // Codex's service tiers, its own names (JackyFill on X)
 const CODEX_TIERS = [
   { v: "", name: "As Codex asks", note: "/fast in Codex" },
@@ -21397,24 +21368,6 @@ function renderCodexClient(s, target, done) { codexMenuPick(CODEX_CLIENTS, s.cod
 // what Codex's Open button opens (Yink88564391 on X)
 const CODEX_OPENS = [{ v: "", name: "Automatic" }, { v: "app", name: "Codex app" }, { v: "terminal", name: "Terminal" }];
 function renderCodexOpen(s) { codexMenuPick(CODEX_OPENS, s.codexOpen, "Open Codex with", "codexOpen", "open"); }
-
-// Codex's descriptions: as sent, off, or a model
-function renderCodexDescriptions(s) { codexSidePick(s, "codexDescriptions", "Codex thread descriptions", "no description, nothing sent", "codex-descriptions"); }
-
-// Codex's next-message guesses (#1970)
-function renderCodexPredictions(s) { codexSidePick(s, "codexPredictions", "Codex composer predictions", "no prediction, nothing sent", "codex-predictions"); }
-
-// Codex's thread titles (#705)
-function renderCodexTitles(s) { codexSidePick(s, "codexTitles", "Codex thread titles", "no title, nothing sent", "codex-titles"); }
-
-// the model the Codex app's prompt suggestions go on (@0xcb198609 on X);
-// Codex's own setting turns them off, said in the row's tooltip
-function renderCodexSuggestions(s) { codexOwnPick(s, "codexSuggestions", "Codex prompt suggestions", "codex-suggestions"); }
-
-// Codex's auto-review model (#938)
-function renderCodexAutoReview(s) {
-  codexOwnPick(s, "codexAutoReview", "Codex auto-review model", "codex-auto-review", [{ value: "session", label: t(SAME_SESSION), icon: "generic" }]);
-}
 
 // renderCodexMemories: Codex's memories model (#985), its card's field, in
 // Codex's sheet; drawn again after every pick. No such field: no row.
