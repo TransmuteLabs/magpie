@@ -3,7 +3,6 @@ package agent
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/access"
@@ -149,7 +148,8 @@ func TestClaudeFolderAtAnOlderGatewayAddress(t *testing.T) {
 	for _, off := range []string{"disconnect", "default"} {
 		home, work := claudeWorkRow(t)
 		path := filepath.Join(home, ".claude-work", "settings.json")
-		writeFile(t, path, `{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"https://relay.example","ANTHROPIC_AUTH_TOKEN":"sk-relay"}}`)
+		const original = `{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"https://relay.example","ANTHROPIC_AUTH_TOKEN":"sk-relay"}}`
+		writeFile(t, path, original)
 		setPort(t, 3591)
 		if err := work.Apply("model", "relay/claude-sonnet-4.5"); err != nil {
 			t.Fatal(err)
@@ -173,8 +173,7 @@ func TestClaudeFolderAtAnOlderGatewayAddress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := `"env":{"ANTHROPIC_AUTH_TOKEN":"sk-relay","ANTHROPIC_BASE_URL":"https://relay.example"}`
-		if got := readFile(path); !strings.Contains(strings.Join(strings.Fields(got), ""), want) {
+		if got := readFile(path); !sameJSONText(t, got, original) {
 			t.Fatalf("%s: want the relay back alone, got\n%s", off, got)
 		}
 	}

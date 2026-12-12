@@ -72,8 +72,19 @@ func TestClaudePickerMarksItsAgentWindows(t *testing.T) {
 	}
 }
 
-func TestClaudeModelPickPublishesContextWithRoute(t *testing.T) {
+// A smaller model in the picker gets its own budget. Keep these tests
+// on the single-window path so they exercise both environment settings.
+func claudeSingleWindowSandbox(t *testing.T) (string, string) {
+	t.Helper()
 	home, path := desktopWindowSandbox(t)
+	if err := provider.SetHiddenModels("claude", []string{"v/grok", "v/glm", "v/plain", "v/claude-opus-4-6"}); err != nil {
+		t.Fatal(err)
+	}
+	return home, path
+}
+
+func TestClaudeModelPickPublishesContextWithRoute(t *testing.T) {
+	home, path := claudeSingleWindowSandbox(t)
 	agent := claude(home)
 	target, err := edit.Target(path)
 	if err != nil {
@@ -116,7 +127,7 @@ func TestClaudeModelPickPublishesContextWithRoute(t *testing.T) {
 }
 
 func TestClaudeSyncPreservesConcurrentContextEdit(t *testing.T) {
-	home, path := desktopWindowSandbox(t)
+	home, path := claudeSingleWindowSandbox(t)
 	agent := claude(home)
 	if err := agent.Apply("model", "v/gpt"); err != nil {
 		t.Fatal(err)
