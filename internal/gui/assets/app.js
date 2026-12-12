@@ -6865,7 +6865,8 @@ function providerOffFor(e, at, p) {
 // was; the agents' own model lists follow. hours: off for that long.
 async function switchProvider(p, on, s, hours) {
   s?.classList.toggle("on", on);
-  return providerRowAction("provider/" + (on ? "on" : "off"), { id: p.id },
+  const body = !on && hours > 0 ? { id: p.id, hours } : { id: p.id };
+  return providerRowAction("provider/" + (on ? "on" : "off"), body,
     t(on ? "{name} is on" : "{name} is off: agents no longer get its models", { name: p.name }),
     () => s?.classList.toggle("on", !on));
 }
