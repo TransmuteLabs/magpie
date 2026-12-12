@@ -354,6 +354,35 @@ func TestGeminiBudgetRefusedAskedALevel(t *testing.T) {
 	}
 }
 
+func TestGeminiBudgetRefusalPassedOnce(t *testing.T) {
+	const model = "gemini-flash-latest"
+	u := &budgetUp{refusing: map[string]bool{model: true}}
+	s := budgetServe(t, u)
+	for _, c := range []struct{ id, path, body string }{
+		{"gv", "/v1beta/models/gv/" + model + ":streamGenerateContent?alt=sse",
+			`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}`},
+		{"compat", "/v1/chat/completions",
+			`{"model":"compat/` + model + `","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinking_budget":8192}}}}`},
+	} {
+		p, err := provider.Find(c.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.PassErrors = true
+		if err := provider.Save(*p); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			before := u.count()
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", c.path, strings.NewReader(c.body)))
+			if n := u.count() - before; n != 1 || rec.Code != http.StatusBadRequest || rec.Body.String() != hydrogenBudgetRefused {
+				t.Errorf("%s: %d sends, got %d %s, want the original refusal on each request", c.id, n, rec.Code, rec.Body)
+			}
+		}
+	}
+}
+
 func gemini4Thinking(body map[string]any) map[string]any {
 	gen, _ := body["generationConfig"].(map[string]any)
 	tc, _ := gen["thinkingConfig"].(map[string]any)

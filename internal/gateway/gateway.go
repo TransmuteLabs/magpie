@@ -10188,14 +10188,12 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 		}
 	}
-	if res.StatusCode == http.StatusBadRequest && (proto == provider.Gemini || proto == provider.Chat) && (bodyHas(body, "hinkingBudget") || bodyHas(body, "hinking_budget")) {
+	if res.StatusCode == http.StatusBadRequest && !p.PassesErrors() && (proto == provider.Gemini || proto == provider.Chat) && (bodyHas(body, "hinkingBudget") || bodyHas(body, "hinking_budget")) {
 		// a budget a model whose id names no generation turned away
 		// (budgetRefusal): asked again once at a level, and so from then
 		// on (gemini_budget_level.go)
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		res.Body.Close()
-		res.Body = io.NopCloser(bytes.NewReader(b))
-		if budgetRefusal.Match(b) {
+		b, canReplay := readRetryRefusal(r.Context(), res)
+		if canReplay && budgetRefusal.Match(b) {
 			if next := geminiBudgetAsLevel(p, proto, model, upstream, body, true); !bytes.Equal(next, body) {
 				s.markUnfit(p.ID, budgetRefused(model), proto)
 				body = next
