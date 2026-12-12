@@ -128,13 +128,7 @@ func openCodeFileAt(at place, path, id string, block func() any) ocFile {
 		// OpenChamber's too (openCodeListOf): the plugin says which app
 		// started its OpenCode, and keeps OpenChamber's list for when
 		// magpie doesn't answer, where it isn't the file's
-		f.shared = true
-		f.chamber = func() any {
-			if openCodeListOf("openchamber") == openCodeListOf("") {
-				return nil
-			}
-			return openCodeBlockFor(at, id, "openchamber")
-		}
+		f.localBlock = func(list string) any { return openCodeBlockFor(at, id, list) }
 	}
 	return f
 }
@@ -248,8 +242,19 @@ func openCodePluginWith(block, chamber any, shared bool) string {
 	return strings.Replace(openCodePluginSource, "__MAGPIE__", string(data), 1)
 }
 
-// openCodeDiscoveryChange updates only a missing or Magpie-owned plugin.
-func openCodeDiscoveryChange(file sdk.ActionSettingFile, wanted bool, block func() any) (sdk.FileChange, bool) {
+func (f ocFile) pluginSource(block func() any, chamberOn, openCodeOn bool) string {
+	if !chamberOn {
+		return openCodePluginWith(block(), nil, f.localBlock != nil)
+	}
+	chamber := f.localBlock("openchamber")
+	if !openCodeOn {
+		return openCodePluginWith(chamber, nil, true)
+	}
+	return openCodePluginWith(block(), chamber, true)
+}
+
+// discoveryChange updates only a missing or Magpie-owned plugin.
+func discoveryChange(file sdk.ActionSettingFile, wanted bool, source func() string) (sdk.FileChange, bool) {
 	change := sdk.FileChange{Path: file.Path, BeforeHash: file.BeforeHash}
 	if file.Exists && !bytes.HasPrefix(edit.TrimBOM(file.Body), []byte(openCodePluginMark)) {
 		return change, false
@@ -258,7 +263,7 @@ func openCodeDiscoveryChange(file sdk.ActionSettingFile, wanted bool, block func
 		change.Remove = true
 		return change, file.Exists
 	}
-	change.Body = []byte(openCodePluginFor(block()))
+	change.Body = []byte(source())
 	return change, !bytes.Equal(change.Body, file.Body)
 }
 
@@ -288,11 +293,8 @@ func (f ocFile) syncPlugin(hasProvider bool) error {
 		}
 		return os.Remove(path)
 	}
-	var chamber any
-	if f.chamber != nil {
-		chamber = f.chamber()
-	}
-	want := openCodePluginWith(f.block(), chamber, f.shared)
+	chamberOn := f.localBlock != nil && openChamberOnMagpie()
+	want := f.pluginSource(f.block, chamberOn, chamberOn && openCodeOnMagpie())
 	if string(cur) == want {
 		return nil
 	}

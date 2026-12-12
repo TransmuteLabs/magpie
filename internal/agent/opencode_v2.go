@@ -117,11 +117,9 @@ type ocFile struct {
 	two      bool
 	discover bool // the OpenCode loads magpie's plugin (opencode_discover.go)
 	block    func() any
-	// OpenChamber's OpenCode reads it too (openCodeListOf), and chamber
-	// is magpie's block with OpenChamber's models where they aren't
-	// block's, else nil
-	shared  bool
-	chamber func() any
+	// The local OpenCode and OpenChamber share a config but have
+	// separate model lists. A WSL distro has its own config.
+	localBlock func(list string) any
 }
 
 // sync brings magpie's provider in the file up to date, and writes it
@@ -229,7 +227,12 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 		Primary:         primary,
 		CleanAgents:     cleanAgents,
 	}
-	// Use the same generated provider for all parts of this plan.
+	// A primary pick is still on disk as its old value. A routed pick
+	// needs OpenCode's own block even when only OpenChamber used it.
+	chamberOn := f.discover && f.localBlock != nil && openChamberOnMagpie()
+	if chamberOn && primary != nil {
+		f.block = func() any { return f.localBlock("opencode") }
+	}
 	provider := sync.OnceValue(f.block)
 	block := provider
 	if f.discover {
@@ -260,7 +263,7 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 	}
 	files := []extension.LinkedActionFile{f.configSnapshot()}
 	planner := builtinopencode.PlanV2Config
-	if primary == nil || primary.Routed {
+	if primary == nil || primary.Routed || chamberOn {
 		path := openCodePluginPath(f.path)
 		_, err := os.Lstat(path)
 		if f.discover || !errors.Is(err, os.ErrNotExist) {
@@ -269,7 +272,7 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 			planner = func(options builtinopencode.V2ConfigOptions, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
 				config, plugin := settings.Files[0], settings.Files[1]
 				plan, err := builtinopencode.PlanV2Config(options, sdk.ActionSettings{Files: settings.Files[:1]})
-				if err != nil || !synced {
+				if err != nil || !synced && !chamberOn {
 					return plan, err
 				}
 				body := config.Body
@@ -278,7 +281,12 @@ func (f ocFile) applyV2(put bool, primary *builtinopencode.PrimaryModelOptions, 
 				}
 				result := gjson.ParseBytes(jsonc.ToJSON(edit.TrimBOM(body)))
 				hasProvider := result.Get(openCodeNativeKey).Exists() || result.Get("provider."+magpieID).Exists()
-				if change, ok := openCodeDiscoveryChange(plugin, f.discover && hasProvider, provider); ok {
+				source := func() string {
+					on := usesMagpie(openCodeSelection(result.Get("model").Raw),
+						result.Get("small_model").String(), openCodeSelection(result.Get(openCodeTitleKey).Raw))
+					return f.pluginSource(provider, chamberOn, on)
+				}
+				if change, ok := discoveryChange(plugin, f.discover && hasProvider, source); ok {
 					plan.Files = append(plan.Files, change)
 				}
 				return plan, nil

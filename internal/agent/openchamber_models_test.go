@@ -57,16 +57,28 @@ func TestOpenChamberListsItsOwnModels(t *testing.T) {
 	if ids := served(""); hidden(ids) {
 		t.Fatalf("a plugin that doesn't say is listed %v", ids)
 	}
-	pluginOff := pluginOf(oc.Path)
-	var data struct {
-		Shared  bool           `json:"shared"`
-		V2      []any          `json:"v2"`
-		Chamber map[string]any `json:"chamber"`
+	checkPlugin := func(both bool) string {
+		t.Helper()
+		plugin := pluginOf(oc.Path)
+		source := pluginJSON(t, plugin)
+		var data struct {
+			Shared  bool           `json:"shared"`
+			V2      []any          `json:"v2"`
+			Chamber map[string]any `json:"chamber"`
+		}
+		if err := json.Unmarshal([]byte(source), &data); err != nil {
+			t.Fatal(err)
+		}
+		want := all - 1
+		if both {
+			want = all
+		}
+		if !data.Shared || (data.Chamber != nil) != both || len(data.V2) != want {
+			t.Errorf("both=%v, plugin has %s", both, source)
+		}
+		return plugin
 	}
-	json.Unmarshal([]byte(pluginJSON(t, pluginOff)), &data)
-	if !data.Shared || data.Chamber != nil || len(data.V2) != all-1 {
-		t.Fatalf("OpenChamber alone, the plugin has %s", pluginJSON(t, pluginOff))
-	}
+	checkPlugin(false)
 
 	// OpenCode on magpie too: each its own
 	if err := oc.Apply("model", "magpie/think/deep"); err != nil {
@@ -80,15 +92,11 @@ func TestOpenChamberListsItsOwnModels(t *testing.T) {
 			t.Fatalf("OpenCode (%q) is listed %v", c, ids)
 		}
 	}
+	checkPlugin(true)
 	if err := ch.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	plugin := pluginOf(oc.Path)
-	data.Chamber = nil
-	json.Unmarshal([]byte(pluginJSON(t, plugin)), &data)
-	if !data.Shared || data.Chamber == nil || len(data.V2) != all {
-		t.Fatalf("both on magpie, the plugin has %s", pluginJSON(t, plugin))
-	}
+	plugin := checkPlugin(true)
 
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -138,6 +146,10 @@ func TestOpenChamberListsItsOwnModels(t *testing.T) {
 	if ids := run("v2-down", ""); hidden(ids) || len(ids) != all {
 		t.Fatalf("OpenCode, magpie down: %v", ids)
 	}
+	if err := oc.Apply("model", ""); err != nil {
+		t.Fatal(err)
+	}
+	checkPlugin(false)
 }
 
 // pluginJSON is the data magpie wrote into its plugin's source.

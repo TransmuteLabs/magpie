@@ -97,6 +97,9 @@ preserves the existing settings-only contract for configuration-only modules.
 OpenChamber takes the OpenCode ownership lock before updating their shared
 OpenCode config or discovery plugin. Its own model preferences can still
 select native providers while an SDK profile owns OpenCode.
+When OpenCode 2 changes or clears its primary model, the linked plan uses
+the resulting config to choose the discovery plugin's fallback lists.
+OpenChamber keeps its own list even if the gateway is offline.
 Orca and Kiro Crew acquire the base ownership guard before changing their
 delegated engines. Orca checks all affected engines before a connect or
 disconnect. Kiro Crew retains its saved settings and harness join record
@@ -111,7 +114,9 @@ agent on its own account. Incomplete rollback keeps its recovery record.
 Recovery refuses settings changed since the recorded transition. Modules
 own format-aware restoration and preserve unrelated user changes. Legacy
 stash ownership keeps its originals and must be released by its previous
-descriptor before a new launch/profile adoption. See the
+descriptor before a new launch/profile adoption. Discovery reads the stash
+without creating a lock file. The controller rechecks ownership under the
+stash lock before the first write. See the
 [configuration ownership contract](extension-agents-sessions.md#manual-wiring-and-ownership-recovery).
 
 Launchers reuse `Starting`, the ordinary CLI run/env path and the existing
