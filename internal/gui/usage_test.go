@@ -3,6 +3,7 @@ package gui
 import (
 	"encoding/csv"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -27,6 +29,50 @@ func holdUsageClock(t *testing.T, at time.Time) time.Time {
 	usage.Clock = func() time.Time { return at }
 	t.Cleanup(func() { usage.Clock = old })
 	return at
+}
+
+func TestQuotaRoutesMarkDisabledAccounts(t *testing.T) {
+	sandboxHome(t)
+	logins := `[
+		{"agent":"codex","user":"active@example.com","on":true,"accessOnly":true,"auth":{"tokens":{"access_token":"active","account_id":"a"}}},
+		{"agent":"codex","user":"off@example.com","accessOnly":true,"auth":{"tokens":{"access_token":"off","account_id":"b"}}}
+	]`
+	dir := filepath.Dir(provider.Path())
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "logins.json"), []byte(logins), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":18000}}}`))
+	}))
+	t.Cleanup(up.Close)
+	was := provider.CodexBase
+	provider.CodexBase = up.URL + "/backend-api/codex"
+	t.Cleanup(func() { provider.CodexBase = was })
+	provider.ForgetAccounts()
+	t.Cleanup(provider.ForgetAccounts)
+	mux := http.NewServeMux()
+	usageRoutes(mux, folderOnly{})
+	for _, path := range []string{"GET /api/usage/quotas", "POST /api/usage/quotas/refresh?provider=codex&user=active@example.com"} {
+		method, target, _ := strings.Cut(path, " ")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(method, target, nil))
+		var cards []provider.SubscriptionQuota
+		if err := json.Unmarshal(w.Body.Bytes(), &cards); w.Code != 200 || err != nil {
+			t.Fatalf("%s: %d, %v", path, w.Code, err)
+		}
+		off := map[string]bool{}
+		for _, card := range cards {
+			if card.Provider == "codex" {
+				off[card.User] = card.Off
+			}
+		}
+		if !maps.Equal(off, map[string]bool{"active@example.com": false, "off@example.com": true}) {
+			t.Errorf("%s: account flags %v", path, off)
+		}
+	}
 }
 
 func TestUsageLedgerDayRoutes(t *testing.T) {

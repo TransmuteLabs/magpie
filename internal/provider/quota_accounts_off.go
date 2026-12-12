@@ -21,10 +21,15 @@ import (
 // provider lists as neither in use nor next in line, or as paused: the
 // rows the provider's editor greys. qs is left as it was.
 func WithAccountsOff(qs []SubscriptionQuota) []SubscriptionQuota {
+	return WithAccountsOffContext(context.Background(), qs)
+}
+
+// WithAccountsOffContext reads the accounts within the display request's deadline.
+func WithAccountsOffContext(ctx context.Context, qs []SubscriptionQuota) []SubscriptionQuota {
 	if !slices.ContainsFunc(qs, func(q SubscriptionQuota) bool { return q.From == "" && q.User != "" }) {
 		return qs
 	}
-	return accountsOff(qs, cardLogins(context.Background()))
+	return accountsOff(qs, cardLogins(ctx))
 }
 
 // accountsOff marks qs's cards by ls, the accounts the cards are read
