@@ -12,7 +12,12 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/maskrec"
+	"github.com/yetone/magpie/internal/settings"
 )
+
+func init() {
+	settings.OnRequestTextInvalidated(maskrec.ForgetText)
+}
 
 // Masked is what masking swapped in a request, for the Routing page and
 // Recent calls to show: how many places, how many different values, of
@@ -39,9 +44,10 @@ var OnMasked func(maskrec.Record)
 // maskHits are what a masker swapped: each value from a gwmw.Teller, and
 // how many places in all.
 type maskHits struct {
-	n    int
-	hits []gwmw.Hit
-	took time.Duration // how long masking took
+	preview *settings.RequestTextPolicy
+	n       int
+	hits    []gwmw.Hit
+	took    time.Duration // how long masking took
 	// unread is how many of its texts the local model hadn't read when
 	// its wait ran out, masked by the rules alone (masking.WithUnread)
 	unread int
@@ -51,6 +57,11 @@ type maskHits struct {
 }
 
 func (h *maskHits) add(o maskHits) {
+	if h.preview == nil {
+		h.preview = o.preview
+	} else if o.preview != nil && *h.preview != *o.preview {
+		h.preview = &settings.RequestTextPolicy{Hidden: true}
+	}
 	h.n += o.n
 	h.hits = append(h.hits, o.hits...)
 	h.took += o.took
@@ -99,11 +110,11 @@ func noteMaskedUntil(r *http.Request, what string, h maskHits, sent string, rout
 	// Show request content off (request_text.go): the record keeps
 	// neither the text around a value nor the request as sent, which the
 	// Masking page would show of what requests said
-	if !HidesRequestText() {
+	if h.visible() {
 		rec.Snips = snipsOf(sent, h.hits)
 		rec.Sent = sent
 	}
-	rec, done := maskrec.Hold(rec)
+	rec, done := maskrec.HoldIf(rec, h.currentPreview)
 	if h.key != nil {
 		*h.key = rec.Key
 	}
@@ -174,10 +185,19 @@ func noteRulesAlone(r *http.Request, h maskHits) {
 	maskrec.RulesAlone(agent)
 }
 
+func (h maskHits) visible() bool {
+	return h.preview != nil && h.preview.Use(nil)
+}
+
+func (h maskHits) currentPreview() bool {
+	return h.visible() && settings.ReadRequestTextPolicy() == *h.preview
+}
+
 // noteBlocked records a request held back for a value the user set to
 // block: what it had, nothing of what it would have sent.
 func noteBlocked(h maskHits) {
-	maskrec.Add(maskrec.Record{What: "blocked", N: h.n, Values: valuesOf(h.hits), Blocked: true})
+	_, done := maskrec.HoldIf(maskrec.Record{What: "blocked", N: h.n, Values: valuesOf(h.hits), Blocked: true}, h.currentPreview)
+	done("", "")
 }
 
 func valuesOf(hits []gwmw.Hit) []maskrec.Value {

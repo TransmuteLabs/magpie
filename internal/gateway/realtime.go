@@ -239,6 +239,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 					refuse(maskStatus(maskErr), maskErr.Error())
 					return
 				}
+				mctx, _ = withRequestText(mctx)
 				mask = &realtimeMask{ctx: mctx, m: m}
 				if maskErr := checkExtensionMasking(mctx); maskErr != nil {
 					refuse(maskStatus(maskErr), maskErr.Error())
@@ -517,7 +518,9 @@ func (rm *realtimeMask) out(b []byte) ([]byte, error) {
 			b, _ = rm.m.JSON(b)
 			return b
 		}
-		if err := blocked(hitsOf(hits)); err != nil {
+		h := hitsOf(hits)
+		h.preview = requestTextOf(rm.ctx)
+		if err := blocked(h); err != nil {
 			panic(err)
 		}
 		return b

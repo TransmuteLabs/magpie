@@ -170,7 +170,33 @@ func TestGatewayModeKeepsRequestContentFromThePage(t *testing.T) {
 	if hidden() {
 		t.Fatal("turned on: request content hidden")
 	}
+	shows("before a new visible request", now, false)
+	rs, _ := maskrec.List(0, 2, maskrec.Filter{})
+	if len(rs) != 2 || len(rs[0].Values) == 0 {
+		t.Fatalf("missing hidden record: %+v", rs)
+	}
+	p := rs[0].Values[0].Placeholder
+	if m, ok := gwmw.Served(); !ok || m.Restore(p, false) != key {
+		t.Fatal("lost answer restoration")
+	}
+	checkOld := func() {
+		t.Helper()
+		_, row := do("GET", "/api/masking/record?key="+strconv.FormatInt(rs[0].Key, 10), "")
+		if strings.Contains(row, p) || strings.Contains(row, `"known":true`) {
+			t.Errorf("hidden record offers original: %s", row)
+		}
+		_, result := do("GET", "/api/masking/records?limit=50&q=abcdEFGH", "")
+		if strings.Contains(result, strconv.FormatInt(rs[0].Key, 10)) {
+			t.Errorf("search matched hidden record: %s", result)
+		}
+	}
+	checkOld()
+	if code, _ := do("POST", "/api/masking/allow", `{"p":"`+p+`"}`); code != http.StatusNotFound {
+		t.Fatalf("allow hidden value: %d", code)
+	}
 	shows("turned on in gateway mode", ask("the third secret question"), true)
+
+	checkOld() // the same value was just masked again in a visible request
 
 	// and off again
 	if code, b := do("POST", "/api/settings", `{"hideRequestText":true,"showRequestText":false}`); code != http.StatusOK {

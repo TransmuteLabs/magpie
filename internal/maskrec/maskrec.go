@@ -31,6 +31,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/zstdidle"
 )
 
@@ -101,6 +102,8 @@ type Record struct {
 	// Blocked: the request was held back, sent to no one, for a value
 	// of a kind the user set to block
 	Blocked bool `json:"blocked,omitempty"`
+	// Hidden also covers late arrivals after previews were turned back on.
+	Hidden bool `json:"hidden,omitempty"`
 	// Snips: by placeholder, the text around its first place as the
 	// vendor saw it; in memory only
 	Snips map[string]string `json:"snips,omitempty"`
@@ -121,12 +124,14 @@ var Dir = func() string { return filepath.Join(appdir.Config(), "masking") }
 var clock = time.Now
 
 var store struct {
-	mu     sync.Mutex
-	last   int64
-	pruned time.Time
-	days   map[string]*dayAgg // a day's file → what it holds, as of its size
-	snips  []Record           // the latest records, with their snips
-	sent   []kept             // the latest records' Sent, oldest first
+	mu             sync.Mutex
+	epoch          uint64
+	revokedThrough int64
+	last           int64
+	pruned         time.Time
+	days           map[string]*dayAgg // a day's file → what it holds, as of its size
+	snips          []Record           // the latest records, with their snips
+	sent           []kept             // the latest records' Sent, oldest first
 	// chunks is every block of the kept Sents, by the hash of the request
 	// up to its end (sentKey)
 	chunks map[sentKey]*sentChunk
@@ -263,6 +268,24 @@ func Add(r Record) Record {
 // where the summary counts it, once done is told the provider and model
 // that had it last ("" keeps r's). Only done's first call counts.
 func Hold(r Record) (Record, func(provider, model string)) {
+	return HoldIf(r, nil)
+}
+
+// HoldIf checks the request's preview policy outside the store lock.
+// A hide during the check or compression wins at publication. The policy
+// invalidator takes store.mu, so never call it in the opposite lock order.
+// A nil check keeps the caller's supplied text without granting any
+// placeholder lookups. Gateway requests always supply a check.
+func HoldIf(r Record, visible func() bool) (Record, func(provider, model string)) {
+	store.mu.Lock()
+	epoch := store.epoch
+	store.mu.Unlock()
+	if visible != nil && !visible() {
+		r.Hidden = true
+	}
+	if r.Hidden {
+		r.Snips, r.Sent = nil, ""
+	}
 	if len(r.Values) == 0 && r.N == 0 {
 		return r, func(string, string) {}
 	}
@@ -303,6 +326,14 @@ func Hold(r Record) (Record, func(provider, model string)) {
 		r.Key = store.last + 1
 	}
 	store.last = r.Key
+	if epoch != store.epoch {
+		r.Hidden, r.Snips, body = true, nil, nil
+	}
+	if visible != nil && !r.Hidden {
+		for _, v := range r.Values {
+			redact.AllowPreview(v.Placeholder, r.Key)
+		}
+	}
 	if body != nil {
 		keepSentLocked(r.Key, body, keys, blocks, tail)
 	}
@@ -393,6 +424,9 @@ func Clear() error {
 func ForgetText() {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	store.epoch++
+	store.revokedThrough = store.last
+	redact.ForgetPreviews()
 	for i := range store.snips {
 		store.snips[i].Snips = nil
 	}
@@ -502,6 +536,13 @@ func at(key int64) int {
 	return -1
 }
 
+// checkedRecord is called with store.mu held, including for records
+// read back from disk after their previews were revoked.
+func checkedRecord(r Record) Record {
+	r.Hidden = r.Hidden || store.revokedThrough != 0 && r.Key <= store.revokedThrough
+	return r
+}
+
 // withSnips is r with what memory has for it: its snips and what the
 // answer put back.
 func withSnips(r Record) Record {
@@ -586,7 +627,16 @@ func SentOf(key int64) (string, bool) {
 type Filter struct {
 	Kind, By, Agent, Provider string
 	Blocked                   bool
-	Value                     func(Value) bool
+	Value                     func(key int64, v Value) bool
+}
+
+// PreviewKey excludes hidden records even when a later request uses
+// the same placeholder before this one finishes.
+func (r Record) PreviewKey() int64 {
+	if r.Hidden {
+		return -1
+	}
+	return r.Key
 }
 
 func (f Filter) takes(r Record) bool {
@@ -598,7 +648,7 @@ func (f Filter) takes(r Record) bool {
 	}
 	kinds := strings.Split(f.Kind, ",")
 	for _, v := range r.Values {
-		if (f.Kind == "" || slices.Contains(kinds, v.Kind)) && (f.By == "" || v.By == f.By) && (f.Value == nil || f.Value(v)) {
+		if (f.Kind == "" || slices.Contains(kinds, v.Kind)) && (f.By == "" || v.By == f.By) && (f.Value == nil || f.Value(r.PreviewKey(), v)) {
 			return true
 		}
 	}
@@ -621,6 +671,7 @@ func List(before int64, limit int, f Filter) ([]Record, bool) {
 		}
 		var day []Record
 		read(fs[i].path, func(r Record) {
+			r = checkedRecord(r)
 			if (before == 0 || r.Key < before) && f.takes(r) {
 				day = append(day, r)
 			}
@@ -639,7 +690,7 @@ func List(before int64, limit int, f Filter) ([]Record, bool) {
 	if inTest() {
 		// nothing on disk: the records in memory
 		for j := len(store.snips) - 1; j >= 0; j-- {
-			r := store.snips[j]
+			r := checkedRecord(store.snips[j])
 			if (before == 0 || r.Key < before) && f.takes(r) {
 				if len(out) == limit {
 					return out, true
@@ -656,7 +707,7 @@ func Get(key int64) (Record, bool) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if i := at(key); i >= 0 {
-		return store.snips[i], true
+		return checkedRecord(store.snips[i]), true
 	}
 	day := time.Unix(0, key).Local().Format(dayForm)
 	var got Record
@@ -666,6 +717,9 @@ func Get(key int64) (Record, bool) {
 			got, ok = r, true
 		}
 	})
+	if ok {
+		got = checkedRecord(got)
+	}
 	return got, ok
 }
 

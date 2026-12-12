@@ -17,6 +17,7 @@ func sandbox(t testing.TB, now time.Time) string {
 	store.mu.Lock()
 	store.days, store.snips, store.sent, store.chunks, store.sentBytes, store.last, store.pruned = nil, nil, nil, nil, 0, 0, time.Time{}
 	store.first, store.firstRead = nil, false
+	store.revokedThrough = 0
 	store.mu.Unlock()
 	t.Cleanup(func() { Dir, clock, ownTest = oldDir, oldClock, oldOwn })
 	return dir
@@ -286,5 +287,22 @@ func TestClearSaysWhatStays(t *testing.T) {
 	}
 	if rs, _ := List(0, 10, Filter{}); len(rs) != 1 {
 		t.Fatalf("the day left isn't listed: %+v", rs)
+	}
+}
+
+func TestHideDuringHoldDropsPreview(t *testing.T) {
+	sandbox(t, time.Now())
+	rec, done := HoldIf(Record{N: 1, Sent: "private", Snips: map[string]string{"p": "private"}}, func() bool {
+		// Invalidation between reading the policy and publishing the record.
+		ForgetText()
+		return true
+	})
+	done("", "")
+	got, ok := Get(rec.Key)
+	if !ok || !got.Hidden || len(got.Snips) != 0 {
+		t.Fatalf("record: %+v", got)
+	}
+	if _, ok := SentOf(rec.Key); ok {
+		t.Fatal("stale body retained")
 	}
 }

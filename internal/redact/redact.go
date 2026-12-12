@@ -826,6 +826,7 @@ func luhn(v string) bool {
 
 var (
 	mu                sync.RWMutex
+	previewFrom       = map[string]int64{}               // first visible record in this preview period
 	values            = map[string]string{}              // placeholder → value
 	declarativeValues = map[string]declarativeIssuance{} // issuing scope and order for extension-only placeholders
 	kinds             = map[string]bool{}                // the kinds of values, for wordTail
@@ -942,6 +943,7 @@ func evictValues(limit int) {
 	sort.Slice(ps, func(i, j int) bool { return used[ps[i]] < used[ps[j]] })
 	for _, p := range ps[:len(ps)/2] {
 		delete(values, p)
+		delete(previewFrom, p)
 		delete(declarativeValues, p)
 		delete(shapes, p)
 		delete(used, p)
@@ -996,6 +998,32 @@ type Hit struct {
 	Kind, By, Placeholder, Action string
 	Head                          string
 	Len                           int
+}
+
+// AllowPreview grants display only for values still held for restoration.
+// Eviction drops the grant too, so the map is bounded by values.
+func AllowPreview(p string, key int64) {
+	mu.Lock()
+	defer mu.Unlock()
+	if _, ok := values[p]; ok && previewFrom[p] == 0 {
+		previewFrom[p] = key
+	}
+}
+
+// ForgetPreviews revokes display without changing restoration or known matches.
+func ForgetPreviews() {
+	mu.Lock()
+	defer mu.Unlock()
+	clear(previewFrom)
+}
+
+// PreviewAllowed checks a record, or a placeholder-only lookup (key zero).
+// Seeing the same value again cannot unlock older records.
+func PreviewAllowed(p string, key int64) bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	first := previewFrom[p]
+	return first != 0 && (key == 0 || key >= first)
 }
 
 // Value is the value behind placeholder p, while this run of magpie

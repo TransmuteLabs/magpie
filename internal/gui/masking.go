@@ -2,6 +2,7 @@ package gui
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/maskrec"
+	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -38,49 +40,70 @@ type maskedValue struct {
 	Known bool `json:"known,omitempty"`
 }
 
-// teller is the served masker, where it can say what a placeholder stood
-// for. With Show request content off (gateway.HidesRequestText) there is
-// none: what a request's value was is what the request said, and in
-// gateway mode it is another person's (TuChuan9527 on X). The value
-// routes, the search by value and Never mask then do as after a restart.
-func teller() (gwmw.Teller, bool) {
-	if gateway.HidesRequestText() {
-		return nil, false
+// A served Teller can restore more values than the page may display.
+func teller(policy settings.RequestTextPolicy) gwmw.Teller {
+	if policy.Hidden {
+		return nil
 	}
-	m, ok := gwmw.Served()
-	if !ok {
-		return nil, false
+	m, _ := gwmw.Served()
+	t, _ := m.(gwmw.Teller)
+	return t
+}
+
+func previewValue(t gwmw.Teller, p string, key int64) (string, bool) {
+	if t == nil || !redact.PreviewAllowed(p, key) {
+		return "", false
 	}
-	t, ok := m.(gwmw.Teller)
-	return t, ok
+	return t.Value(p)
+}
+
+// Do expensive reads and encoding before the last policy check. Never
+// hold the settings lock over a network write. Hidden reads only contain
+// metadata, even if previews were enabled during the read.
+func writeMaskPreview(rw http.ResponseWriter, r *http.Request, policy settings.RequestTextPolicy, v any) {
+	rw.Header().Set("Cache-Control", "no-store")
+	b, err := json.Marshal(v)
+	if err != nil {
+		fail(rw, err)
+		return
+	}
+	if !policy.Hidden && (settings.ReadRequestTextPolicy() != policy || !policy.Use(nil)) {
+		http.NotFound(rw, r)
+		return
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	_, _ = rw.Write(append(b, '\n'))
 }
 
 // shownRecord is r as the page shows it; hide (Show request content
 // off) leaves out the text around its values.
 func shownRecord(r maskrec.Record, t gwmw.Teller, hide bool) maskedRecord {
-	if hide {
+	if hide || r.Hidden {
 		r.Snips = nil
 	}
 	out := maskedRecord{Record: r, Key: r.Key}
-	for _, v := range r.Values {
+	// The page asks for every placeholder, including unknown ones.
+	// A hidden row must never give it a reusable lookup key.
+	out.Back = nil
+	for i, v := range r.Values {
 		mv := maskedValue{Value: v}
-		if t != nil {
-			_, mv.Known = t.Value(v.Placeholder)
+		later := redact.PreviewAllowed(v.Placeholder, 0) && !redact.PreviewAllowed(v.Placeholder, r.Key)
+		if hide || r.Hidden || later {
+			if v.Placeholder != "" {
+				mv.Placeholder = "hidden-" + strconv.Itoa(i+1)
+			}
+		} else {
+			_, mv.Known = previewValue(t, v.Placeholder, r.PreviewKey())
+		}
+		if n := r.Back[v.Placeholder]; n != 0 {
+			if out.Back == nil {
+				out.Back = make(map[string]int)
+			}
+			out.Back[mv.Placeholder] = n
 		}
 		out.Values = append(out.Values, mv)
 	}
 	return out
-}
-
-// hidesMaskedText says whether Show request content is off
-// (gateway.HidesRequestText), letting go of the records' text kept
-// before it went off.
-func hidesMaskedText() bool {
-	if !gateway.HidesRequestText() {
-		return false
-	}
-	maskrec.ForgetText()
-	return true
 }
 
 // searchMax is the longest search the records take, in characters.
@@ -112,7 +135,11 @@ func maskSearch(q string, t gwmw.Teller) *maskSearcher {
 // takes says whether v's value has the search in it, whatever its case,
 // or its placeholder is the search; a value the masker doesn't know is
 // counted as unknown.
-func (s *maskSearcher) takes(v maskrec.Value) bool {
+func (s *maskSearcher) takes(key int64, v maskrec.Value) bool {
+	if key < 0 || v.Placeholder != s.p && !redact.PreviewAllowed(v.Placeholder, key) {
+		s.unknown = true
+		return false
+	}
 	if hit, seen := s.hit[v.Placeholder]; seen {
 		return hit
 	}
@@ -163,7 +190,7 @@ func (s *maskSearcher) takes(v maskrec.Value) bool {
 //
 // With Show request content off (gateway.HidesRequestText) none of them
 // tells what a request said: no value, no snip and no request as sent
-// (teller, hidesMaskedText), as after a restart.
+// (teller, shownRecord), as after a restart.
 func maskingRoutes(mux *http.ServeMux, w Windows) {
 	// Settings › Privacy's Import of every masking setting (masking.Set),
 	// as another magpie's Copy wrote it: in place of this one's, the rest
@@ -183,6 +210,7 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 		writeSettingsState(rw, r, isWeb(w))
 	})
 	mux.HandleFunc("POST /api/masking/allow", func(rw http.ResponseWriter, r *http.Request) {
+		policy := settings.ReadRequestTextPolicy()
 		var in struct {
 			P string `json:"p"`
 		}
@@ -190,26 +218,25 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
-		t, ok := teller()
+		v, ok := previewValue(teller(policy), in.P, 0)
 		if !ok {
 			http.NotFound(rw, r)
 			return
 		}
-		v, ok := t.Value(in.P)
-		if !ok {
+		// Serialize the grant check with local settings changes.
+		expired := errors.New("masking preview expired")
+		err := settings.Edit(func(s *settings.Settings) error {
+			if s.HideRequestText || !policy.Use(nil) {
+				return expired
+			}
+			s.RedactAllow = append(s.RedactAllow, v)
+			return nil
+		})
+		if errors.Is(err, expired) {
 			http.NotFound(rw, r)
 			return
 		}
-		// a settings file that can't be read is unknown, not empty: the
-		// list it holds is never written over with this one value
-		s, err := settings.LoadChecked()
 		if err != nil {
-			fail(rw, err)
-			return
-		}
-		// Save trims the list and keeps each value once, whatever its case
-		s.RedactAllow = append(s.RedactAllow, v)
-		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -257,24 +284,25 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 		writeJSON(rw, maskrec.Sum(min(max(days, 1), 30)))
 	})
 	mux.HandleFunc("GET /api/masking/records", func(rw http.ResponseWriter, r *http.Request) {
+		policy := settings.ReadRequestTextPolicy()
 		q := r.URL.Query()
 		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		f := maskrec.Filter{Kind: q.Get("kind"), By: q.Get("by"), Agent: q.Get("agent"), Provider: q.Get("provider"), Blocked: q.Get("blocked") == "1"}
-		t, _ := teller()
+		t := teller(policy)
 		s := maskSearch(q.Get("q"), t)
 		if s != nil {
 			f.Value = s.takes
 		}
-		hide := hidesMaskedText()
+		hide := policy.Hidden
 		rs, more := maskrec.List(before, min(max(limit, 1), 200), f)
 		out := []maskedRecord{}
 		for _, rec := range rs {
 			mr := shownRecord(rec, t, hide)
 			if s != nil {
-				for _, v := range rec.Values {
-					if s.takes(v) {
-						mr.Hits = append(mr.Hits, v.Placeholder)
+				for i, v := range rec.Values {
+					if s.takes(rec.PreviewKey(), v) {
+						mr.Hits = append(mr.Hits, mr.Values[i].Placeholder)
 					}
 				}
 			}
@@ -286,36 +314,34 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 			// before magpie last started, so the search can't tell it
 			res["unknown"] = s.unknown
 		}
-		writeJSON(rw, res)
+		writeMaskPreview(rw, r, policy, res)
 	})
 	mux.HandleFunc("GET /api/masking/record", func(rw http.ResponseWriter, r *http.Request) {
+		policy := settings.ReadRequestTextPolicy()
 		key, _ := strconv.ParseInt(r.URL.Query().Get("key"), 10, 64)
 		rec, ok := maskrec.Get(key)
 		if !ok {
 			http.NotFound(rw, r)
 			return
 		}
-		t, _ := teller()
-		writeJSON(rw, shownRecord(rec, t, hidesMaskedText()))
+		t := teller(policy)
+		writeMaskPreview(rw, r, policy, shownRecord(rec, t, policy.Hidden))
 	})
 	mux.HandleFunc("GET /api/masking/value", func(rw http.ResponseWriter, r *http.Request) {
+		policy := settings.ReadRequestTextPolicy()
 		rw.Header().Set("Cache-Control", "no-store")
-		t, ok := teller()
+		v, ok := previewValue(teller(policy), r.URL.Query().Get("p"), 0)
 		if !ok {
 			http.NotFound(rw, r)
 			return
 		}
-		v, ok := t.Value(r.URL.Query().Get("p"))
-		if !ok {
-			http.NotFound(rw, r)
-			return
-		}
-		writeJSON(rw, map[string]string{"value": v})
+		writeMaskPreview(rw, r, policy, map[string]string{"value": v})
 	})
 	mux.HandleFunc("GET /api/masking/sent", func(rw http.ResponseWriter, r *http.Request) {
+		policy := settings.ReadRequestTextPolicy()
 		rw.Header().Set("Cache-Control", "no-store")
 		key, _ := strconv.ParseInt(r.URL.Query().Get("key"), 10, 64)
-		if hidesMaskedText() {
+		if policy.Hidden {
 			http.NotFound(rw, r)
 			return
 		}
@@ -324,9 +350,10 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 			http.NotFound(rw, r)
 			return
 		}
-		writeJSON(rw, map[string]string{"body": body})
+		writeMaskPreview(rw, r, policy, map[string]string{"body": body})
 	})
 	mux.HandleFunc("POST /api/masking/values", func(rw http.ResponseWriter, r *http.Request) {
+		policy := settings.ReadRequestTextPolicy()
 		rw.Header().Set("Cache-Control", "no-store")
 		var in struct {
 			Ps []string `json:"ps"`
@@ -336,13 +363,13 @@ func maskingRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		out := map[string]string{}
-		if t, ok := teller(); ok {
+		if t := teller(policy); t != nil {
 			for _, p := range in.Ps[:min(len(in.Ps), valuesMax)] {
-				if v, ok := t.Value(p); ok {
+				if v, ok := previewValue(t, p, 0); ok {
 					out[p] = v
 				}
 			}
 		}
-		writeJSON(rw, map[string]any{"values": out})
+		writeMaskPreview(rw, r, policy, map[string]any{"values": out})
 	})
 }

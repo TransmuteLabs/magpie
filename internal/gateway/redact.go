@@ -78,6 +78,7 @@ func redactedHits(ctx context.Context, w http.ResponseWriter, body []byte) (http
 	}
 	began := time.Now()
 	defer noteRedacting(ctx)()
+	ctx, preview := withRequestText(ctx)
 	ctx, unread := masking.WithUnread(ctx)
 	o, err := gwmw.Safely(func() out {
 		if t, ok := m.(gwmw.ContextTeller); ok {
@@ -91,6 +92,7 @@ func redactedHits(ctx context.Context, w http.ResponseWriter, body []byte) (http
 		b, n := m.JSON(body)
 		return out{b, maskHits{n: n}}
 	})
+	o.h.preview = preview
 	o.h.took, o.h.unread = time.Since(began), unread()
 	if err == nil {
 		err = checkExtensionMasking(ctx)
@@ -180,6 +182,7 @@ func maskTextHits(ctx context.Context, s string) (gwmw.Masker, string, maskHits,
 	}
 	began := time.Now()
 	defer noteRedacting(ctx)()
+	ctx, preview := withRequestText(ctx)
 	ctx, unread := masking.WithUnread(ctx)
 	o, err := gwmw.Safely(func() out {
 		if t, ok := m.(gwmw.ContextTeller); ok {
@@ -193,6 +196,7 @@ func maskTextHits(ctx context.Context, s string) (gwmw.Masker, string, maskHits,
 		got, n := m.Text(s)
 		return out{got, maskHits{n: n}}
 	})
+	o.h.preview = preview
 	o.h.took, o.h.unread = time.Since(began), unread()
 	if err == nil {
 		err = checkExtensionMasking(ctx)

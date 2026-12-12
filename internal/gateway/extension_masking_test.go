@@ -47,15 +47,16 @@ func TestSDKMaskingRulesOrdinaryGateway(t *testing.T) {
 		bodies <- string(body)
 		var req struct {
 			Messages []struct {
+				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
 		}
-		if json.Unmarshal(body, &req) != nil || len(req.Messages) == 0 {
+		if json.Unmarshal(body, &req) != nil || len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Role != "user" {
 			http.Error(w, "bad fixture", 400)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		content, _ := json.Marshal(req.Messages[0].Content)
+		content, _ := json.Marshal(req.Messages[len(req.Messages)-1].Content)
 		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":`+string(content)+`},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
 	}))
 	t.Cleanup(up.Close)

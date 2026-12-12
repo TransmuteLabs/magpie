@@ -162,3 +162,49 @@ func TestSnipsHoldNoneOfTheBody(t *testing.T) {
 		t.Fatal("the snip is a window into the request body, which it keeps whole")
 	}
 }
+
+// The switch may cycle before a request reaches noteMasked, or while
+// its provider is still working. Neither case needs a visit to the GUI.
+func TestMaskedPreviewCannotCrossHide(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	set := func(hidden bool) {
+		t.Helper()
+		if err := settings.SaveForm(settings.Settings{Redact: true, HideRequestText: hidden, ShowRequestText: !hidden}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(false)
+	const key = "sk-proj-AbCd1234EfGh5678IjKl9012MnOp"
+	ctx, _ := withRequestText(context.Background())
+	m, sent, h, err := maskTextHits(ctx, "private "+key)
+	if err != nil || len(h.hits) != 1 {
+		t.Fatalf("mask: %+v %v", h, err)
+	}
+	first, done := noteMaskedUntil(nil, "search", h, sent, 0, "", "")
+	defer done("", "")
+	if _, ok := maskrec.SentOf(first.Key); !ok {
+		t.Fatal("missing visible preview")
+	}
+	set(true)
+	if _, ok := maskrec.SentOf(first.Key); ok {
+		t.Error("body survived hide")
+	}
+	_, hidden, during, err := maskTextHits(context.Background(), "hidden "+key)
+	if err != nil || len(during.hits) != 1 {
+		t.Fatalf("hidden mask: %+v %v", during, err)
+	}
+	set(false)
+	for _, row := range []*Masked{first, noteMasked(nil, "search", h, sent, 0, "", ""), noteMasked(nil, "search", during, hidden, 0, "", "")} {
+		rec, ok := maskrec.Get(row.Key)
+		if !ok || len(rec.Values) != 1 || len(rec.Snips) != 0 {
+			t.Errorf("metadata only: %+v", rec)
+		}
+		if _, ok := maskrec.SentOf(row.Key); ok {
+			t.Error("stale body published")
+		}
+	}
+	if got := m.Restore(sent, false); got != "private "+key {
+		t.Fatalf("answer restoration: %q", got)
+	}
+}

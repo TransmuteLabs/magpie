@@ -30,7 +30,8 @@ func TestMaskedSentOutlivesNoBody(t *testing.T) {
 	const p = "{{API_KEY_eeee7777}}"
 	body := maskedBody(p)
 	want := string(body)
-	h := maskHits{n: 1, hits: []gwmw.Hit{{Placeholder: p, Kind: "API_KEY", By: "rule", Len: 40}}}
+	_, preview := withRequestText(t.Context())
+	h := maskHits{preview: preview, n: 1, hits: []gwmw.Hit{{Placeholder: p, Kind: "API_KEY", By: "rule", Len: 40}}}
 	m := noteMasked(nil, "chat", h, sentOf(h, body), 0, "fake", "m1")
 	if m == nil {
 		t.Fatal("no record")
@@ -55,7 +56,8 @@ func TestMaskedSentOutlivesNoBody(t *testing.T) {
 // BenchmarkNoteMaskedSent is a masked 300 KB turn's record, from body.
 func BenchmarkNoteMaskedSent(b *testing.B) {
 	const p = "{{API_KEY_eeee7777}}"
-	h := maskHits{n: 1, hits: []gwmw.Hit{{Placeholder: p, Kind: "API_KEY", By: "rule", Len: 40}}}
+	_, preview := withRequestText(b.Context())
+	h := maskHits{preview: preview, n: 1, hits: []gwmw.Hit{{Placeholder: p, Kind: "API_KEY", By: "rule", Len: 40}}}
 	bodies := make([][]byte, 200)
 	for i := range bodies {
 		bodies[i] = maskedBody(p)

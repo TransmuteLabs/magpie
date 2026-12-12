@@ -17,6 +17,14 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
+// Model the gateway publishing a record under its captured policy.
+func addVisibleMask(r maskrec.Record) maskrec.Record {
+	policy := settings.ReadRequestTextPolicy()
+	rec, done := maskrec.HoldIf(r, func() bool { return policy.Use(nil) })
+	done("", "")
+	return rec
+}
+
 // Settings → Privacy reads what masking swapped: the summary, the records
 // newest first, one record, and a value only while the masker remembers
 // it; a placeholder it never made says nothing.
@@ -37,7 +45,7 @@ func TestMaskingRecordsAPI(t *testing.T) {
 		t.Fatalf("masked %q %+v", sent, hits)
 	}
 	p := hits[0].Placeholder
-	rec := maskrec.Add(maskrec.Record{What: "chat", Agent: "claude", Provider: "anthropic", N: 1,
+	rec := addVisibleMask(maskrec.Record{What: "chat", Agent: "claude", Provider: "anthropic", N: 1,
 		Values: []maskrec.Value{{Placeholder: p, Kind: hits[0].Kind, By: hits[0].By, Head: hits[0].Head, Len: hits[0].Len}},
 		Snips:  map[string]string{p: sent}})
 	other := maskrec.Add(maskrec.Record{What: "search", N: 1, Values: []maskrec.Value{{Placeholder: "{{EMAIL_00000000}}", Kind: "EMAIL", By: redact.ByRule}}})
@@ -99,7 +107,7 @@ func TestMaskingRecordsAPI(t *testing.T) {
 
 	// the request as it went, and the values to read it as it came
 	body := `{"messages":[{"role":"user","content":"` + sent + `"}]}`
-	whole := maskrec.Add(maskrec.Record{What: "chat", N: 1, Sent: body,
+	whole := addVisibleMask(maskrec.Record{What: "chat", N: 1, Sent: body,
 		Values: []maskrec.Value{{Placeholder: p, Kind: hits[0].Kind, By: hits[0].By, Len: hits[0].Len}}})
 	var got struct{ Body string }
 	if get("/api/masking/sent?key="+strconv.FormatInt(whole.Key, 10), &got); got.Body != body {
@@ -173,7 +181,7 @@ func TestMaskingRecordsSearch(t *testing.T) {
 			t.Fatalf("masked %q: %+v", key, hits)
 		}
 		x := hits[0]
-		return maskrec.Add(maskrec.Record{What: "chat", Agent: agent, N: 1,
+		return addVisibleMask(maskrec.Record{What: "chat", Agent: agent, N: 1,
 			Values: []maskrec.Value{{Placeholder: x.Placeholder, Kind: x.Kind, By: x.By, Head: x.Head, Len: x.Len}}}), x.Placeholder
 	}
 	r1, p1 := add(key1, "claude")
@@ -306,6 +314,8 @@ func TestMaskingAllowFromRecord(t *testing.T) {
 		t.Fatalf("masked %q %+v", sent, hits)
 	}
 	p := hits[0].Placeholder
+	addVisibleMask(maskrec.Record{What: "chat", N: 1, Values: []maskrec.Value{{Placeholder: p}}})
+	t.Cleanup(func() { maskrec.Clear() })
 	srv := webPageHandler(t, webHost{func() {}}, nil)
 	call := func(method, body string) *httptest.ResponseRecorder {
 		rw := httptest.NewRecorder()
@@ -340,5 +350,28 @@ func TestMaskingAllowFromRecord(t *testing.T) {
 	// the next request sends it as written
 	if again, hits := tl.TextHits("my key is " + key); len(hits) != 0 || !strings.Contains(again, key) {
 		t.Fatalf("after allow: %q %+v", again, hits)
+	}
+}
+
+// An answer prepared before an off/on cycle must not be sent afterward.
+func TestMaskingPreviewExpiresBeforeWrite(t *testing.T) {
+	sandboxHome(t)
+	set := func(hidden bool) {
+		t.Helper()
+		if err := settings.SaveForm(settings.Settings{HideRequestText: hidden, ShowRequestText: !hidden}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(false)
+	policy := settings.ReadRequestTextPolicy()
+	if policy.Hidden {
+		t.Fatal("expected visible previews")
+	}
+	set(true)
+	set(false)
+	rw := httptest.NewRecorder()
+	writeMaskPreview(rw, httptest.NewRequest("GET", "/api/masking/value", nil), policy, map[string]string{"value": "private"})
+	if rw.Code != http.StatusNotFound || strings.Contains(rw.Body.String(), "private") {
+		t.Fatalf("expired response: %d %s", rw.Code, rw.Body)
 	}
 }
