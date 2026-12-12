@@ -3841,6 +3841,10 @@ func priceOf(s settings.Settings, p Provider, known bool, model string, at time.
 // (FreeModel) costs nothing. An SDK account's free check and tariff use
 // the same model projection for this quote.
 func (p Provider) PriceAt(s settings.Settings, model string, at time.Time) (catalog.Price, bool) {
+	if p.IsExtension() && !p.CountFree {
+		p = p.withExtensionModelList()
+		return p.PriceAtFree(s, model, at, p.freeModel)
+	}
 	return p.PriceAtFree(s, model, at, p.FreeModel)
 }
 
