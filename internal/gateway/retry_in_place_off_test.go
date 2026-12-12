@@ -1,15 +1,65 @@
 package gateway
 
 import (
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
 )
+
+// A single ChatGPT account goes through the native relay instead of
+// the candidate loop. Its failures obey the same provider setting.
+func TestCodexRelayRetryInPlaceOff(t *testing.T) {
+	for name, failed := range map[string]reply{
+		"status": {529, "application/json", overloadedStatus},
+		"stream": {200, "", sse(append(slices.Clone(overloadedLead), overloadedFailed)...)},
+		"reset":  {503, "text/plain", edgeDropped},
+		"buffer": {507, "text/plain", edgeUnbufferedSaid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := &overloadedBackend{replies: []reply{failed, {200, "", codexAnswer}}}
+			oneCodexAccount(t, up)
+			if err := provider.Save(provider.Provider{ID: "codex", RetryInPlaceOff: true}); err != nil {
+				t.Fatal(err)
+			}
+			body := oneAccountTurn
+			want := failed.code
+			if failed.code == http.StatusServiceUnavailable {
+				body = screenshotTurn(t, 1200<<10)
+			}
+			if failed.code == http.StatusInsufficientStorage {
+				want = http.StatusServiceUnavailable // codexDropped explains the edge's 507
+			}
+			code, out := codexPost(t, body)
+			if up.asked() != 1 || code != want || strings.Contains(out, "hello") {
+				t.Fatalf("status %d after %d calls: %.300s", code, up.asked(), out)
+			}
+			if want == http.StatusServiceUnavailable && (!codexReset(code, []byte(out)) || strings.Contains(out, "magpie asked again")) {
+				t.Fatalf("edge failure after one send: %.400s", out)
+			}
+		})
+	}
+	t.Run("dropped", func(t *testing.T) {
+		var calls atomic.Int32
+		oneCodexAccount(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			calls.Add(1)
+			panic(http.ErrAbortHandler)
+		}))
+		if err := provider.Save(provider.Provider{ID: "codex", RetryInPlaceOff: true}); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := codexPost(t, oneAccountTurn); calls.Load() != 1 || code != 502 {
+			t.Fatalf("status %d after %d calls", code, calls.Load())
+		}
+	})
+}
 
 // #1421 (LoneFireBlossom): an agent that retries and fails over by itself
 // wants the last one left's 429, busy moment or dropped connection at

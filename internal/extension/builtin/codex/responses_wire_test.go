@@ -2,11 +2,19 @@ package codex
 
 import (
 	"bytes"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func TestEarlierGatewayResetStillRecognized(t *testing.T) {
+	body := []byte(`{"error":{"message":"This usually passes, so magpie asked again without resting the account."}}`)
+	if !ResponseReset(http.StatusServiceUnavailable, body) || ResponseReset(http.StatusBadRequest, body) {
+		t.Fatal("only a 503 with the earlier diagnostic should be classified as a reset")
+	}
+}
 
 // Bound the encoder's memory while turns are active. Previously 28 turns
 // of 1 MiB at once on 16 cores held ~96 MB with the library's default of a

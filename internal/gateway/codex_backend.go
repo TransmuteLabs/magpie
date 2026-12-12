@@ -1644,6 +1644,17 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 		handOn(status, msg, 0)
 		s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1].Fail = failure(status, body) })
 	}
+	// Codex's own sign-in bypasses the candidate loop. Read its provider
+	// settings on the first failure and apply them to the whole turn.
+	relaySettings := sync.OnceValue(func() *provider.Provider {
+		if on != nil {
+			return on
+		}
+		if p, err := provider.FindContext(r.Context(), policyProvider); err == nil {
+			return p
+		}
+		return &provider.Provider{}
+	})
 	// askAgain pauses wait, Codex kept alive meanwhile, for the turn to be
 	// asked again; false when Codex went away in it
 	askAgain := func(status int, msg string, wait time.Duration) bool {
@@ -1802,7 +1813,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 					s.codexFallBack(w0, r, fallbackBody(), kept)
 					return
 				}
-				if overload && busyAgain < lastRetries && droppedUnanswered(r.Context(), err) {
+				if overload && busyAgain < lastRetries && droppedUnanswered(r.Context(), err) && !relaySettings().RetryInPlaceOff {
 					// the connection closed with nothing of a reply (a
 					// proxy's or ChatGPT's front's "EOF" on a fresh
 					// connection, which Go doesn't send again by itself):
@@ -1865,7 +1876,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 					}
 				}
 			}
-			if rest == "/responses" && base != codexAPIBase && edgeMayDrop(res.StatusCode, sent) && resets < lastRetries {
+			if rest == "/responses" && base != codexAPIBase && edgeMayDrop(res.StatusCode, sent) && resets < lastRetries && !relaySettings().RetryInPlaceOff {
 				// ChatGPT closed the connection before answering a large
 				// request, which often passes (#1628), or its front couldn't
 				// retry one that large (#2034): asked again after a moment,
@@ -1886,7 +1897,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 					continue
 				}
 			}
-			if overload && busyAgain < lastRetries && res.StatusCode >= 400 {
+			if overload && busyAgain < lastRetries && res.StatusCode >= 400 && !relaySettings().RetryInPlaceOff {
 				// the backend too busy for the turn, said as its status
 				msg, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 				res.Body.Close()
@@ -1972,13 +1983,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			// when the account is back holds it till then (codexHolds)
 			// (the most the user set a limit rests it: its account's, or
 			// the Codex subscription's for Codex's own sign-in, #1421)
-			var most time.Duration
-			if on != nil {
-				most = on.LimitRestMost()
-			} else if p, err := provider.Find("codex"); err == nil {
-				most = p.LimitRestMost()
-			}
-			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on), most)
+			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on), relaySettings().LimitRestMost())
 			if codexBusy(res.StatusCode, msg) {
 				restOver(res.StatusCode, res.Header, msg)
 			}
@@ -2102,7 +2107,7 @@ func (s *Server) codexUpstreamWithPlan(w http.ResponseWriter, r *http.Request, r
 			// the backend too busy for the turn, said on its stream before
 			// any of the reply (#1418)
 			said := "OpenAI: " + string(hw.errBody())
-			if wait, ok := passingFor(r.Context(), policyProvider, hw.failure, res.Header, hw.errBody(), busyAgain); ok {
+			if wait, ok := passingFor(r.Context(), policyProvider, hw.failure, res.Header, hw.errBody(), busyAgain); ok && !relaySettings().RetryInPlaceOff {
 				res.Body.Close()
 				if !askAgain(hw.failure, said, wait) {
 					return

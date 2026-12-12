@@ -206,25 +206,34 @@ func TestCodexOneAccountOverloadBounded(t *testing.T) {
 // goes on to them once the account was asked again, as a turn through
 // magpie's accounts does; without the account asked any more.
 func TestCodexOneAccountOverloadFallsBack(t *testing.T) {
-	for name, failed := range map[string]reply{
-		"status": {529, "application/json", overloadedStatus},
-		"stream": {200, "", sse(append(slices.Clone(overloadedLead), overloadedFailed)...)},
+	status := reply{529, "application/json", overloadedStatus}
+	stream := reply{200, "", sse(append(slices.Clone(overloadedLead), overloadedFailed)...)}
+	for _, test := range []struct {
+		name string
+		fail reply
+		off  bool
+		want int
+	}{
+		{"status", status, false, 1 + lastRetries},
+		{"stream", stream, false, 1 + lastRetries},
+		{"status without retries", status, true, 1},
+		{"stream without retries", stream, true, 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			o := &overloadedBackend{replies: []reply{failed}}
+		t.Run(test.name, func(t *testing.T) {
+			o := &overloadedBackend{replies: []reply{test.fail}}
 			oneCodexAccount(t, o)
 			fb := &scripted{replies: []reply{{200, "text/event-stream", sse(
 				`event: response.output_text.delta`+"\n"+`data: {"type":"response.output_text.delta","delta":"from the fallback"}`,
 				`event: response.completed`+"\n"+`data: {"type":"response.completed","response":{"id":"f1","status":"completed","output":[]}}`)}}}
 			responsesOn(t, "fb", fb)
-			if err := provider.Save(provider.Provider{ID: "codex", Fallback: []string{"fb/m"}}); err != nil {
+			if err := provider.Save(provider.Provider{ID: "codex", Fallback: []string{"fb/m"}, RetryInPlaceOff: test.off}); err != nil {
 				t.Fatal(err)
 			}
 			code, body := codexPost(t, oneAccountTurn)
 			if code != 200 || !strings.Contains(body, "from the fallback") || strings.Contains(body, "server_is_overloaded") {
 				t.Fatalf("%d %q", code, body)
 			}
-			if o.asked() != 1+lastRetries || fb.n != 1 {
+			if o.asked() != test.want || fb.n != 1 {
 				t.Fatalf("ChatGPT asked %d times, the fallback %d", o.asked(), fb.n)
 			}
 			noneResting(t)

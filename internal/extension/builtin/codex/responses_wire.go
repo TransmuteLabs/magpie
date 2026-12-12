@@ -97,7 +97,10 @@ func EncodeResponsesZstd(body []byte, encoding string) []byte {
 var edgeReset = lazyre.New(`(?i)upstream connect error or disconnect/reset before headers`)
 var edgeUnbuffered = lazyre.New(`(?i)exceeded request buffer limit while retrying upstream`)
 
-const resetSaid = "This usually passes, so magpie asked again without resting the account."
+// The edge response is classified before the gateway decides whether
+// to retry. A remote gateway may still send the earlier diagnostic.
+const resetSaid = "Magpie treats this as a temporary connection failure."
+const legacyResetSaid = "This usually passes, so magpie asked again without resting the account."
 
 // The size is a clue for the 503, not a body cap. The 507 already says the
 // edge's retry buffer was exceeded.
@@ -137,5 +140,6 @@ func ReadResponsesDrop(status, size int, body io.ReadCloser) ResponsesWireReply 
 }
 
 func ResponseReset(status int, body []byte) bool {
-	return status == http.StatusServiceUnavailable && bytes.Contains(body, []byte(resetSaid))
+	return status == http.StatusServiceUnavailable &&
+		(bytes.Contains(body, []byte(resetSaid)) || bytes.Contains(body, []byte(legacyResetSaid)))
 }
