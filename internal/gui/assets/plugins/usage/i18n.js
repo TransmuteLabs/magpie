@@ -4,6 +4,8 @@ magpie.strings({
   zh: {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "免费模型请求 · {day} UTC · 已用 {used}/{limit} · 受限时剩余 {remaining}",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter 报告的是档位限额。自带密钥（BYOK）以及豁免的账号或端点仍可发出请求。",
+    "as of {at}": "截至 {at}",
+    "Reckoned {at}, before the window ran out: calls since may have been paid from credits, a bonus or extra usage, so they aren't in it": "估算于 {at}，在窗口用完之前：此后的调用可能是用积分、奖励额度或额外用量付的，所以没算进去",
     "How long it runs isn't known, so neither is when it began": "不知道它有多长，也就不知道它从何时开始",
     "Show as tabs": "固定为标签页",
     "Main agent": "主代理",
@@ -321,6 +323,8 @@ magpie.strings({
   "zh-TW": {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "免費模型請求 · {day} UTC · 已用 {used}/{limit} · 受限時剩餘 {remaining}",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter 回報的是級別限額。自備金鑰（BYOK）以及豁免的帳號或端點仍可發出請求。",
+    "as of {at}": "截至 {at}",
+    "Reckoned {at}, before the window ran out: calls since may have been paid from credits, a bonus or extra usage, so they aren't in it": "估算於 {at}，在視窗用完之前：此後的呼叫可能是用積分、獎勵額度或額外用量付的，所以沒算進去",
     "How long it runs isn't known, so neither is when it began": "不知道它有多長，也就不知道它從何時開始",
     "Show as tabs": "固定為分頁",
     "Main agent": "主代理",
@@ -638,6 +642,8 @@ magpie.strings({
   ja: {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "無料モデルのリクエスト · {day} UTC · {used}/{limit} 使用済み · 上限適用時は残り {remaining}",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter はティアの上限を報告します。BYOK や上限の対象外となるアカウント・エンドポイントは引き続きリクエストできます。",
+    "as of {at}": "{at} 時点",
+    "Reckoned {at}, before the window ran out: calls since may have been paid from credits, a bonus or extra usage, so they aren't in it": "枠を使い切る前の {at} に推定：それ以降の呼び出しはクレジット、ボーナス、追加使用量で支払われた可能性があるため含まれていません",
     "How long it runs isn't known, so neither is when it began": "枠の長さが不明なため、開始時刻もわかりません",
     "Show as tabs": "タブとして表示",
     "Main agent": "メインエージェント",
@@ -955,6 +961,8 @@ magpie.strings({
   de: {
     "Free-model requests · {day} UTC · {used}/{limit} used · {remaining} left where capped": "Anfragen an kostenlose Modelle · {day} UTC · {used}/{limit} genutzt · {remaining} übrig, falls begrenzt",
     "OpenRouter reports the tier limit. BYOK and exempt accounts or endpoints can still make requests.": "OpenRouter meldet das Limit der Tarifstufe. Mit BYOK sowie bei ausgenommenen Konten oder Endpunkten sind weiterhin Anfragen möglich.",
+    "as of {at}": "Stand {at}",
+    "Reckoned {at}, before the window ran out: calls since may have been paid from credits, a bonus or extra usage, so they aren't in it": "Geschätzt am {at}, bevor das Fenster aufgebraucht war: spätere Aufrufe wurden vielleicht aus Guthaben, einem Bonus oder zusätzlicher Nutzung bezahlt und sind nicht enthalten",
     "How long it runs isn't known, so neither is when it began": "Seine Länge ist unbekannt, also auch sein Beginn",
     "Show as tabs": "Als Tabs anzeigen",
     "Main agent": "Hauptagent",

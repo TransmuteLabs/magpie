@@ -241,7 +241,7 @@ func (c checkiner) publishCheckins(ctx context.Context, snapshot, previous, obse
 		if latest, exists := current[key]; exists {
 			if latest.At.After(observed.At) || latest.At.Equal(observed.At) && !reflect.DeepEqual(latest, previous[key]) {
 				withClaim := keepCheckinClaim(latest, observed)
-				if !withClaim.Claimed.Equal(latest.Claimed) {
+				if !reflect.DeepEqual(withClaim, latest) {
 					current[key] = withClaim
 					changed = true
 				}
@@ -282,6 +282,11 @@ func keepCheckinClaim(result, previous WorkBuddyCheckin) WorkBuddyCheckin {
 		kept := result.Claimed
 		if result.Outcome == CheckinClaimed {
 			kept = cmp.Or(kept, result.At)
+		}
+		if result.Outcome == CheckinDone {
+			// A recheck can say done without repeating the reward.
+			result.Credit = cmp.Or(result.Credit, previous.Credit)
+			result.Streak = cmp.Or(result.Streak, previous.Streak)
 		}
 		if kept.Before(claimed) {
 			result.Claimed = claimed

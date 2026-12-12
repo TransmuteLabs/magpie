@@ -56,6 +56,21 @@ import (
 // (-ldflags "-X main.version=…") and handed over by Main.
 var version = "dev"
 
+// mainUsage is usage as this build has it: magpie drive's line only in a
+// build with a Google client (davsync.GDriveAvailable).
+func mainUsage() string {
+	if davsync.GDriveAvailable() {
+		return usage
+	}
+	var keep []string
+	for _, l := range strings.SplitAfter(usage, "\n") {
+		if !strings.HasPrefix(l, "  magpie drive ") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "")
+}
+
 const usage = `magpie — one place to pick every agent's model
 
   magpie                          open the app: a window plus a menu bar icon
@@ -101,6 +116,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie s3 [on s3://<bucket>[/<prefix>]|set k=v…|now|off]   the same through an S3-compatible bucket: AWS, R2, B2, MinIO… (magpie s3 help)
   magpie github [on github://<owner>/<repo>[/<folder>]|set k=v…|now|off]   the same in an encrypted GitHub repository (magpie github help)
   magpie azure [on https://<account>.blob.core.windows.net/<container>|set k=v…|now|off]   the same in an Azure Blob Storage container (magpie azure help)
+  magpie drive [on [folder=…]|set k=v…|now|off]      the same in Google Drive, signed in with Google (magpie drive help)
 
   magpie library [sync|instructions|mcp|skill]   the instructions, MCP servers and skills written into every agent (magpie library help)
   magpie artifacts [open <id>|delete <id>] [--json]   the pages agents published through Magpie Artifacts, as Work › Artifacts lists them
@@ -304,7 +320,7 @@ func Main(v string) {
 				fmt.Println("magpie", version)
 				return
 			case "-h", "--help", "help":
-				fmt.Print(usage)
+				fmt.Print(mainUsage())
 				return
 			case "licenses":
 				fmt.Print(notices.Text)
@@ -574,7 +590,7 @@ func runWithRestart(args []string, beforeRestart func()) error {
 			fmt.Println("magpie", version)
 			return nil
 		case "help":
-			fmt.Print(usage)
+			fmt.Print(mainUsage())
 			return nil
 		case "licenses":
 			fmt.Print(notices.Text)
@@ -660,6 +676,9 @@ func runWithRestart(args []string, beforeRestart func()) error {
 			}
 			if len(args) > 1 && args[1] == "settings" {
 				return browsermcp.RunSettings(args[2:])
+			}
+			if len(args) > 1 && args[1] == "mailbox" {
+				return browsermcp.RunMailbox(args[2:])
 			}
 			return imagemcp.Run(args[1:])
 		case "fast-tools": // what Antigravity's fast-tools plugin starts: its MCP server and SessionStart hook
@@ -841,7 +860,7 @@ func runWithRestart(args []string, beforeRestart func()) error {
 	case "daemon":
 		return daemonCmd(args[1:])
 	case "-h", "--help", "help":
-		fmt.Print(usage)
+		fmt.Print(mainUsage())
 		return nil
 	case "ls", "list":
 		// in the order the app lists them; those hidden there come last, dimmed
@@ -938,6 +957,8 @@ func runWithRestart(args []string, beforeRestart func()) error {
 		return githubCmd(args[1:])
 	case "azure":
 		return azureCmd(args[1:])
+	case "drive", "gdrive":
+		return driveCmd(args[1:])
 	case "claude-code":
 		return claudeCodeCmd(args[1:])
 	case "settings":

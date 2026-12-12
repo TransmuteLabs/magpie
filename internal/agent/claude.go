@@ -199,7 +199,7 @@ const claudeOnboardMark = "hasCompletedOnboarding"
 // file, where it isn't marked either way; true when it wrote the mark. A
 // file it can't read or parse is left alone, as is every other key in it.
 func claudeOnboard(file string) bool {
-	if _, has := edit.GetJSON(file, claudeOnboardMark); has {
+	if edit.HasJSON(file, claudeOnboardMark) {
 		return false
 	}
 	// SetJSON writes nothing to a file it can't read or parse
@@ -215,7 +215,7 @@ func claudeUnonboard(file string) {
 		return
 	}
 	for _, k := range []string{"oauthAccount", "lastOnboardingVersion"} {
-		if _, own := edit.GetJSON(file, k); own {
+		if edit.HasJSON(file, k) {
 			return
 		}
 	}
@@ -2296,7 +2296,7 @@ func claudeIn(at place) *Agent {
 			// follows on none (follow), unless at an effort of its own
 			fm, fe := tierAt(env(tierEnv("fable")))
 			stays = stays && (follow("fable", bare) != "" || fm == "" || fe != "" || !follows("fable", fm))
-			if _, has := edit.GetJSON(path, "env.ANTHROPIC_MODEL"); !has && main == stashShared()[mainKey] && stays {
+			if !edit.HasJSON(path, "env.ANTHROPIC_MODEL") && main == stashShared()[mainKey] && stays {
 				return nil
 			}
 			return set(bare)

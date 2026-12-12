@@ -16,6 +16,14 @@
 //   await magpie.config.cas(expected, values)  replaces it with an explicit CAS
 //   await magpie.read(name, p)    a read its package.json's
 //                                 magpie.permissions declares
+//   await magpie.copy(text)       puts text on the clipboard, as
+//                                 magpie's own copy buttons do (the
+//                                 frame can't reach it), and answers
+//                                 { ok: true }. Only while the page is
+//                                 seen, on the reader's click or key
+//                                 in it (call it from the handler).
+//                                 An older magpie has none, so test
+//                                 for it first
 //   await magpie.image.copy(png)  puts a PNG (a Blob, as a canvas's
 //                                 toBlob makes it) on the clipboard
 //   await magpie.image.save(png, name)
@@ -253,6 +261,7 @@
     },
     read: (name, params) => call("read", { name, params }),
     openPlugin: (name) => call("plugin.open", { name }),
+    copy: (text) => call("text.copy", { text }),
     image: {
       copy: (png) => call("image.copy", { png }),
       save: (png, name) => call("image.save", { png, name }),

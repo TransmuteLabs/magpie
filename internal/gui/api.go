@@ -43,6 +43,7 @@ import (
 	"github.com/yetone/magpie/internal/fx"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/ghtoken"
+	"github.com/yetone/magpie/internal/imgmask"
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/library"
@@ -563,6 +564,10 @@ type settingsJSON struct {
 	// Builtins are the built-in plugins: each one's switch, whether it
 	// runs and what of it is in use (builtins.go)
 	Builtins []builtinJSON `json:"builtins"`
+	// ImageReader is the reader masking reads the text in images with
+	// on this computer (imgmask.Available); "" when there is none, so
+	// Privacy says images go unread
+	ImageReader string `json:"imageReader"`
 	// PanelKeys is whether the quick panel's shortcut can be set here
 	// (panelkey.go)
 	PanelKeys      panelKeysJSON   `json:"panelKeys"`
@@ -630,6 +635,10 @@ type settingsJSON struct {
 	// it is served by magpie web, where the mode can be set
 	GatewayOn  bool   `json:"gatewayOn,omitempty"`
 	GatewayWhy string `json:"gatewayWhy,omitempty"`
+	// RequestTextHidden: Show request content is off as the gateway reads
+	// it (gateway.HidesRequestText): turned off, or in gateway mode and
+	// not turned on, which the switch shows
+	RequestTextHidden bool `json:"requestTextHidden,omitempty"`
 	// GatewayPaused: the user paused the gateway (gatewaypause.go)
 	GatewayPaused bool `json:"gatewayPaused,omitempty"`
 	Web           bool `json:"web,omitempty"`
@@ -1179,8 +1188,10 @@ func settingsStateContext(ctx context.Context, checkModelSources bool) (settings
 		s.PublicKind = gateway.URLKind(s.PublicURL)
 	}
 	s.WSL = runtime.GOOS == "windows"
+	s.ImageReader = imgmask.Available()
 	s.Web = webPage.Load()
 	s.GatewayOn, s.GatewayWhy = gatewayMode(s.Web)
+	s.RequestTextHidden = gateway.HidesRequestText()
 	s.GatewayPaused = pausedNow()
 	s.LANKey = "" // the retained credential belongs on disk, not in UI state
 	s.BarkKeySet, s.BarkKey = strings.TrimSpace(s.BarkKey) != "", ""
@@ -2284,6 +2295,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		remoteRoutes(mux, w)
 	}
 	privacyModelRoutes(mux, w)
+	imageReaderRoutes(mux)
 	maskingRoutes(mux, w)
 	artifactRoutes(mux)
 	builtinRoutes(mux)
@@ -4396,6 +4408,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	})
 	agentModelsAPI(mux)
 	agentsOffAPI(mux)
+	ramAPI(mux)
 	speedsAPI(mux)
 	modelPriceRoutes(mux)
 	devListen(mux)

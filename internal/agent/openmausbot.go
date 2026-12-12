@@ -125,7 +125,7 @@ var ombRunning = func() bool {
 func openMausBot(home string) *Agent {
 	dir := ombDir(home)
 	path := filepath.Join(dir, builtinomb.ConfigFile)
-	wired := func() bool { _, ok := edit.GetJSON(path, ombInstance); return ok }
+	wired := func() bool { return edit.HasJSON(path, ombInstance) }
 	a := &Agent{
 		ID: "openmausbot", Name: "OpenMausBot", Icon: "openmausbot-color", Aliases: []string{"omb", "openmaus", "open-maus-bot"},
 		Dir: dir, Path: path,

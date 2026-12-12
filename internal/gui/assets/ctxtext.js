@@ -4,7 +4,7 @@
 // body has left memory is read from the request archive, when it kept one,
 // and the reply beside it (wangbinyq on Discord).
 const TEXT_STEP = 20000, ITEM_STEP = 100;
-const identity = () => [!!prefs?.hideRequestText, prefs?.requestTextGeneration].join("|");
+const identity = () => prefs ? [!!(prefs.requestTextHidden || prefs.hideRequestText), prefs.requestTextGeneration].join("|") : null;
 let activeText;
 addEventListener("request-text", () => {
   if (activeText && activeText.editor === confirmAsk && activeText.identity !== identity()) closeConfirmAsk();
@@ -14,7 +14,7 @@ addEventListener("request-text", () => {
 export function requestTextRow(slot, s, rowIn, onOff) {
   if (!slot.isConnected) return;
   const row = rowIn(slot.parentNode, t("Show request content"), t("What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it"),
-    onOff(!s.hideRequestText, (on) => savePrefs({ hideRequestText: !on })));
+    onOff(!s.requestTextHidden && !s.hideRequestText, (on) => savePrefs({ hideRequestText: !on, showRequestText: on })));
   row.id = "hideRequestTextRow";
   slot.replaceWith(row);
 }
@@ -30,7 +30,7 @@ async function read(what, q) {
   if (res.status === 404) return { gone: (await res.json().catch(() => ({}))).archive || "off" };
   if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
   const result = await res.json();
-  return before !== identity() || prefs?.hideRequestText ? { gone: "hidden" } : result;
+  return before !== identity() || (prefs?.requestTextHidden || prefs?.hideRequestText) ? { gone: "hidden" } : result;
 }
 const GONE = {
   off: "This request's text is no longer kept: magpie keeps the text of the last {n} requests, in memory only, while it runs.",
@@ -40,8 +40,10 @@ const GONE = {
   hidden: "Show request content is off in Settings › Privacy: magpie keeps none of what requests said",
 };
 // gone: why the text isn't here; off by the switch, the way to it
-// (llxth1 on X)
+// (llxth1 on X). In gateway mode it is other people's text, kept by
+// default for no one: said, with no way to it (TuChuan9527 on X)
 const gone = (why, n) => {
+  if (why === "hidden" && gatewayMode) return el("p", "ctx-view-gone", t("magpie keeps none of what requests said"));
   const p = el("p", "ctx-view-gone", t(GONE[why] || GONE.off, { n }));
   if (why !== "hidden") return p;
   const go = el("button", "text", t("Settings › Privacy"));

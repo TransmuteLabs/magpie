@@ -85,7 +85,14 @@ func ReadRequestTextPolicy() RequestTextPolicy {
 	return batch.policy
 }
 
+// RequestTextGateway returns whether the web page is served and whether
+// it would run in gateway mode without a saved choice. The GUI sets it at init.
+var RequestTextGateway = func() (web, automatic bool) { return false, false }
+
 func readRequestTextPolicy() RequestTextPolicy {
+	// Agent discovery can itself read settings. Do it outside the locks,
+	// then take the explicit mode and both privacy switches from one file.
+	web, automatic := RequestTextGateway()
 	settingsPublicationMu.RLock()
 	defer settingsPublicationMu.RUnlock()
 	current, err := readCurrentSettingsWith(readCurrentSettingsFile)
@@ -95,9 +102,11 @@ func readRequestTextPolicy() RequestTextPolicy {
 		return publishRequestTextPolicy(true, requestText.policy.generation)
 	}
 	if current == nil {
-		return publishRequestTextPolicy(false, "")
+		return publishRequestTextPolicy(web && automatic, "")
 	}
-	return publishRequestTextPolicy(current.HideRequestText, current.RequestTextGeneration)
+	gateway := web && (current.GatewayMode == "on" || current.GatewayMode != "off" && automatic)
+	hidden := current.HideRequestText || gateway && !current.ShowRequestText
+	return publishRequestTextPolicy(hidden, current.RequestTextGeneration)
 }
 
 func publishRequestTextPolicy(hidden bool, generation string) RequestTextPolicy {

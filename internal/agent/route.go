@@ -95,7 +95,7 @@ func sameOption(a, b Option) bool {
 	return a.Value == b.Value && a.Label == b.Label && a.Note == b.Note && a.Icon == b.Icon &&
 		slices.Equal(a.Icons, b.Icons) && a.Group == b.Group && a.GroupIcon == b.GroupIcon &&
 		a.Ref == b.Ref && a.Free == b.Free && a.Zero == b.Zero && a.Rate == b.Rate && a.RateWas == b.RateWas && a.Tag == b.Tag &&
-		a.Context == b.Context && a.Takes == b.Takes && a.Direct == b.Direct && a.Via == b.Via &&
+		a.Context == b.Context && a.Whole == b.Whole && a.Takes == b.Takes && a.Direct == b.Direct && a.Via == b.Via &&
 		a.MaxOutput == b.MaxOutput && a.DefaultEffort == b.DefaultEffort &&
 		(a.Efforts == nil) == (b.Efforts == nil) && slices.Equal(a.Efforts, b.Efforts) &&
 		a.Same == b.Same && a.Served == b.Served && a.Alias == b.Alias && a.FastFor == b.FastFor &&
@@ -182,7 +182,7 @@ func buildVia(agent, prefix string) []Option {
 		}
 		o.Note, o.Icon, o.Group = note, e.Provider.Icon, e.Provider.Name
 		o.Free, o.Rate, o.RateWas, o.own = e.Free, e.Rate, e.RateWas, own[e.Provider.ID]
-		o.Tag = e.Tag
+		o.Tag, o.Whole = e.Tag, wholeOf(e.ID, e.Context)
 		o.sub = e.Provider.Account != nil && (e.Provider.Account.Agent != "claude" || agent == "claude")
 		if !e.Free {
 			o.Zero = e.Provider.PricedFree(set, e.Model)
@@ -613,3 +613,14 @@ func gatewayV1() string { return gateway.URL() + "/v1" }
 // set for every model (settings.ContextCap) like every window that is known
 // (ul3140773077392 on X, #6259).
 func unknownWindow(n int) int { return settings.Shared().Capped(n) }
+
+// wholeOf is a picker option's Whole: the window prompt and reply share
+// that models.dev gives model ref beside an input limit of window, when it
+// is larger; 0 when models.dev pairs that window with none (most windows a
+// user types, a vendor's own list's).
+func wholeOf(ref string, window int) int {
+	if w := catalog.WholeOf(ref, window); w > window {
+		return w
+	}
+	return 0
+}

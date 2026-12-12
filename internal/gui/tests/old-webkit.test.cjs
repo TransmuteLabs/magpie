@@ -287,6 +287,7 @@ test("compat.js is the first of the page's own scripts", async () => {
   // The provider editor and Fetch models load retrievalrows.js for embedding or rerank models.
   const sources = new Map(await Promise.all((await scripts()).map(async (file) => [file, await read(file)])));
   const loaded = loadedScripts(all.includes("boot.js") ? [...all, "tzshim.js"] : all, sources);
+  if (loaded.has("mdmath.js") && sources.get("mdmath.js").includes('s.src = "vendor/temml/temml.min.js"')) loaded.add("vendor/temml/temml.min.js");
   for (const file of sources.keys()) assert.ok(loaded.has(file), file + " is not loaded by index.html or a reachable lazy import");
 });
 

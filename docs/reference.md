@@ -175,6 +175,7 @@ line; agents connected to magpie lose it when it quits.
 | Tinycast     | the data `aiConnections` in its defaults domain `com.abueammar.tinycast` (macOS; the account's own, whatever HOME says) | provider (an `openAICompatible` connection with a fixed id, keyless at `<gateway>/agent/tinycast/v1`, magpie's models with their reasoning levels in its AI chat's model picker; the user's connections kept byte for byte; Tinycast reads it at start, so the row offers a Restart) |
 | Wox          | `wox.db` (SQLite, its `wox_settings` row `AIProviders`) in the folder `~/.wox/.userdata.location` names, else `~/.wox/wox-user` (every OS) | provider (an entry of Wox's own `magpie` provider type, no alias, at the gateway's `/v1` with the key that names Wox; the user's other providers kept byte for byte, and one of their own named `magpie` put back on Disconnect; Wox lists magpie's models from the gateway's `/v1/models`; a running Wox holds what it read at start, so the row says to restart it and offers a Restart on macOS) |
 | Juggler      | `accounts.json` and `credentials.json` in Juggler's config folder: `$JUGGLER_CONFIG_DIR`, else `~/.juggler` (macOS, Windows) or `$XDG_CONFIG_HOME/juggler`, `~/.config/juggler` (Linux) | provider (an `openai-compatible` account `custom-magpie` at the gateway's `/v1`, its key `custom_magpie_api_key` the one that names Juggler; the user's other accounts and keys kept byte for byte, and one of their own at `custom-magpie` put back on Disconnect; Juggler lists magpie's models from the gateway's `/v1/models`; a running Juggler lists its accounts as it starts, so the row says to restart it and offers a Restart on macOS) |
+| NextAI Translator | `config.json` in its config folder `xyz.yetone.apps.openai-translator` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux) | model (`apiModel`; with it `provider` `OpenAI`, `apiURL` the gateway, `apiURLPath` `/v1/chat/completions` and `apiKeys` the key that names NextAI Translator; what the user had in those five is put back on Disconnect, every other setting kept byte for byte; NextAI lists magpie's models from the gateway's `/v1/models`; a running NextAI reads its settings as it starts, so the row says to restart it and offers a Restart on macOS) |
 | PI-Desktop   | `pi.sqlite` (SQLite, its `providers` table; the key in `secrets/`, AES-256-GCM under `secrets/.machine-key`) in `$PI_DESKTOP_DATA_DIR`, else the data root of `PI-Desktop/storage-location.json` in the app data folder (`~/Library/Application Support`, `%APPDATA%`, `$XDG_CONFIG_HOME` or `~/.config`), else `~/.pi-desktop` | provider (a `magpie` row on Chat Completions at the gateway's `/v1` with PI-Desktop's own key, magpie's models in its `config_json`; the user's name, on/off and other settings of the row kept; a running PI-Desktop lists it once restarted) |
 | GitHub Copilot | `data.db` (SQLite, its `model_providers` and `provider_models` tables) in `$COPILOT_HOME`, else `~/.copilot`, the folder Copilot CLI keeps its settings in (every OS) | provider (a `custom` provider `magpie` on Chat Completions at the gateway's `/v1`, keyless with an `Authorization` header naming GitHub Copilot, and one row per magpie model; the user's name, other settings and headers, their own providers and the models they added are kept; a running GitHub Copilot lists it once restarted) |
 | LiveAgent    | `config.json` (JSONC, K-brain's) in `$LIVEAGENT_HOME`, else `$K_BRAIN_HOME`, else the folder `~/.liveagent/data-dir.json` points to, else `~/.liveagent` (every OS) | provider (`magpie`, `magpie-responses` and `magpie-anthropic` entries in its `providers`, each model on the one of the API it is served on natively: Chat Completions and Responses at the gateway's `/v1` as OpenAI providers whose request format the user can switch in LiveAgent and magpie keeps, Anthropic Messages at its root; magpie's models in its model picker; a model or provider of magpie's deleted in LiveAgent stays out; a default still K-brain's own demo model becomes magpie's first; refused while LiveAgent or its `k-brain` backend runs, as it writes its settings back whenever one changes) |
@@ -2585,8 +2586,11 @@ each of these groups ordered by the share used.
   Those within a tenth of each other count as alike and keep their order.
   One with no answer in the last hour isn't measured: one request in five
   goes to such a one, so a channel that was slow once is tried again, and
-  so it is before any is measured. A conversation kept where it is for its
-  cache isn't counted in the five. One
+  so it is before any is measured. An agent's conversation is counted by
+  its new turns: the turn a probe falls on goes to the one not measured,
+  its tool calls stay there, and the turn after goes back to the fastest.
+  Tool calls within a turn, and a conversation kept where it is by Stays:
+  Session or Strict, aren't counted in the five. One
   resting after a failure goes behind the others, as in any routing.
   Replies that aren't streamed tell no speed, and a restart starts the
   measuring over. The Routing page says why the first went first:
@@ -3526,6 +3530,19 @@ access, from this computer too, and never answers a browser page: a
 read-only key is refused 403 `gateway_key_read_only` and a held key 403
 `gateway_key_held`.
 
+A Remote magpie can also be pushed its update from here, for a computer
+whose own link to GitHub is poor: a saved Remote magpie's editor shows
+Update, with the version it runs and the one out, and Push update, while
+it is behind and can take one. This magpie downloads the release file
+for that computer's system (or sends its own copy) with the release's
+signed checksums and signature, `POST /v1/magpie/update-push`, and the
+remote checks it as its own download: the signature against its
+built-in key, the checksum, a version newer than its own and the file it
+installs from. It refuses anything else with the reason, which the
+editor shows, and restarts into the update once nothing is in flight. It
+takes the same key as the ask above. A container, a package manager's
+copy, a folder it can't write and a build from source take no push.
+
 An app of your own can read the Usage page's numbers too.
 `GET /v1/magpie/usage?period=<today|7d|30d|all>` is the gateway summary,
 the same JSON as the window's `/api/usage` (`path` is left out for another
@@ -4138,11 +4155,45 @@ testing, lifts the requirement (a signature the server does give is still
 checked). `install.sh` does not verify the signature: its first download is
 trusted to the site over HTTPS and the SHA-256 the site gives.
 
+### Patches
+
+A release carries, beside each file an update installs, a patch from the
+release just before it, and `DELTAS.json` listing them: each patch's
+file, the release it is from, and the SHA-256 of what it applies to and
+of what it makes. A magpie that runs that release's file as it came takes
+the patch, about 4.5 MB, in place of the whole file (45 to 115 MB):
+between v0.1.6314 and v0.1.6315 the Linux app's patch is 4,440,457 bytes
+for 115,740,504, the Mac app's (arm64) 4,587,443 for its 45,481,383-byte
+zip. From further back, or from a build of its own, there is no patch
+and the whole file is downloaded as before.
+
+The patches are `zstd -19 --long --patch-from` frames, made in
+`yetone/magpie-releases`' publish job by `build/delta` before
+`SHA256SUMS` is written, so they and `DELTAS.json` are in the signed list
+and attested like every other file (a release has 31 files with them, 17
+without). The job decodes each one again with magpie's decoder and fails
+when one doesn't make its file. A Mac app's zip changes almost whole from
+one version to the next, so its patch is between the two apps' files laid
+end to end (`internal/update/delta`, a Tree), and the app is unpacked from
+what the patch makes.
+
+Nothing is trusted more for it (`internal/update/patch.go`). The manifest
+and the patch are downloaded and checked as any release file is (signed
+SHA-256, attestation); what a patch makes for Windows and Linux must have
+the signed SHA-256 of the file it stands for, and a Mac's app must match
+the manifest's Tree checksum and then passes the same `codesign` and
+team check as an app from the zip. A patch that can't be had, doesn't
+apply or makes anything else is logged and dropped, and the whole file
+is downloaded. An update pushed by another magpie is the whole file.
+A Mac updated from a patch keeps no zip, so it can't hand that zip on to
+another magpie that updates through it; that one downloads its own.
+
 ### Automatic downloads
 
 The app checks for a newer version every six hours by default
 (*Settings → About → Update check interval*: 30 minutes, 1, 6 or 24
-hours). Each update is the whole app, 43 to 111 MB, and magpie releases
+hours). Each update is the whole app, 43 to 115 MB (a patch of about
+4.5 MB from the release just before, above), and magpie releases
 many times a day, so with *Download updates automatically* on, magpie
 downloads one by itself at most once a day: the newest out when the day
 since the last download is over. A check in between only shows that a
@@ -4168,7 +4219,7 @@ in settings.json, and the app and `magpie update` both follow it.
 
 Daily is one version a day. Each day at 20:00 UTC it becomes the newest
 release out by then whose Test run on `main` passed (the run on the
-release's own commit) and that has all of its 17 files; a day with no
+release's own commit) and that has all of its 31 files; a day with no
 such release keeps the day before's. A release marked urgent goes to Daily
 at once. What's new lists every version since yours as one list, and the
 Version row names the newest out on Every version as it does on Stable.
@@ -4514,9 +4565,12 @@ through this gateway, never this machine's agents' session files
 model names) and the desktop's alerts and tray. Codex's and Claude Code's own
 settings (Codex subagents, long conversations, Codex thread titles and the
 rest) are on the Agents page, in the agent's opened row, so a gateway has
-none of them. `magpie web` is in it by itself in a container
-(`gateway.InContainer`), even when it finds a CLI there that a
-subscription's sign-in installed (Cursor's, Devin's), when it finds no
+none of them. `magpie web` is in it by itself in a container that runs
+magpie as its app (`gatewaymode.ContainerApp`: PID 1 is magpie or starts
+it, as the Docker image does), even when it finds a CLI there that a
+subscription's sign-in installed (Cursor's, Devin's); a container that is
+a machine you log into (an LXC VPS, a cloud server or GPU box that is a
+Docker container) is decided by its agents, as any server is; and when it finds no
 agents on its machine, and with `magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
 On or Off for this machine (it wins over both); Off brings every page back.
 The app's own window is never in gateway mode.
@@ -4925,6 +4979,9 @@ the gateway runs. Choose one of these:
   NAS or any other S3-compatible server.
 - **Azure Blob**: a container in an Azure Storage account, reached with the
   container's SAS URL or the account key.
+- **Google Drive**: a folder in your My Drive, signed in with Google in the
+  browser. No key is pasted. Only in a build that has magpie's Google
+  client; others don't offer it.
 - **GitHub**: an existing repository, using a fine-grained token
   with Contents read and write permission. The repository must be private:
   sync refuses a public one, whose history would give anyone every sealed version.
@@ -4950,6 +5007,7 @@ magpie s3 on s3://my-bucket/magpie endpoint=https://<account>.r2.cloudflarestora
 magpie s3 on s3://backups endpoint=http://nas.local:9000 path-style=yes access-key-id=…
 magpie s3                       # where it syncs to and how the last sync went; magpie s3 now, off
 magpie azure on https://<account>.blob.core.windows.net/<container>/magpie
+magpie drive on folder=Backups   # signs in with Google in the browser
 magpie github on github://owner/private-backups/settings branch=main
 magpie github                   # where it syncs to and how the last sync went; magpie github now, off
 ```
@@ -4996,6 +5054,32 @@ For Azure Blob:
 - With sync on Azure Blob, the request archive goes to the container, as
   it does to an S3 bucket.
 
+For Google Drive:
+
+- Settings → Sync → **Google Drive** → **Sign in with Google** opens
+  Google's page in the browser. Once allowed there, the form says the
+  account; the folder in My Drive is under **Advanced** (none is My Drive
+  itself). `magpie drive on [folder=…]` does the same from the CLI, and
+  prints the page's address too.
+- magpie asks Google only for `drive.file`: it sees and changes the files
+  and folders it made itself, never the rest of your Drive. A folder you
+  made by hand isn't one it can see, so a `folder=` of that name gets a
+  folder of magpie's own beside it.
+- The sign-in is kept on this computer like any sync password, used only
+  with the Google account it was made with, and never put in a backup, the
+  synced file or **Copy setup**. Each computer signs in itself. Google ends
+  it when the account's password changes or magpie's access is removed
+  (Google Account → Security → Third-party connections); sync then says to
+  sign in again.
+- Drive has no conditional write magpie can rely on, so each write first
+  checks that the file is still the revision this computer read, as on an
+  S3 server without conditional writes, and a write that lands in the same
+  moment as another computer's is merged again at the next sync. Shared
+  usage is reconciled only after a complete listing.
+- Google sends the browser back to this computer (`127.0.0.1`), so sign in
+  from a browser on the computer magpie runs on, not from another one over
+  the LAN or magpie web.
+
 For GitHub:
 
 - Create the repository before enabling sync. Leaving Branch empty uses its
@@ -5011,7 +5095,7 @@ For GitHub:
   the GitHub token. The token and sync connection settings stay on each computer.
 - The file limit is 64 MiB. Repository history retains encrypted old versions,
   including usage files if sharing is enabled.
-- Switching between WebDAV, S3, Azure Blob and GitHub keeps the other services' settings
+- Switching between WebDAV, S3, Azure Blob, Google Drive and GitHub keeps the other services' settings
   and credentials for switching back; one service syncs at a time.
 
 ## OTLP export
@@ -5131,9 +5215,9 @@ client session ID takes precedence over a Magpie routing override; unknown
 sessions retain gateway traces, including WSL mirrored and Docker Desktop
 clients whose sessions are not visible locally. Requests without a session ID
 fall back to recent observations for that agent.
-Claude Code/Cowork readers also follow `<session>/subagents/*.jsonl` and a
-workflow's (ultracode) `<session>/subagents/workflows/<run>/agent-*.jsonl`
-(not its `journal.jsonl`). Child
+Claude Code/Cowork readers also follow `<session>/subagents/*.jsonl` and
+`agent-*.jsonl` in any folder below it, as a workflow's (ultracode)
+`<session>/subagents/workflows/<run>/` (not its `journal.jsonl`). Child
 interactions share their parent session and use separate trace/span IDs, even
 when a user UUID is copied. Child final responses are combined across content
 blocks and exported when the transcript is unchanged for two seconds; no
@@ -5162,7 +5246,7 @@ Supported clients and formats:
 | Codex | JSONL rollouts (`token_usage_record`, `item_completed`, `response_item`) | Recorded operations and paired native tools; inferred model/native-tool intervals |
 | Pi | Version-3 JSONL; optional `timing-final` | Recorded model times; inferred tool intervals |
 | Oh My Pi | Pi-compatible JSONL, including `model_usage` | Pi timing; auxiliary calls have inferred zero duration |
-| Claude Code / Cowork | `projects/*/*.jsonl`, `<session>/subagents/*.jsonl` and `<session>/subagents/workflows/*/agent-*.jsonl`, repeated assistant blocks and paired tool results | Inferred model/tool starts; recorded transcript boundaries |
+| Claude Code / Cowork | `projects/**/*.jsonl` (a project's sessions and those in folders below it), `<session>/subagents/*.jsonl` and `agent-*.jsonl` at any depth below it, repeated assistant blocks and paired tool results | Inferred model/tool starts; recorded transcript boundaries |
 | OpenCode | SQLite V1/V2 (`message`/`part` or `session_message`); legacy JSON storage | Recorded model and tool timestamps |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.json[l]`, including patches and rewinds | Inferred intervals from message/tool event boundaries |
 

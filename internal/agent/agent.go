@@ -53,7 +53,12 @@ type Option struct {
 	Tag string `json:"tag,omitempty"`
 	// Context is the tokens the model takes, when known; the picker marks
 	// the large ones
-	Context       int      `json:"context,omitempty"`
+	Context int `json:"context,omitempty"`
+	// Whole is the window prompt and reply share, when models.dev gives one
+	// larger than Context, its input limit (catalog.WholeOf): GPT-5.4 and
+	// later hold 1,050,000, of which a prompt 922,000. The picker marks the
+	// model by it, as its vendor names it (plugins#2380)
+	Whole         int      `json:"whole,omitempty"`
 	MaxOutput     int      `json:"maxOutput,omitempty"`
 	Efforts       []string `json:"efforts,omitempty"`
 	DefaultEffort string   `json:"defaultEffort,omitempty"`
@@ -379,6 +384,12 @@ type Agent struct {
 	// newest one since a time: when, the address it went to, and whether
 	// nothing answered there. Zero if there is none.
 	Reached func(since time.Time) (at time.Time, to string, refused bool)
+	// Answered, for an agent that logs the answer to each model request it
+	// sends over HTTP, is its newest one since a time: when, the URL, and
+	// the status it was answered with. One answered at the gateway's
+	// address that the gateway never saw was answered by a proxy on the
+	// way (see Drift). Zero if there is none.
+	Answered func(since time.Time) (at time.Time, to, status string)
 	// WSL is the distro an agent inside WSL lives in, "" for this
 	// machine's own (see wsl.go).
 	WSL string

@@ -1035,7 +1035,7 @@ func blocksOfIn(c json.RawMessage, view bool) []rawBlock {
 		}
 		return nil
 	}
-	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return nil
 	}
 	bs := make([]rawBlock, 0, 2)
@@ -1211,7 +1211,7 @@ func (b *promptBuilder) anthropicToolResultCounts(content json.RawMessage) (toke
 		}
 		return tk, bl, 1, true
 	}
-	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return 0, 0, 0, false
 	}
 	// Check for any image/document/fold-only block before emitting side effects.
@@ -1282,7 +1282,7 @@ func (b *promptBuilder) anthropicAssistantFast(role string, content json.RawMess
 		b.chat(tk, PromptPiece{Role: role, Size: bl})
 		return true
 	}
-	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return false
 	}
 	// Fast validation + emit: abort only before mutating by checking shape only when needed.
@@ -1427,7 +1427,7 @@ func (b *promptBuilder) anthropicAssistantFast(role string, content json.RawMess
 
 func (b *promptBuilder) anthropicUserResultsFast(content json.RawMessage) bool {
 	trimmed := trimJSON(content)
-	if len(trimmed) == 0 || trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if len(trimmed) == 0 || trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return false
 	}
 	type resItem struct {
@@ -2196,7 +2196,7 @@ func partsCounted(c json.RawMessage, images bool, parts []partCount) (_ []partCo
 	case c[0] == '"':
 		n, l, ok := tokensAndLenJSONString(c)
 		return append(parts, partCount{n, l}), ok
-	case c[0] != '[' || (!inHeldBody(c) && !jsonValid(c)):
+	case c[0] != '[' || (!validWithin(c) && !jsonValid(c)):
 		return parts, false
 	}
 	ok = true

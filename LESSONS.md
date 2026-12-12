@@ -500,22 +500,9 @@ next start does with it.
   test's stderr: run the test binary, or -v, to see what it logs.
 - Seen 1× (2026-12-01).
 
-**A fixed date in a test is checked against every clock the code reads.**
-- 3c4b4dc97 (#1591) held usage's clock at 2026-10-15 12:00 and wrote its
-  rollouts then, but /api/sessions/overview counts seven days up to the
-  real today. In UTC+8 it passed; on CI, in UTC on 10-14, the fixture was
-  tomorrow and main went red (21aa40285). From 10-23 it would have been
-  red everywhere.
-- Hold every clock the path reads, or write the fixture at time.Now(). Run
-  it once with TZ=UTC and once in a far zone.
-- time.Now() minus a span is not "at time.Now()" when the test counts
-  days. #8606: TestCodexConversationIsSummedWhole wrote rollouts 5 to 50
-  minutes back, so in the first 50 minutes after local midnight one
-  conversation fell on two days and the overview counted it twice. It
-  was red on CI at 00:30 UTC (run 47002495895). b7b166d52 puts the
-  fixture at noon of yesterday, local time. Inject a "now" just after
-  midnight to see the red before fixing it.
-- Seen 2× (2026-10-15, 2026-12-03).
+**A test that counts days holds every clock it reads** is in the code
+standards since 12-12. See
+[Moved to the code standards](#moved-to-the-code-standards).
 
 **A test never swaps time.Local** is in the code standards since 12-08.
 See [Moved to the code standards](#moved-to-the-code-standards).
@@ -1447,6 +1434,26 @@ promised for after the push is not a run.**
 
 ## Red tests and releases
 
+**Code moved into a lazily loaded file runs later and throws somewhere
+else. Run every GUI file that reaches it, and fix a red your own move
+made before the next push.**
+- 373730856e (12-12) moved renderExcluded "unchanged" from app.js into
+  excluded.js behind modDraw, to get under app.js's budget, and ran the
+  three removed-sign-in files. builtin-places' fixture answers
+  /api/providers without `excluded`. The moved loop now threw inside the
+  import's promise, a page error, so 41 of its 61 subtests went red on
+  main. An hour later b81e12edd1 listed it as red "the same on
+  origin/main", "not filed from this session (no GitHub posting)", and
+  shipped. f97fcd234c reads `providers.excluded || []`, as app.js's other
+  reader of the field already did.
+- The size budget sends more code into lazy files, so this will recur.
+  A move changes when the code runs and where its error lands, so run
+  the whole GUI suite after one.
+- A session that can't post on GitHub fixes the red instead of naming
+  it. "Not filed" in a body is not a record of a red; it is a red left on
+  main.
+- Seen 1× (2026-12-12).
+
 **An injection that turns the old test red shows the cause could happen,
 not that it did. Check it against CI's own numbers first.**
 - e63902a75b (12-04) blamed another goroutine's burst for
@@ -2070,6 +2077,15 @@ standards since 10-18, widened to a worktree and its logs. See
 
 ## Moved to the code standards
 
+- **A test that counts days holds every clock it reads** (10-15,
+  12-03, 12-12). On 12-12 TestGLM54UsageRowPriced stamped its calls a
+  minute before the real now and summed Today; CI reached it at 00:01
+  UTC, the minute was yesterday, and Today read $0 (run 48899253004).
+  e3bd55a65c holds usage's Clock at noon; held at 00:00:30 it fails with
+  CI's message. The same day 89110cb677's new
+  TestScanClaudeNestedRefusals went red on its first Linux CI run, most
+  likely from a file's mtime read against a scan's time.Now() (#9893):
+  a file's mtime is a clock too.
 - **Windows CI only compiles the tests, so a Windows change runs on the
   Windows box** (10-08, 11-16, 12-11). On 12-11 118c3563d7 (#9712)
   ran internal/agent's Orca tests on Windows, and internal/gui's

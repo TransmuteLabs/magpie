@@ -42,6 +42,10 @@ type (
 	ContextTeller = sdk.LinkedMaskContextTeller
 )
 
+// Unread is a Hit's Action for an image sent as written because its text
+// couldn't be read: nothing in it was looked for.
+const Unread = "unread"
+
 // Blocks says hits have a value the user asked to hold a request back
 // for.
 func Blocks(hits []Hit) bool {

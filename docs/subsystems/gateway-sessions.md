@@ -982,6 +982,11 @@ you is left out (`/api/tune` says `gateway: true`, and Use and Undo are
 refused): it replays this computer's agent files, so it said Claude Code
 made 0 requests (`TestTuneInGatewayModeIsLeftOut`,
 `context-tune-gateway.test.cjs`).
+What other computers' requests said is not shown in gateway mode unless
+the admin turned Show request content on there (`ShowRequestText`;
+TuChuan9527 on X): the gateway keeps no call's bodies, and the masking
+records keep no text ([GUI shell](gui-shell.md), `HidesRequestText`).
+Recording their conversations stays its own choice, with its confirm.
 The app's windows are never in gateway mode. Tests:
 `TestGatewayModeListsNoOwnSessions`, `gateway-mode-sessions.test.cjs`.
 
@@ -2537,8 +2542,9 @@ the `x-claude-code-agent-id` and `x-claude-code-parent-agent-id` headers
 Claude Code sends for a subagent's requests (`subagentOf`, read in
 `appendUsage`); the main thread sends neither. A row read from the agent's own
 files gets `Subagent` from the file's name, `<session>/subagents/agent-<id>.jsonl`
-or `<session>/subagents/workflows/<run>/agent-<id>.jsonl`
-(`sessions.SubagentOf`), so no cache version changes, and `ParentAgent` from
+or `agent-<id>.jsonl` in any folder below it, as a workflow's
+`<session>/subagents/workflows/<run>/` (`sessions.SubagentOf`), so no cache
+version changes, and `ParentAgent` from
 the `parentAgentId` of the `agent-<id>.meta.json` beside it, which Claude Code
 writes for a subagent a subagent started (`sessions.SubagentParent`, through
 `ccMeta`: read once a file; a meta file not read is unknown and read again). A gateway row matched
@@ -2621,7 +2627,7 @@ a transcript, oldest first. Each has `id`, `title` (the task it was given),
 for the session) and `start`/`last`; its file is never sent.
 
 - Claude Code, Qoder and Qoder CN: each `subagents/agent-<id>.jsonl` (and
-  under `workflows/<run>/`), with `agentType`, `description` and
+  in any folder below it, as `workflows/<run>/`), with `agentType`, `description` and
   `parentAgentId` from the meta file beside it (`ccMeta`). With no meta file
   (Qoder), or one naming no `description`, the title is the file's first
   user line (`ccTask`, at most 16 lines read). The file is read for it only

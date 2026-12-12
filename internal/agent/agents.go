@@ -94,10 +94,11 @@ func init() {
 	provider.CodexAppDesk = func() time.Time {
 		home, _ := homes()
 		// asked every 3s too: DeskAt is zero with no list named for the
-		// app (codex.desk_at) or no catalog in Codex's config, and a
-		// profile's agent has none, so the agent isn't built for those
+		// app (codex.desk_at, or codex.own_at with magpie Codex's provider)
+		// or no catalog in Codex's config, and a profile's agent has none,
+		// so the agent isn't built for those
 		at := here(home)
-		if codexProfileOnly(at) || stashShared()[at.key("codex.desk_at")] == "" {
+		if codexProfileOnly(at) || stashShared()[at.key("codex.desk_at")] == "" && stashShared()[at.key("codex.own_at")] == "" {
 			return time.Time{}
 		}
 		if c, _ := edit.GetTOMLTop(codexConfigAt(at), "model_catalog_json"); c == "" {
@@ -149,6 +150,19 @@ func init() {
 		home, _ := homes()
 		at := here(home)
 		return claudeRouted(at, filepath.Join(at.claudeDir(), "settings.json"))
+	}
+	// and the codex the Codex app and the editor extensions carry, which
+	// the backend's model list is asked for too: the app runs ahead of
+	// npm's latest, and lists models no release asks for yet
+	provider.CodexAppVersions = func() []string {
+		home, _ := homes()
+		var out []string
+		for _, r := range codexReaders(here(home)) {
+			if r.Kind != "cli" && r.Version != "" {
+				out = append(out, r.Version)
+			}
+		}
+		return out
 	}
 	provider.CodexHoldMatters = func() bool {
 		home, _ := homes()
@@ -524,6 +538,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		tinycast(home),
 		wox(home),
 		juggler(home, cfg),
+		nextai(home, cfg),
 		kiroCrew(home),
 		t3code(home),
 		orca(home, cfg),
@@ -600,7 +615,7 @@ func openCodeSpelled(path string, v1 func() string) func(string) bool {
 // mergeMaps, at v2.1.4); OpenChamber's provider form saves one there and
 // takes it out of provider (#3915).
 func openCodeBaseURL(path, p string) string {
-	if _, ok := edit.GetJSON(path, "providers."+p); ok {
+	if edit.HasJSON(path, "providers."+p) {
 		base, _ := edit.GetJSON(path, "providers."+p+".settings.baseURL")
 		return base
 	}
@@ -1101,6 +1116,28 @@ func piModelJSON(m catalog.Model, gw string, native bool) map[string]any {
 	return piModelOn(m, gw, native, "")
 }
 
+// piResponsesCompat is the compat of a model Pi asks on OpenAI's Responses
+// API. supportsStrictMode has pi-ai say strict: false on an ordinary tool:
+// strict left out is taken as a strict-mode schema, every property
+// required, optional ones filled (#3055). A model served on Responses
+// itself (GPT on a ChatGPT sign-in, OpenAI's API or Copilot's) is told
+// supportsOpenAIGrammarTools too, as pi-ai's own catalog tells every such
+// model: a tool with a grammar (Pi's codemode) then goes as the custom
+// lark tool Codex's own exec is, its input the code as written. Without
+// it codemode went as a function taking {"code": string}, raw JavaScript
+// escaped into a JSON string under a description that says "not JSON",
+// and GPT on Codex wrote millions of characters of blank space into it
+// until Pi gave up (我只会玩单机 on Discord). A model on Responses only as
+// the user picked it for the provider (Claude, GLM) isn't: its custom
+// tool would be translated back into the same function anyway.
+func piResponsesCompat(m catalog.Model) map[string]any {
+	c := map[string]any{"supportsStrictMode": true}
+	if slices.Contains(m.APIs, string(provider.Responses)) {
+		c["supportsOpenAIGrammarTools"] = true
+	}
+	return c
+}
+
 // piModelOn is piModelJSON for a provider block whose api the user picked
 // in Pi's row (piProtocolField): on is that api, every model asked on it,
 // "" for each on its own as piModelJSON has it. A model on the provider's
@@ -1127,7 +1164,7 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 	switch {
 	case on == "openai-completions":
 	case on == "openai-responses":
-		e["compat"] = map[string]any{"supportsStrictMode": true}
+		e["compat"] = piResponsesCompat(m)
 	case on == "anthropic-messages":
 		e["api"], e["baseUrl"] = on, gw
 		if gateway.AsksAdaptively(m.ID) {
@@ -1145,7 +1182,7 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 		// filled (#3055): pi-ai says strict: false on an ordinary tool
 		// only when the model's compat says so
 		e["api"] = "openai-responses"
-		e["compat"] = map[string]any{"supportsStrictMode": true}
+		e["compat"] = piResponsesCompat(m)
 	case slices.Contains(m.APIs, string(provider.Anthropic)):
 		e["api"], e["baseUrl"] = "anthropic-messages", gw
 		if gateway.AsksAdaptively(m.ID) {
@@ -2008,7 +2045,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		// there the agent stays connected, its catalog kept current by Sync,
 		// and Disconnect takes it out
 		Joined: func() bool {
-			_, has := edit.GetJSON(modelsPath, "providers."+magpieID)
+			has := edit.HasJSON(modelsPath, "providers."+magpieID)
 			return has
 		},
 		Unwire: func() error {

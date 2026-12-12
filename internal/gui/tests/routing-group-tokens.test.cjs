@@ -141,6 +141,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, quotaLeft));
+          // the groups magpie found shown, not folded under the user's (group-pin-found.test.cjs)
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = page.locator('#view-groups .rt-group[data-id="g"] .rt-gtok');
           await line.waitFor({ timeout: boot });
@@ -213,6 +215,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, chen));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = (id) => page.locator(`#view-groups .rt-group[data-id="${id}"] .rt-gtok`);
           await line("flash").waitFor({ timeout: boot });
@@ -330,6 +333,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, pct));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = page.locator('#view-groups .rt-group[data-id="pct"] .rt-gtok');
           await line.waitFor({ timeout: boot });
@@ -418,6 +422,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, extraFx));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = page.locator('#view-groups .rt-group[data-id="m4"] .rt-gtok');
           await line.waitFor({ timeout: boot });
@@ -484,6 +489,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, averageFx));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = (id) => page.locator(`#view-groups .rt-group[data-id="${id}"] .rt-gtok`);
           await line("few").waitFor({ timeout: boot });
@@ -596,6 +602,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const open = async (fx) => {
             await page.unrouteAll();
             await page.route("**/*", serve(lang, true, fx));
+            await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
             await page.goto("http://magpie.test/?view=groups");
           };
           const line = (id) => page.locator(`#view-groups .rt-group[data-id="${id}"] .rt-gtok`);
@@ -704,6 +711,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, meoo));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = page.locator('#view-groups .rt-group[data-id="meoo"] .rt-gtok');
           await line.waitFor({ timeout: boot });
@@ -780,6 +788,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, whyFx));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = page.locator('#view-groups .rt-group[data-id="why"] .rt-gtok');
           await line.waitFor({ timeout: boot });
@@ -885,6 +894,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const errors = [];
           recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, true, chenOff));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           const line = (id) => page.locator(`#view-groups .rt-group[data-id="${id}"] .rt-gtok`);
           await line("minimax-m4-cc").waitFor({ timeout: boot });
@@ -949,6 +959,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           // the edges
           await page.unrouteAll({ behavior: "ignoreErrors" });
           await page.route("**/*", serve(lang, true, chenEdge));
+          await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
           await page.goto("http://magpie.test/?view=groups");
           await line("manual").waitFor({ timeout: boot });
           const oc = await say("≈ {n} / {whole} left", { n: await n(Math.round(oc7.spend.cost * (1 - oc7.used / 100) * ocPer)), whole: await n(Math.round(oc7.spend.cost * ocPer)) });

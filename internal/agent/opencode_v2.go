@@ -154,7 +154,7 @@ func (f ocFile) syncFound(put bool) error {
 	listed.block = withoutModels(f.block)
 	get := func(key string) (string, bool) { return edit.GetJSON(f.path, key) }
 	err := f.modelsLeft("provider."+magpieID, openCodeKept(f.path, f.block)(), f.block(), moved)
-	if _, ok := get(openCodeNativeKey); ok && err == nil {
+	if err == nil && edit.HasJSON(f.path, openCodeNativeKey) {
 		err = f.modelsLeft(openCodeNativeKey, openCodeNativeKept(get, f.block()), openCodeNative(f.block()), moved)
 	}
 	if err != nil {

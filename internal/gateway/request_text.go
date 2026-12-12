@@ -8,6 +8,12 @@ package gateway
 // trace keeps no request's body for its text (keepPromptBody), the Recent-calls
 // ring keeps a call's metadata and headers but not its bodies (record),
 // and the switch invalidates both caches. The request archive has its own switch.
+//
+// In gateway mode (magpie web serving other computers' agents) it is off
+// unless the user turned it on themselves (settings' ShowRequestText;
+// TuChuan9527 on X): the people sending requests through a shared gateway
+// didn't agree to its admin reading their prompts, and the default left
+// every one of them on the Gateway and Routing pages.
 
 import (
 	"context"

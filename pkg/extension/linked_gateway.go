@@ -150,6 +150,7 @@ type LinkedMasker interface {
 type LinkedMaskHit struct {
 	Kind, By, Placeholder, Action, Head string
 	Len                                 int
+	Image                               bool // An unread image has kind IMAGE and action unread.
 }
 
 // LinkedMaskTeller additionally reports one hit per occurrence and can look

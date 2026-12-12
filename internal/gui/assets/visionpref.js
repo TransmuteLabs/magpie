@@ -55,6 +55,7 @@ window.renderImages = function renderImages(s, keep) {
 
 // renderImageGen: the model magpie's generate_image tool draws with — the
 // one magpie picks, one named, or none — and where agents are given the tool.
+// Drawn under Image recognition's row, from here only.
 function renderImageGen(s, keep, box) {
   const models = s.imageGenModels || [];
   const named = namedIn(models);

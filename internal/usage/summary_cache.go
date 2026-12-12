@@ -37,6 +37,16 @@ var summaries struct {
 	worked  int // how many summaries were worked out, for the tests
 }
 
+// LogVersion keys savings on the ledger alone. An incomplete or synthetic
+// log cannot establish that a previous reading is still valid.
+func LogVersion() (uint64, bool) {
+	if LogCalls != nil {
+		return 0, false
+	}
+	snapshot := readLogSnapshot()
+	return snapshot.version, snapshot.info == nil || snapshot.complete()
+}
+
 func indexedSummary(p Period, now time.Time) Summary { return topSummary(p, now, -1) }
 
 // ReadAhead parses the log into its index and works out today's summary in

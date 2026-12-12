@@ -24,7 +24,7 @@ const callBodies = new Map(); // callRow → its bodies, read when it is opened 
 let callBodiesAbort = null; // cancels in-flight body reads on leave or privacy change
 // Show request content as the bodies were read (llxth1 on X): switched
 // in Settings › Privacy, the bodies read before go
-const requestTextID = () => [!!prefs?.hideRequestText, prefs?.requestTextGeneration].join("|");
+const requestTextID = () => prefs ? [!!(prefs.requestTextHidden || prefs.hideRequestText), prefs.requestTextGeneration].join("|") : null;
 let hidRead;
 addEventListener("request-text", () => {
   if (requestTextID() === hidRead) return;
@@ -906,7 +906,7 @@ function loadCallBodies(c, id) {
   api(`gateway/call?id=${encodeURIComponent(c.id)}`, undefined, undefined, abort.signal)
     .then((body) => {
       if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextID())
-        callBodies.set(id, prefs?.hideRequestText ? { hidden: true, headers: body.headers } : body);
+        callBodies.set(id, (prefs?.requestTextHidden || prefs?.hideRequestText) ? { hidden: true, headers: body.headers } : body);
     })
     .catch((e) => {
       if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextID())
@@ -978,7 +978,7 @@ function renderActivity() {
     r.append(el("span", "m", c.model));
     r.append(el("span", "p", c.from === c.to ? c.from : `${c.from} → ${c.to}`));
     // what masking kept from the vendor, its record a click away
-    if (c.masked?.n || c.masked?.warned) r.append(maskedBadge(c.masked));
+    if (c.masked?.n || c.masked?.warned || c.masked?.unread) r.append(maskedBadge(c.masked));
     r.append(el("span", "grow"));
     // magpie's own 429 at the cap the user set says which window, its use
     // and the cap (zwm_vincent on X), the rest of why in its title
@@ -1447,8 +1447,10 @@ function sseBodyPanel(label, raw, truncated, id) {
 }
 
 // hiddenContentNote: a call's bodies with Show request content off
-// (llxth1 on X), which the gateway didn't keep; the way to the switch
+// (llxth1 on X), which the gateway didn't keep; the way to the switch,
+// but in gateway mode, where they are other people's (TuChuan9527 on X)
 function hiddenContentNote() {
+  if (gatewayMode) return el("div", "none call-hidden", t("magpie keeps none of what requests said"));
   const p = el("div", "none call-hidden", t("Show request content is off in Settings › Privacy: magpie keeps none of what requests said"));
   const go = el("button", "text", t("Settings › Privacy"));
   go.type = "button";

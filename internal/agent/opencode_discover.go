@@ -271,8 +271,8 @@ func discoveryChange(file sdk.ActionSettingFile, wanted bool, source func() stri
 // says: there while the file has magpie's provider and its OpenCode
 // discovers, else gone. A file there magpie didn't write is left as it is.
 func (f ocFile) pluginSynced() error {
-	_, legacy := edit.GetJSON(f.path, "provider."+magpieID)
-	_, native := edit.GetJSON(f.path, openCodeNativeKey)
+	legacy := edit.HasJSON(f.path, "provider."+magpieID)
+	native := edit.HasJSON(f.path, openCodeNativeKey)
 	return f.syncPlugin(legacy || native)
 }
 

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"cmp"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -361,11 +362,46 @@ func codexGlobalIn(at place) *Agent {
 	// sessions at, or the model's nearest (codexcat.ModelDefault), which
 	// Codex takes on a switch to it. The models Codex used are among the
 	// first 100, which is all the Codex app reads (codexcat.Fit).
-	list := func() []byte {
+	list := func(effort string) []byte {
 		// with the bare slugs of a ChatGPT account's own models, which the
 		// reset after a takeover sets the model back to
 		// (codexcat.WithBareSlugs)
-		return codexcat.WithBareSlugs(codexcat.CatalogUsed(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed()))
+		return codexcat.WithBareSlugs(codexcat.CatalogUsed(magpieModels(at.list("codex")), effort, usage.CodexUsed()))
+	}
+	// The app-server reads its catalog only at startup. Compare the linked
+	// plan's actual lists, including kept keys, and notify only on success.
+	writeOwn := func(level *string) error {
+		effort := get("model_reasoning_effort")
+		if level != nil {
+			effort = *level
+		}
+		changed := false
+		plan := func(body []byte, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
+			var next sdk.AgentPlan
+			var err error
+			if level == nil {
+				next, err = builtincodex.PlanCatalog(body, settings)
+			} else {
+				next, err = builtincodex.PlanEffort(builtincodex.EffortPlanOptions{Level: effort, Catalog: body}, settings)
+			}
+			if err != nil {
+				return sdk.AgentPlan{}, err
+			}
+			for _, change := range next.Files {
+				if change.Path == builtincodex.ProfileCatalogFile {
+					changed = deskNames(edit.TrimBOM(settings.Files[1].Body)) != deskNames(change.Body)
+				}
+			}
+			return next, nil
+		}
+		if err := extension.ApplyLinkedAgentPlan(list(effort), plan,
+			extension.LinkedActionFile{Name: builtincodex.GlobalConfigFile, Path: path}, codexCatalogActionFile(catalogPath)); err != nil {
+			return err
+		}
+		if changed {
+			stash(map[string]string{at.key("codex.own_at"): strconv.FormatInt(time.Now().UnixNano(), 10)})
+		}
+		return nil
 	}
 	// listGone: magpie's list is known not to be there; one that can't be
 	// looked at is not taken for gone
@@ -412,7 +448,7 @@ func codexGlobalIn(at place) *Agent {
 		if err != nil {
 			return
 		}
-		b := list()
+		b := list(get("model_reasoning_effort"))
 		if string(codexcat.Keep(cur, b)) == string(b) {
 			// one that doesn't parse is copied aside before it goes: Keep
 			// held nothing of it, so removing it outright would end the
@@ -651,14 +687,13 @@ func codexGlobalIn(at place) *Agent {
 	// Changing the effort updates the dedicated catalog in the same plan.
 	// Beside the sign-in, the gateway's list tag carries the effort.
 	changeEffort := func(level string) error {
-		options := builtincodex.EffortPlanOptions{Level: level}
 		if asProvider() && ownCatalog(get("model_catalog_json")) {
-			options.Catalog = codexcat.CatalogUsed(magpieModels("codex"), level, usage.CodexUsed())
-		}
-		if err := setCodexEffort(path, catalogPath, options); err != nil {
+			if err := writeOwn(&level); err != nil {
+				return err
+			}
+		} else if err := setCodexEffort(path, catalogPath, builtincodex.EffortPlanOptions{Level: level}); err != nil {
 			return err
-		}
-		if options.Catalog == nil && viaBase() {
+		} else if viaBase() {
 			if err := codexStaleCache(filepath.Join(dir, "models_cache.json"), provider.CodexListTag()); err != nil {
 				return err
 			}
@@ -2022,7 +2057,7 @@ func codexGlobalIn(at place) *Agent {
 			if err := putProvider(); err != nil {
 				return err
 			}
-			if err := writeOwnList(path, catalogPath, list()); err != nil {
+			if err := writeOwn(nil); err != nil {
 				return err
 			}
 			// a thread started on Codex's built-in provider stays on it when
@@ -2197,21 +2232,33 @@ func codexGlobalIn(at place) *Agent {
 		Joined:    func() bool { return joined() && !asProvider() },
 		AppOut:    func() bool { return asProvider() && !api() && chatGPT() && stashShared()[at.key("codex.out")] == "1" },
 		AppOutOff: func() bool { return stashShared()[at.key("codex.login")] == "chatgpt" || !routed() },
+		// the list the Codex app reads, beside the sign-in (deskList) or
+		// with magpie its provider (writeOwn), and when it was named
 		DeskAt: func() time.Time {
-			if !deskCatalog(get("model_catalog_json")) {
+			key := "codex.desk_at"
+			switch c := get("model_catalog_json"); {
+			case deskCatalog(c):
+			case asProvider() && ownCatalog(c):
+				key = "codex.own_at"
+			default:
 				return time.Time{}
 			}
-			n, err := strconv.ParseInt(stashShared()[at.key("codex.desk_at")], 10, 64)
+			n, err := strconv.ParseInt(stashShared()[at.key(key)], 10, 64)
 			if err != nil || n <= 0 {
 				return time.Time{}
 			}
 			return time.Unix(0, n)
 		},
 		DeskList: func() string {
-			if !deskCatalog(get("model_catalog_json")) {
+			file := deskPath
+			switch c := get("model_catalog_json"); {
+			case deskCatalog(c):
+			case asProvider() && ownCatalog(c):
+				file = catalogPath
+			default:
 				return ""
 			}
-			b, err := edit.Read(deskPath)
+			b, err := edit.Read(file)
 			if err != nil {
 				return ""
 			}
@@ -2281,7 +2328,7 @@ func codexGlobalIn(at place) *Agent {
 			// key goes, at the next start, with no reconnect.
 			if ownCatalog(get("model_catalog_json")) && listGone() {
 				if asProvider() {
-					if err := writeOwnList(path, catalogPath, list()); err != nil {
+					if err := writeOwn(nil); err != nil {
 						return err
 					}
 				} else if err := unnameGoneList(); err != nil {
@@ -2423,7 +2470,7 @@ func codexGlobalIn(at place) *Agent {
 						return err
 					}
 				}
-				if err := writeOwnList(path, catalogPath, list()); err != nil {
+				if err := writeOwn(nil); err != nil {
 					return err
 				}
 			case failingOver():
@@ -2505,6 +2552,8 @@ func codexGlobalIn(at place) *Agent {
 		// the Codex app writes no history.jsonl, but it and the TUI log each
 		// model request they open
 		Reached: func(since time.Time) (time.Time, string, bool) { return codexReached(dir, since) },
+		// and, over HTTP (magpie's provider has no websockets), each answer
+		Answered: func(since time.Time) (time.Time, string, string) { return codexAnswered(dir, since) },
 		// the app-server behind the Codex app (and every codex TUI) builds
 		// its model list once, at start-up. Codex 0.162's TUI attaches to a
 		// background app-server it starts once and leaves running (its
@@ -2614,7 +2663,7 @@ func codexGlobalIn(at place) *Agent {
 							note = e.Provider.AccountShown(a.User) + " · via magpie"
 						}
 						out = append(out, Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-							Group: e.Provider.Name, Ref: e.ID, Context: e.Context})
+							Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context)})
 					}
 					return append(out, groups...)
 				},
@@ -2642,7 +2691,7 @@ func codexGlobalIn(at place) *Agent {
 							note = e.Provider.AccountShown(a.User) + " · via magpie"
 						}
 						out = append(out, Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-							Group: e.Provider.Name, Ref: e.ID, Context: e.Context})
+							Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context)})
 					}
 					return append(out, groups...)
 				},
@@ -3600,25 +3649,45 @@ func codexChatGPTKnown(dir string) (signedIn, known bool) {
 // read per ask was ~2,500 opens of logs_2.sqlite in 25s of a start, each
 // one file system work a Windows filter driver adds its own to).
 func codexReached(dir string, since time.Time) (at time.Time, to string, refused bool) {
+	r := codexLogRead(dir, since)
+	return r.at, r.to, r.refused
+}
+
+// codexAnswered reads, as codexReached does, Codex's newest model request
+// over HTTP (a provider with no websockets, magpie's among them) that got
+// an answer, its URL and the status it was answered with. Something
+// answered it at that address: a request magpie's gateway never saw was
+// answered by something on the way, a proxy (linrongbin16 on Discord:
+// every turn "502 Bad Gateway: Unknown error, url:
+// http://127.0.0.1:3425/v1/responses", Codex's own codex_tui MCP server
+// on 127.0.0.1 failing with 502 too, and the row said "bypassed, restart
+// it"). Zero when none is logged.
+func codexAnswered(dir string, since time.Time) (at time.Time, to, status string) {
+	r := codexLogRead(dir, since)
+	return r.answered, r.answeredTo, r.status
+}
+
+func codexLogRead(dir string, since time.Time) reachedRead {
 	logs, _ := filepath.Glob(filepath.Join(dir, "logs_*.sqlite"))
 	if len(logs) == 0 {
-		return
+		return reachedRead{}
 	}
 	slices.Sort(logs)
 	path := logs[len(logs)-1]
 	key := reachedKey{path: path, since: since.Unix(), db: stampOf(path), wal: stampOf(path + "-wal")}
 	reachedMu.Lock()
 	if c, ok := reachedMemo[dir]; ok && c.key == key && time.Since(c.read) < reachedFor &&
-		(c.at.IsZero() || time.Since(c.at) < 24*time.Hour) {
+		(c.newest().IsZero() || time.Since(c.newest()) < 24*time.Hour) {
 		reachedMu.Unlock()
-		return c.at, c.to, c.refused
+		return c
 	}
 	reachedMu.Unlock()
-	at, to, refused = codexReachedRead(path, since)
+	r := codexReachedRead(path, since)
+	r.key, r.read = key, time.Now()
 	reachedMu.Lock()
-	reachedMemo[dir] = reachedRead{key: key, read: time.Now(), at: at, to: to, refused: refused}
+	reachedMemo[dir] = r
 	reachedMu.Unlock()
-	return
+	return r
 }
 
 // reachedFor is how long a read of Codex's log stands while its files say
@@ -3648,6 +3717,19 @@ type reachedRead struct {
 	at      time.Time
 	to      string
 	refused bool
+	// answered is the newest HTTP model request answered, at answeredTo,
+	// with status ("502 Bad Gateway")
+	answered           time.Time
+	answeredTo, status string
+}
+
+// newest is the later of the two requests read: past a day, the read
+// covers no more than the window it was read for.
+func (r reachedRead) newest() time.Time {
+	if r.answered.After(r.at) {
+		return r.answered
+	}
+	return r.at
 }
 
 var (
@@ -3657,7 +3739,13 @@ var (
 	reachedOpens satomic.Int64
 )
 
-func codexReachedRead(path string, since time.Time) (at time.Time, to string, refused bool) {
+// codexAnsweredPrefix starts what Codex's HTTP client (codex-rs
+// http-client client.rs log_response) logs of each request answered:
+// "Request completed method=POST url=http://127.0.0.1:3425/v1/responses
+// status=502 Bad Gateway headers={…} version=HTTP/1.1", under its spans.
+const codexAnsweredPrefix = "Request completed method=POST url="
+
+func codexReachedRead(path string, since time.Time) (r reachedRead) {
 	reachedOpens.Add(1)
 	db, err := provider.OpenReadOnly(path)
 	if err != nil {
@@ -3665,6 +3753,7 @@ func codexReachedRead(path string, since time.Time) (at time.Time, to string, re
 	}
 	defer db.Close()
 	from := max(since.Unix(), time.Now().Add(-24*time.Hour).Unix())
+	r.answered, r.answeredTo, r.status = codexAnsweredRead(db, from)
 	rows, err := db.Query(`SELECT ts, feedback_log_body FROM logs
 		WHERE ts > ? AND target = 'codex_api::endpoint::responses_websocket'
 		ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 20`, from)
@@ -3688,8 +3777,36 @@ func codexReachedRead(path string, since time.Time) (at time.Time, to string, re
 		}
 		if _, u, ok := strings.Cut(body, "connecting to websocket: "); ok {
 			u = strings.TrimSpace(u)
-			return time.Unix(ts, 0), u, failedAt[u]
+			r.at, r.to, r.refused = time.Unix(ts, 0), u, failedAt[u]
+			return
 		}
+	}
+	return
+}
+
+// codexAnsweredRead is the newest model request (a POST to …/responses)
+// Codex's HTTP client logged as answered since from.
+func codexAnsweredRead(db *sql.DB, from int64) (at time.Time, to, status string) {
+	rows, err := db.Query(`SELECT ts, feedback_log_body FROM logs
+		WHERE ts > ? AND target = 'codex_http_client::client' AND feedback_log_body LIKE ?
+		ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 20`, from, "%"+codexAnsweredPrefix+"%")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ts int64
+		var body string
+		if rows.Scan(&ts, &body) != nil {
+			continue
+		}
+		_, rest, _ := strings.Cut(body, codexAnsweredPrefix)
+		u, rest, _ := strings.Cut(rest, " status=")
+		st, _, _ := strings.Cut(rest, " headers=")
+		if !strings.HasSuffix(u, "/responses") || st == "" {
+			continue
+		}
+		return time.Unix(ts, 0), u, strings.TrimSpace(st)
 	}
 	return
 }

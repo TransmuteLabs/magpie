@@ -30,12 +30,15 @@ import (
 //
 // Settings' choice (settings.GatewayMode, "on" or "off") wins; with none,
 // `magpie web --gateway` turns it on, and so do a magpie web in a
-// container and one with no agent on its machine (a NAS). A container is
-// a gateway whatever is found in it: a CLI a subscription's sign-in
-// installed there (Cursor's cursor-agent, Devin's) is detected as an
-// agent, and the Docker page showed Agents, which can do nothing there
-// (meili145 on X). Settings › General turns it off again, which brings
-// the pages back.
+// container that runs it as its app and one with no agent on its machine
+// (a NAS). Such a container is a gateway whatever is found in it: a CLI a
+// subscription's sign-in installed there (Cursor's cursor-agent, Devin's)
+// is detected as an agent, and the Docker page showed Agents, which can do
+// nothing there (meili145 on X). A container that is a machine someone
+// logs into (an LXC VPS, a cloud server that is a Docker container) is
+// not one (gatewaymode.ContainerApp): the agents installed there decide,
+// as on any server (WaiooT on X). Settings › General turns it off again,
+// which brings the pages back.
 
 // WebGateway is `magpie web --gateway`'s.
 var WebGateway atomic.Bool
@@ -78,7 +81,7 @@ func stateGatewayMode(web bool, found int) (*bool, string) {
 // agentsHere and containerKept are gatewaymode's; a test's own.
 var (
 	agentsHere    = gatewaymode.AgentsHere
-	containerKept = gatewaymode.InContainer
+	containerKept = gatewaymode.ContainerApp
 )
 
 // gatewayModeRoutes: POST /api/settings/gateway-mode {"mode": "on" | "off"
@@ -119,10 +122,7 @@ func gatewayModeRoutes(mux *http.ServeMux, w Windows) {
 // (agentsHereKept) rather than gatewayMode's own. When its answer turns,
 // what was read under the other answer is dropped (ownTurned).
 func ownSessionsOff() bool {
-	on := false
-	if webPage.Load() {
-		on, _ = gatewaymode.Decide(WebGateway.Load(), containerKept, agentsHereKept)
-	}
+	on := gatewayModeKept()
 	ownTurned(on)
 	return on
 }
@@ -174,4 +174,22 @@ func init() {
 	// the browser page in gateway mode ticks a skill or the prompts for
 	// no agent: a magpie that uses this one's Library gives them to its own
 	library.NoAgentsShown = func() bool { on, _ := gatewayMode(true); return on }
+	// request content is off by default in gateway mode (TuChuan9527 on
+	// X; gateway/request_text.go)
+	settings.RequestTextGateway = func() (bool, bool) {
+		if !webPage.Load() {
+			return false, false
+		}
+		auto, _ := gatewaymode.Automatic(WebGateway.Load(), containerKept, agentsHereKept)
+		return true, auto
+	}
+}
+
+// gatewayModeKept consults settings first, then the cached agent list.
+func gatewayModeKept() bool {
+	if !webPage.Load() {
+		return false
+	}
+	on, _ := gatewaymode.Decide(WebGateway.Load(), containerKept, agentsHereKept)
+	return on
 }

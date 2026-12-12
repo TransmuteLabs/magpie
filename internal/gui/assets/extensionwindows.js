@@ -159,9 +159,10 @@ export async function answerPluginPage(p, m, theme, titled) {
       return import("./pageshare.js").then(() => pageAsset(e.url, m.params?.url, signal));
     case "plugin.open":
       return import("./pluginlink.js").then((x) => x.fromPage(p, m));
+    case "text.copy":
     case "image.copy":
     case "image.save":
-      return import("./pageshare.js").then(() => pageShare(e.spec, m.method === "image.save", m.params));
+      return import("./pageshare.js").then(() => pageCall(p, m));
   }
   throw new Error(t("No such call: {what}", { what: String(m.method) }));
 }
