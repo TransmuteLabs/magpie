@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/fx"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -181,6 +182,7 @@ func TestPluginPageDayInTheZoneSet(t *testing.T) {
 		t.Skip(err)
 	}
 	testenv.Zone(t, la)
+	t.Cleanup(fx.Settle) // pageDay starts a rate lookup that reads time.Local
 	// 01:00 UTC on Dec 7: 09:00 on Dec 7 in Shanghai, 17:00 on Dec 6 in
 	// Los Angeles
 	call := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
