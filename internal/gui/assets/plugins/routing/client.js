@@ -4563,8 +4563,7 @@ function routingPage(part) {
   let bodiesState = null; // { id, got, archives: Map, abort: AbortController, wireOpen: boolean }
   // Show request content as the bodies were read (llxth1 on X): switched
   // in Settings › Privacy, the bodies read before go
-  const requestTextID = () => prefs ? [!!(prefs.requestTextHidden || prefs.hideRequestText), prefs.requestTextGeneration].join("|") : null;
-  let hidRead = requestTextID();
+  let hidRead = requestTextPolicy;
   function dropBodies(close = false) {
     if (close) bodiesFor = 0;
     if (bodiesState) {
@@ -4577,12 +4576,12 @@ function routingPage(part) {
     bodies.replaceChildren();
   }
   function resetBodies() {
-    hidRead = requestTextID();
+    hidRead = requestTextPolicy;
     dropBodies(false);
   }
   async function loadBodies(id) {
     dropBodies(false);
-    const identity = requestTextID();
+    const identity = requestTextPolicy;
     const abort = new AbortController();
     const state = { id, got: { busy: true }, archives: new Map(), abort, wireOpen: false };
     bodiesState = state;
@@ -4596,13 +4595,13 @@ function routingPage(part) {
       if (abort.signal.aborted) return;
       got = { error: e.message };
     }
-    if (bodiesState !== state || abort.signal.aborted || identity !== requestTextID()) return;
-    state.got = (prefs?.requestTextHidden || prefs?.hideRequestText) ? { hidden: true, headers: got.headers } : got;
+    if (bodiesState !== state || abort.signal.aborted || identity !== requestTextPolicy) return;
+    state.got = requestTextPolicy.hidden ? { hidden: true, headers: got.headers } : got;
     bodiesKey = "";
     if (logR && shown()) renderBodies(logR);
   }
   function renderBodies(r) {
-    if (requestTextID() !== hidRead) resetBodies();
+    if (requestTextPolicy !== hidRead) resetBodies();
     if (!shown()) { dropBodies(false); return; }
     const open = !rp && r.done && bodiesFor === r.id;
     if (!open) {
@@ -4625,9 +4624,9 @@ function routingPage(part) {
     }
     if (got.gone) {
       if (r.archive) {
-        const identity = requestTextID();
+        const identity = requestTextPolicy;
         const draw = () => {
-          if (bodiesState === state && bodiesFor === r.id && shown() && !state.abort.signal.aborted && identity === requestTextID() && !prefs?.requestTextHidden && !prefs?.hideRequestText)
+          if (bodiesState === state && bodiesFor === r.id && shown() && !state.abort.signal.aborted && identity === requestTextPolicy && !requestTextPolicy.hidden)
             bodies.replaceChildren(archivePanel(r.archive, "rt|" + r.id, draw, state.archives, state.abort.signal));
         };
         draw();
@@ -4662,7 +4661,7 @@ function routingPage(part) {
     }));
   }
   addEventListener("request-text", () => {
-    if (hidRead === requestTextID()) return;
+    if (hidRead === requestTextPolicy) return;
     resetBodies();
     if (shown() && logR) renderBodies(logR);
   });

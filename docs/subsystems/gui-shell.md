@@ -1860,14 +1860,17 @@ until asked. See
 In gateway mode the switch is off unless the user turned it on there
 (`showRequestText`; TuChuan9527 on X: a gateway shared with other people
 showed whoever opens its page what each of them asked, with the switch
-on by default). `gateway.HidesRequestText` asks `gateway.InGatewayMode`,
-which the gui sets to `gatewayModeKept` (Settings' choice, `--gateway`, a
-container app, or an agents look kept 30 s, on `magpie web`'s page only),
-so the gateway in the same process keeps nothing either. `/api/settings`
-says the answer as `requestTextHidden`, which the switch, `hidRead` and
-the notes read; an admin who never touched the switch reads Off, and
-turning it on saves `showRequestText` with `hideRequestText` false. The
-notes there say only that magpie keeps none of it, with no way to the
+on by default). `gateway.HidesRequestText` reads the current policy through
+`settings.ReadRequestTextPolicy`. The GUI supplies the web and automatic
+gateway flags. The explicit gateway choice, both privacy switches and the
+generation come from one settings read. `/api/settings` returns the effective
+choice as `requestTextHidden`. The switch saves `showRequestText` with
+`hideRequestText` false when the admin enables it. A state refresh also
+publishes the effective choice and generation to Gateway, Routing, context
+and Masking (`publishRequestText`), including when gateway mode changes
+automatically. Masking closes open previews, forgets resolved values and
+discards replies from the previous generation.
+The notes there say only that magpie keeps none of it, with no way to the
 switch, and the Routing page's line for a request the ring no longer has
 leaves out the Request archive (`gone` in `ctxtext.js`,
 `hiddenContentNote`, the Routing page's `rt-bodies-gone`). Settings ›
@@ -1875,8 +1878,9 @@ Privacy's masking pages say nothing of what a request said either: a
 record keeps neither its snips nor the request as sent
 (`noteMaskedUntil`), and `/api/masking/value`, `POST /api/masking/values`,
 `/allow`, the search by value and `/sent` answer as after a restart
-(`teller`, `hidesMaskedText`, `maskrec.ForgetText` letting go of what was
-kept). The calls are still listed with their model, status and tokens.
+(`teller`, `writeMaskPreview`, `maskrec.ForgetText`). The masker can still
+restore placeholders in the model's reply. The calls are still listed with
+their model, status and tokens.
 See `TestGatewayModeKeepsRequestContentFromThePage` and
 `gateway-mode-request-text.test.cjs`.
 

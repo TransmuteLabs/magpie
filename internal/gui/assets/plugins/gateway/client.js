@@ -24,11 +24,10 @@ const callBodies = new Map(); // callRow → its bodies, read when it is opened 
 let callBodiesAbort = null; // cancels in-flight body reads on leave or privacy change
 // Show request content as the bodies were read (llxth1 on X): switched
 // in Settings › Privacy, the bodies read before go
-const requestTextID = () => prefs ? [!!(prefs.requestTextHidden || prefs.hideRequestText), prefs.requestTextGeneration].join("|") : null;
 let hidRead;
 addEventListener("request-text", () => {
-  if (requestTextID() === hidRead) return;
-  hidRead = requestTextID();
+  if (requestTextPolicy === hidRead) return;
+  hidRead = requestTextPolicy;
   callBodiesAbort?.abort();
   callBodiesAbort = null;
   callBodies.clear();
@@ -899,17 +898,17 @@ function renderGatewayModels() {
 // A recent call's bodies, which /api/providers leaves out: forty calls'
 // bodies made every refresh of it 20 MB (#1521).
 function loadCallBodies(c, id) {
-  const identity = requestTextID();
+  const identity = requestTextPolicy;
   const abort = callBodiesAbort ||= new AbortController();
   const pending = { busy: true };
   callBodies.set(id, pending);
   api(`gateway/call?id=${encodeURIComponent(c.id)}`, undefined, undefined, abort.signal)
     .then((body) => {
-      if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextID())
-        callBodies.set(id, (prefs?.requestTextHidden || prefs?.hideRequestText) ? { hidden: true, headers: body.headers } : body);
+      if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextPolicy)
+        callBodies.set(id, requestTextPolicy.hidden ? { hidden: true, headers: body.headers } : body);
     })
     .catch((e) => {
-      if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextID())
+      if (!abort.signal.aborted && callBodies.get(id) === pending && identity === requestTextPolicy)
         callBodies.set(id, { error: t(e.message) });
     })
     .finally(() => {
@@ -946,7 +945,7 @@ function capHeldSaid(h, who) {
 
 function renderActivity() {
   const g = providers.gateway;
-  if (requestTextID() !== hidRead) { hidRead = requestTextID(); callBodiesAbort?.abort(); callBodiesAbort = null; callBodies.clear(); }
+  if (requestTextPolicy !== hidRead) { hidRead = requestTextPolicy; callBodiesAbort?.abort(); callBodiesAbort = null; callBodies.clear(); }
   // what calls left the ring keep, they let go of
   const ids = new Set(g.calls.map(callRow));
   for (const id of callBodies.keys()) if (!ids.has(id)) callBodies.delete(id);

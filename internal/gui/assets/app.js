@@ -19875,12 +19875,24 @@ function renderFonts(s) {
   window.drawFallbackFont?.(current); // General › Advanced, generalmore.js
 }
 
+// A state refresh sees the current gateway mode even on a page which
+// never loads Settings. Give all readers the same identity, changed
+// before they discard their cached bodies and pending reads.
+let requestTextPolicy = { hidden: true };
+function publishRequestText(s) {
+  const hidden = !!(s.hideRequestText || s.requestTextHidden || gatewayMode && !s.showRequestText);
+  const generation = s.requestTextGeneration;
+  if (hidden === requestTextPolicy.hidden && generation === requestTextPolicy.generation) return;
+  requestTextPolicy = { hidden, generation };
+  dispatchEvent(new Event("request-text"));
+}
+
 // applyPrefs paints and speaks as the saved settings say, costs at the
 // exchange rate given (rate, /api/state's fx) or the settings' own. A
 // ?theme= or ?locale= in the URL wins, so a forced look stays forced.
 function applyPrefs(s, rate) {
-  dispatchEvent(new Event("request-text"));
   s = s || {};
+  publishRequestText(s);
   if (!prefsBusy) window.desktopFonts?.apply(s);
   const root = document.documentElement;
   if (!params.get("theme")) {
@@ -20250,8 +20262,8 @@ function modDraw(name, load, f, e = () => {}) {
   return p;
 }
 function renderSettings() {
-  dispatchEvent(new Event("request-text"));
   const s = prefs;
+  publishRequestText(s);
   const keep = prefsKeep(s);
   prefsBase = keep;
   renderFonts(s);
@@ -21653,6 +21665,10 @@ const MASK_BY = { rule: "Rules", yours: "Your rules", word: "Your words", model:
 const SHIELD = "M8 1.8 13 3.6v4.1c0 3-2.1 5.4-5 6.5-2.9-1.1-5-3.5-5-6.5V3.6Z";
 let maskSum = null;          // the summary Insights › Masking read last: its kinds' colours
 const maskValues = new Map(); // placeholder → what it stood for, as this magpie told it
+addEventListener("request-text", () => {
+  maskValues.clear();
+  maskTipOff();
+});
 const maskKindName = (k) => MASK_KINDS[k] ? t(MASK_KINDS[k]) : k;
 const maskByName = (b) => MASK_BY[b] ? t(MASK_BY[b]) : b;
 // a kind's colour is its place in the summary's ranking, so the bar, the
@@ -21678,9 +21694,11 @@ function maskDot(k) {
 // longer knows. A value it doesn't know isn't kept as such: the same value
 // masked again after a restart is known again.
 function maskValue(p) {
+  const policy = requestTextPolicy;
+  if (policy.hidden) return Promise.resolve(null);
   if (maskValues.has(p)) return Promise.resolve(maskValues.get(p));
   return api("masking/value?p=" + encodeURIComponent(p)).then((r) => {
-    if (typeof r?.value !== "string") return null;
+    if (policy !== requestTextPolicy || typeof r?.value !== "string") return null;
     maskValues.set(p, r.value);
     return r.value;
   }).catch(() => null);

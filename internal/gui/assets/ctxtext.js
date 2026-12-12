@@ -4,10 +4,9 @@
 // body has left memory is read from the request archive, when it kept one,
 // and the reply beside it (wangbinyq on Discord).
 const TEXT_STEP = 20000, ITEM_STEP = 100;
-const identity = () => prefs ? [!!(prefs.requestTextHidden || prefs.hideRequestText), prefs.requestTextGeneration].join("|") : null;
 let activeText;
 addEventListener("request-text", () => {
-  if (activeText && activeText.editor === confirmAsk && activeText.identity !== identity()) closeConfirmAsk();
+  if (activeText && activeText.editor === confirmAsk && activeText.identity !== requestTextPolicy) closeConfirmAsk();
   if (activeText?.editor !== confirmAsk) activeText = null;
 });
 
@@ -24,13 +23,13 @@ const ROLE_NAMES = {
 };
 // read: /api/context/<what>; a 404 is {archive: why}, why it is gone
 async function read(what, q) {
-  const before = identity();
+  const before = requestTextPolicy;
   // fetched, not api(): the text isn't looked through for accounts
   const res = await fetch("api/context/" + what + "?" + new URLSearchParams(q));
   if (res.status === 404) return { gone: (await res.json().catch(() => ({}))).archive || "off" };
   if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
   const result = await res.json();
-  return before !== identity() || (prefs?.requestTextHidden || prefs?.hideRequestText) ? { gone: "hidden" } : result;
+  return before !== requestTextPolicy || requestTextPolicy.hidden ? { gone: "hidden" } : result;
 }
 const GONE = {
   off: "This request's text is no longer kept: magpie keeps the text of the last {n} requests, in memory only, while it runs.",
@@ -160,7 +159,7 @@ export async function open(kit, route, kind, pick) {
   bar.append(reply, el("span", "grow"), close);
   ed.append(head, body, bar);
   confirmAsk = ed;
-  activeText = { editor: ed, identity: identity() };
+  activeText = { editor: ed, identity: requestTextPolicy };
   openModal(ed);
   $("#modal").classList.add("lib");
   let list;

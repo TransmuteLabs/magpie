@@ -46,10 +46,10 @@ function serve(lang, seen) {
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data, status = 200) => route.fulfill({ json: data, status });
-    const hidden = !!cur.requestTextHidden;
+    const hidden = !!cur.requestTextHidden || !!seen.autoGateway;
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents: [{ id: "codex", name: "Codex", path: "/test/config.toml", fields: [] }], profiles: [], settings: cur, fx: cur.fx });
+    if (url.pathname === "/api/state") return json({ agents: [{ id: "codex", name: "Codex", path: "/test/config.toml", fields: [] }], profiles: [], settings: cur, fx: cur.fx, gatewayMode: !!seen.autoGateway });
     if (url.pathname === "/api/settings") {
       if (req.method() === "POST") {
         const b = req.postDataJSON();
@@ -121,10 +121,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         }
         await browser.close();
       });
-      const tap = async (loc) => {
+      const tap = async (loc, response) => {
         await reach(page, loc);
         const [x, y] = await loc.evaluate((e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+        const pending = response && page.waitForResponse(response);
         await page.mouse.click(x, y);
+        await pending;
       };
 
       // shown, as before: the Routing page's request opens to its bodies
@@ -152,9 +154,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(await look(row), clean);
       if (lang === "en") {
         seen.rejectSave = true;
-        const rejected = page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.status() === 409);
-        await tap(opts.nth(0));
-        await rejected;
+        await tap(opts.nth(0), (r) => r.url().endsWith("/api/settings") && r.status() === 409);
         await page.waitForFunction(() => document.querySelector("#hideRequestTextRow .opt.on")?.textContent === t("On"));
       }
       await tap(opts.nth(0));
@@ -204,3 +204,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
   }
 }
+
+test("refreshing a tab drops visible bodies when automatic gateway mode starts", async (t) => {
+  const browser = await chromium.launch({ channel: "chromium" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  const seen = { saves: [], calls: [], texts: [], archive: [] };
+  await page.route("**/*", serve("en", seen));
+  await page.goto("http://magpie.test/?view=gateway");
+  const item = page.locator("#activity .call-item").first();
+  await item.locator(".call").click();
+  await item.locator(".call-body").first().waitFor();
+  assert.match(await item.innerText(), /REQ-101/);
+  seen.autoGateway = true;
+  await page.evaluate(() => load(true));
+  await item.locator(".call-hidden").waitFor({ timeout: 5000 });
+  assert.doesNotMatch(await item.innerText(), /REQ-101|RES-101/);
+  assert.equal(seen.saves.length, 0);
+});

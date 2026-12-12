@@ -254,10 +254,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       window.__holdKind = "";
       window.__held = [];
       window.fetch = (url, options = {}) => {
-        const s = String(url);
-        if ((window.__holdKind === "call" && s.startsWith("/api/gateway/call?")) ||
-            (window.__holdKind === "archive" && s.startsWith("/api/archive?"))) {
-          const rec = { url: s, hasSignal: !!options.signal, aborted: false };
+        const endpoint = new URL(url, document.baseURI);
+        if ((window.__holdKind === "call" && endpoint.pathname === "/api/gateway/call") ||
+            (window.__holdKind === "archive" && endpoint.pathname === "/api/archive")) {
+          const rec = { url: endpoint.href, hasSignal: !!options.signal, aborted: false };
           window.__held.push(rec);
           return new Promise((resolve, reject) => {
             if (options.signal) {

@@ -485,6 +485,24 @@ function maskNarrow(change) {
   return maskFetch();
 }
 let maskSeq = 0;
+addEventListener("request-text", () => {
+  if (!maskL.read && !maskL.busy && !maskO) return;
+  // A tray link can open a record before the first settings read returns.
+  const reopen = !requestTextPolicy.hidden && maskO?.key;
+  maskSeq++;
+  clearTimeout(maskQTimer);
+  if (maskQField) maskQField.value = "";
+  Object.assign(maskL, { q: "", records: [], more: false, busy: false, read: false, error: "", unknown: false });
+  if (maskO) {
+    if (agentMenu?.anchor.closest("#maskOne")) closeAgentMenu();
+    maskOneClose();
+  }
+  $("#maskList")?.replaceChildren();
+  if (view === "masking") {
+    maskFetch();
+    if (reopen) maskOneOpen(reopen);
+  }
+});
 function maskFetch(more) {
   const seq = ++maskSeq;
   maskL.busy = true;
@@ -760,6 +778,7 @@ function maskOneOpen(key, r) {
       // a read that failed (not magpie's 404 for a body it no longer
       // holds) is said as such, never as a restart (#4045)
       const vals = ps.length ? api("masking/values", { ps }).then((x) => {
+        if (maskO !== o || requestTextPolicy.hidden) return;
         for (const [p, v] of Object.entries(x?.values || {})) { o.vals.set(p, v); maskValues.set(p, v); }
       }).catch(() => { o.unread = true; }) : null;
       const sent = api("masking/sent?key=" + key).then((x) => (typeof x?.body === "string" ? x.body : null), (e) => {

@@ -189,6 +189,29 @@ async function stillClick(page, loc) {
 // of a core and ~0.5W; in WebKit 180 wakeups a second. SMIL's clock is
 // moved on and each CSS animation's end is read, so nothing waits.
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: hiding request text revokes a masking preview and a delayed lookup`, async (t) => {
+    const { browser, page, errors } = await open(engine, "en", 1100, summary, "?view=masking&key=" + K2);
+    t.after(() => browser.close());
+    await page.locator("#maskOne .msk-msg").first().waitFor();
+    assert.equal(await page.evaluate((key) => maskValues.get(key), KEY), SECRET);
+    const state = await page.evaluate(async (key) => {
+      const send = window.fetch;
+      let respond;
+      const pending = new Promise((resolve) => { respond = resolve; });
+      window.fetch = (url, options) => new URL(url, document.baseURI).pathname === "/api/masking/value"
+        ? pending : send(url, options);
+      const lookup = maskValue(key);
+      publishRequestText({ hideRequestText: true, requestTextGeneration: 42 });
+      respond(Response.json({ value: "late" }));
+      const result = await lookup;
+      window.fetch = send;
+      return { result, cached: maskValues.size, open: !document.querySelector("#maskOne").hidden };
+    }, NAME);
+    assert.deepEqual(state, { result: null, cached: 0, open: false });
+    assert.equal((await page.locator("#maskOne").textContent()).length, 0);
+    assert.deepEqual(errors, []);
+  });
+
   for (const width of [1100, 640]) {
     test(`${engine} ${width}px: the masking page's motion ends`, async (t) => {
       const { browser, page, errors } = await open(engine, "en", width, summary, "", { motion: true });
