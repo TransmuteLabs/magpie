@@ -45,7 +45,7 @@ var Keys = []string{
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
-	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "requestPolicy", "gatewayBudgetPolicy",
+	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter", "requestPolicy", "gatewayBudgetPolicy",
 	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "groupDraft",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
@@ -204,6 +204,10 @@ func merge(body []byte, cur settings.Settings, web bool, requestTextSent *bool) 
 	}
 	if _, sent := fields["gatewayBudgetPolicy"]; !sent {
 		in.GatewayBudgetPolicy = cur.GatewayBudgetPolicy
+	}
+	// nor how long a held stream waits before its 200 (#1421)
+	if _, sent := fields["keepHeldAfter"]; !sent {
+		in.KeepHeldAfter = cur.KeepHeldAfter
 	}
 	// nor whether updates download by themselves (#2296)
 	if _, sent := fields["noAutoDownload"]; !sent {

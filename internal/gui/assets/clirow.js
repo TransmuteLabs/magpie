@@ -1,9 +1,11 @@
-// Settings' Command line (PAMI on Discord): whether `magpie` in a terminal
-// opened now runs this app, in each shell, and a button that puts it there
-// — a link in a folder already on PATH, on Windows the app's folder first
+// Settings › About › Command line (PAMI on Discord): whether `magpie` in
+// a terminal opened now runs this app, in each shell, and a button that
+// puts it there — a link in a folder already on PATH, on Windows the app's
+// folder first. app.js imports this when Settings draws the row
+// (renderCLI), so it weighs nothing on the core.
 let cliView = null, cliAt = 0, cliAsk = null;
 const exeName = (p) => String(p || "").split(/[\\/]/).pop();
-window.renderCLI = function (r) {
+window.renderCLI = function renderCLI(r) {
   r.classList.add("cli-row");
   const sub = r.querySelector(".sub");
   const shells = el("div", "cli-shells");

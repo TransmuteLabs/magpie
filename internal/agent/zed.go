@@ -13,14 +13,21 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtinzed "github.com/yetone/magpie/internal/extension/builtin/zed"
+	"github.com/yetone/magpie/internal/settings"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 const zedProvider = builtinzed.ProviderPath
 const zedModel = builtinzed.ModelPath
 
-// Zed stores API keys in the OS credential store, keyed by the API URL.
-var zedCredential = saveZedCredential
+// Zed stores API keys in the OS credential store, keyed by the API URL:
+// none is written while MAGPIE_NO_KEYCHAIN is set (settings.KeychainOff).
+var zedCredential = func(url string) error {
+	if settings.KeychainOff() {
+		return fmt.Errorf("MAGPIE_NO_KEYCHAIN is set: magpie leaves the system keychain alone, and Zed keeps its key there")
+	}
+	return saveZedCredential(url)
+}
 
 // Zed uses ~/.config on macOS, XDG on Linux and Roaming AppData on Windows.
 func zed(home, cfg string) *Agent {

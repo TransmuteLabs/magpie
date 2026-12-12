@@ -78,7 +78,9 @@ is permitted.
   long sleep. An eligible sibling is tried immediately in the existing order;
   if none is eligible, the caller receives a finite refusal with known timing.
 - A wait also requires remaining same-account retries, elapsed time and caller
-  deadline. It is cancellable. Reservations are consumed once, not refunded on
+  deadline. A provider with `RetryInPlaceOff` skips the SDK final-refusal wait
+  before reservation. An eligible sibling can still use the shared budget.
+  The wait is cancellable. Reservations are consumed once, not refunded on
   cancellation and not charged again at the resulting dispatch.
   When only the wait cannot fit, a read-only check of the same budget permits
   an immediate eligible sibling under its own provider and model limits. The

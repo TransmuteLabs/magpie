@@ -48,6 +48,33 @@ func TestFinalRetrySettingsOnlyNarrowSharedWait(t *testing.T) {
 	}
 }
 
+func TestRetryInPlaceOffSkipsSDKFinalWait(t *testing.T) {
+	for _, hasNext := range []bool{false, true} {
+		limit := 1
+		ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{MaxTotalRetries: &limit}})
+		selected := candidateOf(provider.Provider{ID: "fixture", RetryInPlaceOff: true}, "free")
+		refusal := &requestpolicy.Refusal{
+			Classification: requestpolicy.Classification{Class: requestpolicy.Rate, Scope: "model", Rule: "fixture.free"},
+			NoEffect:       true,
+			Status:         http.StatusTooManyRequests,
+			NextAllowed:    time.Now().Add(time.Second),
+		}
+		waited := false
+		decision := resolveFinalPolicy(ctx, selected, refusal, hasNext, func(context.Context, time.Duration) error {
+			waited = true
+			return nil
+		})
+		want := requestpolicy.ActionTerminal
+		if hasNext {
+			want = requestpolicy.ActionNext
+		}
+		total, _ := requestpolicy.FromContext(ctx).Counts(selected.p.ID)
+		if decision.Action != want || waited || decision.Retry || total != 0 || decision.Delay != 0 || decision.NextAllowed.IsZero() {
+			t.Errorf("hasNext=%v: decision=%+v waited=%v total=%d", hasNext, decision, waited, total)
+		}
+	}
+}
+
 func TestSharedPolicyGatewayDisable(t *testing.T) {
 	fresh(t)
 	s := settings.Load()

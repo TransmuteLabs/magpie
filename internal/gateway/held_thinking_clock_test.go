@@ -156,6 +156,36 @@ func TestHeldOnClockDoesNotKeepAliveBeforeWatchGate(t *testing.T) {
 	}
 }
 
+func TestHeldNeverStillStopsSilentProvider(t *testing.T) {
+	previous := watchEvery
+	watchEvery = 5 * time.Millisecond
+	t.Cleanup(func() { watchEvery = previous })
+
+	rec := httptest.NewRecorder()
+	h := newHoldWriter(rec, true)
+	h.streams = true
+	h.keepAfter = heldNever
+	h.alive = &keptAlive{proto: provider.Responses, streams: true}
+	h.heard = time.Now().Add(-translatedQuietLongest - time.Second)
+	stopped := make(chan struct{})
+	h.stop = func() { close(stopped) }
+	end := h.watch()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		end()
+		t.Fatal("disabling early keepalives disabled the provider silence timeout")
+	}
+	end()
+	if h.stuck == "" || h.alive.sent || rec.Flushed || rec.Body.Len() > 0 {
+		t.Fatalf("unexpected timeout: stuck=%q sent=%v body=%q", h.stuck, h.alive.sent, rec.Body.String())
+	}
+	h.failStuck()
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("silent provider returned %d", rec.Code)
+	}
+}
+
 // When a held stream's limit expires on the same tick that keepQuiet is due,
 // onClock releases the held stream with its vendor headers before keepQuiet
 // can commit a notes-only 200 and prepend a keepalive comment.

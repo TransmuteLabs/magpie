@@ -407,11 +407,13 @@ func resolveFinalRoute(ctx context.Context, selected candidate, refusal *request
 	} else {
 		again := budget.Attempts(ctx, selected.p.ID)
 		decision = budget.Disposition(policy, refusal.Facts(time.Now()), refusal.Classification, requestpolicy.Safety{NoEffect: refusal.NoEffect}, again)
-		if limits := refusal.FinalRetrySettings; limits != nil && decision.Action == requestpolicy.ActionWait {
+		if limits := refusal.FinalRetrySettings; decision.Action == requestpolicy.ActionWait {
 			switch {
-			case limits.Count >= 0 && again >= limits.Count:
+			case selected.p.RetryInPlaceOff:
+				decision.Retry, decision.Action, decision.Reason = false, requestpolicy.ActionNext, "retry-in-place-off"
+			case limits != nil && limits.Count >= 0 && again >= limits.Count:
 				decision.Retry, decision.Action, decision.Reason = false, requestpolicy.ActionNext, "plugin-attempt-limit"
-			case limits.WaitMS >= 0 && decision.Delay > time.Duration(limits.WaitMS)*time.Millisecond:
+			case limits != nil && limits.WaitMS >= 0 && decision.Delay > time.Duration(limits.WaitMS)*time.Millisecond:
 				decision.Retry, decision.Action, decision.Reason = false, requestpolicy.ActionNext, "plugin-wait-limit"
 			}
 		}
@@ -446,6 +448,11 @@ func resolveFinalRoute(ctx context.Context, selected candidate, refusal *request
 	if decision.Action == requestpolicy.ActionNext && !routes.next {
 		decision.Action = requestpolicy.ActionTerminal
 		decision.Reason = noEligiblePolicyAccount
+	}
+	// The trace records a retry only after a completed wait. NextAllowed
+	// independently carries the vendor's reset time for Retry-After.
+	if decision.Action != requestpolicy.ActionWait {
+		decision.Delay = 0
 	}
 	total, providerCount := budget.Counts(selected.p.ID)
 	log.Printf("request policy final: step=%q action=%q provider=%q account=%q generation=%d operation=%q model=%q class=%q scope=%q rule=%q nextAllowedAt=%q reason=%q totalRetries=%d providerRetries=%d", refusal.Step, decision.Action, selected.p.ID, refusal.Account, refusal.Generation, refusal.Operation, selected.model, decision.Class, decision.Scope, decision.Rule, formatPolicyTime(decision.NextAllowed), decision.Reason, total, providerCount)
