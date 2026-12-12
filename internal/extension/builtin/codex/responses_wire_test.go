@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// The encoder's coders and their histories live as long as the process, so
-// how many it keeps is set by magpie, not by the machine's cores: 28 turns
+// Bound the encoder's memory while turns are active. Previously 28 turns
 // of 1 MiB at once on 16 cores held ~96 MB with the library's default of a
 // coder per core.
 func TestCodexZstdHoldsLittle(t *testing.T) {

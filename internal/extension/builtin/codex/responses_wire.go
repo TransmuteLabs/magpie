@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/zstdidle"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -61,10 +63,9 @@ func ExecuteResponsesWire(request sdk.ExecuteRequest, encoding string, mode Resp
 }
 
 // The encoder matches Codex CLI's level 3, checksum-free, 2 MiB window.
-// With a coder per core, zstd histories held 74 MiB of a live gateway's
-// heap on a 14-core Mac. Two low-memory coders retain about 9 MiB and keep
-// up with ordinary turns without changing the bytes sent.
-var responsesZstd = newResponsesZstd()
+// Two low-memory coders share concurrent turns. Release their histories
+// a minute after the last turn.
+var responsesZstd = zstdidle.New(time.Minute, newResponsesZstd)
 
 func newResponsesZstd() *zstd.Encoder {
 	z, _ := zstd.NewWriter(nil,
