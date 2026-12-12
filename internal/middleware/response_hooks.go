@@ -27,10 +27,10 @@ func AccountReference(module string, account gwmw.Account) string {
 
 func (run *Run) responseBody(body []byte, status int) []byte {
 	for index, module := range run.set.list {
-		if !module.hasResp {
+		if !module.hasResp || run.out[index] {
 			continue
 		}
-		out, err := run.apply(index, module.onResp, requestLimit, body, &status)
+		out, err := run.apply(index, module.onResp, responseLimit, body, &status)
 		switch {
 		case errors.Is(err, errDropped):
 			module.fail("onResponse", errors.New("returned null; a whole reply can't be dropped"))
@@ -46,7 +46,7 @@ func (run *Run) responseBody(body []byte, status int) []byte {
 func (run *Run) eventData(name string, data []byte) ([]byte, bool) {
 	changed := false
 	for index, module := range run.set.list {
-		if !module.hasEv || module.events != nil && !module.events[name] {
+		if !module.hasEv || module.events != nil && !module.events[name] || run.out[index] {
 			continue
 		}
 		out, err := run.apply(index, module.onEv, eventLimit, data, nil)

@@ -96,6 +96,39 @@ export function onEvent(ev) { ev.seen = true; return ev; }`)
 	}
 }
 
+func TestWholeResponseUsesItsLimitAndSkipsTimedOutModule(t *testing.T) {
+	e := file(t, `
+export function onRequest(body) { if (body.spin) for (;;) {} }
+export function onResponse(body) {
+  const end = Date.now() + 300;
+  while (Date.now() < end) {}
+  body.changed = true;
+  return body;
+}`)
+	use(t, e)
+	req, resp := requestLimit, responseLimit
+	t.Cleanup(func() { requestLimit, responseLimit = req, resp })
+	responseLimit = 50 * time.Millisecond
+	for _, spin := range []bool{true, false} {
+		r := Begin(info())
+		requestLimit = 50 * time.Millisecond
+		r.Request(fmt.Appendf(nil, `{"spin":%t}`, spin))
+		requestLimit = req
+		rec := httptest.NewRecorder()
+		w, done := r.Wrap(rec)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{}`))
+		done()
+		r.End()
+		if got := rec.Body.String(); got != `{}` {
+			t.Errorf("spin=%v, response after timeout: %s", spin, got)
+		}
+	}
+	if st := States()[e.Spec]; st.Calls != 3 || st.Failures != 2 {
+		t.Fatalf("state %+v", st)
+	}
+}
+
 // An onEvent stuck on every event is cut once a stream: the other events
 // go on as they came, without waiting for the limit each.
 func TestStuckOnEventCutOnce(t *testing.T) {
