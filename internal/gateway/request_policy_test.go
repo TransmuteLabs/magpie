@@ -13,6 +13,23 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+func TestBodyArrivalTimeoutHonorsRetryLimits(t *testing.T) {
+	for _, limit := range []int{0, 1, 5} {
+		ctx := requestpolicy.WithConfig(t.Context(), &requestpolicy.Config{Defaults: requestpolicy.Options{MaxRetries: &limit}})
+		selected := candidateOf(provider.Provider{ID: "upload"}, "m")
+		for attempt := 0; attempt <= lastRetries; attempt++ {
+			_, retry := passingForCandidate(ctx, selected, 400, nil, []byte(bodyArrivalError), attempt)
+			if retry != (attempt < min(limit, lastRetries)) {
+				t.Errorf("limit %d, attempt %d: retry %v", limit, attempt, retry)
+			}
+		}
+		selected.p.RetryInPlaceOff = true
+		if _, retry := passingForCandidate(ctx, selected, 400, nil, []byte(bodyArrivalError), 0); retry {
+			t.Error("retry in place is disabled")
+		}
+	}
+}
+
 func TestFinalRetrySettingsOnlyNarrowSharedWait(t *testing.T) {
 	for _, scenario := range []struct {
 		name   string

@@ -203,6 +203,11 @@ func passingForResponse(ctx context.Context, providerID string, status int, head
 	switch {
 	case qwenBusy:
 		classification.Class, classification.Scope, classification.Rule, safe = requestpolicy.Rate, "account", "gateway.qwen-plan-busy", true
+	case bodyArrivalTimeout(status, body):
+		if again >= lastRetries {
+			return 0, false
+		}
+		classification.Class, classification.Rule, safe = requestpolicy.Outage, "gateway.body-arrival-timeout", true
 	case busyStatus(status):
 		if restrictedSaid(status, body) {
 			return 0, false
