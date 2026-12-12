@@ -122,6 +122,19 @@
 
   const bridge = import("./extensionwindows.js");
 
+  // A legacy page can navigate to a service that refuses the desktop
+  // window after hello. Only the server can read that service's policy.
+  async function framedCheck(p) {
+    if (p.context || p.entry.ref || p.entry.service) return;
+    const frame = p.frame;
+    let result;
+    try { result = await api("plugin-pages/framed", { spec: p.entry.spec }, undefined, p.abort.signal); } catch { return; }
+    if (!result?.refused || p.frame !== frame || !frame?.isConnected) return;
+    const why = t("{name}'s page can't be shown in magpie's window: its local service allows only other windows to frame it ({policy}). Update the plugin; if it is up to date, tell its author.", { name: titled(p.entry), policy: result.refused });
+    dispose(p);
+    broke(p.entry.key, why);
+  }
+
   addEventListener("message", async (ev) => {
     // only a page's own frame is listened to: another window's message,
     // or one that names a page, is nothing
@@ -156,7 +169,10 @@
       if (p.frame?.contentWindow !== src) return;
       const result = await handler.answerPluginPage(p, m, handler.pluginTheme, titled);
       handler.checkPluginReply(p, m.method, visibilityVersion, result);
-      if (p.frame?.contentWindow === src) post(src, { id: m.id, result });
+      if (p.frame?.contentWindow === src) {
+        post(src, { id: m.id, result });
+        if (m.method === "hello") framedCheck(p);
+      }
     } catch (err) {
       if (p.frame?.contentWindow === src) post(src, { id: m.id, error: String(err?.message || err) });
     }
