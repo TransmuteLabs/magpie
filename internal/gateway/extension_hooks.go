@@ -43,8 +43,8 @@ func applyGatewayHooks(w http.ResponseWriter, r *http.Request, from provider.Pro
 		Stream: streamOf(body), Path: r.URL.Path, Agent: agentOf(r),
 		Session: sessionOf(r.Header), Kind: hookKind(r, agentOf(r)),
 	}
-	if req, err := parse(from, body); err == nil {
-		info.Cwd, info.Query = workDir(req), gatewayQuery(req)
+	if facts := parsedOf(from, body, true, false); facts.ok {
+		info.Cwd, info.Query = facts.cwd, facts.query
 	}
 	var finish []func()
 	accept := func(accepted json.RawMessage, run gatewayHookRun, observe bool) {
@@ -69,7 +69,7 @@ func applyGatewayHooks(w http.ResponseWriter, r *http.Request, from provider.Pro
 		})
 		waited()
 		if run != nil {
-			accept(run.Body, run, true)
+			accept(run.Body, run, !run.Quiet)
 		}
 	}
 	if selection.HasHooks() && r.Context().Err() == nil {

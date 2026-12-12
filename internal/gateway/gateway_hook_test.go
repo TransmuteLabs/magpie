@@ -22,6 +22,32 @@ import (
 	"github.com/yetone/magpie/internal/usage"
 )
 
+func TestLegacyRequestOnlyHookDoesNotCaptureResponse(t *testing.T) {
+	t.Setenv("MAGPIE_BUN", testenv.Bun(t))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Cleanup(plugin.Settle)
+	path := filepath.Join(t.TempDir(), "request.hooks.js")
+	script := `export function onRequest(body, ctx) { body.messages[0].content = "seen: " + ctx.query; return body }`
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugin.Add(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"model":"fake/m1","messages":[{"role":"user","content":"hello"}]}`
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	recorder := httptest.NewRecorder()
+	writer, accepted, finish := New().gatewayHooks(recorder, request, provider.Chat, []byte(body))
+	defer finish()
+	if !strings.Contains(string(accepted), "seen: hello") {
+		t.Fatalf("request hook did not receive the query: %s", accepted)
+	}
+	if writer != recorder {
+		t.Error("a request-only legacy hook captured the response")
+	}
+}
+
 func TestAsyncGatewayResponseDoesNotHoldStream(t *testing.T) {
 	t.Setenv("MAGPIE_BUN", testenv.Bun(t))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

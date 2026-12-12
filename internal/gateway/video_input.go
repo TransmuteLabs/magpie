@@ -118,8 +118,8 @@ func hasCurrentVideo(from provider.Protocol, body []byte) bool {
 }
 
 func currentVideoBody(from provider.Protocol, body []byte) bool {
-	req, err := parse(from, body)
-	return err == nil && currentVideo(req)
+	facts := parsedOf(from, body, false, false)
+	return facts.ok && facts.video
 }
 
 // mayHoldVideo only checks for shapes the parser can read as video. Files

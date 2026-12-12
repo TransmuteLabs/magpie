@@ -214,9 +214,11 @@ collector and renderer the gateway translates with (a Responses stream's
 client output. `ctx.request` contains the accepted request, `ctx.success` reports
 completion, and the same per-hook `ctx.state` links recall with capture.
 
-The SDK gateway captures the reply only when an admitted hook observes it.
-A request-only SDK hook retains the accepted request through the call and
-releases its lease on completion. See `TestSDKRequestOnlyHookDoesNotCaptureResponse`.
+The gateway captures the reply only when an admitted legacy or SDK hook
+observes it. Request-only hooks retain the accepted request through the
+call and release their runtime on completion. See
+`TestLegacyRequestOnlyHookDoesNotCaptureResponse` and
+`TestSDKRequestOnlyHookDoesNotCaptureResponse`.
 
 Notification is fire-and-forget, with a fresh timeout signal independent of the
 finished HTTP request. It never waits for an observer's network operation before
