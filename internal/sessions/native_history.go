@@ -46,6 +46,7 @@ func nativeHistoryReaders(zcode func() []file) []nativeHistoryReader {
 		{agent: "agy", read: agyFiles},
 		{agent: "antigravity", read: antigravityFiles},
 		{agent: "devin", read: devinFiles},
+		{agent: "minimax-code", read: minimaxFiles},
 	}
 }
 

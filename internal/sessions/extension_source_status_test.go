@@ -38,17 +38,13 @@ func TestSourceStatusReportsMalformedBindingsWhilePreparing(t *testing.T) {
 	}
 }
 
-func TestSourceCallsOnlyAgentsKeepTheirOrdinaryReaders(t *testing.T) {
+func TestNativeHistoryAndCallReadersAgreeOnOwnership(t *testing.T) {
 	t.Run("devin", func(t *testing.T) {
 		devinSetup(t)
 		if len(devinCalls(t)) != 7 {
 			t.Fatal("native Devin call fixture is missing")
 		}
-		if slices.ContainsFunc(allFiles(), func(item file) bool { return item.agent == "devin" }) ||
-			slices.ContainsFunc(List(0), func(item Session) bool { return item.Agent == "devin" }) ||
-			nativeSourceOwner("devin") {
-			t.Fatal("call-only Devin acquired ordinary session ownership")
-		}
+		requireNativeHistoryFixture(t, "devin")
 	})
 	t.Run("minimax-code", func(t *testing.T) {
 		claude, _ := setup(t)
@@ -56,10 +52,17 @@ func TestSourceCallsOnlyAgentsKeepTheirOrdinaryReaders(t *testing.T) {
 		if !slices.ContainsFunc(Calls(time.Time{}), func(item Call) bool { return item.Agent == "minimax-code" }) {
 			t.Fatal("native MiniMax call fixture is missing")
 		}
-		if slices.ContainsFunc(allFiles(), func(item file) bool { return item.agent == "minimax-code" }) ||
-			slices.ContainsFunc(List(0), func(item Session) bool { return item.Agent == "minimax-code" }) ||
-			nativeSourceOwner("minimax-code") {
-			t.Fatal("call-only MiniMax acquired ordinary session ownership")
-		}
+		requireNativeHistoryFixture(t, "minimax-code")
 	})
+}
+
+func requireNativeHistoryFixture(t *testing.T, agent string) {
+	t.Helper()
+	if !slices.ContainsFunc(allFiles(), func(item file) bool { return item.agent == agent }) ||
+		!slices.ContainsFunc(List(0), func(item Session) bool { return item.Agent == agent }) {
+		t.Fatalf("missing ordinary %s history", agent)
+	}
+	if !nativeSourceOwner(agent) {
+		t.Fatalf("%s history can be claimed without an explicit binding", agent)
+	}
 }

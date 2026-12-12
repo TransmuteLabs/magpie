@@ -1041,7 +1041,11 @@ connected, neither the agent nor its sessions showed;
 [`minimax.go`](../../internal/sessions/minimax.go)) are its desktop app's
 and its CLI's, which run the same runtime on one data folder
 (`MiniMaxDir`): each `v2/sessions/<yyyy>/<mm>/<dd>/<time>-session_<base64
-id>/messages.jsonl`, the folder Usage reads its calls from. A compaction
+id>/messages.jsonl`, the folder Usage reads its calls from. The
+`minimax-code` history reader is registered in `nativeHistoryReaders`.
+History consent and an explicit extension binding govern enumeration
+just as for Devin (`TestNativeHistoryReadConsentPrecedesEnumeration`,
+`TestNativeHistoryDelegationGuardsEveryRegisteredReader`). A compaction
 saves the history it replaces whole as
 `snapshots/g<generation>--<compaction id>.jsonl` and starts
 `messages.jsonl` again at the summary, so a session is read whole, its

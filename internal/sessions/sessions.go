@@ -1218,8 +1218,7 @@ func allFilesContext(ctx context.Context, kept *filesKept, zcode func() []file) 
 		filesHook()
 	}
 	fullPasses.Add(1)
-	readers := append(nativeHistoryReaders(zcode), nativeHistoryReader{agent: "minimax-code", read: minimaxFiles})
-	lists, err := nativeHistoryListsContext(ctx, sourceView.Load(), readers, func(agents ...string) []file {
+	lists, err := nativeHistoryListsContext(ctx, sourceView.Load(), nativeHistoryReaders(zcode), func(agents ...string) []file {
 		return agyFold(wslFiles(agents...))
 	})
 	if err != nil {

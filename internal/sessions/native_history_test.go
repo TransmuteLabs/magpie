@@ -75,10 +75,12 @@ func TestNativeHistoryReadConsentPrecedesEnumeration(t *testing.T) {
 			t.Fatal("registered history reader escaped delegation", owner)
 		}
 	}
-	if !nativeSourceOwner("devin") {
-		t.Fatal("Devin's transcript reader escaped history delegation")
+	for _, agent := range []string{"devin", "minimax-code"} {
+		if !nativeSourceOwner(agent) {
+			t.Fatalf("%s transcript reader escaped history delegation", agent)
+		}
 	}
-	if nativeSourceOwner("minimax-code") {
+	if nativeSourceOwner("gemini") {
 		t.Fatal("call-only readers acquired history ownership")
 	}
 	previous := OwnOff.Load()
@@ -88,6 +90,7 @@ func TestNativeHistoryReadConsentPrecedesEnumeration(t *testing.T) {
 	calls := 0
 	readers := []nativeHistoryReader{
 		{agent: "pi", read: func() []file { calls++; return nil }},
+		{agent: "minimax-code", read: func() []file { calls++; return nil }},
 		{wsl: []string{"pi", "codex"}},
 	}
 	lists := nativeHistoryLists(nil, readers, func(...string) []file { calls++; return nil })

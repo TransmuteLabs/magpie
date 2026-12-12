@@ -54,7 +54,7 @@ var skillsCounted = map[string]struct {
 	"cursor":       {none: "selected skills live in selectedContext; needs a signed-in Cursor for a real session"},
 	"agy":          {none: "skill_lookup's keys are not known from a real session"},
 	"antigravity":  {none: "its steps' payloads are encrypted at rest; only the usage in steps.metadata is read"},
-	"minimax-code": {none: "calls only: no Sessions summaries"},
+	"minimax-code": {none: "minimaxCount records tool names without the arguments that identify a skill"},
 	"devin":        {none: "tools are counted by name; how a skill reaches Devin CLI was not seen in a real session (testdata/devin has none)"},
 	"gemini":       {none: "calls only: no Sessions summaries"},
 }
