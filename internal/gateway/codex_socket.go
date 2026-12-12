@@ -426,7 +426,9 @@ func codexSocketMessage(req *http.Request) ([]byte, bool) {
 		if body == nil {
 			plain := rc
 			if encoding != "" {
-				if !strings.EqualFold(encoding, "zstd") {
+				switch strings.ToLower(strings.TrimSpace(encoding)) {
+				case "zstd", "gzip", "x-gzip":
+				default:
 					return nil, false
 				}
 				d := &http.Request{Header: http.Header{"Content-Encoding": {encoding}}, Body: rc}
