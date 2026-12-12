@@ -25,12 +25,12 @@ func TestRestoreAppliesHideRequestTextAndKeepsLocalGeneration(t *testing.T) {
 	localGen := got.RequestTextGeneration
 
 	// Restoring a bundle with HideRequestText false shows previews again while preserving local generation.
-	incomingShown := settings.Settings{Theme: "light", HideRequestText: false, RequestTextGeneration: "other-remote"}
+	incomingShown := settings.Settings{Theme: "light", ShowRequestText: true, RequestTextGeneration: "other-remote"}
 	if r, err := Restore(Bundle{Version: 1, Settings: &incomingShown}, Parts{Settings: true}); err != nil || !r.Settings {
 		t.Fatalf("restore shown: %+v, %v", r, err)
 	}
 	got = settings.Load()
-	if got.HideRequestText || got.RequestTextGeneration != localGen {
+	if got.HideRequestText || got.ShowRequestText || got.RequestTextGeneration != localGen {
 		t.Fatalf("restored shown policy lost local generation: %+v (want %q)", got, localGen)
 	}
 

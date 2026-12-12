@@ -2436,6 +2436,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.GatewayKeepDays, s.GatewayKeepMB = cur.GatewayKeepDays, cur.GatewayKeepMB
 	s.SessionReads = cur.SessionReads
 	s.RequestTextGeneration = cur.RequestTextGeneration
+	s.ShowRequestText = cur.ShowRequestText
 	s.UIFont, s.CodeFont, s.FallbackFont = cur.UIFont, cur.CodeFont, cur.FallbackFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
 	s.GPURendering = cur.GPURendering

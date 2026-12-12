@@ -138,11 +138,12 @@ leaves out of every bundle, its keys or not). Launch at
 login is the system's own setting (`internal/autostart`) and the listen
 address is `MAGPIE_ADDR`, so neither is in a bundle.
 
-Request preview visibility (`hideRequestText`) travels with Settings.
-The preview generation belongs to the receiving machine and is excluded
-from sync comparisons. A restore with Settings applies the visibility
-choice. A gateway-keys-only restore or an unrelated settings save preserves
-the current choice.
+The choice to hide request previews (`hideRequestText`) travels with
+Settings. Each machine keeps its own gateway consent (`showRequestText`)
+and preview generation. Sync excludes both from comparisons. A restore
+with Settings can clear `hideRequestText` while a shared gateway still
+requires local consent. A gateway-keys-only restore or an unrelated
+settings save preserves the current choice.
 
 The Usage page's clears (`usageCleared`, see
 [gateway sessions](gateway-sessions.md)) are a preference, not a computer's

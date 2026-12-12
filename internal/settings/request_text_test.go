@@ -74,7 +74,17 @@ func TestHideRequestTextSurvivesStaleOrdinarySave(t *testing.T) {
 	}
 }
 
-func TestKeepOwnPreservesRequestTextGenerationOnly(t *testing.T) {
+func TestKeepOwnPreservesRequestTextConsent(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		from := Settings{ShowRequestText: !local}
+		from.KeepOwn(Settings{ShowRequestText: local})
+		if from.ShowRequestText != local {
+			t.Errorf("KeepOwn changed the local choice of showing request text from %t", local)
+		}
+	}
+}
+
+func TestKeepOwnPreservesRequestTextGeneration(t *testing.T) {
 	from := Settings{HideRequestText: true, RequestTextGeneration: "remote-gen"}
 	from.KeepOwn(Settings{})
 	if !from.HideRequestText {
