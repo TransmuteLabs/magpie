@@ -339,34 +339,28 @@ func wordHitsWithIndex(all, pool []*Memory, text string, words []string, ix *wor
 		return out
 	}
 
-	hitsByDoc := make([][]int, nPool)
-	var buf strings.Builder
+	// Without postings, collect just the query matches in a single scan.
+	offsets := make([]int, nPool+1)
+	var matches []int
+	var scanner wordScanner
 	seenStamp := make([]int, k)
+	stamp := 0
+	onWord := func(word []byte) {
+		if ti, ok := termIdx[string(word)]; ok && seenStamp[ti] != stamp {
+			seenStamp[ti] = stamp
+			df[ti]++
+			matches = append(matches, ti)
+		}
+	}
 	for i, m := range pool {
-		buf.Reset()
-		buf.WriteString(m.Text)
-		if m.Why != "" {
-			buf.WriteByte(' ')
-			buf.WriteString(m.Why)
+		stamp = i + 1
+		scanner.visit(m.Text, onWord)
+		scanner.visit(m.Why, onWord)
+		for _, tag := range m.Tags {
+			scanner.visit(tag, onWord)
 		}
-		for _, tg := range m.Tags {
-			buf.WriteByte(' ')
-			buf.WriteString(tg)
-		}
-		if m.Kind != "" {
-			buf.WriteByte(' ')
-			buf.WriteString(m.Kind)
-		}
-		stamp := i + 1
-		var matchedTerms []int
-		for _, w := range Words(buf.String()) {
-			if ti, ok := termIdx[w]; ok && seenStamp[ti] != stamp {
-				seenStamp[ti] = stamp
-				df[ti]++
-				matchedTerms = append(matchedTerms, ti)
-			}
-		}
-		hitsByDoc[i] = matchedTerms
+		scanner.visit(m.Kind, onWord)
+		offsets[stamp] = len(matches)
 	}
 	idf := make([]float64, k)
 	logNum := float64(nPool + 1)
@@ -377,7 +371,7 @@ func wordHitsWithIndex(all, pool []*Memory, text string, words []string, ix *wor
 	}
 	out := []Hit{}
 	for i, m := range pool {
-		mt := hitsByDoc[i]
+		mt := matches[offsets[i]:offsets[i+1]]
 		if len(mt) == 0 {
 			continue
 		}
