@@ -31,7 +31,8 @@ function fixture(context, enriched = false) {
     renderAgents: () => {}, saidOk: () => {}, statusErr: (error) => { throw error; },
     prefs: copy(settings), state: { settings: copy(settings) },
     fetch: async (url, options) => {
-      const endpoint = url.slice(5).replace(/%23/g, "#"), writing = options.body !== undefined;
+      assert.match(url, /^api\//);
+      const endpoint = url.slice("api/".length).replace(/%23/g, "#"), writing = options.body !== undefined;
       const body = writing ? JSON.parse(options.body) : undefined;
       if (options.signal?.aborted) throw options.signal.reason;
       (writing ? posts : reads).push(writing ? { endpoint, body } : endpoint);

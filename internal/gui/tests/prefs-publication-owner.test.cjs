@@ -36,7 +36,8 @@ function fixture() {
     fontList: [], window: {}, applyFeatures: () => {}, syncView: null,
     status: (message, kind) => notices.push({ message, kind }),
     fetch: async (url, options) => {
-      const endpoint = url.slice("/api/".length);
+      assert.match(url, /^api\//);
+      const endpoint = url.slice("api/".length);
       const body = options.body === undefined ? undefined : JSON.parse(options.body);
       dispatches.push({
         endpoint, ownerReady: vm.runInContext("typeof prefRequests !== 'undefined'", context),
