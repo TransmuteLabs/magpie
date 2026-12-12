@@ -4367,14 +4367,17 @@ async function checkinOf(provider, account) {
   if (!readAuth()[key]) throw new Error("not signed in")
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  let r
-  try {
-    r = (await inScope(provider, key, () => a.checkin(async () => authCopy(key), JSON.parse(JSON.stringify(p))))) ?? {}
-  } catch (e) {
-    if (["expired", "kept", "renewed"].includes(e?.signIn)) send({ event: "signIn", provider, account: key, said: e.signIn })
-    throw e
-  }
-  if (["expired", "kept", "renewed"].includes(r.signIn)) send({ event: "signIn", provider, account: key, said: r.signIn })
+  const r = await inScope(provider, key, async (local) => {
+    let result
+    try {
+      result = (await a.checkin(async () => authCopy(key), JSON.parse(JSON.stringify(p)))) ?? {}
+    } catch (e) {
+      signInNotice(provider, key, e?.signIn, local.saved)
+      throw e
+    }
+    signInNotice(provider, key, result.signIn, local.saved)
+    return result
+  })
   const num = (v) => (typeof v === "number" && isFinite(v) ? Math.max(0, v) : 0)
   // shown to the user as plain text beside the outcome (a captcha's says
   // where to answer it, plugins#2220), so held to an action's 300

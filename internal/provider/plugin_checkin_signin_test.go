@@ -55,7 +55,7 @@ func TestPluginCheckinTellsSignInState(t *testing.T) {
 		credential := credentials[l.acct.Key]
 		users[l.User] = credential
 		if credential == "ck-kept" || credential == "ck-renewed" {
-			notePluginSaid(ctx, pp, plugin.FetchAuth{Account: l.acct.Key}, "expired", 0)
+			notePluginSaid(ctx, pp, fixtureFetchAuth(t, ctx, l.acct.Key), "expired", 0)
 		}
 	}
 	results := CheckInPlugins(ctx, "fakeco")
