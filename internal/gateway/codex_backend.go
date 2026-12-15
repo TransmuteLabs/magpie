@@ -4640,6 +4640,12 @@ func (s *Server) compactConversation(w http.ResponseWriter, r *http.Request, bod
 		}
 		rec.localQuotaRecovery = prev && outcome == nil && rec.localQuotaRecovery
 		if terminalExtensionError(outcome) {
+			// Our own deadline can leave an accepted SDK operation uncertain.
+			// Keep its receipt, but let lateSummary finish the conversation
+			// locally. Returning the conflict would make Codex resend it.
+			if late() && client.Err() == nil {
+				return &recorder{header: http.Header{}, status: 200}, compactResult{}, nil
+			}
 			decisionFailureHeaders(rec.header, outcome)
 			if rec.status < 400 {
 				rec.body.Reset()

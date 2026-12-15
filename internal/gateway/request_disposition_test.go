@@ -1215,6 +1215,61 @@ func TestSDKSideModelsRetainTerminalOutcome(t *testing.T) {
 	})
 }
 
+func TestAcceptedSDKCompactionDeadlineUsesLocalSummary(t *testing.T) {
+	var sends atomic.Int32
+	accepted := make(chan string, 1)
+	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("accepted") == "1" {
+			var input struct{ Operation string }
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+				return
+			}
+			select {
+			case accepted <- input.Operation:
+			default:
+				t.Error("accepted a second summary operation")
+			}
+			<-r.Context().Done()
+			return
+		}
+		sends.Add(1)
+		json.NewEncoder(w).Encode(map[string]any{
+			"waitForCancel": true,
+			"prefix":        "data: {\"choices\":[{\"delta\":{\"content\":\"PARTIAL\"}}]}\n\n",
+		})
+	})
+	withCompactWithin(t, time.Second)
+	server := New()
+	t.Cleanup(server.idle.stop)
+	body := codexCompactOf(id+"/free", "late-sdk")
+	key := compactKey([]byte(body))
+	for range compactFailsMost - 1 {
+		server.compactFails.failed(key, 502, "previous failure")
+	}
+	reply := mediaFixtureCall(server.Front(), http.MethodPost, "/v1/responses", body)
+	if reply.Code != http.StatusOK || sends.Load() != 1 || reply.Header().Get("X-Should-Retry") != "" {
+		t.Fatalf("status %d, sends %d: %s", reply.Code, sends.Load(), reply.Body)
+	}
+	sum := compactedText(t, reply.Body.String())
+	if !strings.Contains(sum, "fix the login bug") || strings.Contains(sum, "PARTIAL") {
+		t.Fatalf("expected local history, got %q", sum)
+	}
+	select {
+	case op := <-accepted:
+		record, err := extensionhost.Default().Store().Operation("fixture.policy", op)
+		if err != nil || record.State != "uncertain" {
+			t.Fatalf("receipt %q, error %v", record.State, err)
+		}
+	default:
+		t.Fatal("operation never reached acceptance")
+	}
+	server.compactFails.failed(key, 502, "next failure")
+	if _, held := server.compactFails.held(key, id+"/free"); held {
+		t.Fatal("local summary did not clear previous failures")
+	}
+}
+
 func TestAcceptedSDKCompactionAndEmbeddingsStopAsCanceled(t *testing.T) {
 	ready := make(chan struct{}, 1)
 	var sends atomic.Int32
