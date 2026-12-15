@@ -109,7 +109,7 @@ func BenchmarkPiDistillTranscript(b *testing.B) {
 			}
 			session := sessions.Session{Agent: "pi", ID: "fixture", Path: file, Transcript: true}
 			discussion, err := transcriptOf(b.Context(), session)
-			text, turns := transcript(discussion)
+			text, turns, _ := upTo(discussion.Parts)
 			if err != nil || text != piDistillConversation || turns != 2 {
 				b.Fatalf("invalid benchmark input: %q, %d, %v", text, turns, err)
 			}

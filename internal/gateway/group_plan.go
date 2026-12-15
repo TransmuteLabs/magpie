@@ -98,13 +98,22 @@ func (s *Server) PlanGroup(ctx context.Context, g provider.Group) GroupPlan {
 	}
 	ms := provider.PreviewMembersOf(g)
 	live, _ := provider.PausedOut(g, ms, "", "", time.Now())
-	memberOf := func(provID, model string) string {
+	// the member a row is of: the one reached through the row's own
+	// groups first, as two groups in the group may each have the model
+	// on accounts of their own (abcd___1 on Discord), else the first
+	memberOf := func(w Weighed) string {
+		first := ""
 		for _, m := range ms {
-			if m.Provider.ID == provID && m.Model == model && len(m.Path) > 0 {
-				return m.Path[0]
+			if m.Provider.ID == w.Provider && m.Model == w.Model && len(m.Path) > 0 {
+				if slices.Equal(m.Groups(), w.Via) {
+					return m.Path[0]
+				}
+				if first == "" {
+					first = m.Path[0]
+				}
 			}
 		}
-		return ""
+		return first
 	}
 	showShares := out.Routing == provider.Weighted
 	if len(live) > 0 {
@@ -120,13 +129,13 @@ func (s *Server) PlanGroup(ctx context.Context, g provider.Group) GroupPlan {
 				showShares = false
 				continue
 			}
-			out.Rows = append(out.Rows, PlanRow{Weighed: pl.order[i], Member: cmp.Or(c.member, memberOf(pl.order[i].Provider, pl.order[i].Model))})
+			out.Rows = append(out.Rows, PlanRow{Weighed: pl.order[i], Member: cmp.Or(c.member, memberOf(pl.order[i]))})
 		}
 		for _, w := range pl.left {
 			if w.Held || preview.hidden[w.ID] {
 				continue
 			}
-			out.Out = append(out.Out, PlanRow{Weighed: w, Member: memberOf(w.Provider, w.Model)})
+			out.Out = append(out.Out, PlanRow{Weighed: w, Member: memberOf(w)})
 		}
 	}
 	if preview.routing.UsesPlugin() {

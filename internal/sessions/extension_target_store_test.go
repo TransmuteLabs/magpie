@@ -453,6 +453,17 @@ func TestSessionExtensionNativeLargeOrdinaryCarryOver(test *testing.T) {
 	}
 }
 
+func TestSessionExtensionCodexTargetConfigWithBOM(t *testing.T) {
+	home := t.TempDir()
+	config := "\ufeffprofile = 'work'\n[profiles.work]\nmodel_provider = 'custom'\n"
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if provider, _, err := sessionCodexTargetConfiguration(home); err != nil || provider != "custom" {
+		t.Fatalf("Codex target provider = %q, %v, want custom", provider, err)
+	}
+}
+
 func TestSessionExtensionCodexTargetConfigFailsClosed(test *testing.T) {
 	for _, malformed := range []string{"invalid-toml", "dangling-symlink", "directory"} {
 		test.Run(malformed, func(test *testing.T) {

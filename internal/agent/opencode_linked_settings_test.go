@@ -638,4 +638,23 @@ func TestOpenCode2ModelAndDisconnectCleanLegacyAgentsInSingleWrite(t *testing.T)
 			t.Fatalf("theme=%q stash=%q", got, unstashPeek(buildKey))
 		}
 	})
+
+	t.Run("retry leaves a replacement provider alone", func(t *testing.T) {
+		oc := openCodeConfigFixture(t, "2.3.2", "{}")
+		reasonCatalog(t)
+		if err := oc.Apply("model", "magpie/think/deep"); err != nil {
+			t.Fatal(err)
+		}
+		stash(map[string]string{oc.ID + disconnectedKey: "1"})
+		if err := edit.SetJSON(oc.Path, edit.KV{Path: openCodeNativeKey + ".settings.baseURL", Value: "https://example.org/v1"}); err != nil {
+			t.Fatal(err)
+		}
+		user := readFile(oc.Path)
+		if err := oc.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		if readFile(oc.Path) != user || !oc.Disconnected() {
+			t.Fatal("disconnect changed the replacement provider or reconnected it")
+		}
+	})
 }

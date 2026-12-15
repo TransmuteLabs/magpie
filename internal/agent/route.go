@@ -187,6 +187,10 @@ func buildVia(agent, prefix string) []Option {
 		if !e.Free {
 			o.Zero = e.Provider.PricedFree(set, e.Model)
 		}
+		// the agent's own subscription's model, drawn as its own list draws it
+		if _, mine := own[e.Provider.ID]; mine {
+			o.Icon, o.GroupIcon = ownSubIcons(e.Provider, e.Model)
+		}
 		// a model with a fast mode is switched fast in the picker (#954)
 		if provider.CanFast(*e.Provider, e.Model) {
 			o.FastFor, o.Fast = agent, slices.Contains(fast, e.ID)
@@ -414,6 +418,15 @@ func buildModels(agent string) []catalog.Model {
 	var out []catalog.Model
 	agent, shown := catalogShown(agent)
 	labels := provider.LabelsFor(agent, shown)
+	// a Codex here is handed its list from a file magpie writes
+	// (magpie-models.json, T3 Code's magpie-codex-models.json), not from
+	// the gateway's answer, and names two entries its picker would call
+	// the same apart there too: a group magpie found and one of the
+	// user's own, named alike (#10092)
+	var apart []string
+	if agent == "codex" || agent == "t3code" {
+		apart = provider.CodexApart(shown, labels)
+	}
 	// a model magpie describes images to takes them (provider.Described)
 	seen := describedNow()
 	// the agent's own Long conversations, if it has one (ForAgent)
@@ -439,6 +452,9 @@ func buildModels(agent string) []catalog.Model {
 		inputs, outputs := e.Modalities()
 		m := catalog.Model{ID: e.ID, Name: labels[i], Provider: firstOf(e.Provider.Catalogs()), Efforts: efforts, Images: e.Images || seen, ImageInput: e.ImageInput, InputModalities: inputs, OutputModalities: outputs, Context: e.Context, Output: e.Output, OutputSet: e.OutputSet, AgentsV2: e.AgentsV2, Reasoning: e.Thinks(),
 			AlwaysThinks: e.AlwaysThinks, DynamicTools: e.DynamicTools, DefaultEffort: e.DefaultEffort}
+		if apart != nil {
+			m.Apart = apart[i]
+		}
 		if headed {
 			m.Heading = dshGroupsHeading
 			if e.Group == "" && e.Provider != nil {
@@ -519,6 +535,10 @@ func entryAPIs(m *catalog.Model, agent string, e provider.Entry, members func(st
 	var modelMembers []provider.Member
 	if e.Group != "" {
 		modelMembers = members(e.ID)
+		// Codex groups share instructions when all their members agree.
+		for _, member := range modelMembers {
+			m.Members = append(m.Members, member.Provider.ID+"/"+member.Model)
+		}
 	}
 	api, endpoints := provider.AgentModelProtocols(e, modelMembers)
 	if e.Group == "" && e.Provider.AgentGemini(e.Model) {

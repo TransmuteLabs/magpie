@@ -121,8 +121,8 @@ func TestPhaseTidyWriteSingleRewrittenEventAllocations(t *testing.T) {
 			if !bytes.Equal(event, original) {
 				t.Fatal("input event mutated")
 			}
-			if len(p.buf) != 0 {
-				t.Fatalf("unexpected pending rest len=%d", len(p.buf))
+			if len(p.buf.b[p.buf.gone:]) != 0 {
+				t.Fatalf("unexpected pending rest len=%d", len(p.buf.b[p.buf.gone:]))
 			}
 			// Stock e4ddae173 allocates ~2.2 MiB/op here across spliceAnnotations,
 			// withData, and tidyEvents' make+growslice. One pre-sized event buffer
@@ -146,6 +146,12 @@ func TestPhaseTidyWriteSingleRewrittenEventAllocations(t *testing.T) {
 }
 
 func TestTidyEventsSplitBoundariesAndRewrites(t *testing.T) {
+	feed := func(rest, chunk []byte, event func([]byte) []byte) ([]byte, []byte) {
+		buf := stageBuf{b: rest}
+		buf.add(chunk)
+		out := tidyEvents(&buf, event)
+		return out, buf.b[buf.gone:]
+	}
 	t.Run("split separators across pending tail", func(t *testing.T) {
 		for _, ev := range []string{
 			"event: x\ndata: 0123456789\n\n",
@@ -158,8 +164,8 @@ func TestTidyEventsSplitBoundariesAndRewrites(t *testing.T) {
 					seen++
 					return b
 				}
-				out1, rest1 := tidyEvents(nil, []byte(ev[:split]), id)
-				out2, rest2 := tidyEvents(rest1, []byte(ev[split:]), id)
+				out1, rest1 := feed(nil, []byte(ev[:split]), id)
+				out2, rest2 := feed(rest1, []byte(ev[split:]), id)
 				combined := append(append([]byte(nil), out1...), out2...)
 				if seen != 1 || string(combined) != ev || len(rest2) != 0 {
 					t.Fatalf("ev=%q split=%d: seen=%d got=%q rest=%q", ev, split, seen, combined, rest2)
@@ -173,7 +179,7 @@ func TestTidyEventsSplitBoundariesAndRewrites(t *testing.T) {
 		ev2 := "data: second\n\n"
 		tail := "data: half"
 		chunk := []byte(ev1 + ev2 + tail)
-		out, rest := tidyEvents(nil, chunk, func(ev []byte) []byte {
+		out, rest := feed(nil, chunk, func(ev []byte) []byte {
 			if bytes.Contains(ev, []byte("second")) {
 				return []byte("data: second-grown-by-seventeen-bytes\n\n")
 			}
@@ -188,7 +194,7 @@ func TestTidyEventsSplitBoundariesAndRewrites(t *testing.T) {
 	t.Run("dropped events followed by kept or dropped", func(t *testing.T) {
 		ev1 := "data: drop1\n\n"
 		ev2 := "data: keep2\n\n"
-		out, rest := tidyEvents(nil, []byte(ev1+ev2), func(ev []byte) []byte {
+		out, rest := feed(nil, []byte(ev1+ev2), func(ev []byte) []byte {
 			if bytes.Contains(ev, []byte("drop1")) {
 				return nil
 			}
@@ -197,7 +203,7 @@ func TestTidyEventsSplitBoundariesAndRewrites(t *testing.T) {
 		if string(out) != ev2 || len(rest) != 0 {
 			t.Fatalf("out=%q rest=%q, want %q / empty", out, rest, ev2)
 		}
-		out, rest = tidyEvents(nil, []byte(ev1+ev1), func([]byte) []byte { return nil })
+		out, rest = feed(nil, []byte(ev1+ev1), func([]byte) []byte { return nil })
 		if len(out) != 0 || len(rest) != 0 {
 			t.Fatalf("expected empty output and rest, got out=%q rest=%q", out, rest)
 		}

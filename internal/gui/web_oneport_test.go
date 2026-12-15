@@ -253,7 +253,7 @@ func TestWebOnePortCatalogRespectsRequestDeadline(t *testing.T) {
 			response := httptest.NewRecorder()
 			go func() {
 				defer close(done)
-				onePort(page).ServeHTTP(response, request)
+				onePort(func(*http.Request) bool { return false }, page).ServeHTTP(response, request)
 			}()
 			select {
 			case <-done:

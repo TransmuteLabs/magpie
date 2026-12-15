@@ -516,9 +516,6 @@ func TestResponsesSocketReusesTurnBodyAfterRemovingTurnState(t *testing.T) {
 			second := fake.turn(1)
 			wire := gjson.ParseBytes(second.msg)
 			wantPrevious, wantItems := "resp-1", 1
-			if !test.phase {
-				wantPrevious, wantItems = "", len(history)+2
-			}
 			if second.socket != fake.turn(0).socket || second.header.Get("Authorization") != "Bearer vendor-only" ||
 				wire.Get("model").String() != "gpt-5.5" || wire.Get("previous_response_id").String() != wantPrevious ||
 				wire.Get("input.#").Int() != int64(wantItems) || wire.Get(fmt.Sprintf("input.%d", wantItems-1)).Raw != userAgain {

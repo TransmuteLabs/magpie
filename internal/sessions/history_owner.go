@@ -70,6 +70,7 @@ type sessionHistoryOwner struct {
 type historyPartReader func(context.Context, Session, historyRead, func(bool, Part) bool) error
 
 type historyRead struct {
+	typed      bool
 	keep       func([]byte) bool
 	spokenOnly bool
 	span       *historySpan

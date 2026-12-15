@@ -130,7 +130,7 @@ func (s *Server) accountsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, a := range p.AccountIDsContext(ctx) {
-			if scope != nil && !scope.who.AllowsAccount(p.ID, a.ID) {
+			if !scope.account(p.ID, a) {
 				continue
 			}
 			l := listedAccount{Provider: p.ID, ProviderName: p.Name, ID: a.ID, Pin: p.ID + "/" + a.ID, Label: a.Shown(p), Plan: a.Plan}

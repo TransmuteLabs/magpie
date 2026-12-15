@@ -1,12 +1,18 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/jsonc"
+
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/agentenv"
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtinclaude "github.com/yetone/magpie/internal/extension/builtin/claude"
 	sdk "github.com/yetone/magpie/pkg/extension"
@@ -80,14 +86,31 @@ func repairClaudeRouteEnv(at place, path string) error {
 	return err
 }
 
-func applyClaudeRouteLogin(path, token string) (string, error) {
-	var fingerprint string
+func applyClaudeRouteLogin(path, token, gw string) (string, string, error) {
+	var fingerprint, urlClaim string
 	err := extension.ApplyLinkedAgentPlan(token, func(token string, settings sdk.ActionSettings) (sdk.AgentPlan, error) {
 		plan, claim, err := builtinclaude.PlanRouteLogin(token, settings)
+		if err != nil {
+			return sdk.AgentPlan{}, err
+		}
 		fingerprint = claim
-		return plan, err
+		file := settings.Files[0]
+		body := file.Body
+		if len(plan.Files) != 0 {
+			body = plan.Files[0].Body
+		}
+		const base = "env.ANTHROPIC_BASE_URL"
+		body, err = edit.PatchJSON(body, []edit.KV{{Path: base, Value: gw}}, nil)
+		if err != nil {
+			return sdk.AgentPlan{}, edit.AtFile(path, err)
+		}
+		// Match the route planner's ownership fingerprint for the saved URL.
+		sum := sha256.Sum256([]byte(gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(body)), base).Raw))
+		urlClaim = hex.EncodeToString(sum[:])
+		plan.Files = []sdk.FileChange{{Path: file.Path, BeforeHash: file.BeforeHash, Body: body}}
+		return plan, nil
 	}, extension.LinkedActionFile{Name: "settings.json", Path: path})
-	return fingerprint, err
+	return fingerprint, urlClaim, err
 }
 
 func restoreClaudeRoute(at place, path string, nextModel *string, effort string, modelSettings builtinclaude.ModelSettingsOptions) error {
@@ -145,7 +168,7 @@ func restoreClaudeRoute(at place, path string, nextModel *string, effort string,
 		GatewayRoute: func(url, token string, tokenSet bool) (bool, bool) {
 			keyed := ourKey(token) || tokenSet && token == "" && keepsLogin && url != "" && url == writtenURL
 			accepted := token != "" && keyHolds(token, gatewayKey) || token == "" && keepsLogin && writtenURL != ""
-			return url == gw || accepted && surelyMagpie(url, gw), keyed
+			return sameAddress(url, gw) || accepted && surelyMagpie(url, gw), keyed
 		},
 		GatewayCredential: func(token string) bool {
 			return token != "" && (ourKey(token) || keyHolds(token, gatewayKey))

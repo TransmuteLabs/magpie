@@ -42,6 +42,7 @@ func nativeHistoryReaders(zcode func() []file) []nativeHistoryReader {
 		{agent: "catpaw", read: catpawFiles},
 		{agent: "dim", read: dimFiles},
 		{agent: "liveagent", read: liveagentFiles},
+		{agent: "kirocrew", read: kiroCrewFiles},
 		{agent: "kimi", read: kimiFiles},
 		{agent: "agy", read: agyFiles},
 		{agent: "antigravity", read: antigravityFiles},

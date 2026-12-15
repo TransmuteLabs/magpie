@@ -144,7 +144,7 @@ func RefreshReport(ctx context.Context, provider, user string, now time.Time) []
 		return nil
 	}
 	plans, subs = seatCards(plans, subs)
-	subs = withAccountNamesContext(ctx, subs)
+	subs = withSignInEnds(withAccountNamesContext(ctx, subs), now)
 	if ctx.Err() != nil {
 		return nil
 	}

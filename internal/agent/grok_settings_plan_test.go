@@ -116,7 +116,7 @@ func TestGrokLikeSettingsPublishModelAndEffortTogether(t *testing.T) {
 			raw := readFile(agent.Path)
 			// New catalog tables go before the user's commented TOML tail.
 			wantTail := "# user settings\r\n[models]\r\ndefault = \"" + selected + "\" # choice\r\n" +
-				"default_reasoning_effort = \"high\" # reasoning\r\n\r\n[ui]\r\ntheme = \"dark\"\r\n"
+				"default_reasoning_effort = \"high\" # reasoning\r\nsession_summary = \"" + selected + "\"\r\n\r\n[ui]\r\ntheme = \"dark\"\r\n"
 			if !strings.HasPrefix(raw, "\ufeff") || strings.Count(raw, "\ufeff") != 1 ||
 				strings.Contains(strings.ReplaceAll(raw, "\r\n", ""), "\n") ||
 				!strings.HasSuffix(raw, wantTail) ||

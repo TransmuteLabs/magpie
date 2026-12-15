@@ -30,6 +30,15 @@ func distillationPrompt(request sdk.MemoryDistillationRequest) sdk.MemoryModelPr
 	for _, text := range request.Known {
 		user.WriteString("- " + oneLine(text) + "\n")
 	}
+	if len(request.Rejected) > 0 {
+		user.WriteString("\nRejected by the user before (never propose these or the same meaning in other words):\n")
+		for _, r := range request.Rejected {
+			user.WriteString(r + "\n")
+		}
+	}
+	if request.Earlier != "" {
+		user.WriteString("\nEarlier (already read, context only):\n" + request.Earlier + "\n")
+	}
 	user.WriteString("\nConversation:\n\n")
 	user.WriteString(request.Conversation)
 	return sdk.MemoryModelPrompt{System: distillationInstructions, User: user.String()}
@@ -100,13 +109,13 @@ Keep only what stays true beyond this conversation and that a later assistant co
 
 Each item rests on words the user wrote in this conversation: quote them exactly. Leave out what only the assistant said, such as rules it follows from its own instructions or notes.
 
-Turns marked "Operator:" were written by a program that runs the assistant (a scheduler, an orchestrator, a script), not by the user. They never show who the user is, what the user prefers or what rules they set. From them keep only a fact, reference, procedure or episode of this project, with scope "project", quoting the operator's words.
+Turns marked "Operator:" were written by a program that runs the assistant (a scheduler, an orchestrator, a script), not by the user. They never show who the user is, what the user prefers or the user's rules. From them keep only a fact, reference, procedure or episode of this project, with scope "project", quoting the operator's words.
 
 Keep the user's hedging in the text ("for now", "maybe", "I think") rather than turning a tentative remark into a firm rule.
 
 A rule or convention of one project belongs in the project's own instruction files and docs, which the user keeps up to date, not here: leave it out unless it is about how this user works everywhere. Never keep an item that disagrees with what the project's files say in the conversation.
 
-Leave out: the task itself and its progress, anything about this conversation alone, code details visible in the repository, what the project's instruction files or docs say, secrets (keys, tokens, passwords), and anything already in "Already known". When nothing is worth keeping, answer [].
+Leave out: the task itself and its progress, anything about this conversation alone, code details visible in the repository, what the project's instruction files or docs say, secrets (keys, tokens, passwords), and anything already in "Already known" or in "Rejected", in its words or in others. Turns under "Earlier" were read before: they are there only to show what the conversation is about, and nothing is kept from them. When nothing is worth keeping, answer [].
 
 Answer with a JSON array alone, at most 5 items:
 [{"text": "one short sentence, in the language the user wrote in", "kind": "preference", "scope": "global or project", "why": "what in the conversation shows it", "quote": "the user's own words that show it, copied exactly, short"}]

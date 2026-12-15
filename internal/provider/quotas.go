@@ -20,7 +20,7 @@ import (
 // (KeptOnly), gives what was read last instead (quota_clock.go).
 func Quotas(ctx context.Context) []SubscriptionQuota {
 	subs, plans, balances := quotas(timedRead(ctx, time.Now()))
-	return ValidateSubscriptionQuotas(ctx, cardsServed(ctx, subs, plans, balances, LastServed()))
+	return ValidateSubscriptionQuotas(ctx, withSignInEnds(cardsServed(ctx, subs, plans, balances, LastServed()), time.Now()))
 }
 
 // InProviderOrder is qs in the order the user put the providers in on the
@@ -113,9 +113,12 @@ type Quota struct {
 	BalanceSplit []BalancePart `json:"balanceSplit,omitempty"`
 	// SharedBalance is the first of the keys whose Balance is this key's
 	// account's too (SubscriptionQuota's)
-	SharedBalance string     `json:"sharedBalance,omitempty"`
-	Error         string     `json:"error,omitempty"`
-	AsOf          *time.Time `json:"asOf,omitempty"` // the cached reading's time, nil for a new one
+	SharedBalance string `json:"sharedBalance,omitempty"`
+	// CreditsPool is the first of the ChatGPT accounts whose workspace's
+	// credits this Balance is (SubscriptionQuota's): add it up once
+	CreditsPool string     `json:"creditsPool,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	AsOf        *time.Time `json:"asOf,omitempty"` // the cached reading's time, nil for a new one
 	// ReadDeferred says no request was made this time, rather than one failed.
 	ReadDeferred bool `json:"readDeferred,omitempty"`
 	// ReadWhenAsked: AsOf is the reading the user last asked for
@@ -130,7 +133,10 @@ type Quota struct {
 	// "auto", over when "off", either when "".
 	Until *time.Time `json:"until,omitempty"`
 	Renew string     `json:"renew,omitempty"`
-	// Resets are the banked rate-limit resets reported by the provider.
+	// SignInEnds is SubscriptionQuota's: when a Claude account's sign-in
+	// ends, set only within a week of it or past it.
+	SignInEnds *time.Time `json:"signInEnds,omitempty"`
+	// Resets are a Codex account's rate-limit resets, when it holds any.
 	Resets *ResetCredits `json:"resets,omitempty"`
 	// ResetsUsed are the Codex account's resets magpie spent, newest
 	// first, by itself or by hand (codex_resets_used.go)
@@ -317,7 +323,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 	if ctx.Err() != nil {
 		return nil
 	}
-	readings := slices.Concat(subs, plans, balances)
+	readings := slices.Concat(withSignInEnds(subs, now), plans, balances)
 	if holds && allows == nil && ReckonHolds != nil {
 		readings = ReckonHolds(ctx, readings, now)
 		if ctx.Err() != nil {
@@ -356,7 +362,7 @@ func buildQuotaReport(ctx context.Context, subs, plans, balances []SubscriptionQ
 		}
 		last := readings[index].LastServedAt
 		r := Quota{Provider: q.Provider, Name: q.Name, Kind: q.Kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadWhenAsked: q.ReadWhenAsked, ReadError: q.ReadError,
-			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat, Pin: pins.pin(ctx, q),
+			Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, CreditsPool: q.CreditsPool, SignInEnds: q.SignInEnds, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat, Pin: pins.pin(ctx, q),
 			LastServedAt: last, Last: last != nil && last.Equal(latest)}
 		// a pool's own windows stand in for the models' drawing on it,
 		// as the usage page shows them

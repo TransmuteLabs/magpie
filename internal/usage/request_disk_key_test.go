@@ -8,8 +8,10 @@ import "testing"
 // start reads every call shard again: on a long history ~14 s of CPU and
 // ~2.6 GB of allocations. e8e3a3eb2 (11-27), a610e77382 (12-06) and
 // 570cf7fa7c (12-08) each did it for a small saving, and none of their
-// bodies said so.
-const rowSourceKey = "source 5aa6445fb453fcb9f3a4d1463f121fec8e5ad51a69951b6b586a4631e82b2abd"
+// bodies said so. Media calls priced by what they made (tmr11235 on X,
+// 12-13) moved it on purpose: the sums that skipped a call of no tokens
+// are in these files.
+const rowSourceKey = "source ced719aa3d94ed66e339e517bbed08714afab845a1f7cc03c69af22a04d95420"
 
 // When this is red, the change touched a file in rowSource's go:embed.
 // Move the change out of it if it can live elsewhere (log_index.go and

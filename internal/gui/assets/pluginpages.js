@@ -174,7 +174,8 @@
         if (m.method === "hello") framedCheck(p);
       }
     } catch (err) {
-      if (p.frame?.contentWindow === src) post(src, { id: m.id, error: String(err?.message || err) });
+      // with its code, when it has one a page can act on (options_too_large)
+      if (p.frame?.contentWindow === src) post(src, { id: m.id, error: String(err?.message || err), ...(typeof err?.code === "string" && { code: err.code }) });
     }
   });
 

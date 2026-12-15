@@ -216,7 +216,7 @@ func readCodexParent(file *os.File) (map[cxCheckpoint]bool, map[string]bool, os.
 		checkpoint := string(top) == "event_msg" && string(payload) == "token_count" && !bytes.Contains(header, cxInfo)
 		if err == bufio.ErrBufferFull {
 			if turn || checkpoint {
-				line, err = readLongLine(reader, line)
+				line, err = readLongLine(reader, bytes.Clone(line))
 			} else {
 				for err == bufio.ErrBufferFull {
 					_, err = reader.ReadSlice('\n')

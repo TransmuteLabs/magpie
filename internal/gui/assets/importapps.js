@@ -21,6 +21,7 @@ export async function openImportApps(discovered) {
     importingApps = { error: e.message, sources: [], picks: {} };
   }
   renderProviders();
+  if (importingApps && !$("#modal").hidden) markModalSaved();
 }
 
 // appIcon is an import source's logo; Claude Code, Codex, OpenCode and

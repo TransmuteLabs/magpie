@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 
-	toml "github.com/pelletier/go-toml/v2"
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
@@ -202,7 +201,7 @@ func sessionCodexTargetConfiguration(home string) (string, *sessionSourceSnapsho
 		return "", nil, err
 	}
 	var config codexConfig
-	if err := toml.Unmarshal(edit.TOMLWithout(body, "projects"), &config); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(body, "projects"), &config); err != nil {
 		return "", nil, errors.New("native target Codex config is unreadable")
 	}
 	provider := config.Provider

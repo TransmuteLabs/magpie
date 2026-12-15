@@ -166,10 +166,11 @@ func desktopClaims(saved string) (desktopImportedClaims, error) {
 }
 
 type desktopDraft struct {
-	files   map[string]sdk.ActionSettingFile
-	changes map[string][]byte
-	saved   map[string]string
-	clean   []string
+	files         map[string]sdk.ActionSettingFile
+	changes       map[string][]byte
+	saved         map[string]string
+	clean         []string
+	carry, remove []desktopPaths
 }
 
 func (draft *desktopDraft) body(path string) []byte {
@@ -284,12 +285,44 @@ func desktopSettingsPlan(paths []desktopPaths, stashFile string, prior map[strin
 }
 
 func desktopSettingsAction(paths []desktopPaths, commit func() error, change func(*desktopDraft) error, extra ...extension.LinkedActionFile) error {
+	var carry, remove []desktopPaths
+	apply := change
+	change = func(draft *desktopDraft) error {
+		err := apply(draft)
+		carry, remove = draft.carry, draft.remove
+		return err
+	}
 	stashMu.Lock()
-	defer stashMu.Unlock()
+	cleanup, err := desktopSettingsLocked(paths, commit, change, extra...)
+	stashMu.Unlock()
+	// Remove copied extensions after the settings commit, before
+	// checking whether the directories created on connect are empty.
+	if err == nil {
+		for _, p := range remove {
+			desktopUncarryExtensions(p)
+		}
+	}
+	for _, path := range slices.Backward(cleanup) {
+		if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			_ = os.Remove(path)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, p := range carry {
+		if err := desktopCarryExtensions(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func desktopSettingsLocked(paths []desktopPaths, commit func() error, change func(*desktopDraft) error, extra ...extension.LinkedActionFile) ([]string, error) {
 	stashFile, prior := stashPath(), stashLoad()
 	inputs, err := desktopSettingsInputs(paths, stashFile, prior, extra...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var missingDirs, cleanup []string
 	for _, file := range extra {
@@ -313,12 +346,7 @@ func desktopSettingsAction(paths []desktopPaths, commit func() error, change fun
 	if err != nil {
 		cleanup = missingDirs
 	}
-	for _, path := range slices.Backward(cleanup) {
-		if info, err := os.Lstat(path); err == nil && info.IsDir() {
-			_ = os.Remove(path)
-		}
-	}
-	return err
+	return cleanup, err
 }
 
 func (draft *desktopDraft) meta(p desktopPaths) (map[string]json.RawMessage, []json.RawMessage, error) {
@@ -427,6 +455,7 @@ func desktopConnect(draft *desktopDraft, p desktopPaths) error {
 			delete(draft.saved, key+p.key)
 		}
 	}
+	fresh := false
 	if len(profile) == 0 {
 		switch kept := draft.saved[desktopProfile+p.key]; {
 		case kept != "":
@@ -438,6 +467,8 @@ func desktopConnect(draft *desktopDraft, p desktopPaths) error {
 		case selected != "" && !wired:
 			profile = foreign
 			draft.changes[p.prof] = draft.body(selected)
+		default:
+			fresh = len(bytes.TrimSpace(draft.body(p.prof))) == 0
 		}
 	}
 	if err := desktopProfileCheck(profile); err != nil {
@@ -450,6 +481,9 @@ func desktopConnect(draft *desktopDraft, p desktopPaths) error {
 		{Path: "inferenceProvider", Value: "gateway"},
 		{Path: "inferenceGatewayBaseUrl", Value: gw},
 		{Path: desktopAuthScheme, Value: "bearer"},
+	}
+	if n := draft.saved[desktopNameKey]; fresh && n != "" {
+		set = append(set, edit.KV{Path: "deploymentDisplayName", Value: n})
 	}
 	previous := desktopString(profile[desktopAPIKey])
 	if open, known := desktopOpen(desktopAPIKey, previous); known && open != key ||
@@ -488,9 +522,10 @@ func desktopConnect(draft *desktopDraft, p desktopPaths) error {
 	if err := draft.carryLocale(p); err != nil {
 		return err
 	}
-	if err := draft.carryMCP(p); err != nil {
+	if err := draft.carryMCP(p, true); err != nil {
 		return err
 	}
+	draft.carry = append(draft.carry, p)
 	if err := draft.seedProfile(p, gw != gateway.URL()); err != nil {
 		return err
 	}
@@ -536,14 +571,23 @@ func desktopSync(draft *desktopDraft, p desktopPaths) error {
 			return err
 		}
 	}
+	want := desktopKey(desktopGateway())
+	if open, known := desktopOpen(desktopAPIKey, desktopString(profile[desktopAPIKey])); known && desktopKeyShared(open, want) {
+		if err := draft.patch(p.prof, []edit.KV{{Path: desktopAPIKey, Value: want}}); err != nil {
+			return err
+		}
+		draft.saved[desktopKeyMark+p.key] = desktopValueHash(want)
+	}
 	if err := draft.seedProfile(p, false); err != nil {
 		return err
 	}
-	if draft.saved[desktopMCPSeen+p.key] == "" {
-		if err := draft.carryMCP(p); err != nil {
+	all := draft.saved[desktopMCPSeen+p.key] == "" || draft.saved[desktopMCPData+p.key] == "" && p.key != desktopIsolatedKey && p.mcpFrom != p.config
+	if all || p.key != desktopIsolatedKey {
+		if err := draft.carryMCP(p, all); err != nil {
 			return err
 		}
 	}
+	draft.carry = append(draft.carry, p)
 	return draft.syncModels(p)
 }
 
@@ -561,7 +605,7 @@ func desktopValueHash(value string) string {
 
 func (draft *desktopDraft) keyApplied(p desktopPaths, id, path string, profile map[string]json.RawMessage) error {
 	want := desktopKey(desktopGateway())
-	if open, known := desktopOpen(desktopAPIKey, desktopString(profile[desktopAPIKey])); !known || desktopKeyTaken(open, want) {
+	if open, known := desktopOpen(desktopAPIKey, desktopString(profile[desktopAPIKey])); !known || desktopKeyTaken(open, want) && !desktopKeyShared(open, want) {
 		return nil
 	}
 	claims, err := desktopClaims(draft.saved[desktopImported+p.key])
@@ -728,6 +772,7 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 		draft.saved[desktopProfile+suffix] = string(draft.body(p.prof))
 	}
 	draft.changes[p.prof] = nil
+	draft.remove = append(draft.remove, p)
 	if err := draft.uncarryMCP(p); err != nil {
 		return err
 	}
@@ -748,7 +793,7 @@ func desktopDisconnect(draft *desktopDraft, p desktopPaths) error {
 			draft.clean = append(draft.clean, path)
 		}
 	}
-	for _, key := range []string{desktopStashed, desktopMode, desktopMode3p, desktopModes, desktopApplied, desktopMade, desktopLocale, desktopKeyMark} {
+	for _, key := range []string{desktopStashed, desktopMode, desktopMode3p, desktopModes, desktopApplied, desktopMade, desktopLocale, desktopKeyMark, desktopMCPFrom} {
 		delete(draft.saved, key+suffix)
 	}
 	return nil
@@ -878,11 +923,18 @@ func (draft *desktopDraft) carryLocale(p desktopPaths) error {
 	return draft.patch(p.app3p, []edit.KV{{Path: "locale", Value: loc}})
 }
 
-func (draft *desktopDraft) carryMCP(p desktopPaths) error {
+func (draft *desktopDraft) carryMCP(p desktopPaths, all bool) error {
+	draft.saved[desktopMCPData+p.key] = "1"
 	draft.saved[desktopMCPSeen+p.key] = "1"
-	own, _ := edit.GetJSONRaw(p.mcpFrom, "mcpServers")
+	own, has := edit.GetJSONRaw(p.mcpFrom, "mcpServers")
+	if !has {
+		if _, err := desktopReadFields(p.mcpFrom); err != nil {
+			return nil
+		}
+		own = "{}"
+	}
 	var source map[string]json.RawMessage
-	if p.mcpFrom == p.config3p || json.Unmarshal([]byte(own), &source) != nil || len(source) == 0 {
+	if p.mcpFrom == p.config3p || json.Unmarshal([]byte(own), &source) != nil || source == nil {
 		return nil
 	}
 	current, err := draft.fields(p.config3p)
@@ -899,13 +951,33 @@ func (draft *desktopDraft) carryMCP(p desktopPaths) error {
 			return errors.New("invalid saved Claude Desktop MCP settings")
 		}
 	}
-	added := false
-	for name, value := range source {
-		if _, exists := have[name]; !exists {
-			have[name], carried[name], added = value, value, true
+	// Sync follows additions and edits to copies, without restoring
+	// servers the user deliberately removed in 3p mode.
+	var seen []string
+	if !all {
+		if prev := draft.saved[desktopMCPFrom+p.key]; prev == "" || json.Unmarshal([]byte(prev), &seen) != nil {
+			seen = append(slices.Collect(maps.Keys(carried)), slices.Collect(maps.Keys(have))...)
 		}
 	}
-	if !added {
+	names := slices.Sorted(maps.Keys(source))
+	if names == nil {
+		names = []string{}
+	}
+	from, _ := json.Marshal(names)
+	draft.saved[desktopMCPFrom+p.key] = string(from)
+	changed := false
+	for name, value := range source {
+		if cur, exists := have[name]; exists {
+			old, copied := carried[name]
+			if !copied || !desktopSameJSON(cur, old) || desktopSameJSON(cur, value) {
+				continue
+			}
+		} else if slices.Contains(seen, name) {
+			continue
+		}
+		have[name], carried[name], changed = value, value, true
+	}
+	if !changed {
 		return nil
 	}
 	saved, _ := json.Marshal(carried)

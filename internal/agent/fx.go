@@ -126,7 +126,7 @@ func fxIn(at place) *Agent {
 	const slot = "providers." + magpieID
 	// magpie's provider, with what the user set on it in fx kept
 	fxProvider := func(current, model string) any {
-		return fxKept(current, fxProviderAt(model, at.v1(), fxTakesEfforts(at.fxVersion())))
+		return fxKept(current, fxProviderAt(model, at.keyedV1(), fxTakesEfforts(at.fxVersion())))
 	}
 	get := func(k string) string { v, _ := edit.GetJSON(path, k); return v }
 	// the provider fx talks to; unset, it is Vercel's AI Gateway
@@ -178,7 +178,7 @@ func fxIn(at place) *Agent {
 				return ""
 			}
 			return wiringOff("fx", path, func(k string) (string, bool) { return edit.GetJSON(path, "providers."+magpieID+"."+k) },
-				"base_url", at.v1())
+				"base_url", at.keyedV1())
 		},
 		Fields: []Field{{
 			Key: "model", Label: "model",

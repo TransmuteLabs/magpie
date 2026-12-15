@@ -17,7 +17,7 @@ func (probe *socketSSEGrowthProbe) Read(destination []byte) (int, error) {
 	switch probe.Size() - int64(probe.Len()) {
 	case 0:
 		probe.start = &destination[0]
-	case bareReadSize:
+	case bareRead:
 		probe.upper = &destination[0]
 	}
 	return probe.Reader.Read(destination)
@@ -112,7 +112,7 @@ func TestSocketSSEConcurrentBufferBounds(test *testing.T) {
 	for range spares {
 		buffer := <-socketSSEBuffers
 		current, ok := active[&buffer[0]]
-		if !ok || current.upper != &buffer[bareReadSize] {
+		if !ok || current.upper != &buffer[bareRead] {
 			test.Error("spare was not the original buffer that received both halves of the large event")
 		}
 		delete(active, &buffer[0])

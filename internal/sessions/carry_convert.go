@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -94,6 +95,7 @@ var linkedSessionConverters = [...]sdk.SessionConverter{
 // convertsTo are the agents a session of an agent can be converted for,
 // in the order they are offered.
 var convertsTo = map[string][]string{
+	"kirocrew": {"codex", "claude", "pi"},
 	"claude":   {"codex", "opencode", "grok", "pi", "omp"},
 	"codex":    {"claude", "opencode", "grok", "pi", "omp"},
 	"opencode": {"claude", "codex", "grok", "pi", "omp"},
@@ -189,6 +191,7 @@ var (
 
 type carryKey struct {
 	source, route, target, cwd string
+	crew                       [sha256.Size]byte
 	size                       int64
 	mod                        time.Time
 }
@@ -198,9 +201,19 @@ type carriedSession struct {
 	info   fs.FileInfo
 }
 
+// ErrCarryFolder asks the desktop to pick the project for the new
+// session when Crew's project is remote, absent or has moved.
+var ErrCarryFolder = errors.New("choose an existing project folder to continue this Kiro Crew session")
+
 // CarryOver converts a session for the agent to (one carries offers it
 // with Convert), and says how to open the new one.
 func CarryOver(s Session, to string) (CarryResult, error) {
+	return CarryOverInFolder(s, to, "")
+}
+
+// CarryOverInFolder accepts a local project selected by the desktop
+// picker for Crew. With no selection the current header decides.
+func CarryOverInFolder(s Session, to, folder string) (CarryResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	owner, err := selectSessionHistoryOwner(ctx, s)
@@ -217,6 +230,9 @@ func CarryOver(s Session, to string) (CarryResult, error) {
 	})
 	if !selected.Convert {
 		return CarryResult{}, fmt.Errorf("a %s session can't be carried over to %s", s.Agent, to)
+	}
+	if selected.native && s.Agent == "kirocrew" {
+		return convertNativeInFolder(ctx, owner, to, folder)
 	}
 	return selected.convert(ctx, owner)
 }
@@ -239,7 +255,7 @@ func convertLinkedSession(ctx context.Context, owner sessionHistoryOwner, conver
 	if err != nil {
 		return CarryResult{}, err
 	}
-	key := carryKey{sourcePath, converter.Descriptor.ID, store.selection(), s.Cwd, st.Size(), st.ModTime()}
+	key := carryKey{source: sourcePath, route: converter.Descriptor.ID, target: store.selection(), cwd: s.Cwd, size: st.Size(), mod: st.ModTime()}
 	carriedMu.Lock()
 	defer carriedMu.Unlock()
 	check := func() error { return owner.check(ctx) }
@@ -319,6 +335,9 @@ func convertLinkedSession(ctx context.Context, owner sessionHistoryOwner, conver
 
 // convertNativeSession handles native routes without a linked converter.
 func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to string) (CarryResult, error) {
+	return convertNativeInFolder(ctx, owner, to, "")
+}
+func convertNativeInFolder(ctx context.Context, owner sessionHistoryOwner, to, folder string) (CarryResult, error) {
 	if owner.mode != historyNative {
 		return CarryResult{}, extension.ErrActionChanged
 	}
@@ -346,7 +365,25 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 	}
 	targetPath := target()
 	key := carryKey{source: s.Path, route: s.Agent + "/" + to, target: targetPath, cwd: s.Cwd, mod: s.Last}
-	if s.Agent != "opencode" {
+	var items []carryItem
+
+	if s.Agent == "kirocrew" {
+		h, turns, readErr := kiroCrewCarryItems(s.Path, &key)
+		if readErr != nil {
+			return CarryResult{}, readErr
+		}
+		items = turns
+		s.Cwd = h.LocalProject()
+		if folder != "" {
+			s.Cwd = folder
+		}
+		if !filepath.IsAbs(s.Cwd) || strings.ContainsAny(s.Cwd, "\x00\r\n") || !dirOK(s.Cwd) {
+			return CarryResult{}, ErrCarryFolder
+		}
+		// The same transcript can be opened in different chosen projects.
+		key.cwd = s.Cwd
+		key.mod = time.Time{} // keyed by content, independent of the listing's time
+	} else if s.Agent != "opencode" {
 		key.size, key.mod = st.Size(), st.ModTime()
 	}
 	carriedMu.Lock()
@@ -380,7 +417,6 @@ func convertNativeSession(ctx context.Context, owner sessionHistoryOwner, to str
 		}
 		delete(carried, key)
 	}
-	var items []carryItem
 	switch s.Agent {
 	case "claude", "qoder", "qoder-cn":
 		items, err = claudeCarryItems(sourcePath)

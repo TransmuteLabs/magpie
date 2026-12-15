@@ -26,6 +26,7 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/zipzstd"
 )
 
 // ChatPagePath is DeepSeek's open-source web chat page (deepseek-ai/
@@ -35,12 +36,9 @@ import (
 // The release's bundle names https://api.deepseek.com once, as the
 // origin it calls; it is served with the gateway's address and this path
 // in its place, so the page calls the routes below at the address it was
-// opened at. Nothing is built: the zip is embedded as released, and
-// TestChatPageZip holds it to the release's own sha256.
+// opened at. Nothing is built: the zip is the release's (chatDemoZip),
+// and TestChatPageIsTheRelease holds it to the release's own sha256.
 const ChatPagePath = "/deepseek-chat"
-
-//go:embed chatpage/chat-demo-v0.1.1.zip
-var chatDemoZip []byte
 
 //go:embed chatpage/magpie.js
 var chatPageJS []byte
@@ -131,6 +129,7 @@ var chatPageFiles = sync.OnceValues(func() (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	zipzstd.Register(zr) // a release build's (chatpage_packed.go)
 	files := map[string][]byte{}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {

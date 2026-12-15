@@ -545,6 +545,7 @@ type host struct {
 	authDone        chan struct{}
 	authUseRequests chan authStoreRequest
 	authUseDone     chan struct{}
+	key             string
 	// started is when its child was started; zero in the tests' fake
 	// hosts (staleWait)
 	started time.Time
@@ -556,6 +557,13 @@ type host struct {
 	// tree is the child with what it starts (Output.StartTree), ended
 	// together; nil in the fake hosts
 	tree *proc.Tree
+	// stderrTail keeps the last few stderr lines the child wrote before
+	// quitting, so quitErr can show why it exited instead of bare exit
+	// status 1 (#10291). stderrDone closes once drainStderrTo returns.
+	stderrMu    sync.Mutex
+	stderrTail  []string
+	stderrBytes int
+	stderrDone  chan struct{}
 }
 
 // wait is the child's end: what Wait said, once it has ended and the
@@ -576,7 +584,7 @@ func (h *host) wait() error {
 // after 47 hours as a systemd service). proc.Output waits for the child
 // at once and closes the pipe a moment later, which ends the reader too.
 func (h *host) reap() {
-	h.fail(quitErr(h.wait()))
+	h.fail(h.quitErr(h.wait()))
 	<-h.authDone
 	<-h.authUseDone
 	live.Lock()
@@ -632,6 +640,60 @@ func quitErr(err error) error {
 		err = errors.New("the plugin host quit")
 	}
 	return fmt.Errorf("the plugin host quit: %v", err)
+}
+
+const (
+	stderrTailLines = 6
+	stderrTailBytes = 1024
+	stderrLineCap   = 300
+	stderrTailWait  = 200 * time.Millisecond
+)
+
+func (h *host) recordStderr(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	if len(line) > stderrLineCap {
+		cut := stderrLineCap
+		for cut > 0 && line[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		line = line[:cut] + "…"
+	}
+	h.stderrMu.Lock()
+	h.stderrTail = append(h.stderrTail, line)
+	h.stderrBytes += len(line)
+	for len(h.stderrTail) > stderrTailLines || (len(h.stderrTail) > 1 && h.stderrBytes > stderrTailBytes) {
+		h.stderrBytes -= len(h.stderrTail[0])
+		h.stderrTail = h.stderrTail[1:]
+	}
+	h.stderrMu.Unlock()
+}
+
+func (h *host) stderrSummary() string {
+	if h.stderrDone != nil {
+		// Wait briefly for drainStderrTo to finish reading buffered bytes
+		// after process exit, without stalling if a grandchild holds stderr.
+		select {
+		case <-h.stderrDone:
+		case <-time.After(stderrTailWait):
+		}
+	}
+	h.stderrMu.Lock()
+	defer h.stderrMu.Unlock()
+	if len(h.stderrTail) == 0 {
+		return ""
+	}
+	return strings.Join(h.stderrTail, "; ")
+}
+
+func (h *host) quitErr(err error) error {
+	base := quitErr(err)
+	if tail := h.stderrSummary(); tail != "" {
+		return fmt.Errorf("%w (%s)", base, tail)
+	}
+	return base
 }
 
 // lineLimit is the longest line this host reads from the child.
@@ -1428,7 +1490,7 @@ func startOn(ctx context.Context, bun string, installedOnly bool) (*host, bool, 
 	// the host outlives the request that started it
 	proxy := hostProxy(env()) // what bunCommand gives it
 	cmd := bunCommand(context.Background(), bun, settings.Dir(), "run", "--preload", opens, js)
-	addr := hostAddr(cmd.Env)
+	addr, key := hostAddr(cmd.Env), HostKey()
 	log.Printf("plugin: host starts with %s", netLine(cmd.Env))
 	cmd.Env = hostEnv(cmd.Env)
 	in, err := cmd.StdinPipe()
@@ -1481,11 +1543,14 @@ func startOn(ctx context.Context, bun string, installedOnly bool) (*host, bool, 
 		authDone:        make(chan struct{}),
 		authUseRequests: make(chan authStoreRequest, 1),
 		authUseDone:     make(chan struct{}),
+		key:             key,
+		stderrDone:      make(chan struct{}),
 	}
 	live.hosts[h] = true
 	live.Unlock()
 	go func() {
-		drainStderr(output.Err)
+		defer close(h.stderrDone)
+		drainStderrTo(output.Err, h.recordStderr)
 		output.ErrRead()
 	}()
 
@@ -1686,10 +1751,18 @@ var recycles atomic.Int64
 // stops the scanner; the rest is read and dropped, so the child is never left
 // blocked on a pipe nobody reads, and the log says from where.
 func drainStderr(r io.Reader) {
+	drainStderrTo(r, nil)
+}
+
+func drainStderrTo(r io.Reader, onLine func(string)) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
-		log.Printf("plugin: %s", sc.Text())
+		line := sc.Text()
+		log.Printf("plugin: %s", line)
+		if onLine != nil {
+			onLine(line)
+		}
 	}
 	if errors.Is(sc.Err(), bufio.ErrTooLong) {
 		log.Printf("plugin: a stderr line over 4 MiB; the plugin's stderr is dropped from here on")
@@ -1728,7 +1801,7 @@ func (h *host) read(out io.Reader) {
 	if h.output != nil {
 		h.output.OutRead()
 	}
-	h.fail(quitErr(h.wait()))
+	h.fail(h.quitErr(h.wait()))
 }
 
 var (
@@ -2514,10 +2587,11 @@ type FetchModel struct {
 	URL         string   `json:"url"`
 	Also        []string `json:"also"`
 	ProviderURL string   `json:"providerURL"`
+	LoaderHost  string   `json:"loaderHost,omitempty"`
 }
 
 func (m *FetchModel) oversized() bool {
-	size := len(m.ID) + len(m.NPM) + len(m.APIID) + len(m.URL) + len(m.ProviderURL)
+	size := len(m.ID) + len(m.NPM) + len(m.APIID) + len(m.URL) + len(m.ProviderURL) + len(m.LoaderHost)
 	for _, pkg := range m.Also {
 		size += len(pkg) + 1
 	}
@@ -2626,6 +2700,11 @@ func (h *host) proxyMoved() bool {
 		log.Printf("plugin: the gateway moved, from %s to %s; a new host takes over", h.addr, a)
 		return true
 	}
+	// a key asked of this computer's apps, or no longer (HostKey)
+	if !h.started.IsZero() && HostKey() != h.key {
+		log.Printf("plugin: the gateway's key here changed; a new host takes over")
+		return true
+	}
 	return false
 }
 
@@ -2689,6 +2768,11 @@ func hostAddr(env []string) string {
 	return a
 }
 
+// HostKey is the key a host is told, as MAGPIE_KEY, for its calls to the
+// gateway on this computer: "" while the gateway takes any key here. The
+// gateway sets it (gateway.OwnKey), which this package can't import.
+var HostKey = func() string { return "" }
+
 // hostEnv is env for the host, MAGPIE_ADDR the gateway's (hostAddr), its
 // *_PROXY named MAGPIE_*_PROXY: Bun
 // reads *_PROXY once and puts every fetch through them, so a provider set
@@ -2706,13 +2790,26 @@ func hostEnv(env []string) []string {
 			out = append(out, "MAGPIE_"+k+"="+v)
 		case "MAGPIE_ADDR":
 			// an empty one is Settings' (hostAddr)
-		case "MAGPIE_EXE":
+		case "MAGPIE_EXE", "MAGPIE_LOCAL_KEY":
 			// this magpie's own, below
 		default:
 			out = append(out, e)
 		}
 	}
 	out = append(out, "MAGPIE_ADDR="+addr)
+	// the key a plugin's own calls to the gateway send (MAGPIE_KEY, as
+	// page-usage-board's and page-account-map's servers read it), while
+	// one is asked of this computer's apps too; a key of the user's own
+	// in env stays
+	if k := HostKey(); k != "" && !slices.ContainsFunc(out, func(e string) bool { return strings.HasPrefix(e, "MAGPIE_KEY=") && e != "MAGPIE_KEY=" }) {
+		out = append(out, "MAGPIE_KEY="+k)
+	}
+	// and the local key alone, whatever MAGPIE_KEY is, which opens.js puts
+	// on every call to the gateway a plugin's program makes with no key of
+	// its own or the bare token, as most read MAGPIE_ADDR only (#10253)
+	if k := HostKey(); k != "" {
+		out = append(out, "MAGPIE_LOCAL_KEY="+k)
+	}
 	// a plugin that drives an agent's interactive mode runs
 	// `$MAGPIE_EXE tui-helper` (internal/tuihelper) for its terminal
 	if exe, err := os.Executable(); err == nil {

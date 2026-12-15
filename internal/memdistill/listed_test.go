@@ -43,7 +43,7 @@ func TestGatewayOnlySessionsRead(t *testing.T) {
 	for i, id := range []string{"wb-1", "wb-1", "unrecorded"} {
 		usage.Append(usage.Record{Time: at.Add(time.Duration(i) * time.Minute), Agent: "workbuddy", Session: id, Provider: "p", Model: "m", Input: 10, Output: 2, Status: 200})
 	}
-	ss, _, err := due(t.Context(), State{Since: sb.at.Add(-Back)}, sb.at)
+	ss, _, _, err := due(t.Context(), State{Since: sb.at.Add(-Back)}, sb.at)
 	if err != nil || len(ss) != 2 || !ss[0].Gateway || !ss[1].Gateway {
 		t.Fatalf("due: %+v %v", ss, err)
 	}

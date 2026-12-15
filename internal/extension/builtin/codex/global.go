@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"github.com/yetone/magpie/internal/edit"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -102,7 +100,7 @@ func PlanJoinedModel(options JoinedModelOptions, settings sdk.ActionSettings) (s
 	config := settings.Files[0]
 	raw := edit.TrimBOM(config.Body)
 	var current JoinedModelRoute
-	if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &current); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &current); err != nil {
 		return sdk.AgentPlan{}, edit.AtFile(config.Path, err)
 	}
 	if current != options.Current {
@@ -146,7 +144,7 @@ func PlanGlobalUnroute(options GlobalUnrouteOptions, settings sdk.ActionSettings
 		Effort   string `toml:"model_reasoning_effort"`
 		Model    string `toml:"model"`
 	}
-	if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &current); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &current); err != nil {
 		return sdk.AgentPlan{}, result, edit.AtFile(config.Path, err)
 	}
 	var remove []string
@@ -270,7 +268,7 @@ func providerCapabilities(raw []byte) edit.Inline {
 	var config struct {
 		ModelProviders any `toml:"model_providers"`
 	}
-	if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &config); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &config); err != nil {
 		return nil
 	}
 	providers, _ := config.ModelProviders.(map[string]any)

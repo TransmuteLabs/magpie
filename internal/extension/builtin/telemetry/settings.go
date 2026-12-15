@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/jsonc"
 	"gopkg.in/yaml.v3"
 
@@ -40,7 +39,9 @@ func (key Key) Matches(value any) bool {
 type Lookup func(name string) (any, bool)
 
 func (format Format) Decode(raw []byte) (Lookup, error) {
-	raw = edit.TrimBOM(raw)
+	if format == JSON || format == YAMLTop {
+		raw = edit.TrimBOM(raw)
+	}
 	var fields map[string]any
 	switch format {
 	case JSON:
@@ -68,7 +69,7 @@ func (format Format) Decode(raw []byte) (Lookup, error) {
 		}, nil
 	case TOMLTop, YAMLTop:
 		if len(bytes.TrimSpace(raw)) != 0 {
-			decode := toml.Unmarshal
+			decode := edit.UnmarshalTOML
 			if format == YAMLTop {
 				decode = yaml.Unmarshal
 			}
@@ -84,7 +85,7 @@ func (format Format) Decode(raw []byte) (Lookup, error) {
 		var config struct {
 			Analytics any `toml:"analytics"`
 		}
-		if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &config); err != nil {
+		if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &config); err != nil {
 			return nil, err
 		}
 		return Analytics(config.Analytics)

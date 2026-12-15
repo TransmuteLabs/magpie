@@ -3,6 +3,7 @@ package sessions
 import (
 	"cmp"
 	"context"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -55,7 +56,12 @@ func resumeFor(distro, agent, id, cwd, path string) string {
 }
 
 func resumeCommand(distro, agent, id, cwd, path string) string {
-	recipe, found := linkedSessionResumeRecipes[agent]
+	// The launcher forwards Claude Code's arguments to the same CLI.
+	key := agent
+	if agent == ClaudeMagpie {
+		key = "claude"
+	}
+	recipe, found := linkedSessionResumeRecipes[key]
 	if !found || agent == "cursor" && cwd == "" {
 		return ""
 	}
@@ -73,8 +79,24 @@ func resumeCommand(distro, agent, id, cwd, path string) string {
 		}
 	}
 	var launch func() string
-	if agent == "agy" && distro == "" {
-		launch = AgyStart
+	if agent == ClaudeMagpie {
+		recipe.Agent = ClaudeMagpie
+	}
+	if distro == "" {
+		switch agent {
+		case "agy":
+			launch = AgyStart
+		case "claude", ClaudeMagpie:
+			if dir := claudeResumeFolder(path); dir != "" {
+				home, _ := os.UserHomeDir()
+				launch = func() string { return ClaudeFolderLine(dir, recipe.Agent, home, runtime.GOOS) }
+			}
+		case "codex":
+			if dir := codexResumeFolder(path); dir != "" {
+				home, _ := os.UserHomeDir()
+				launch = func() string { return folderLine("CODEX_HOME", dir, recipe.Agent, home, runtime.GOOS) }
+			}
+		}
 	}
 	return resumeLine(distro, cwd, linkedResumeCommand(recipe, id, launch))
 }

@@ -10,7 +10,11 @@
 //                                 tokens.pane is see-through then (below)
 //   magpie.onTheme(fn)            fn(theme) on each change of it
 //   await magpie.options.get()    the plugin's own options (plugins.json)
-//   await magpie.options.set(o)   sets them, and answers with them
+//   await magpie.options.set(o)   sets them, and answers with them;
+//                                 1 MiB of JSON at most, refused over
+//                                 it with an error whose code is
+//                                 "options_too_large" (and a message
+//                                 in the reader's language to show)
 //   await magpie.backend.call(binding, input)  an SDK module's declared binding
 //   await magpie.config.get()    {version, values}, the SDK module's snapshot
 //   await magpie.config.cas(expected, values)  replaces it with an explicit CAS
@@ -167,7 +171,7 @@
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);
-    if (m.error) w.reject(new Error(m.error)); else w.resolve(m.result);
+    if (m.error) w.reject(Object.assign(new Error(m.error), typeof m.code === "string" ? { code: m.code } : {})); else w.resolve(m.result);
   });
   // What the page's own code did wrong is what breaks it. Two things that
   // reach its error handlers are not that: a script the browser put in

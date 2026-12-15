@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	toml "github.com/pelletier/go-toml/v2"
-
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
 )
@@ -31,7 +29,7 @@ func ReadModelSettings(raw []byte) (ModelSettings, error) {
 		Model   map[string]map[string]any `toml:"model"`
 		Session map[string]any            `toml:"session"`
 	}
-	if err := toml.Unmarshal(edit.TrimBOM(raw), &doc); err != nil {
+	if err := edit.UnmarshalTOML(raw, &doc); err != nil {
 		return ModelSettings{}, err
 	}
 	_, sessionPercent := doc.Session["auto_compact_threshold_percent"]

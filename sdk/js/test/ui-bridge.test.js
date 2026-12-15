@@ -17,7 +17,7 @@ test("typed facade uses the real isolated page bridge for events, permissions, i
     },
     document: {
       readyState: "loading",
-      documentElement: { dataset: {}, style: { setProperty() {} } },
+      documentElement: { dataset: {}, toggleAttribute() {}, style: { setProperty() {} } },
       createElement() { return { dataset: {} }; },
       head: { prepend() {} },
     },

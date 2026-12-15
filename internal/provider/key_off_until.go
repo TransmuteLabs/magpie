@@ -75,5 +75,5 @@ func wakeTimedOffKeys() bool {
 	if err != nil {
 		return false
 	}
-	return wakeKeysDue(f.Providers, offClock()) && store(f) == nil
+	return wakeKeysDue(f.Providers, offClock()) && storeKept(f) == nil
 }

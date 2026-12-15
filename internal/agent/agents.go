@@ -21,6 +21,7 @@ import (
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/extension"
 	builtinpi "github.com/yetone/magpie/internal/extension/builtin/pi"
@@ -88,7 +89,7 @@ func init() {
 	// no ChatGPT account: the app-server goes by none
 	provider.CodexNoAccount = codexNoAccount
 	// and whether the takeover was turned off by the user rather than
-	// ended by the reset (Keep on ChatGPT, Always ChatGPT, a Disconnect)
+	// ended by the reset (Keep on ChatGPT, the sign-in ChatGPT, a Disconnect)
 	// and when magpie's list is named for the Codex app after its
 	// app-servers started, which list Codex's models alone till then
 	provider.CodexAppDesk = func() time.Time {
@@ -117,6 +118,16 @@ func init() {
 			return ""
 		}
 		return a.DeskList()
+	}
+	// and whether that list, wanted, is no longer named, for the
+	// gateway's loop to write it again (KeepCodexDeskFresh)
+	gateway.CodexDeskMissing = func() bool {
+		home, _ := homes()
+		if codexProfileOnly(here(home)) {
+			return false
+		}
+		a := codex(home)
+		return a.DeskMissing != nil && a.DeskMissing()
 	}
 	provider.CodexTakeoverOff = func() bool {
 		home, _ := homes()
@@ -151,6 +162,10 @@ func init() {
 		at := here(home)
 		return claudeRouted(at, filepath.Join(at.claudeDir(), "settings.json"))
 	}
+	provider.ClaudeFolderThroughMagpie = func(dir string) bool {
+		home, _ := homes()
+		return claudeRouted(place{home: home, dir: dir}, filepath.Join(dir, "settings.json"))
+	}
 	// and the codex the Codex app and the editor extensions carry, which
 	// the backend's model list is asked for too: the app runs ahead of
 	// npm's latest, and lists models no release asks for yet
@@ -163,6 +178,12 @@ func init() {
 			}
 		}
 		return out
+	}
+	// and whether every Codex that reads the catalogs magpie writes here
+	// knows "audio" as an input kind (codexAudioAt)
+	codexcat.ReadersTakeAudio = func() bool {
+		home, _ := homes()
+		return codexAudioAt(here(home))
 	}
 	provider.CodexHoldMatters = func() bool {
 		home, _ := homes()
@@ -2389,6 +2410,11 @@ func cursor(home string) *Agent {
 		// (@G_Z_Y on X saw a Cursor row that wasn't the CLI)
 		dirShared: true,
 		synced:    cursorSynced,
+		// switched to Grok Build 2.x, cursor-agent runs Grok Build's agent
+		// host and cli-config.json is what was left from before: the
+		// install is the Grok Build row's (cursorgrok.go)
+		binNot:  provider.CursorRunsGrok,
+		pathOwn: func() bool { return !cursorOnGrok(home) },
 		Fields: []Field{{
 			Key: "model", Label: "model",
 			Get: jsonGet(path, "model.modelId"),

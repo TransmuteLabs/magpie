@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"github.com/yetone/magpie/internal/edit"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -36,7 +34,7 @@ func PlanDesktopCatalog(options DesktopCatalogOptions, settings sdk.ActionSettin
 	var current struct {
 		Reference string `toml:"model_catalog_json"`
 	}
-	if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &current); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &current); err != nil {
 		return sdk.AgentPlan{}, edit.AtFile(config.Path, errors.Join(ErrDesktopCatalogReferenceChanged, err))
 	}
 	if current.Reference != options.CurrentReference {

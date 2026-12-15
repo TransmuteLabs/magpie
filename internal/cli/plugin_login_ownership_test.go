@@ -162,7 +162,7 @@ func TestPluginLoginRefusesOwnedCommunityBeforeSideEffects(t *testing.T) {
 	})
 }
 
-func TestAccountsAddAntigravityRefusesOwnedAgyCLIBeforeRiskAndInstall(t *testing.T) {
+func TestAccountsAddAntigravityRefusesOwnedAgyTUIBeforeRiskAndInstall(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -178,20 +178,20 @@ func TestAccountsAddAntigravityRefusesOwnedAgyCLIBeforeRiskAndInstall(t *testing
 		if added || login != "" {
 			t.Fatalf("refused antigravity add ran side effects: added=%v login=%q", added, login)
 		}
-		if strings.Contains(out, provider.AntigravityRisk) || strings.Contains(out, provider.AgyCLIPackage) {
+		if strings.Contains(out, provider.AntigravityRisk) || strings.Contains(out, provider.AgyTUIPackage) {
 			t.Fatalf("refused antigravity add printed risk or install output: %q", out)
 		}
 	}
 
 	t.Run("active_ownership", func(t *testing.T) {
-		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyCLIID, provider.AgyCLIID, "rev-1", true, false))
+		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyTUIID, provider.AgyTUIID, "rev-1", true, false))
 		checkRefused(t, func(err error) bool {
 			return err != nil && strings.Contains(err.Error(), "managed by an SDK plugin")
 		})
 	})
 
 	t.Run("pending_ownership", func(t *testing.T) {
-		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyCLIID, provider.AgyCLIID, "rev-1", false, true))
+		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyTUIID, provider.AgyTUIID, "rev-1", false, true))
 		checkRefused(t, func(err error) bool {
 			return err != nil && strings.Contains(err.Error(), "transfer in progress")
 		})
@@ -206,9 +206,9 @@ func TestAccountsAddAntigravityRefusesOwnedAgyCLIBeforeRiskAndInstall(t *testing
 	})
 
 	t.Run("exclusive_transfer_lock", func(t *testing.T) {
-		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyCLIID, provider.AgyCLIID, "rev-1", false, false))
+		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyTUIID, provider.AgyTUIID, "rev-1", false, false))
 		writeEmptyCLISavedAuth(t)
-		if err := plugin.WithSavedAuths(t.Context(), provider.AgyCLIID, func(map[string]extensionhost.SavedSignInRecord) error {
+		if err := plugin.WithSavedAuths(t.Context(), provider.AgyTUIID, func(map[string]extensionhost.SavedSignInRecord) error {
 			checkRefused(t, func(err error) bool {
 				return err != nil && strings.Contains(err.Error(), "busy")
 			})
@@ -219,12 +219,12 @@ func TestAccountsAddAntigravityRefusesOwnedAgyCLIBeforeRiskAndInstall(t *testing
 	})
 
 	t.Run("rollback_restores_antigravity_add", func(t *testing.T) {
-		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyCLIID, provider.AgyCLIID, "rev-1", false, false))
+		writeCLISubscriptionOwners(t, marshalCLISubscriptionOwner(t, "sdk-agy", provider.AgyTUIID, provider.AgyTUIID, "rev-1", false, false))
 		added, login, out, err := addAntigravityWith(t, "antigravity", "y\n", false)
 		if err != nil {
 			t.Fatalf("accounts add antigravity after rollback failed: %v\n%s", err, out)
 		}
-		if !added || login != provider.AgyCLIID+":" {
+		if !added || login != provider.AgyTUIID+":" {
 			t.Fatalf("after rollback: added=%v login=%q", added, login)
 		}
 	})

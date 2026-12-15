@@ -323,8 +323,8 @@ func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool, paddi
 	if !ok {
 		t.Fatal("codexShape failed on materialized turn 2")
 	}
-	stockDelta, ok := simKept.delta(full2, shape2, false)
-	if !ok {
+	stockDelta, why := simKept.delta(full2, shape2, false)
+	if why != "" {
 		t.Fatal("stock codexKept.delta failed on materialized turn 2")
 	}
 	wantWire := codexCreate(stockDelta)
@@ -819,15 +819,14 @@ func TestResponsesSocketPublicRouteSkipsHeldPrefix(t *testing.T) {
 		t.Fatalf("unexpected upstream first frame: prev=%v model=%q input_len=%d",
 			wire1.Get("previous_response_id").Exists(), wire1.Get("model").String(), wire1.Get("input.#").Int())
 	}
-	// The public route uses the legacy whole second frame for this provider.
+	// The relay recognizes the phase added to its assistant item and takes a delta.
 	wire2 := gjson.ParseBytes(fake.turn(1).msg)
 	items := wire2.Get("input").Array()
-	if wire2.Get("type").String() != "response.create" || wire2.Get("previous_response_id").Exists() ||
-		wire2.Get("model").String() != "gpt-5.5" || len(items) != len(history)+2 ||
-		items[len(history)].Get("role").String() != "assistant" ||
-		items[len(history)+1].Get("content.0.text").String() != gjson.Get(deltaUser, "content.0.text").String() {
-		t.Fatalf("unexpected legacy upstream continuation: prev=%v model=%q input_len=%d",
-			wire2.Get("previous_response_id").Exists(), wire2.Get("model").String(), len(items))
+	if wire2.Get("type").String() != "response.create" || wire2.Get("previous_response_id").String() != "resp-1" ||
+		wire2.Get("model").String() != "gpt-5.5" || len(items) != 1 ||
+		!sameJSONText(items[0].Raw, deltaUser) {
+		t.Fatalf("unexpected upstream delta: prev=%q model=%q input_len=%d",
+			wire2.Get("previous_response_id").String(), wire2.Get("model").String(), len(items))
 	}
 
 	rows := slices.DeleteFunc(usage.Load(time.Time{}), func(row usage.Record) bool {

@@ -74,10 +74,12 @@ type meta struct {
 	DigestNoWhy bool                         `json:"digestNoWhy,omitempty"`
 	Published   time.Time                    `json:"published,omitzero"`
 	Dismissed   []string                     `json:"dismissed,omitempty"`
-	Removed     map[string]time.Time         `json:"removed,omitempty"`
-	Declined    []string                     `json:"declined,omitempty"`
-	Used        map[string]use               `json:"used,omitempty"`
-	Written     map[string]string            `json:"written,omitempty"`
+	// DismissedScoped: file.DismissedScoped
+	DismissedScoped map[string][]string  `json:"dismissedScoped,omitempty"`
+	Removed         map[string]time.Time `json:"removed,omitempty"`
+	Declined        []string             `json:"declined,omitempty"`
+	Used            map[string]use       `json:"used,omitempty"`
+	Written         map[string]string    `json:"written,omitempty"`
 }
 
 // use is when a search last returned a memory, and how often, and the
@@ -396,6 +398,12 @@ func cloneFileDeep(src *file) *file {
 		}
 	}
 	out.Dismissed = slices.Clone(src.Dismissed)
+	if src.DismissedScoped != nil {
+		out.DismissedScoped = make(map[string][]string, len(src.DismissedScoped))
+		for k, v := range src.DismissedScoped {
+			out.DismissedScoped[k] = slices.Clone(v)
+		}
+	}
 	out.Removed = maps.Clone(src.Removed)
 	out.Declined = slices.Clone(src.Declined)
 	out.seen = maps.Clone(src.seen)
@@ -584,6 +592,7 @@ func readShared() (*file, error) {
 		f.Projects, f.Digest, f.DigestFor, f.Published = mt.Projects, mt.Digest, mt.DigestFor, mt.Published
 		f.DigestNoWhy = mt.DigestNoWhy
 		f.Dismissed, f.Removed, f.Declined = mt.Dismissed, mt.Removed, mt.Declined
+		f.DismissedScoped = mt.DismissedScoped
 		if mt.Written != nil {
 			f.written = mt.Written
 		}
@@ -765,7 +774,7 @@ func write(f *file) error {
 		written = map[string]string{}
 	}
 	mt := meta{Version: 1, Projects: f.Projects, Digest: f.Digest, DigestFor: f.DigestFor, DigestNoWhy: f.DigestNoWhy, Published: f.Published, Dismissed: f.Dismissed,
-		Removed: f.Removed, Declined: f.Declined, Written: written}
+		Removed: f.Removed, Declined: f.Declined, Written: written, DismissedScoped: f.DismissedScoped}
 	var ops []op
 	kept := map[string]bool{}
 	for _, m := range f.Memories {

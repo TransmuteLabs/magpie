@@ -133,7 +133,9 @@ func customDescription(t rTool) string {
 }
 
 // customInput is the free-form input of a call the model made to a custom
-// tool offered as a function: its input argument, else what it gave.
+// tool offered as a function: its input argument, else its only argument
+// when that is a string (a relay that named the function's parameter
+// otherwise), else what it gave.
 func customInput(args string) string {
 	var a struct {
 		Input *string `json:"input"`
@@ -144,6 +146,14 @@ func customInput(args string) string {
 	var str string
 	if decodeJSON([]byte(args), &str) == nil {
 		return str
+	}
+	var one map[string]json.RawMessage
+	if decodeJSON([]byte(args), &one) == nil && len(one) == 1 {
+		for _, v := range one {
+			if decodeJSON(v, &str) == nil {
+				return str
+			}
+		}
 	}
 	return args
 }
@@ -376,7 +386,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 	// back as they came (#2532)
 	r.instructionsKept = keepInstructions
 	if q.Reasoning != nil {
-		r.Effort = effortOf(q.Reasoning.Effort)
+		r.Effort = responsesEffort(q.Reasoning.Effort)
 		r.Thinking = true
 		r.ThinkOff = strings.EqualFold(strings.TrimSpace(q.Reasoning.Effort), "none")
 	}
@@ -469,7 +479,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 				// the agent changed its effort mid-thread: the last
 				// change is the one the turn is asked at (effortUpdated)
 				if q.Reasoning != nil && it.Reasoning != nil && it.Reasoning.Effort != "" {
-					r.Effort = effortOf(it.Reasoning.Effort)
+					r.Effort = responsesEffort(it.Reasoning.Effort)
 					r.ThinkOff = strings.EqualFold(strings.TrimSpace(it.Reasoning.Effort), "none")
 				}
 			case it.Type == "agent_message":
@@ -1479,6 +1489,10 @@ func responsesFactParts(raw json.RawMessage) []Part {
 			return false
 		}
 		switch string(typ) {
+		case "input_audio":
+			// read whole (audioPart), as few parts are
+			fallback = true
+			return false
 		case "input_text", "output_text", "text":
 			var t string
 			if len(textRaw) > 0 && textRaw[0] == '"' {
@@ -1574,6 +1588,11 @@ func responsesParts(raw json.RawMessage) []Part {
 			FileID   string `json:"file_id"`
 			Filename string `json:"filename"`
 		} `json:"file"`
+		AudioURL   string `json:"audio_url"`
+		InputAudio struct {
+			Data   string `json:"data"`
+			Format string `json:"format"`
+		} `json:"input_audio"`
 	}
 	decodeJSON(raw, &items)
 	var out []Part
@@ -1586,6 +1605,10 @@ func responsesParts(raw json.RawMessage) []Part {
 				im := imagePart(it.ImageURL)
 				im.Detail = it.Detail
 				out = append(out, im)
+			}
+		case "input_audio":
+			if a, ok := audioPart(it.AudioURL, it.InputAudio.Data, it.InputAudio.Format); ok {
+				out = append(out, a)
 			}
 		case "input_file":
 			// a video rides the video machinery (#6135); every other file,
@@ -2013,7 +2036,11 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 		out["service_tier"] = r.Tier
 	}
 	if r.Effort != "" {
-		out["reasoning"] = map[string]any{"effort": r.Effort, "summary": "auto"}
+		effort := r.Effort
+		if effort == "persistent" {
+			effort = "disabled" // the API's word for it (responsesEffort)
+		}
+		out["reasoning"] = map[string]any{"effort": effort, "summary": "auto"}
 	} else if r.Thinking {
 		out["reasoning"] = map[string]any{"summary": "auto"}
 	}
@@ -2411,6 +2438,9 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 				Message string `json:"message"`
 			} `json:"error"`
 			Output []rItem `json:"output"`
+			// whose usage counts the reasoning of every turn, or of
+			// this one alone (reasoning_included.go)
+			Reasoning *replyReasoning `json:"reasoning"`
 		} `json:"response"`
 		Error *struct {
 			Message string `json:"message"`
@@ -2617,7 +2647,11 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			}
 		}
 		emit(Event{Kind: KStop, Stop: stop})
-		emit(Event{Kind: KUsage, Usage: ev.Response.Usage.usage()})
+		u := ev.Response.Usage.usage()
+		if ev.Response.Reasoning != nil {
+			u.reasoningContext = ev.Response.Reasoning.context()
+		}
+		emit(Event{Kind: KUsage, Usage: u})
 	case "error":
 		d.endCall(emit)
 		msg := ev.Message
@@ -2822,18 +2856,23 @@ func (e *responsesEncoder) response(status string, extra map[string]any) map[str
 	return out
 }
 
+// A Chat relay may send just "chatcmpl" until the last frame. By
+// then response.created has named the turn, and another turn under
+// the same id would replace it in prevResponses (#10199).
+func translatedResponseID(id string) string {
+	id = strings.TrimPrefix(id, "resp_")
+	if id == "" || id == "chatcmpl" {
+		id = newID()
+	}
+	return "resp_" + id
+}
+
 func (e *responsesEncoder) start(ev Event) {
 	if e.started {
 		return
 	}
 	e.started, e.item = true, -1
-	e.id, e.created = ev.MsgID, time.Now().Unix()
-	if e.id == "" {
-		e.id = newID()
-	}
-	if !strings.HasPrefix(e.id, "resp_") {
-		e.id = "resp_" + e.id
-	}
+	e.id, e.created = translatedResponseID(ev.MsgID), time.Now().Unix()
 	if ev.Model != "" {
 		e.model = ev.Model
 	}
@@ -3170,13 +3209,7 @@ func renderResponses(res Result, model string, named map[string]nsTool) []byte {
 			output = append(output, responsesSearchItem(p.Text, p.Hits))
 		}
 	}
-	id := res.ID
-	if id == "" {
-		id = newID()
-	}
-	if !strings.HasPrefix(id, "resp_") {
-		id = "resp_" + id
-	}
+	id := translatedResponseID(res.ID)
 	if res.Model != "" {
 		model = res.Model
 	}

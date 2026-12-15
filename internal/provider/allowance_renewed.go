@@ -28,7 +28,9 @@ type reading struct {
 // its reset not known is full for good. Only the windows both readings
 // have are weighed, so one not read this time tells nothing; nor does one
 // read alike, nor one renewed while another over the same models is
-// still full: the five hours started again in a week used up.
+// still full: the five hours started again in a week used up. A reset
+// said in seconds from now reads a little off each time, so full till
+// sooner by resetDrift or less is the same reset (UHk175F94117434 on X).
 func (a Allowance) renewedFrom(was Allowance, wasAt time.Time, share float64, now time.Time) bool {
 	return a.renewedWhere(was, wasAt, share, now, nil)
 }
@@ -44,7 +46,7 @@ func (a Allowance) renewedWhere(was Allowance, wasAt time.Time, share float64, n
 	}
 	sooner := func(in func(Limit) bool) bool {
 		in2 := func(l Limit) bool { return read[keyOf(l)] && in(l) }
-		return was.fullTill(in2, share, wasAt).After(a.fullTill(in2, share, now))
+		return was.fullTill(in2, share, wasAt).Sub(a.fullTill(in2, share, now)) > resetDrift
 	}
 	if applies != nil {
 		return sooner(applies)
@@ -65,7 +67,11 @@ func (a Allowance) renewedWhere(was Allowance, wasAt time.Time, share float64, n
 // started again in fact, as a, read at now, has it: its reset, standing
 // at wasAt, has gone by since, or the same window's reset stands a new,
 // later cycle now — a pool of some models as much as the whole account's
-// (Factory's Standard renewed leaves its Opus back, #1979). A window
+// (Factory's Standard renewed leaves its Opus back, #1979). A reset later
+// by resetDrift or less is the same cycle read a little off: ChatGPT says
+// a Codex window's reset in seconds from now too, and a spent account
+// told started again by that alone was asked back hours before its reset
+// (UHk175F94117434 on X). A window
 // merely read less than full, its reset unchanged, is not one: a
 // vendor's usage can say so while its own refusal stands, and what rests
 // by the vendor's word waits for this rather than that (#2718). A window
@@ -94,7 +100,7 @@ func (a Allowance) startedWhere(was Allowance, wasAt time.Time, share float64, n
 		if !ok {
 			continue
 		}
-		if !l.Resets.After(now) || resets.After(l.Resets) {
+		if !l.Resets.After(now) || resets.Sub(l.Resets) > resetDrift {
 			return true
 		}
 	}
@@ -151,8 +157,14 @@ func (a Allowance) eased(was Allowance, now time.Time) bool {
 // a minute apart, and past a reset said in seconds from now.
 const (
 	easedBy     = 10.0
-	easedSooner = 10 * time.Minute
+	easedSooner = resetDrift
 )
+
+// resetDrift is how far one reset reads off between two readings: one
+// said in seconds from now (ChatGPT's reset_after_seconds, the
+// x-codex-*-reset-after-seconds headers) moves with the time it took to
+// come. A reset moved by no more than this is the same reset.
+const resetDrift = 10 * time.Minute
 
 // roomFor is whether a, read at now, leaves model room: none of the
 // windows that count it used to share with its reset still ahead, or not

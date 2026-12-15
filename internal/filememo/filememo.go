@@ -214,6 +214,16 @@ func ReadNow[T any](kind, path string, parse func([]byte) (T, error)) (T, error)
 	return read(kind, path, parse, unheldRead, nil)
 }
 
+// cast converts a cached value back to T without panicking when T is an
+// interface type (such as any) and parse returned (nil, nil) (#10238).
+func cast[T any](v any) T {
+	if v == nil {
+		var zero T
+		return zero
+	}
+	return v.(T)
+}
+
 // ReadCurrent reuses a parse only when the current file contents match,
 // including after replacements that preserve size and modification time.
 func ReadCurrent[T any](kind, path string, parse func([]byte) (T, error)) (T, error) {
@@ -246,7 +256,7 @@ func read[T any](kind, path string, parse func([]byte) (T, error), mode readMode
 	}
 	if ok && mode == heldRead && holds > 0 && e.raw == nil && e.gen == gen && time.Since(e.checked) < heldFor {
 		mu.Unlock()
-		return e.v.(T), nil
+		return cast[T](e.v), nil
 	}
 	if m, ok := missing[path]; ok && mode == heldRead && holds > 0 && m.gen == gen && time.Since(m.checked) < heldFor {
 		mu.Unlock()
@@ -279,7 +289,7 @@ func read[T any](kind, path string, parse func([]byte) (T, error), mode readMode
 			seen[key] = e
 		}
 		mu.Unlock()
-		return e.v.(T), nil
+		return cast[T](e.v), nil
 	}
 	if sameStamp {
 		// The stamp alone is insufficient near a write or on ReadCurrent.
@@ -314,7 +324,7 @@ func read[T any](kind, path string, parse func([]byte) (T, error), mode readMode
 			if snapshot == nil {
 				settle(key, e)
 			}
-			return e.v.(T), nil
+			return cast[T](e.v), nil
 		}
 		// the buffer was this read's alone: it is what was parsed now
 		return parsed(key, fi, b, parse, g, snapshot != nil)
@@ -332,7 +342,7 @@ func read[T any](kind, path string, parse func([]byte) (T, error), mode readMode
 		if snapshot == nil {
 			settle(key, e)
 		}
-		return e.v.(T), nil
+		return cast[T](e.v), nil
 	}
 	return parsed(key, fi, b, parse, g, snapshot != nil)
 }

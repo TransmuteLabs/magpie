@@ -1,6 +1,7 @@
 package provider
 
 import (
+"reflect"
 	"context"
 	"encoding/json"
 	"io"
@@ -99,7 +100,7 @@ func TestBuiltinCheckinKeepsConfirmedClaimWhenNextAccountCancels(t *testing.T) {
 				if ctx.Err() != context.Canceled || len(calls) != wantCalls {
 					t.Fatalf("unexpected second account calls: %v (%v)", calls, ctx.Err())
 				}
-				if current != prior || len(results) != 1 {
+				if !reflect.DeepEqual(current,prior) || len(results) != 1 {
 					t.Fatalf("canceled second account replaced saved claim: %+v, results %+v", current, results)
 				}
 			})
@@ -171,7 +172,7 @@ func TestCheckinDefersHistoryMigrationWhenNextAccountCancels(t *testing.T) {
 	if err != nil || stored["first"].Outcome != CheckinClaimed || stored["first"].Credit != 6 {
 		t.Fatalf("confirmed claim was lost: %+v (%v)", stored, err)
 	}
-	if stored["legacy-other"] != prior || len(stored) != 2 {
+	if !reflect.DeepEqual(stored["legacy-other"],prior) || len(stored) != 2 {
 		t.Errorf("canceled pass published the unrelated history migration: %+v", stored)
 	}
 	if off := settings.Load().CheckinOff; !slices.Equal(off, []string{"legacy-other"}) {
@@ -180,7 +181,7 @@ func TestCheckinDefersHistoryMigrationWhenNextAccountCancels(t *testing.T) {
 	runner.only = "current-other"
 	runner.checkinNow(t.Context(), true)
 	stored, err = readCheckins(runner.path)
-	if err != nil || stored["current-other"] != prior || len(stored) != 2 {
+	if err != nil || !reflect.DeepEqual(stored["current-other"],prior) || len(stored) != 2 {
 		t.Fatalf("completed pass did not migrate the earlier history: %+v (%v)", stored, err)
 	}
 	if off := settings.Load().CheckinOff; !slices.Equal(off, []string{"current-other"}) {

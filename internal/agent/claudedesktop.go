@@ -68,8 +68,11 @@ type desktopPaths struct {
 	// mode. magpie only ever adds the language to the second.
 	app, app3p string
 	// mcpFrom is the claude_desktop_config.json whose MCP servers the 3p
-	// mode is given (desktopCarryMCP): config, but for the isolated
-	// Desktop, whose own file is Claude-Magpie-3p's, Claude's
+	// mode is given (desktopCarryMCP): the one in Desktop's userData signed
+	// in with Anthropic (desktopdir's Data), where Settings → Developer
+	// writes them. That is config's on a Mac and Linux, but on Windows
+	// %APPDATA%\Claude's, not the %LOCALAPPDATA%\Claude magpie writes the
+	// mode into, and for the isolated Desktop the user's own Claude's.
 	mcpFrom string
 }
 
@@ -107,15 +110,34 @@ func desktopSets(goos, home string, getenv func(string) string) []desktopPaths {
 // its own stash.
 func desktopUsualSets(goos, home string, getenv func(string) string) []desktopPaths {
 	var out []desktopPaths
-	for _, d := range desktopdir.Sets(goos, home, getenv) {
+	sets := desktopdir.Sets(goos, home, getenv)
+	own := desktopOwnData(sets)
+	for _, d := range sets {
 		p := desktopPathsOf(d.Mode, d.ThreeP)
 		p.app = filepath.Join(d.Data, "config.json")
+		p.mcpFrom = filepath.Join(own, "claude_desktop_config.json")
 		if d.Package != "" {
 			p.key = ".package"
 		}
 		out = append(out, p)
 	}
 	return out
+}
+
+// desktopOwnData is the userData the user's Desktop runs in signed in
+// with Anthropic, of every set's Data: the one it last ran in, else
+// Find's. Its claude_desktop_config.json holds the MCP servers the user
+// added, and each set's 3p folder is given them: an MSIX Desktop keeps
+// them in its package's Roaming\Claude, and one build of it or another
+// reads the package's 3p folder or the usual one (desktopdir.Sets).
+func desktopOwnData(sets []desktopdir.Dirs) string {
+	own, last := sets[0].Data, time.Time{}
+	for _, d := range sets {
+		if t := desktopdir.LastRun(d.Data); t.After(last) {
+			own, last = d.Data, t
+		}
+	}
+	return own
 }
 
 // DesktopConfigs3p are the claude_desktop_config.json files Claude Desktop
@@ -247,7 +269,7 @@ func claudeDesktop(home string) *Agent {
 				return []Option{{Value: magpieID, Label: "magpie", Icon: "magpie",
 					Note: "Desktop's third-party gateway: Code and Cowork on magpie's models, no Anthropic sign-in (restart Desktop)"}}
 			},
-		}, desktopGatewayField(ps, func() error { return desktopApply(home, ps, magpieID) })}, append(desktopTierFields(home, ps), desktopSubagentField(ps), desktopSubagentEffortField(ps))...),
+		}, desktopGatewayField(ps, func() error { return desktopApply(home, ps, magpieID) })}, append(desktopTierFields(home, ps), desktopSubagentField(ps), desktopSubagentEffortField(ps), desktopNameField(ps))...),
 		Sync: func() error { return desktopSyncSettings(ps) },
 	}
 }
@@ -397,6 +419,9 @@ func desktopCheck(p desktopPaths) string {
 		}
 		if prof != p.prof && desktopKeyTaken(open, want) {
 			return want, true // a key of magpie's other than Desktop's own
+		}
+		if desktopKeyShared(open, want) {
+			return want, true // on loopback still, until a sync writes want
 		}
 		return open, ok
 	}, "inferenceGatewayBaseUrl", gw, "inferenceGatewayApiKey", want)
@@ -625,9 +650,16 @@ const (
 	desktopSSH     = "claude-desktop.ssh-hosts"
 	desktopMCP     = "claude-desktop.mcp"
 	desktopMCPSeen = "claude-desktop.mcp-seen"
+	// desktopMCPData marks a set whose servers were carried from Desktop's
+	// own userData (mcpFrom), not from the folder the mode is written in
+	desktopMCPData = "claude-desktop.mcp-seen-data"
+	// desktopMCPFrom is the names of the servers in the user's own file
+	// when the carry last looked, so the next one tells a server added
+	// there since from one the user took out in 3p mode
+	desktopMCPFrom = "claude-desktop.mcp-from"
 )
 
-var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopModes, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopNoUpd, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark, desktopKeyMark, desktopImported}
+var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopModes, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopNoUpd, desktopSSH, desktopMCP, desktopMCPSeen, desktopMCPData, desktopMCPFrom, desktopExt, desktopExtSeed, desktopModelsMark, desktopDiscoveryMark, desktopKeyMark, desktopImported}
 
 // desktopImportOn is Desktop's own "Claude.ai data import" policy
 // (claudeAiImport, a 3p-only key of Desktop 1.28929 and later) turned on,

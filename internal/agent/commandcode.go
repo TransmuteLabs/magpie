@@ -34,7 +34,7 @@ func commandCodeIn(at place) *Agent {
 	configFile := extension.LinkedActionFile{Name: builtincommandcode.SettingsFile, Path: path}
 	catalogFile := extension.LinkedActionFile{Name: builtincommandcode.CatalogFile, Path: providers}
 	catalog := builtincommandcode.CatalogOptions{Value: func(current string) (any, bool) {
-		value := protocolKeptValue(current, "api", commandCodeServed, ccProviderJSONAt(at.v1()))
+		value := protocolKeptValue(current, "api", commandCodeServed, ccProviderJSONAt(at.keyedV1()))
 		value = theirsKeptValue(current, value, "models")
 		return value, !sameJSON(current, value)
 	}}
@@ -61,7 +61,7 @@ func commandCodeIn(at place) *Agent {
 				return "Command Code's modelProvider (settings.json) is " + orDefault(p) + ", so it no longer asks magpie"
 			}
 			return wiringOff("Command Code", providers, func(k string) (string, bool) { return edit.GetJSON(providers, "provider."+magpieID+"."+k) },
-				"baseURL", at.v1())
+				"baseURL", at.keyedV1())
 		},
 		Fields: []Field{{
 			Key: "model", Label: "model",

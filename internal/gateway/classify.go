@@ -1021,6 +1021,10 @@ func (s *Server) askChat(ctx context.Context, wait time.Duration, spare bool, mo
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("User-Agent", RouterAgent)
 	r = r.WithContext(context.WithValue(ctx, callerCtx{}, callerFrom(r)))
+	// its temperature 0 is magpie's, left out where the model refuses it
+	// (zyh6036 on X)
+	r = r.WithContext(OwnSampling(r.Context()))
+
 	if spare {
 		r = r.WithContext(context.WithValue(r.Context(), sparedPatience{}, true))
 	}

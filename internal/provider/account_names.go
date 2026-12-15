@@ -241,9 +241,11 @@ func SetAccountName(id, ref, name string) error {
 	return Save(*p)
 }
 
-// withAccountNames gives each card the user's own name, its current
-// provider's account name or the name of its plan seat. Named marks the
-// user's own name. The cached qs are unchanged.
+// withAccountNames is qs with each account's name of the user's own on
+// its card, else the name of the key plan it stands for (Seat), as
+// Alias; Named when Alias is the user's own name; and which ChatGPT seats
+// tell one workspace's credits (setCreditsPools). qs is not changed: it
+// is a cache's.
 func withAccountNames(qs []SubscriptionQuota) []SubscriptionQuota {
 	return withAccountNamesContext(context.Background(), qs)
 }
@@ -282,6 +284,7 @@ func withAccountNamesContext(ctx context.Context, qs []SubscriptionQuota) []Subs
 		}
 		out[i] = q
 	}
+	setCreditsPools(out)
 	return out
 }
 

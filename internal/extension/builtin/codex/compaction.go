@@ -47,7 +47,7 @@ func asyncSettings(raw []byte) (any, map[string]any, error) {
 		Features       any `toml:"features"`
 		ModelProviders any `toml:"model_providers"`
 	}
-	if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &config); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &config); err != nil {
 		return nil, nil, err
 	}
 	features, _ := config.Features.(map[string]any)

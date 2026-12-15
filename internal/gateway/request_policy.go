@@ -209,6 +209,9 @@ func passingForResponse(ctx context.Context, providerID string, status int, head
 		}
 		classification.Class, classification.Rule, safe = requestpolicy.Outage, "gateway.body-arrival-timeout", true
 	case busyStatus(status):
+		if _, refused := policyRefusal(body); refused {
+			return 0, false
+		}
 		if restrictedSaid(status, body) {
 			return 0, false
 		}
@@ -221,7 +224,7 @@ func passingForResponse(ctx context.Context, providerID string, status int, head
 			}
 		}
 		classification.Class, classification.Rule, safe = requestpolicy.Outage, "gateway.outage", true
-	case status == 429:
+	case status == 429 || concurrentLimit(status, body):
 		if failure(status, body) == failRate && !moneySaid(body) && !walled(body) {
 			classification.Class, classification.Scope, classification.Rule, safe = requestpolicy.Rate, "account", "gateway.rate", true
 		} else {

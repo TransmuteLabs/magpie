@@ -42,7 +42,7 @@ func readDistill(service sdk.MemoryDistillationService) (*distillView, error) {
 	if err != nil {
 		return nil, err
 	}
-	status.Tidied = nil // the grouping history is for the nightly tidy
+	status.Done, status.Cursors, status.Tidied = nil, nil, nil // the grouping history is for the nightly tidy
 	v := &distillView{MemoryDistillationStatus: status, Auto: distillAuto(), CanRunHere: served.Load() != nil}
 	inUse := status.Model
 	if inUse == "" {
@@ -169,13 +169,17 @@ func completeAs(gw *gateway.Server, agent, ua string, ctx context.Context, model
 		case askLeast:
 			body = gateway.WithSideLeast(proto, body, model)
 		}
+		actx := ctx
 		if cool {
 			body, err = withTemperature(body, 0)
 			if err != nil {
 				return "", err
 			}
+			// magpie's own temperature, left out where the model
+			// refuses it (gateway.OwnSampling)
+			actx = gateway.OwnSampling(ctx)
 		}
-		rec, timedOut, err := sendAsk(gw, agent, ua, ctx, proto, path, body)
+		rec, timedOut, err := sendAsk(gw, agent, ua, actx, proto, path, body)
 		if err != nil {
 			return "", err
 		}

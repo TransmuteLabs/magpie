@@ -62,7 +62,7 @@ func TestOnePortUsesTheServingProtocolRegistry(t *testing.T) {
 	previous := served.Swap(server)
 	t.Cleanup(func() { served.Store(previous) })
 	pageReached := false
-	handler := onePort(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	handler := onePort(func(*http.Request) bool { return false }, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		pageReached = true
 		writer.WriteHeader(http.StatusTeapot)
 	}))

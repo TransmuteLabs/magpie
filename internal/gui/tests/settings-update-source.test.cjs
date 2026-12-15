@@ -16,7 +16,7 @@ function server(lang, posts, signing = {}) {
   let pin = { supported: !!signing.supported, configured: false };
   let cur = {
     theme: "light", lang, tray: "panel", currency: "usd", textSize: 100,
-    proxy: "direct", proxyNow: "", proxySource: "off", pluginProxy: "", updateProxy: "",
+    proxy: "direct", proxyNow: "", proxySource: "off", pluginProxy: "", updateProxy: "", syncProxy: "",
     trayUsageEvery: 3, version: "test", dir: "/test", lanURLs: [],
     visionModels: [], imageGenModels: [], workbuddyCheckins: [],
     fx: { rate: 7.2, at: new Date().toISOString(), stale: false },
@@ -92,12 +92,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=settings&tab=about");
         await settingsDrawn(page);
         await signingRead;
-        const row = page.locator("#about > #updateSourceRow");
+        const row = page.locator("#about #updateSourceRow");
         await row.getByText(l.row, { exact: true }).waitFor();
         // Download source and the menu button are filled in once
         // updatesource.js is in, after the page's first draw: the rows
         // are read once they are (#8061)
-        await page.locator("#about > .update-mirror-row + #updateSourceRow #updateSourcePick > span").waitFor();
+        await page.locator("#about .update-mirror-row + #updateSourceRow #updateSourcePick > span").waitFor();
         assert.equal(await page.locator("#updateSourceRow").count(), 1, "one Update source row");
         assert.equal(await page.locator("#setPage-network #updateSourceRow, #setPage-network #updateSourcePick").count(), 0, "not on Network");
         assert(await row.evaluate((r) => r.previousElementSibling?.classList.contains("update-mirror-row")), "right under Download source");

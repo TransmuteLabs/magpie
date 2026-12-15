@@ -391,7 +391,8 @@ test(`${engine}: with Safari 15.0's built-ins, the panel and the window draw eve
           await page.waitForTimeout(150);
         }
         await page.locator("#profBtn").click();
-        await page.locator("#save").click();
+        await page.locator("#save").click(); // profilesave.js is imported then
+        await page.locator(".profiles.naming > .chip-input").waitFor().catch(() => {});
         assert(await page.locator(".profiles.naming > .chip-input").isVisible(), "Save current opens the name field");
       } else {
         for (const v of ["providers", "gateway", "routing", "usage", "sessions", "library", "agents"]) {

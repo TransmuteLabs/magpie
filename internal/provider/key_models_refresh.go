@@ -192,7 +192,7 @@ func mergeKeyModelRefresh(from Provider, before, now map[string]map[string]bool)
 	if !changed {
 		return nil
 	}
-	return store(f)
+	return storeKept(f)
 }
 
 // KeyListed is the models the provider id's last fetched list marks its

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -124,6 +125,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		msg = toldOff(r, asked, msg)
 		call.Status, call.Error = 403, msg
 		writeError(w, provider.Chat, 403, msg)
+		call.refused = true // asked nobody (failedCallLine)
 		s.record(call)
 		return
 	}
@@ -134,6 +136,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg = toldOff(r, asked, msg)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -145,6 +148,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 		call.Status, call.Error = 404, msg
 		writeError(w, provider.Chat, 404, msg)
+		call.refused = true
 		s.record(call)
 		return
 	}
@@ -157,6 +161,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		st, msg := keyModelRefusal(w, keyWho, asked)
 		call.Status, call.Error = st, msg
 		writeError(w, provider.Chat, st, msg)
+		call.refused = true
 		s.record(call)
 		return
 	}
@@ -167,6 +172,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg := pausedError(asked, paused)
 			call.Status, call.Error = 503, msg
 			writeError(w, provider.Chat, 503, msg)
+			call.refused = true
 			s.record(call)
 			return
 		} else if len(paused) > 0 {
@@ -188,6 +194,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg := groupsHeldError(asked, pl.left)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -199,6 +206,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		if code != 0 {
 			call.Status, call.Error = code, msg
 			writeError(w, provider.Chat, code, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -213,6 +221,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			st, msg := keyGroupRefusal(w, keyWho, asked, ms)
 			call.Status, call.Error = st, msg
 			writeError(w, provider.Chat, st, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -226,6 +235,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg := keyAccountsError(keyWho, asked)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -286,7 +296,11 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 		if msg == "" && nat == nil {
 			if base == "" {
-				msg = fmt.Sprintf("%s has no OpenAI-style API for %s", c.p.Name, path)
+				if kind == catalog.ServesEmbedding && embeddingProtocolRestricted(c.p.KeyProtocol) {
+					msg = fmt.Sprintf("%s's key is restricted to the %s protocol and cannot serve OpenAI-style embeddings", c.p.Name, c.p.KeyProtocol)
+				} else {
+					msg = fmt.Sprintf("%s has no OpenAI-style API for %s", c.p.Name, path)
+				}
 			} else if rr, ok := req.(refusingRetrieval); ok {
 				msg = rr.refuses(c.p) // never sent, so never a 404 of the vendor's
 			}
@@ -304,9 +318,15 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			s.record(call)
 			return
 		}
-		out, ctype, err := req.forModel(c.model)
+		var (
+			out   []byte
+			ctype string
+			err   error
+		)
 		if nat != nil {
-			out, ctype = nat.body, "application/json"
+			out, ctype = nat.body, cmp.Or(nat.ctype, "application/json")
+		} else {
+			out, ctype, err = req.forModel(c.model)
 		}
 		if err != nil {
 			tried(400, err)
@@ -336,7 +356,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			if nat.exchange != nil {
 				b, code, err = nat.exchange(s.metered(c.p.Via(ctx), c.p, ""), &http.Client{Transport: s.client.Transport, CheckRedirect: provider.KeepsCredentials})
 			} else {
-				b, got, code, err = s.retrieveSigned(ctx, c.p, nat.proto, nat.url, ctype, out, nat.sign)
+				b, got, code, err = s.retrieveSigned(ctx, c.p, nat.proto, nat.url, ctype, "application/json", out, nat.sign)
 			}
 			if err == nil {
 				if b, got, natIn, natOut, err = nat.answer(ctx, b); err != nil {
@@ -425,12 +445,16 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		if c.p.Account == nil && c.p.Key != "" {
 			providerKeyID, providerKeyName = provider.KeyID(c.p.Key), c.p.KeyName
 		}
+		var cost *float64 // speech by its characters, a transcription by its length (tmr11235 on X)
+		if mr, ok := req.(mediaRetrieval); ok && err == nil && code < 400 {
+			cost = mediaCost(c.p, c.model, start, mr.mediaUse(b, in, outTokens))
+		}
 		if err != nil {
 			call.Error = err.Error()
 		}
 		side.end(c.p, c.model, code, err, call.Usage)
 		appendUsage(r, accountedUsage(usage.Record{RouteID: side.id(), Operation: operation, Time: start, Agent: call.Agent, Via: call.Via, Provider: c.p.ID, Host: c.p.Where(), Model: c.model, Requested: asked, ProviderKeyID: providerKeyID, ProviderKeyName: providerKeyName, ProviderAccount: accountOf(c.p),
-			Millis: call.Millis, Status: code, Error: call.Error, Session: sessionOf(r.Header)}, call.Usage))
+			Millis: call.Millis, Status: code, Error: call.Error, Session: sessionOf(r.Header), OwnCost: cost}, call.Usage))
 		if err != nil {
 			s.record(call)
 			msg := err.Error()
@@ -489,6 +513,42 @@ func resolveRetrievalModel(id, kind string) (provider.Provider, string, bool) {
 	return provider.Provider{}, "", false
 }
 
+// EmbeddingListed is whether /v1/models?kind=embedding lists p's
+// embedding model to a caller held to nothing: false where every key that
+// could serve it is held to an API with no OpenAI-style endpoint (#9957).
+// The Gateway page lists p's embedding models by it, as the gateway does.
+func EmbeddingListed(p provider.Provider) func(string) bool {
+	if can := embeddingKeyAllows(p, access.Identity{}); can != nil {
+		return can
+	}
+	return func(string) bool { return true }
+}
+
+// embeddingKeyAllows filters discovery when a key's protocol can remove
+// the endpoint serveRetrieval needs (#9957). Use the per-model keys the
+// request can try, as onKeys does.
+func embeddingKeyAllows(p provider.Provider, who access.Identity) func(string) bool {
+	if p.Key == "" || p.Account != nil || p.IsVertex() {
+		return nil // Vertex embeddings can use their own API
+	}
+	if !embeddingProtocolRestricted(p.KeyProtocol) && !slices.ContainsFunc(p.Keys, func(k provider.KeyAccount) bool {
+		return k.Key != "" && !k.Off && embeddingProtocolRestricted(k.Protocol)
+	}) {
+		return nil
+	}
+	return func(model string) bool {
+		keys, _, _, _ := p.KeysFor(model, nil)
+		return slices.ContainsFunc(keys, func(k provider.KeyOn) bool {
+			return who.AllowsAccount(p.ID, provider.KeyID(k.Key)) &&
+				strings.TrimRight(p.WithKey(k.KeyAccount).OpenAIBase(), "/") != ""
+		})
+	}
+}
+
+func embeddingProtocolRestricted(proto provider.Protocol) bool {
+	return proto != "" && proto != provider.Chat
+}
+
 // listsRetrieval is whether a list of kind's models shows p's model
 // (servedModels), unticked or not: one unticked is still served when
 // named.
@@ -507,16 +567,16 @@ func (s *Server) retrieveFrom(ctx context.Context, p provider.Provider, url stri
 // multipart form's with its boundary, signed as a request of proto's; it
 // also gives the answer's.
 func (s *Server) retrieveAs(ctx context.Context, p provider.Provider, proto provider.Protocol, url, ctype string, body []byte) ([]byte, string, int, error) {
-	return s.retrieveSigned(ctx, p, proto, url, ctype, body, nil)
-}
-
-// retrieveSigned is retrieveAs with sign, when set, signing the request
-// in place of p.Sign (a vendorAsk's).
-func (s *Server) retrieveSigned(ctx context.Context, p provider.Provider, proto provider.Protocol, url, ctype string, body []byte, sign func(http.Header)) ([]byte, string, int, error) {
 	accept := ""
 	if ctype == "application/json" {
 		accept = "application/json"
 	}
+	return s.retrieveSigned(ctx, p, proto, url, ctype, accept, body, nil)
+}
+
+// retrieveSigned is retrieveAs with sign, when set, signing the request
+// in place of p.Sign (a vendorAsk's).
+func (s *Server) retrieveSigned(ctx context.Context, p provider.Provider, proto provider.Protocol, url, ctype, accept string, body []byte, sign func(http.Header)) ([]byte, string, int, error) {
 	res, b, got, code, err := s.retrieveOpenSigned(ctx, p, proto, url, ctype, accept, body, sign)
 	if res == nil {
 		return b, got, code, err
@@ -558,8 +618,14 @@ func (s *Server) retrieveOpenSigned(ctx context.Context, p provider.Provider, pr
 	}
 	if sign != nil {
 		sign(req.Header)
-	} else if err := p.Sign(ctx, req, proto, body); err != nil {
-		return nil, nil, "", 502, err
+	} else {
+		signBody := body
+		if !strings.HasPrefix(ctype, "application/json") {
+			signBody = nil
+		}
+		if err := p.Sign(ctx, req, proto, signBody); err != nil {
+			return nil, nil, "", 502, err
+		}
 	}
 	if p.IsRemoteMagpie() {
 		if err := passOnHold(ctx, req, p); err != nil {

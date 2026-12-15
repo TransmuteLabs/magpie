@@ -205,7 +205,7 @@ func CachedCardsContext(ctx context.Context, now time.Time) []SubscriptionQuota 
 	plans, balances = withKeyNames(plans), withKeyNames(balances)
 	plans, balances = withKeyReadings(plans, ps, "plan"), withKeyReadings(balances, ps, "balance")
 	plans, subs = seatCards(plans, subs)
-	subs = WithImageLane(withAccountNamesContext(ctx, subs), now)
+	subs = withSignInEnds(WithImageLane(withAccountNamesContext(ctx, subs), now), now)
 	out := []SubscriptionQuota{}
 	for _, g := range []struct {
 		kind string
@@ -604,6 +604,10 @@ func RemoteQuotaHistories(ctx context.Context, days string) []QuotaHistory {
 			}
 			for j := range hs {
 				hs[j].Provider = p.ID + "/" + hs[j].Provider
+				// a magpie older than withoutBlips keeps them
+				for l := range hs[j].Lines {
+					hs[j].Lines[l].Points = withoutBlips(hs[j].Lines[l].Points)
+				}
 			}
 			got[i] = hs
 		}()

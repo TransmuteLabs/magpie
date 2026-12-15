@@ -278,13 +278,51 @@ func callsFor(history CallHistory, since time.Time, agent string) []Call {
 		files = slices.DeleteFunc(slices.Clone(all), func(f file) bool { return f.agent != agent })
 	}
 	capacity := 0
-	callsMu.Lock()
-	for _, f := range files {
-		if since.IsZero() || !f.mod.Before(modOf(since)) {
+	var keep []bool
+	if !since.IsZero() {
+		keep = make([]bool, len(files))
+		sinceNano := since.UnixNano()
+		mu.Lock()
+		for i, f := range files {
+			if st := cache[f.path]; st != nil && st.Size == f.size && st.Mod == f.mod.UnixNano() && !st.Last.IsZero() && !st.Last.Before(since) {
+				keep[i] = true
+			}
+		}
+		mu.Unlock()
+		callsMu.Lock()
+		for i, f := range files {
+			mayHave := false
+			if m, ok := callMeta[f.path]; ok {
+				if m.size == f.size && m.mod == f.mod.UnixNano() {
+					mayHave = m.latest != 0 && m.latest >= sinceNano
+				} else {
+					mayHave = true // file changed since last call read
+				}
+			} else {
+				mayHave = keep[i] || !f.changedTime().Before(since)
+			}
+			keep[i] = mayHave
+			if mayHave {
+				capacity += callCounts[f.path]
+			}
+		}
+		callsMu.Unlock()
+	} else {
+		callsMu.Lock()
+		for _, f := range files {
 			capacity += callCounts[f.path]
 		}
+		callsMu.Unlock()
 	}
-	callsMu.Unlock()
+	if keep != nil {
+		selected := make([]file, 0, len(files))
+		for i, f := range files {
+			if keep[i] {
+				selected = append(selected, f)
+			}
+		}
+		files = selected
+	}
 	out := make([]Call, 0, capacity)
 	visitCalls(files, since, func(_ string, call Call) {
 		if (agent == "" || agent == call.Agent) && history.allows(call.Agent) {
@@ -306,9 +344,6 @@ func visitCalls(files []file, since time.Time, visit func(source string, call Ca
 	seen := msgCalls{}
 	cindy := cindyRoots()
 	for _, f := range files {
-		if !since.IsZero() && f.mod.Before(modOf(since)) {
-			continue
-		}
 		st := readCalls(f)
 		ran := cindyRan(cindy, f.agent, f.path)
 		for _, c := range st.Calls {
@@ -1650,6 +1685,12 @@ type CallSource struct {
 	Path, Key, Agent string
 	Size             int64
 	Modified         time.Time
+	// Changed is NTFS ChangeTime when Windows left Modified behind it,
+	// else zero (meaning Modified stands).
+	Changed time.Time
+	// Latest is the latest timestamp already parsed from this file at
+	// (Size, Modified) in sessions' cache, or zero if unknown.
+	Latest time.Time
 	// WSL is the distro the file is in, "" for this computer's
 	WSL string
 }
@@ -1742,12 +1783,13 @@ func (history CallHistory) SourcesAndCodexIdentities() ([]CallSource, map[string
 		return nil, nil
 	}
 	codex := history.codexCallFiles()
+	identities := history.codexIdentities(codex)
 	// the listing is let go once its sources are taken: made new on each
 	// Requests and effort ask, it was ~100 MB of a minute of polls (#2278)
 	fs := history.callFiles(listingBuf(), codex)
 	sources := callSourcesOf(history, fs)
 	putListingBuf(fs)
-	return sources, history.codexIdentities(codex)
+	return sources, identities
 }
 
 // listingBufs are listings a read takes and lets go of before it ends,
@@ -1776,8 +1818,39 @@ func callSourcesOf(history CallHistory, fs []file) []CallSource {
 	kept := keptSourcesFor(history)     // the calls of files no longer there (kept_calls.go)
 	out := make([]CallSource, 0, len(fs)+len(kept))
 	for _, f := range fs {
-		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time(), f.m().wsl})
+		var changed time.Time
+		if f.changedDelta != 0 {
+			changed = f.changedTime()
+		}
+		out = append(out, CallSource{
+			Path:     f.path,
+			Key:      f.key,
+			Agent:    f.agent,
+			Size:     f.size,
+			Modified: f.mod.Time(),
+			Changed:  changed,
+			WSL:      f.m().wsl,
+		})
 	}
+	// Populate Latest from in-memory parses matching (Size, Modified) so
+	// callers pruning by since never skip a file whose ModTime lagged behind
+	// its parsed events. Locks are taken separately, never nested.
+	mu.Lock()
+	for i, f := range fs {
+		if st := cache[f.path]; st != nil && st.Size == f.size && st.Mod == f.mod.UnixNano() && !st.Last.IsZero() {
+			out[i].Latest = st.Last
+		}
+	}
+	mu.Unlock()
+	callsMu.Lock()
+	for i, f := range fs {
+		if m, ok := callMeta[f.path]; ok && m.size == f.size && m.mod == f.mod.UnixNano() && m.latest != 0 {
+			if t := time.Unix(0, m.latest); t.After(out[i].Latest) {
+				out[i].Latest = t
+			}
+		}
+	}
+	callsMu.Unlock()
 	return append(out, kept...)
 }
 

@@ -36,6 +36,7 @@ func codexJoinedModel(t *testing.T, held bool) (*Agent, func() string, []string)
 	at := here(home)
 	marks := []string{at.key("codex.out"), at.key("codex.out_own"), at.key("codex.out_stand")}
 	if held {
+		codexTakesOver(t, agent)
 		codexUsedUp = func() bool { return true }
 		if err := agent.Sync(); err != nil {
 			t.Fatal(err)

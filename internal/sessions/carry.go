@@ -12,7 +12,8 @@ package sessions
 // session header, and omp's first line is its title, so an omp session is
 // converted for Pi. Claude Code's, Codex's, OpenCode's, Grok Build's, Pi's
 // and omp's sessions are converted for each other (carry_convert.go), and
-// Raft's, Cindy's and Qoder's for them.
+// Raft's, Cindy's and Qoder's for them. Plain claude and claude-magpie
+// read each other's as they are (carry_claude.go).
 
 import (
 	"context"
@@ -76,7 +77,14 @@ func eachCarry(s Session, offer func(carryOption) bool) {
 	if !native && (s.source.stale || s.source.storage != nil) {
 		return
 	}
-	if s.ReadOnly || s.WSL != "" || s.Path == "" || s.Cwd == "" {
+	if s.WSL != "" || s.Path == "" || s.Gateway {
+		return
+	}
+	if native && s.Agent == "kirocrew" {
+		if !s.crewHasPrompt {
+			return
+		}
+	} else if s.ReadOnly || s.Cwd == "" {
 		return
 	}
 	directOMP := native && (s.Agent == "pi" || s.Agent == "raft" || s.Agent == "cindy") && ompThere()
@@ -87,6 +95,11 @@ func eachCarry(s Session, offer func(carryOption) bool) {
 	}
 	routes := extensionSessionRoutes(s.Agent)
 	if native {
+		for _, carry := range claudeCarry(s) {
+			if !offer(carryOption{Carry: carry}) {
+				return
+			}
+		}
 		for _, target := range convertsTo[s.Agent] {
 			choice := carryOption{Carry: Carry{Agent: target, Convert: true}}
 			installed := slices.IndexFunc(routes, func(route SessionExtension) bool { return route.Session.To == target })

@@ -151,6 +151,12 @@ func SearchSaidExcept(ctx context.Context, needle, agent, not string, limit int)
 	return searchSaid(ctx, needle, saidPick{agent: agent, not: not}, limit)
 }
 
+// SearchSaidTyped is SearchSaid of only what the user typed in each
+// session (SearchSessionTyped).
+func SearchSaidTyped(ctx context.Context, needle, agent, not string, limit int) (SaidFound, error) {
+	return searchSaid(ctx, needle, saidPick{agent: agent, not: not, typed: true}, limit)
+}
+
 // SearchSaidSince is SearchSaid of the sessions last used at since or
 // after (`magpie sessions search --days`), leaving out the sessions it
 // is run from (not, CallersOf): those that say needle are named in
@@ -750,11 +756,13 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 }
 
 // saidPick is which sessions a search reads: agent's alone when it is
-// given, none of not's when it is, and those last used at since or after.
+// given, none of not's when it is, and those last used at since or after;
+// and what of them, all that was said or what the user typed.
 type saidPick struct {
 	agent, not string
 	since      time.Time
 	once       bool
+	typed      bool // only what the user typed (SearchSessionTyped)
 }
 
 func (p saidPick) has(s Session) bool {
@@ -831,6 +839,11 @@ func (x *saidIndex) searchPick(ctx context.Context, needle string, pick saidPick
 		}
 		return found[i].s.ID < found[j].s.ID
 	})
+	options := func(s Session) historyRead {
+		r := saidReadOptions(s)
+		r.typed = pick.typed
+		return r
+	}
 	reading, cancel := context.WithTimeout(ctx, saidReadMost)
 	defer cancel()
 	for _, ss := range found {
@@ -838,7 +851,7 @@ func (x *saidIndex) searchPick(ctx context.Context, needle string, pick saidPick
 			out.Cut = true
 			break
 		}
-		h, ok, err := searchSessionParts(reading, ss.s, needle, saidReadOptions(ss.s))
+		h, ok, err := searchSessionParts(reading, ss.s, needle, options(ss.s))
 		if err == nil && ok {
 			out.Hits = append(out.Hits, SaidHit{Session: ss.s, Hit: h})
 		}
@@ -851,7 +864,7 @@ func (x *saidIndex) searchPick(ctx context.Context, needle string, pick saidPick
 		if reading.Err() != nil {
 			break
 		}
-		if _, ok, err := searchSessionParts(reading, ss.s, needle, saidReadOptions(ss.s)); err == nil && ok {
+		if _, ok, err := searchSessionParts(reading, ss.s, needle, options(ss.s)); err == nil && ok {
 			matchedSelf = append(matchedSelf, ss.s)
 		}
 	}
@@ -905,6 +918,9 @@ func saidSessions(ctx context.Context) ([]saidSession, error) {
 			}
 		}
 		ss.sig = strconv.FormatInt(size, 10) + "/" + strconv.FormatInt(int64(mod), 10)
+		if s.Agent == "kirocrew" {
+			ss.sig += "/" + fs[0].m().rev
+		}
 		ss.grow = saidGrows(s)
 		out = append(out, ss)
 	}

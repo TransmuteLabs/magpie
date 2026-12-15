@@ -41,7 +41,7 @@ test("authentication facade reaches the actual isolated bridge with no raw crede
   const page = {
     window: {}, parent, URL, setTimeout, clearTimeout, Blob,
     addEventListener(name, listener) { listeners.set(name, [...(listeners.get(name) ?? []), listener]); },
-    document: { readyState: "loading", documentElement: { dataset: {}, style: { setProperty() {} } },
+    document: { readyState: "loading", documentElement: { dataset: {}, toggleAttribute() {}, style: { setProperty() {} } },
       createElement() { return { dataset: {} }; }, head: { prepend() {} } },
     location: { href: "https://magpie.invalid/_magpie/page/auth/index.html" },
   };

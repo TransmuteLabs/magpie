@@ -321,7 +321,7 @@ func (c *asideConnection) providerState(body []byte) (string, string) {
 	if p.Key == "" || p.URL == "" {
 		return "foreign", "Aside's magpie provider has no ownership credential; it will not be overwritten"
 	}
-	if p.Key != gateway.TokenFor("aside") && p.Key != agentKeyAt("aside", c.at.gw()) {
+	if p.Key != agentKeyAt("aside", c.at.gw()) && !namedKey(p.Key, "aside") {
 		return "foreign", "Aside's magpie provider belongs to another configuration; it will not be overwritten"
 	}
 	if !sameGateway(p.URL, c.at.v1()) {

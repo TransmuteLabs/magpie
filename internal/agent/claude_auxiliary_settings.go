@@ -20,11 +20,11 @@ func applyClaudeAuxiliaryModel(at place, path string, role builtinclaude.Auxilia
 		Role: role, Model: model, Previous: stashShared()[key],
 		GatewayRoute: func(baseURL, token string) bool {
 			gateway := at.gw()
-			if baseURL == gateway {
+			if sameAddress(baseURL, gateway) {
 				return true
 			}
 			_, proxied := proxyBase(baseURL, gateway)
-			return proxied && claudeKeyedToken(at, token) && surelyMagpie(baseURL, gateway)
+			return proxied && claudeKeyedToken(at, token, baseURL) && surelyMagpie(baseURL, gateway)
 		},
 	}
 	var next string

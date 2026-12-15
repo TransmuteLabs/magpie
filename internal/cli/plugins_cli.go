@@ -201,12 +201,13 @@ func pluginCmd(args []string) error {
 		if len(rest) == 2 {
 			method = rest[1]
 		}
-		// agy-cli's risk, as `accounts add` says it (WdBlink_ on X)
+		// agy-cli's risk, as `accounts add` says it (WdBlink_ on X), and
+		// the one a plugin declares for its provider (#9171), by magpie's id
 		if pp, err := pluginProvider(ctx, rest[0]); err == nil {
 			if err := checkCommunityPluginLogin(ctx, pp.ID); err != nil {
 				return err
 			}
-			if err := askRisk(pp.ID); err != nil {
+			if err := askRisk(provider.PluginID(pp.ID)); err != nil {
 				return err
 			}
 		}

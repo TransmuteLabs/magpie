@@ -57,7 +57,7 @@ async function frame(page) {
   const context = vm.createContext({
     parent: parentProxy, URL, TextEncoder, Uint8Array, Blob, setTimeout, clearTimeout,
     location: { href: config.origin + page.url },
-    document: { readyState: "loading", documentElement: { dataset: {}, style: { setProperty() {} } },
+    document: { readyState: "loading", documentElement: { dataset: {}, toggleAttribute() {}, style: { setProperty() {} } },
       createElement: () => ({ dataset: {} }), head: { prepend() {} } },
     addEventListener(name, listener) { listeners.set(name, [...(listeners.get(name) ?? []), listener]); },
     fetch() { throw new Error("iframe may not perform HTTP"); },

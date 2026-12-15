@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/lazyre"
 )
@@ -66,7 +65,7 @@ type Restore struct {
 
 func ParseConfig(raw []byte) (Config, error) {
 	var cfg Config
-	if err := toml.Unmarshal(edit.TrimBOM(raw), &cfg); err != nil {
+	if err := edit.UnmarshalTOML(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("Reasonix config.toml: %w", err)
 	}
 	names := map[string]bool{}

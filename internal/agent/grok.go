@@ -57,7 +57,9 @@ type grokKind struct {
 }
 
 var grokBuild = grokKind{
-	id: "grok", name: "Grok Build", icon: "xai",
+	// Grok Build CLI, not Grok Build: the row configures ~/.grok/config.toml
+	// for xAI's grok CLI, not the official Grok Build desktop app (#10255)
+	id: "grok", name: "Grok Build CLI", icon: "xai",
 	aliases: []string{"grok-build", "grok-cli"},
 	ua:      []string{"grok-shell", "grok-pager", "xai-grok-build"}, // grok-pager: its terminal front end
 	env:     "GROK_HOME", dir: ".grok",
@@ -81,6 +83,7 @@ func grokLikeIn(k grokKind, at place) *Agent {
 		models, err := edit.GetTOMLTable(path, "models")
 		return models[key], err
 	}
+	keyTitles := k.id + ":" + path + ":titles"
 	keyWindows, keyPercents := k.id+":"+path+":windows", k.id+":"+path+":percents"
 	apply := func(action builtingrok.Action, value string) error {
 		options := builtingrok.Options{
@@ -107,13 +110,44 @@ func grokLikeIn(k grokKind, at place) *Agent {
 			}
 		}
 		var recovery builtingrok.Recovery
+		var previous, next string
 		err := extension.ApplyLinkedAgentPlan(options, func(options builtingrok.Options, snap sdk.ActionSettings) (sdk.AgentPlan, error) {
 			plan, pending, err := builtingrok.Plan(options, snap)
 			recovery = pending
-			return plan, err
+			if err != nil || action != builtingrok.SelectModel && action != builtingrok.SyncCatalog {
+				return plan, err
+			}
+			file := snap.Files[0]
+			raw := edit.TrimBOM(file.Body)
+			if action == builtingrok.SyncCatalog {
+				wired, err := edit.HasTOMLTablePrefix(file.Path, raw, builtingrok.ModelTablePrefix)
+				if err != nil || !wired {
+					return plan, err
+				}
+			}
+			previous = stashShared()[keyTitles]
+			if len(plan.Files) != 0 {
+				raw = plan.Files[0].Body
+			}
+			body, title, err := grokTitle(file.Path, raw, previous)
+			if err != nil {
+				return sdk.AgentPlan{}, err
+			}
+			next = title
+			if body != nil {
+				plan.Files = []sdk.FileChange{{Path: file.Path, BeforeHash: file.BeforeHash, Body: body}}
+			}
+			return plan, nil
 		}, extension.LinkedActionFile{Name: builtingrok.SettingsFile, Path: path})
 		if err != nil {
 			return err
+		}
+		if previous != next {
+			if next == "" {
+				forget(keyTitles)
+			} else {
+				stash(map[string]string{keyTitles: next})
+			}
 		}
 		if recovery.Forget {
 			forget(keyWindows, keyPercents)
@@ -199,6 +233,38 @@ func grokLikeIn(k grokKind, at place) *Agent {
 	agent.through = func(prefix string) error { return apply(builtingrok.Through, prefix) }
 	extensionFenceLocalAtomic(agent, []string{path})
 	return agent
+}
+
+// Grok sends title requests to the default model's endpoint. Follow that
+// model only when it has a Magpie table, preserving a user-set title model.
+func grokTitle(path string, raw []byte, wrote string) ([]byte, string, error) {
+	_, models, err := edit.ReadTOMLTableSnapshot(path, raw, "models")
+	if err != nil {
+		return nil, "", err
+	}
+	current := models.Scalar("session_summary")
+	if current != "" && current != wrote {
+		return nil, "", nil
+	}
+	model := models.Scalar("default")
+	if strings.HasPrefix(model, magpieID+"/") {
+		ok, err := edit.HasTOMLTable(raw, "model."+strconv.Quote(model))
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			if current == model {
+				return nil, model, nil
+			}
+			body, err := edit.RewriteTOMLKey(path, raw, "models", "session_summary", model)
+			return body, model, err
+		}
+	}
+	if current == "" {
+		return nil, "", nil
+	}
+	body, err := edit.RewriteTOMLWithoutKey(path, raw, "models", "session_summary")
+	return body, "", err
 }
 
 // GrokThrough points Grok Build's existing Magpie model tables through a
@@ -311,7 +377,7 @@ func grokOwnOptions(dir, path, cur string) []Option {
 	if cur != "" && !seen[cur] && !strings.HasPrefix(cur, magpieID+"/") {
 		out = append([]Option{{Value: cur, Icon: modelIcon("", cur), Direct: "xAI"}}, out...)
 	}
-	return group("Grok Build", out)
+	return group("Grok Build CLI", out)
 }
 
 // what grok says after a change (notice.go)

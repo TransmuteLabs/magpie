@@ -430,6 +430,9 @@ func (a *Account) listsContext(ctx context.Context, model string) bool {
 	if a.plugin != nil {
 		return a.pluginLists(model)
 	}
+	if a.Agent == "codex" && model == CodexTranscriber {
+		return true
+	}
 	if a.Agent == "claude" {
 		// what the account's Claude Code was told it has: a gated model
 		// (Claude Mythos 5.1) goes to the accounts entitled to it
@@ -940,7 +943,7 @@ func CodexNativePicked() (map[string]bool, bool) {
 		// (codexOwnUsageOnly): the list left whole
 		return nil, codexOwnUsageOnly()
 	}
-	if len(p.Models) == 0 && p.BestInFamily {
+	if !p.picking() && p.BestInFamily {
 		// Best in family: the newest of each family the account lists
 		keep := map[string]bool{}
 		for _, m := range catalog.BestInFamily(p.Available()) {
@@ -949,7 +952,7 @@ func CodexNativePicked() (map[string]bool, bool) {
 		// with no list known, the account's own is left whole
 		return keep, len(keep) > 0
 	}
-	if len(p.Models) == 0 && p.FreeOnly {
+	if !p.picking() && p.FreeOnly {
 		// Free only: the models the account lists free, none when it lists
 		// none free, as Exposed has it; with no list known, the account's
 		// own is left whole
@@ -960,10 +963,10 @@ func CodexNativePicked() (map[string]bool, bool) {
 		}
 		return keep, len(avail) > 0
 	}
-	if len(p.Models) == 0 {
+	if !p.picking() {
 		return nil, false
 	}
-	picks := p.Picks()
+	picks := p.ChosenOf(p.Available())
 	keep := make(map[string]bool, len(picks))
 	for _, id := range picks {
 		keep[id] = true
@@ -1128,7 +1131,18 @@ func codexListedIf(shown []Entry, members func(id string) []Member, listed func(
 		if !listed(e) {
 			continue
 		}
-		m := catalog.Model{ID: e.ID, Name: labels[i], Efforts: CodexEfforts(e), Images: e.Images || seen, Context: e.Context, AgentsV2: e.AgentsV2, Codex: e.Codex, Apart: apart[i]}
+		// with the kinds its source lists, audio among them, which
+		// codexcat says to a Codex that knows the word (codexcat.inputKinds)
+		inputs, _ := e.Modalities()
+		m := catalog.Model{ID: e.ID, Name: labels[i], Efforts: CodexEfforts(e), Images: e.Images || seen, InputModalities: inputs, Context: e.Context, AgentsV2: e.AgentsV2, Codex: e.Codex, Apart: apart[i]}
+		if e.Group != "" {
+			// the group's members, as the ids they are served under here:
+			// codexcat gives the group its members' instructions when they
+			// all resolve to the same ones (#10198)
+			for _, member := range members(e.ID) {
+				m.Members = append(m.Members, member.Provider.ID+"/"+member.Model)
+			}
+		}
 		m.Compact = CompactFor(s, e, find)
 		CodexTiersWith(&m, e, members, ultra)
 		CodexSeals(&m, e, members)
@@ -1175,6 +1189,17 @@ func (e Entry) levelsUnknown() bool {
 	// models.dev lists it (glm-4.5-air, with no reasoning) or knows it
 	// under another spelling: what it says stands
 	return !catalog.Lists(e.Model) && !catalog.Knows(e.Model)
+}
+
+// CodexApart is codexApart for every entry of shown, as a Codex handed the
+// whole list is named it: what tells an entry from another its label
+// (labels) would call the same in Codex's picker. The catalogs magpie
+// writes for a Codex here (magpie-models.json, a profile's, T3 Code's) name
+// their entries so too, and not only the gateway's own answer: two groups
+// alike, a group magpie found (auto/<model>) and one the user made
+// (group/<id>) named the same, were the same row in Codex's /model (#10092).
+func CodexApart(shown []Entry, labels []string) []string {
+	return codexApart(shown, labels, func(Entry) bool { return true })
 }
 
 // codexApart is, for each of shown that is listed, what tells it from

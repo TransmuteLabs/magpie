@@ -81,7 +81,11 @@ type Login struct {
 	// OffUntil is when an account the user stopped using for a while is
 	// used again by itself (login_off_until.go); nil for one that is on,
 	// or off until turned on again.
-	OffUntil            *time.Time `json:"offUntil,omitempty"`
+	OffUntil *time.Time `json:"offUntil,omitempty"`
+	// SignInEnds is when a Claude account's sign-in ends, within
+	// claudeEndsWithin of it or past it (claudeEndShown); nil otherwise,
+	// and for one signed out already, whose row says so.
+	SignInEnds          *time.Time `json:"signInEnds,omitempty"`
 	ExtensionGeneration string     `json:"extensionGeneration,omitempty"`
 
 	// first is the saved account served in the place of the agent's own
@@ -1535,6 +1539,9 @@ func legacyBuiltinLoginsContext(ctx context.Context, agent string) []Login {
 			lg.Lapsed = claudeSignedOut(l)
 			lg.Token = claudeSetupToken(l.Auth) != ""
 			lg.Uses = lg.Token && strings.EqualFold(tokenUser, l.User)
+			if lg.Lapsed == "" {
+				lg.SignInEnds = claudeEndShown(l.Auth, time.Now())
+			}
 		} else {
 			// the one in use too, its sign-in revoked (#1793)
 			lg.Lapsed = revokedLapse(l)

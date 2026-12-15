@@ -39,7 +39,16 @@ type MemoryDistillationStatus struct {
 	Of       int   `json:"of,omitempty"`
 }
 
+type MemoryDistillationCursor struct {
+	N   int       `json:"n"`
+	Sum string    `json:"sum"`
+	At  time.Time `json:"at,omitzero"`
+}
+
 type MemoryDistillationState struct {
+	Cursors map[string]MemoryDistillationCursor `json:"cursors,omitempty"`
+	Skipped int                                 `json:"skipped,omitempty"`
+
 	On         bool                 `json:"on,omitempty"`
 	Model      string               `json:"model,omitempty"`
 	Days       int                  `json:"days,omitempty"`
@@ -84,6 +93,8 @@ type MemoryDistillationCodec struct {
 // MemoryDistillationRequest is a host-selected conversation and the
 // memories already known for its project or globally.
 type MemoryDistillationRequest struct {
+	Earlier      string
+	Rejected     []string
 	ProjectName  string
 	Known        []string
 	Conversation string

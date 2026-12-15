@@ -19,6 +19,12 @@
 /* lit: the way the request shown went, over; only a request in flight flows (#2386) */
 .rt-wires path.lit { stroke: var(--agent, var(--muted)); }
 .rt-wires path.rest { stroke-dasharray: 2 6; opacity: .45; }
+/* the first draw in sight again says what the wires are now, not a change
+   to glide from what they were before the page went out of sight: a rest
+   that ran out meanwhile took its wire's .45 away only as the page was
+   shown, and the wire faded in from there (#9455). Set by resume(), for
+   that draw alone. */
+.rt-wires.settle path { transition: none; }
 /* a flowing wire is drawn by its copy in .rt-flows, a layer of its own, so
    the wires that don't move aren't drawn again each frame (#3164) */
 .rt-wires path.flown { visibility: hidden; animation: none; }
@@ -920,6 +926,9 @@ button.rt-session { cursor: pointer; }
 .rt-gspark rect.now { opacity: .5; }
 /* a pattern the group finds models by, and how many it matches now */
 .rt-group .mem.pat code, .rt-pats code { font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); }
+/* a provider's patterns (pickmatch.js), laid out as a group editor's rows */
+.mpats .fbrow .n { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.mpats .fbrow .n small { color: var(--muted); font-size: 11.5px; flex: none; }
 .rt-group .mem.pat.none, .rt-pats .fbrow.none small { color: var(--amber); }
 /* a classifier that failed (#1929): a dot, never a stripe */
 .rt-group .mem.clsfail { color: var(--amber); }
@@ -999,6 +1008,13 @@ button.rt-session { cursor: pointer; }
 body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4px); }
 .rt-group.rt-gpick { cursor: default; }
 .rt-group.rt-gpick.on { background: var(--card-2); }
+/* picking, a narrow list's row is its box, its logos and its words, a
+   tag under the words: the card's columns (Edit, the switch) left its
+   words pushed to the right edge */
+@container rt-groups (max-width: 1000px) {
+  .rt-groups > .rt-group.rt-gpick { grid-template-columns: auto auto minmax(0, 1fr); }
+  .rt-groups > .rt-group.rt-gpick > .tags { grid-column: 3; }
+}
 .rt-gedit { cursor: default; scroll-margin-top: 12px; }
 /* the rows folded under Advanced keep the editor's own columns, so their
    fields start where the ones above do; a label longer than the column
@@ -1032,7 +1048,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .gsuffix { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .rt-gedit .gsuffix .hint { overflow-wrap: anywhere; }
 .rt-gedit .ctx-wrap input.ctx-in { width: 96px; flex: none; }
-.rt-gedit input.cmp-in { width: 96px; flex: none; }
+.rt-gedit input.cmp-in, .rt-gedit input.out-in { width: 96px; flex: none; }
 .rt-gedit .ctx-wrap input.first-in { width: 64px; }
 .rt-gedit .ctx-wrap .first-unit { margin-left: -2px; color: var(--muted); font-size: 12px; }
 .rt-gedit .ctx-wrap .first-unit[hidden] { display: none; }
@@ -1040,7 +1056,9 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-pool .nm { flex: 1 1 12em; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
 .rt-pool .nm .ic { width: 16px; height: 16px; }
 .rt-pool .nm b { font-weight: calc(600 + var(--ui-shift, 0)); }
-.rt-pool .nm span:last-child { font-size: 12px; color: var(--muted); }
+/* the count: a child of .nm, not a mono logo's .mask inside its .ic (chen on
+   Discord: Open Design's and Command Code's logos drawn muted) */
+.rt-pool .nm > span:last-child { font-size: 12px; color: var(--muted); }
 /* a label column and a control column, so Routing's and Stays' segments
    start at one edge whatever their labels' widths */
 .rt-pool .ctl { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; justify-items: start; gap: 6px 8px; min-width: 0; max-width: 100%; }
@@ -1187,7 +1205,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .fbl > .fbrow.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 @media (prefers-reduced-motion: reduce) { .rt-gedit .fbl.sorting > .fbrow { transition: none; } }
 .rt-gedit .fbrow.muted > :not(.rt-mon):not(.text) { opacity: .45; }
-/* a member's own reasoning, beside its Up and Remove */
+/* a member's own reasoning, beside its Test and Remove */
 .rt-gedit .fbrow .rt-fixed { height: 24px; padding: 0 9px; font-size: 11.5px; flex: none; }
 /* a member's weight under By weight (#1910), edited in place */
 .rt-gedit .fbrow .rt-weight { font-variant-numeric: tabular-nums; }
@@ -1195,7 +1213,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 /* a member's own Test (#4540): a dot after the word says what its model
    answered, as a model chip's does on the Providers page (green, a red
    cross, amber queued), and its title gives the time or the error. The word
-   stays the same while it is asked, so the Up and Remove beside it stay put */
+   stays the same while it is asked, so the Remove beside it stays put */
 .rt-gedit .fbrow .rt-mtest { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 .rt-gedit .fbrow .rt-mtest[aria-busy="true"] { cursor: default; }
 .rt-gedit .fbrow .rt-mtest .tdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
@@ -1714,7 +1732,6 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 /* back to the groups (galUp), at the toolbar's leading edge */
 .rt-gal-head .rt-gal-up { flex: none; }
 .rt-gal-head .pm-pop { flex: none; }
-.proto-menu.rt-sharemenu .pm-note:empty { display: none; }
 .rt-gal.open .rt-gal-head { display: none; }
 /* narrow: back, Sort and Share… on one line, the search the whole width under them */
 .rt-galpage.max520 .rt-gal-head .rt-gal-q { order: 1; flex: 1 1 100%; }
@@ -1994,7 +2011,10 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .sv-top .sv-v { flex: none; white-space: nowrap; font-size: 17px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); }
 .sv-top .sv-pct { flex: none; font-size: 11.5px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
 .sv-top .sv-none { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; padding: 0; }
-.sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); }
+.sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); white-space: nowrap; min-width: 0; }
+/* a sum too long for its card even made small (saved.js: fitSum) breaks
+   between its digits rather than leave the card */
+:is(.sv-big, .sv-side > .sv-v).sv-wrap { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .sv-hero .sv-sub { margin-top: 4px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .sv-read { margin-top: 14px; font-size: 11px; color: var(--faint); min-height: 15px; }
 .sv-chart { position: relative; height: 88px; margin-top: 4px; touch-action: pan-y; }

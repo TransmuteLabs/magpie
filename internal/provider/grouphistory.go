@@ -101,7 +101,8 @@ func readHistory() (historyFile, error) {
 // just written. A missing source represents an empty list.
 func recordStoredGroups(previous []byte, now []Group, restore groupRestore) {
 	var f struct {
-		Groups []Group `json:"groups"`
+		Groups    []Group    `json:"groups"`
+		Providers []Provider `json:"providers"`
 	}
 	if previous != nil && json.Unmarshal(bytes.TrimPrefix(previous, utf8BOM), &f) != nil {
 		return

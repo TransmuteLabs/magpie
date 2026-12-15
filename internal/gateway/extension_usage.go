@@ -96,7 +96,9 @@ func accountedUsage(record usage.Record, totals Usage) usage.Record {
 	record.CacheUnknown, record.Reasoning = billed.cacheNotCounted(), billed.Reasoning
 	record.Served, record.Upstream, record.TierServed = totals.Served, totals.Upstream, totals.Tier
 	record.Credits, record.ReportedCost = totals.Credits, totals.ReportedCost
-	record.OwnCost = totals.ReportedCost.USD()
+	if totals.ReportedCost != nil {
+		record.OwnCost = totals.ReportedCost.USD()
+	}
 	record.RequestID, record.Stop = totals.RequestID, totals.Stop
 	record.ResponseID = ""
 	if !record.HandedOn {

@@ -386,7 +386,13 @@ func equalFoldASCII(a, lower []byte) bool {
 // from its agent's own file; ErrNoTranscript for an agent whose
 // conversations aren't read.
 func SearchSession(ctx context.Context, s Session, needle string) (Hit, bool, error) {
-	return searchSessionParts(ctx, s, needle, historyRead{})
+	return searchSession(ctx, s, needle, false)
+}
+
+// searchSession is SearchSession, of only what the user typed (typedPart)
+// when typed.
+func searchSession(ctx context.Context, s Session, needle string, typed bool) (Hit, bool, error) {
+	return searchSessionParts(ctx, s, needle, historyRead{typed: typed})
 }
 
 func searchSessionParts(ctx context.Context, s Session, needle string, read historyRead) (Hit, bool, error) {
@@ -401,6 +407,11 @@ func searchSessionParts(ctx context.Context, s Session, needle string, read hist
 		return Hit{}, false, ErrNoTranscript
 	}
 	raw := rawNeedle(needle)
+	// Crew writes non-ASCII text as JSON escapes. Neither the file nor
+	// the line can be ruled out by looking for a literal Chinese word.
+	if s.Agent == "kirocrew" && len(needle) != utf8.RuneCountInString(needle) {
+		raw = ""
+	}
 	if owner.mode == historyNative && linesFile(s) && !mayHold(ctx, s.Path, raw) {
 		return Hit{}, false, owner.check(ctx)
 	}
@@ -426,7 +437,17 @@ func searchSessionParts(ctx context.Context, s Session, needle string, read hist
 	}
 	m := matcher{needle: needle}
 	err = owner.readParts(ctx, read, func(_ bool, p Part) bool {
-		return (read.spokenOnly && !said(p)) || m.add(p)
+		if read.spokenOnly && !said(p) {
+			return true
+		}
+		if read.typed {
+			q, ok := typedPart(p)
+			if !ok {
+				return ctx.Err() == nil
+			}
+			p = q
+		}
+		return ctx.Err() == nil && m.add(p)
 	})
 	if err != nil {
 		return Hit{}, false, err
@@ -456,21 +477,10 @@ func SearchGateway(ctx context.Context, agent, id, needle string) (Hit, bool, er
 	if err := ctx.Err(); err != nil {
 		return Hit{}, false, err
 	}
-	if raw := rawNeedle(needle); raw != "" && agent != "" && id != "" {
-		if paths, err := gatewaySessionPaths(agent, id); err == nil {
-			any := false
-			for _, p := range paths {
-				if mayHold(ctx, p, raw) {
-					any = true
-					break
-				}
-			}
-			if !any {
-				return Hit{}, false, ctx.Err()
-			}
-		}
+	if !gatewayMayHold(ctx, agent, id, needle) {
+		return Hit{}, false, ctx.Err()
 	}
-	t, err := GatewayTranscript(agent, id)
+	t, err := GatewayTranscriptContext(ctx, agent, id)
 	if err != nil {
 		return Hit{}, false, err
 	}
@@ -536,6 +546,7 @@ const gatewayTitleCacheMax = 8192
 // GatewayTitle is what a gateway session was first asked, made one short
 // line, from the first turns magpie recorded of it; "" when it recorded
 // none or nothing the user wrote.
+// A listing of many asks GatewayTitler, or ReadGatewayRecords, once.
 func GatewayTitle(agent, id string) string { return GatewayTitler()(agent, id) }
 
 // GatewayTitler is GatewayTitle for a listing's many sessions: whether
@@ -570,6 +581,7 @@ func gatewayTitlerAt(now time.Time) func(agent, id string) string {
 // gatewayWhere is each recorded session's days after cutoff, by its
 // identity, oldest first.
 func gatewayWhere(root string, cutoff time.Time) map[string][]string {
+	gatewayIndexReads.Add(1)
 	where := map[string][]string{}
 	days, _ := gatewayDays(root, cutoff)
 	for i := len(days) - 1; i >= 0; i-- {

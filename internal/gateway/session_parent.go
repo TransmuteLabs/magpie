@@ -82,7 +82,7 @@ func sessionMetadataOf(h http.Header, metadata map[string]json.RawMessage) sessi
 	}
 	projectedTurn := m.Turn
 	m = sessionMetadata{}
-	if json.Unmarshal([]byte(h.Get("x-codex-turn-metadata")), &m) != nil {
+	if json.Unmarshal([]byte(h.Get("X-Codex-Turn-Metadata")), &m) != nil {
 		return sessionMetadata{Turn: projectedTurn}
 	}
 	if projectedTurn != "" {
@@ -109,7 +109,7 @@ func requestClientMetadata(body []byte) map[string]json.RawMessage {
 }
 
 func requestCallKind(h http.Header, m sessionMetadata) string {
-	if h.Get("x-openai-subagent") != "" || h.Get("x-openai-memgen-request") != "" {
+	if h.Get("X-Openai-Subagent") != "" || h.Get("X-Openai-Memgen-Request") != "" {
 		return callKind(h)
 	}
 	switch source := strings.TrimSpace(m.Source); source {
