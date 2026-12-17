@@ -218,10 +218,6 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 		}
 		return nil
 	}
-	// read again, where a request holds it; a file left alone above keeps
-	// what was held of every file (a catalog sync writes each agent's
-	// files each round, almost always as they are)
-	defer filememo.Forget()
 	publishInPlace := func(f *os.File) error {
 		var info fs.FileInfo
 		if published != nil {
@@ -232,6 +228,9 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 			}
 		}
 		written, truncated, err := writeInPlace(f, data, check)
+		if written > 0 || truncated {
+			filememo.Forget()
+		}
 		if published != nil && (written > 0 || truncated) {
 			*published = AtomicPublication{Info: info, Body: data[:written], RetainedTail: !truncated}
 		}
@@ -333,6 +332,7 @@ func writeAtomicChecked(path string, data []byte, check func() error, published 
 		}
 		return err
 	}
+	filememo.Forget()
 	if published != nil {
 		*published = AtomicPublication{Info: publishedInfo, Body: data}
 	}

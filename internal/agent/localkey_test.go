@@ -50,6 +50,8 @@ func TestKeyHereRekeysEveryAgent(t *testing.T) {
 	qwenpawFixture(t, home)
 	t.Setenv("PI_DESKTOP_DATA_DIR", "")
 	piDesktopMake(t, filepath.Join(home, ".pi-desktop"))
+	// Open DeepTutor, once it has made its model catalog
+	deeptutorFixture(t, home)
 	setPort(t, 3591)
 	var wired []*Agent
 	for _, a := range All() {

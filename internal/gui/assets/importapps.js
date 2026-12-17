@@ -136,6 +136,7 @@ export function renderImportApps(ia) {
     }
     go.classList.add("busy");
     try {
+      const was = pvIds();
       const r = await api("importapps", { picks });
       providers = r.state;
       importingApps = null;
@@ -147,6 +148,7 @@ export function renderImportApps(ia) {
       discoveryRun++;
       discoveryPending = false;
       renderProviders();
+      pvMarkAdded(was);
       discoverLocalProviders(true);
       state = await api("state");
       renderAgents();

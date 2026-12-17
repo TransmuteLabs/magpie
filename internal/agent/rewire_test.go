@@ -65,6 +65,8 @@ func TestPortMovesEveryAgent(t *testing.T) {
 	t.Setenv("PI_DESKTOP_DATA_DIR", "")
 	piDir := filepath.Join(home, ".pi-desktop")
 	piDesktopMake(t, piDir)
+	// Open DeepTutor, once it has made its model catalog
+	deeptutorFixture(t, home)
 	setPort(t, 3591)
 	if gateway.URL() != "http://127.0.0.1:3591" {
 		t.Fatalf("Settings' port isn't the gateway's: %s", gateway.URL())

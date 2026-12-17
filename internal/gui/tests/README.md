@@ -153,6 +153,17 @@ Chromium and WebKit. It covers hooks, service, both and pure pages, with
 and without reads, in the sidebar and replacing a built-in page. All APIs
 are fixtures; no plugin host or local service runs.
 
+`plugin-page-busy.test.cjs` checks the header pill for a plugin page at work
+that the reader left (chen on Discord: a chat left mid-answer). The page
+says it is busy with the bare `busy` message page-chat sends, or through the
+bridge's `magpie.busy`. The pill shows only on other pages, names the page in
+the window's language, sits whole in the header, and takes the reader back
+on a click. A page at work keeps its frame past the 10 idle minutes, and is
+let go once done. German runs with reduced motion: the pill still fades and
+its spinner stands still. All five languages, at 1100px and 420px in the
+desktop window and 390px in a phone's browser, on Chromium and WebKit, with a
+fake clock and API. `MAGPIE_ASSETS` selects older assets to see it fail.
+
 `routing-shared-groups.test.cjs` renders actual Handler trace fixtures for
 #7221's four groups, whose Review group shares all its models with earlier
 siblings, and a nested rule through Outer → Review → Inner. It checks all
@@ -435,7 +446,8 @@ Japanese and German, at 900px and 440px. Run with
 `node --test internal/gui/tests/local-address.test.cjs`.
 
 `purpose-filter.test.cjs` checks Usage and Routing purpose filters (#742) in
-English and Chinese on Chromium and WebKit. It covers title aliases, literal
+English and Chinese on Chromium and WebKit. It covers title aliases, Codex's
+commit and PR text and thread summary named (CyberCaius on Discord), literal
 unknown names, unmarked records, pagination and totals, combined failure
 filters and CSV export, route navigation, session grouping, historical days
 and the narrow layout. Routing also covers keyboard dismissal and clearing
@@ -461,7 +473,7 @@ completed requests kept in the selected list. Run with
 
 Request-kind aliases and English labels live in `internal/usage/purpose.go`.
 After changing them, run `go generate ./internal/usage` to update
-`assets/purposes.js`; `TestPurposeAssetMatchesUsage` rejects a stale asset.
+`assets/plugins/routing/purposes.js`; `TestPurposeAssetMatchesUsage` rejects a stale asset.
 
 `routing-sealed-task.test.cjs` checks that routing explains why an encrypted
 subagent task excludes non-ChatGPT providers and why the parent account goes
@@ -1619,17 +1631,19 @@ with those built-ins deleted, the panel's tabs and the window's pages are
 drawn with no page error. It cannot run an old engine, so syntax is judged
 by the parse, not by running it.
 
-`add-button.test.cjs` puts the Providers page's "Add provider" at the right
-end of the page's head, a filled button as Routing's "New group" is, in one
-place whatever the list's length and with no provider at all (chen on
-Discord); scrolled down, the head's tools (the search, Select, Hide
-accounts, Add provider) show in the title bar beside the sidebar and stay at
-the view's top in a narrow window, and the search still finds from there;
-one click glides to the top and unrolls the sheet under the head; a dialog
-opened and closed over the page keeps every logo it drew; and the sheet
-closed by its Close, twice over, or by Escape leaves no blank under the
-list, the focus back on "Add provider"; in both engines, English and
-Chinese, wide, app-sized and narrow.
+`add-button.test.cjs` keeps the Providers page's "Add provider" filled in the
+theme accent at the view's foot over a long list, at the top and at the end
+alike; one click with the list scrolled to its end opens the sheet below the
+list and takes the view down to it (in WebKit too), with only the sheet's
+search in view rather than stacking two search boxes; the button steps aside
+while the sheet's head is in sight and, scrolled back up, takes the view to
+the sheet again; a dialog opened and closed over the page keeps every logo
+it drew rather than making them afresh; the sheet closed by its Close, twice
+over, or by Escape leaves no blank under the list, the focus back on "Add
+provider" (#433 made it a dialog over the list for that blank; it unrolls
+under the list again, the editor being the only layer over the page); and a
+new partner's dot shows in the button's own text colour; in both engines,
+English and Chinese, wide, app-sized and narrow.
 
 `provider-back.test.cjs` is the way back from what opens under Providers
 (chen on Discord): beside the sidebar the header's path names the Add sheet
@@ -1637,14 +1651,6 @@ or the provider whose editor is open, and its "Providers" closes it; the
 editor's head leads "‹ Providers" back to the list, or "‹ Add a provider"
 back to the sheet it was picked in; Back (Command-[ or Alt+←) closes the
 sheet; in both engines, every language, wide and narrow.
-
-`provider-foot-add.test.cjs` is Settings › General › Advanced's "Add
-button under the provider list" (chen on Discord): off, as it starts,
-Providers has the head's Add provider alone; on, the list's foot has its
-own as well, which unrolls the Add sheet under the list with the view
-going down to it, Close giving it the focus back, and the head's button
-still opens the sheet under the head; boot.js keeps it across a reload,
-and Off takes it away; in both engines, every language, wide and narrow.
 
 `usage-ledger.test.cjs` opens the Usage page's Requests, a row per request
 from a faked `/api/usage/requests`: the columns, the model asked for, the
@@ -3816,3 +3822,47 @@ left out that isn't shown stays left out, and Advanced opens by itself while
 one is. Every language at 980px and 420px on Chromium and WebKit, with no
 click moving the page; `MAGPIE_ASSETS` selects older assets to see it fail,
 `BROWSER` and `LANGS` narrow a run.
+
+`provider-added-flash.test.cjs` checks that adding a provider on the
+Providers page reveals the new row and flashes a rounded accent outline
+around it once the editor or import dialog closes: a long list scrolls the
+new row into view, an already-visible row flashes without scrolling even
+when the server assigns another id, a hiding search filter is cleared and a
+folded group that collects the new row is unfolded, Import from other apps
+flashes every newly imported row, a newly signed-in subscription waits for
+its editor to close before flashing, editing an existing provider does not
+flash, and system or Settings Reduce motion keeps a static outline with no
+animation. In English (1100px) and Chinese (420px) on Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail.
+
+`plugin-check.test.cjs` checks the skill check on the Plugins page (gandli
+on X). On Installed, a plugin whose package warns has the check's tag on
+its row and the reminder over the list once, a clean one has neither, and
+the tag opens the plugin's sheet with the findings. Install of a new
+plugin that warns is held: the page opens its sheet with what was found
+and says nothing was installed, and Install there sends the warnings seen.
+Every language at 520px on Chromium and WebKit; `BROWSER` narrows a run.
+
+`library-plugin-check.test.cjs` checks the skill check on the Library's
+Claude Code plugins (gandli on X): the tag on a row that warns and the
+reminder once, its dialog's findings, none on a clean one, and the tag
+and reminder on Find plugins' picks, in Chromium and WebKit, every
+language, 420 wide.
+
+`library-pi-check.test.cjs` checks the plugin check on the Library's Pi
+packages tab (gandli on X): the tag beside a package's tags, the reminder
+once, the findings opened under its row and closed, none on a clean one,
+in Chromium and WebKit, every language, at 380 and 980px.
+
+`library-prompt-check.test.cjs` checks the skill check's text rules on
+the Library's subagents and slash commands (gandli on X): the tag on a
+row that warns and the reminder once, the findings in its editor, none
+in a clean one's, and the tag and reminder on the picks found in a
+folder or in the agents, in Chromium and WebKit, every language, 420
+wide.
+
+`library-market-check.test.cjs` checks the skill check on the Rules and
+Instructions markets (gandli on X): a card's Import whose text warns opens
+its sheet with the findings and imports nothing, Import there takes it, a
+clean card's sheet has none and its Import goes on as before, in Chromium
+and WebKit, every language, 420 wide.

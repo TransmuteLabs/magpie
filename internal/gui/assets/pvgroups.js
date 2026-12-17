@@ -127,6 +127,10 @@
       if (generation === providerListGeneration) { set(g.folded); statusErr(e); }
     } finally { await endProviderListWrite(); }
   }
+  window.pvUnfoldGroup = (id) => {
+    const g = id ? groups().find((x) => x.id === id) : { folded: !!providers.providerUngroupedFolded };
+    if (g?.folded) fold(id);
+  };
   // named: a group's name box (renameIn's) refuses the name the providers
   // in none go by, in this language or English, and says why: Enter keeps
   // the box open, a blur leaves the name as it was. A group that already

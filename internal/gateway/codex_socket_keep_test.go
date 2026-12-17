@@ -125,6 +125,30 @@ func BenchmarkCodexKeptShapeNonInputFields(bench *testing.B) {
 	}
 }
 
+func TestCodexKeptSocketLeavesRoomForLongTurn(t *testing.T) {
+	socketOn(t)
+	backend := &fakeSocketBackend{keep: true}
+	backend.frames = keptReply(backend)
+	chatgpt(t, backend.ServeHTTP)
+	keptPost(t, "acct-1", keptTurn("conv", "gpt-5.5", userPing))
+	codexKeepMu.Lock()
+	count := len(codexKeepPool)
+	for _, kept := range codexKeepPool {
+		kept.opened = time.Now().Add(-54*time.Minute - 50*time.Second)
+	}
+	codexKeepMu.Unlock()
+	if count != 1 {
+		t.Fatalf("expected one pooled socket, got %d", count)
+	}
+	keptPost(t, "acct-1", keptTurn("conv", "gpt-5.5", userPing, asstPong, userAgain))
+	if posts, turns := backend.counts(); posts != 0 || turns != 2 || backend.opened() != 2 {
+		t.Fatalf("got %d HTTP posts and %d turns on %d sockets", posts, turns, backend.opened())
+	}
+	if gjson.GetBytes(backend.turn(1).msg, "input.#").Int() != 3 {
+		t.Fatal("the new connection did not receive the full history")
+	}
+}
+
 func TestCodexKeptSocketComparesPreparedFields(t *testing.T) {
 	socketOn(t)
 	backend := &fakeSocketBackend{keep: true}
@@ -428,7 +452,7 @@ func TestCodexShapeKeepsWireValues(t *testing.T) {
 	if !ok {
 		t.Fatal("next turn was not shaped")
 	}
-	delta, why := kept.delta(second, next, false)
+	delta, why := kept.delta(second, next, false, false)
 	const want = `{"previous_response_id":"reply","input" : [{ "text" : "\u0061 /\u0026" }],"model":"m","tools":[{"a":1e0,"a":1.0}],"client_metadata":{"turn":"second"},"stream_options":{"include_usage":true}}`
 	if why != "" || string(delta) != want {
 		t.Fatalf("delta = %s, want %s", delta, want)
@@ -727,7 +751,7 @@ func TestCodexKeptDeltaDoesNotIgnoreDifferentReasoning(t *testing.T) {
 		output:  []itemSum{reasoningSum, messageSum},
 		sealed:  []bool{true, false},
 	}
-	if delta, why := k.delta([]byte(`{"model":"gpt-5.5","input":[`+userPing+`,`+other+`,`+asstPong+`,`+userAgain+`]}`), second, true); why == "" {
+	if delta, why := k.delta([]byte(`{"model":"gpt-5.5","input":[`+userPing+`,`+other+`,`+asstPong+`,`+userAgain+`]}`), second, true, false); why == "" {
 		t.Errorf("different reasoning went as a delta: %s", delta)
 	}
 	without := []byte(`{"model":"gpt-5.5","input":[` + userPing + `,` + asstPong + `,` + userAgain + `]}`)
@@ -735,7 +759,7 @@ func TestCodexKeptDeltaDoesNotIgnoreDifferentReasoning(t *testing.T) {
 	if !ok {
 		t.Fatal("native input is not a shape")
 	}
-	if delta, why := k.delta(without, shape, false); why == "" {
+	if delta, why := k.delta(without, shape, false, false); why == "" {
 		t.Fatalf("native request that removed reasoning went as a delta: %s", delta)
 	}
 }

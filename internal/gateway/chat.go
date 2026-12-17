@@ -898,6 +898,11 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 					content = append(content, chatAudioPart(p, r.chatAudio))
 					break
 				}
+				if r.pdfOn && isPDF(p) && p.Data != "" && m.Role == "user" {
+					plain = false
+					content = append(content, chatPDFPart(p))
+					break
+				}
 				// told of, not carried: Chat upstreams' file support is
 				// uneven, and a 400 here loses the whole turn (#934) — the
 				// Responses and Messages tongues carry it whole (#5452)
@@ -2128,6 +2133,12 @@ func (d *chatDecoder) giveHeld(emit func(Event)) {
 func chatChoiceIndex(raw json.RawMessage) (string, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", false
+	}
+	// nearly every chunk says 0: a lone digit is its own index, where
+	// the decodes below made an error, a number and a string of it on
+	// every chunk of a reply
+	if len(raw) == 1 && raw[0] >= '0' && raw[0] <= '9' {
+		return string(raw), true // one byte: a static string, no allocation
 	}
 	var text string
 	if decodeJSON(raw, &text) == nil {

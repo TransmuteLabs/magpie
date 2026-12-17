@@ -57,9 +57,9 @@ function serve(lang, posts) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
-    if (url.pathname.startsWith("/api/groups/")) {
+    if (url.pathname === "/api/groups/save" && r.request().method() === "POST") {
       const body = JSON.parse(r.request().postData() || "{}");
-      posts.push({ path: url.pathname, body });
+      posts.push(body);
       saved.firstToken = body.firstToken || 0;
       return json(groups());
     }
@@ -112,9 +112,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       };
       const save = async () => {
         const ed = page.locator(".rt-gedit");
-        await (await reach(ed.locator("button.primary", { hasText: w.save }))).click();
-        await page.waitForFunction(() => !document.querySelector(".rt-gedit"));
-        return posts.filter((p) => p.path === "/api/groups/save").at(-1).body;
+        const count = posts.length;
+        const button = await reach(ed.locator("button.primary", { hasText: w.save }));
+        await Promise.all([
+          page.waitForResponse((r) => new URL(r.url()).pathname === "/api/groups/save" && r.request().method() === "POST"),
+          button.click(),
+        ]);
+        await ed.waitFor({ state: "detached" });
+        assert.equal(posts.length, count + 1);
+        return posts[count];
       };
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
@@ -157,6 +163,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert((await row.locator(".hint").textContent()).includes(invalid), "the hint says what is wrong");
         const postCount = posts.length;
         await ed.locator("button.primary", { hasText: w.save }).click();
+        assert.equal(await ed.locator("button.primary", { hasText: w.save }).evaluate((b) => b.classList.contains("busy")), false, "a bad time is not saved");
+        assert.equal(await page.locator(".rt-gedit").count(), 1);
         assert.equal(await minutes.evaluate((x) => x === document.activeElement), true, "Save takes the reader to the bad box");
         assert.equal(posts.length, postCount, "invalid minutes do not send a save");
         assert(!(await page.locator("#status").textContent()).includes(invalid), "the inline error is not repeated over the Save button");

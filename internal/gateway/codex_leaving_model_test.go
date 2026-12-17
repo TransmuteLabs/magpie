@@ -117,6 +117,29 @@ func TestCodexLeavingModelCompactsLocally(t *testing.T) {
 	}
 }
 
+func TestCodexLeavingDisabledGroupSkipsRemoteSummary(t *testing.T) {
+	fresh(t)
+	if err := provider.SaveGroup(provider.Group{ID: "retired", Name: "Retired",
+		Members: []string{"old/m1"}, Routing: provider.Ordered}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SwitchGroup("retired", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"model_downshift", "comp_hash_changed"} {
+		body := codexCompactOf("group/retired", "leaving-disabled")
+		req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+		req.Header.Set(turnMetadataHeader, `{"request_kind":"compaction","compaction":{"reason":"`+reason+`"}}`)
+		reply := httptest.NewRecorder()
+		New().Handler().ServeHTTP(reply, req)
+		summary := compactedText(t, reply.Body.String())
+		if reply.Code != http.StatusOK || !strings.Contains(summary, "previous routing group is disabled") ||
+			!strings.Contains(summary, "fix the login bug") || !strings.Contains(summary, "now add a test") {
+			t.Fatalf("%s: %d %q", reason, reply.Code, summary)
+		}
+	}
+}
+
 func TestCodexLeavingSDKModelCompactsOnlyAfterProvedQuotaRefusal(t *testing.T) {
 	var sends atomic.Int32
 	id := installPolicyRouteFixture(t, func(w http.ResponseWriter, r *http.Request) {

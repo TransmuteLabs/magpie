@@ -436,6 +436,8 @@ const agentDetailsModules = (a, want) => {
   if (!want) return [];
   const own = agentPrefsOf(a);
   const loads = [];
+  if (hasAgentAbout(a) && !window.agentAboutRows) loads.push(() => import("./agentabout.js"));
+  if (!a.wired || a.cliMissing) return loads;
   if (own && a.fields.length && !window.agentWindowFill) loads.push(() => import("./agentwindow.js"));
   if (own && ompAdvisorHas(a) && !window.ompAdvisorRows) loads.push(() => import("./ompadvisor.js"));
   if (a.models && !a.noNames && !window.agentSuffixPick) loads.push(() => import("./agentsuffix.js"));

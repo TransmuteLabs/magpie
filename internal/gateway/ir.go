@@ -317,6 +317,12 @@ type Request struct {
 	// chatAudio is how a Chat Completions upstream reads input_audio
 	// (chatAudioOf), set with audioOn on Chat.
 	chatAudio chatAudioShape
+	// pdfOn is set on a Chat Completions request built for a plugin model
+	// known to take PDF input (takesPDF, chatPDFOn): an inline PDF the user
+	// gave goes to it as a Chat file part (chatPDFPart) rather than
+	// attachmentText. Non-plugin Chat upstreams stay on attachmentText since
+	// third-party Chat endpoints' file part support is uneven (#934).
+	pdfOn bool
 	// serverBlocks is set on a request built for DeepSeek's own Anthropic
 	// API (isDeepSeekOwnAnthropic): the search and fetch blocks its server
 	// tools wrote in an earlier round (ServerBlock) go back to it as they
@@ -942,11 +948,11 @@ type Result struct {
 // know what the reply contained so far.
 type collector struct {
 	res  Result
-	args strings.Builder // arguments of the open tool call
+	args textRope // arguments of the open tool call
 	// text is what the part at textAt-1 has had added to its text since,
 	// written into the part by flush: adding each delta to the part's
 	// string copied the whole reply so far every time
-	text   strings.Builder
+	text   textRope
 	textAt int
 	// fresh: a KThinkStart said the next reasoning is a block of its own
 	fresh bool
@@ -992,7 +998,7 @@ func (c *collector) grow(i int, s string) {
 func (c *collector) flush() {
 	if c.textAt > 0 {
 		c.res.Parts[c.textAt-1].Text = c.text.String()
-		c.text = strings.Builder{}
+		c.text.Reset()
 		c.textAt = 0
 	}
 }

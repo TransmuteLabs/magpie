@@ -40,16 +40,24 @@ const outputsRemembered = 8
 // at path, with have's, the file's own now, kept where it is the user's.
 // It records want's values as wanted.
 func outputsKept(path string, want, have map[string]int) map[string]int {
+	return outputsKeptSeed(path, want, have, 0)
+}
+
+// outputsKeptSeed is outputsKept where, for a key with no stash record yet,
+// a positive seed is treated as magpie's own prior default: a file holding
+// seed is updated to want, while any other positive value is kept as the
+// user's.
+func outputsKeptSeed(path string, want, have map[string]int, seed int) map[string]int {
 	key := outputsWantedKey(path)
 	saved := stashShared()[key]
-	out, next := planOutputLimits(saved, want, have)
+	out, next := planOutputLimits(saved, want, have, seed)
 	if saved != next {
 		stash(map[string]string{key: next})
 	}
 	return out
 }
 
-func planOutputLimits(saved string, want, have map[string]int) (map[string]int, string) {
+func planOutputLimits(saved string, want, have map[string]int, seed int) (map[string]int, string) {
 	rec := map[string][]int{}
 	if saved != "" && json.Unmarshal([]byte(saved), &rec) != nil {
 		rec = map[string][]int{}
@@ -60,6 +68,9 @@ func planOutputLimits(saved string, want, have map[string]int) (map[string]int, 
 	for id, w := range want {
 		out[id] = w
 		was, known := rec[id]
+		if !known && seed > 0 {
+			was, known = []int{seed}, true
+		}
 		if f := have[id]; known && f > 0 && f != w && !slices.Contains(was, f) {
 			if s == nil {
 				l := settings.Load()
@@ -141,7 +152,7 @@ func piCatalogOutputs(block map[string]any, raw, saved string) string {
 			}
 		}
 	}
-	kept, next := planOutputLimits(saved, want, have)
+	kept, next := planOutputLimits(saved, want, have, 0)
 	for _, e := range ms {
 		if id, _ := e["id"].(string); kept[id] > 0 {
 			e["maxTokens"] = kept[id]
@@ -192,7 +203,7 @@ func planOpenCodeOutputLimits(ms orderedJSON, get func(string) (string, bool), s
 			}
 		}
 	}
-	kept, next := planOutputLimits(saved, want, have)
+	kept, next := planOutputLimits(saved, want, have, 0)
 	for _, p := range ms {
 		e, _ := p.v.(map[string]any)
 		if l, _ := e["limit"].(map[string]any); l != nil && kept[p.k] > 0 {

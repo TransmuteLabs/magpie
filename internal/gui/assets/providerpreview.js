@@ -21,6 +21,11 @@ function previewForm(draft) {
   body.http1 = !!draft.http1;
   // a client certificate typed (#5596) and connect addresses are tried as they would be saved
   window.tlsTyped?.(draft, body);
+  if (draft.modelPrefs) {
+    const apis = {};
+    for (const [k, v] of Object.entries(draft.modelPrefs)) if (v?.api !== undefined) apis[k] = { api: v.api };
+    if (Object.keys(apis).length) body.modelPrefs = apis;
+  }
   return body;
 }
 

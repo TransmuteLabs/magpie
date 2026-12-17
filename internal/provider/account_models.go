@@ -59,6 +59,17 @@ func (p Provider) AccountServesContext(ctx context.Context, ref, model string) b
 	if ctx.Err() != nil {
 		return false
 	}
+	// a model added to accounts (AccountAdded) goes to those that added
+	// it, and to no other unless the provider lists it anyway
+	if p.accountAdds(ref, model) {
+		return true
+	}
+	if len(p.AccountAdded) > 0 && p.addedOnly(ctx, model) {
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	if p.listServes(ref, model) {
 		return true
 	}
@@ -198,7 +209,7 @@ func (p Provider) refsOn(ctx context.Context) []string {
 }
 
 // decisionUnlisted says model is the decision model a vendor serves on
-// the same key beside its chat models (Google's gemini-decision-1,
+// the same key beside its chat models (Google's gemini-decision-<n>,
 // Bailian's and Ark's, vendorDecision) that holds no conversation. A
 // key's own list is picked from the chat models, which never name it
 // (Google lists it for createDecision alone, and magpie keeps the

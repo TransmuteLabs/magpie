@@ -19,7 +19,7 @@ import (
 // OpenAI's Decisions API (/v1/decisions) and System One (/v1/systemone)
 // ask the same thing in two shapes, so a request at either reaches a
 // model that answers only the other (wudi_boy on Discord): a Decisions
-// request to Bailian's decision-model-preview, Ark's, a Jev, a Clef, a
+// request to Bailian's decision-model, Ark's, a Jev, a Clef, a
 // plugin's decision model or a group of them is asked as System One, and
 // a System One request to gpt-6-luna as Decisions; each answer comes back
 // in the shape it was asked in.
@@ -72,7 +72,7 @@ type systemOneTarget struct {
 type decisionAnswerValidatorKey struct{}
 
 // takesImages is whether the model takes a System One request's images:
-// a Clef on Workers AI does, Google's gemini-decision-1 does (as image
+// a Clef on Workers AI does, Google's gemini-decision-<n> do (as image
 // blocks of its input), Perplexity's deciders do (as image_url parts of
 // their state), and another magpie passes them on.
 func (t systemOneTarget) takesImages() bool {
@@ -354,7 +354,7 @@ func decisionsState(input json.RawMessage, ts []systemOneTarget, images *[]strin
 		content, refusal, err := decisionsText(it["content"], fmt.Sprintf("input[%d].content", i), func(where, url string) error {
 			for _, t := range ts {
 				if !t.takesImages() {
-					return untranslated("%s is an image (input_image), which %s can't take: System One takes images only for Cloudflare's Clef and Google's gemini-decision-1", where, t)
+					return untranslated("%s is an image (input_image), which %s can't take: System One takes images only for Cloudflare's Clef and Google's decision models (gemini-decision-2, gemini-decision-1)", where, t)
 				}
 			}
 			if !strings.HasPrefix(url, "data:") {

@@ -104,7 +104,8 @@ func (p Provider) AccountsForContext(ctx context.Context, model string, held fun
 		// doesn't serve (Copilot's model_not_supported, copilotRefused)
 		// is not its, whatever its list says: it is asked only after
 		// those that list it, as one whose list lacks it (#9749)
-		if a.Account.Lists(own) && !a.Account.refused(own) {
+		// one the user added the model to has it, whatever its list says
+		if p.accountAdds(a.Account.User, model) || a.Account.Lists(own) && !a.Account.refused(own) {
 			out = append(out, a)
 		} else {
 			lacking = append(lacking, a)

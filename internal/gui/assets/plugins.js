@@ -31,6 +31,9 @@
   let checking = false;  // Check for updates: npm being asked now (a spec: that plugin's own Check)
   let checked = null;    // ...and what it said: { at, by: spec → check }
   let upProg = 0;        // Update all: the share of its plugins done (watchUpdate)
+  // the plugin check (gandli on X): the library's skill check over a
+  // plugin's package as installed (plugins/library/skillcheck.js)
+  const chk = (f) => import("./plugins/library/skillcheck.js").then(() => f(window.skillCheck.packages), () => {});
   let shown = "";
 
   const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
@@ -217,7 +220,7 @@
   let npmTries = 0;
   let npmAnswered = false; // npm was asked once: no downloads then means none to rank by
   let countsGone = false; // plugincounts.js didn't load: no magpie counts to wait for
-  let weekPicks;
+  let weekPicks, weekDraw;
   // w(ait): what npm said some time ago was given while npm is asked
   // again (the answer marked stale), and its newer answer, a version
   // published since, is waited for and drawn
@@ -274,8 +277,9 @@
     ];
     import("./plugincounts.js").then(() => window.pmCounts.load(drawBody), () => { countsGone = true; drawBody(); });
     if (!weekPicks) {
-      import("./pluginweek.js").then(({ picks }) => {
+      import("./pluginweek.js").then(({ picks, draw }) => {
         weekPicks = picks;
+        weekDraw = draw;
         drawBody();
       }, () => {
         weekPicks = () => null;
@@ -435,8 +439,14 @@
     draw();
     if (pkg === "*" && op === "update") watchUpdate();
     try {
-      await api("plugins/" + op, body);
+      // Install sends the warnings of the check the user saw (held below)
+      if (op === "add") body.seen = window.skillCheck?.packages.seen(body.spec);
+      const r = await api("plugins/" + op, body);
       busy.delete(pkg);
+      // the plugin check held a new one back, taken out again before
+      // anything loaded it: its sheet shows what it found, and Install
+      // there installs it past those
+      if (r?.held) return draw(), chk((c) => { c.held.set(body.spec, r.held.report); detail(listings?.find((x) => x.package === pkg) || { package: body.spec, name: label(body.spec) }); });
       for (const e of mine?.plugins || []) if (op === "update" || e.spec === body?.spec) delete heads[e.spec]; // stale once installed (#4802)
       const listed = await refresh();
       if (listed && done) done();
@@ -459,6 +469,8 @@
     draw();
     try {
       const r = await api("plugins/check", { spec });
+      // what it found is said by pluginupdates.js, its words too (whyText)
+      await import("./pluginupdates.js");
       mine = r.state || mine;
       // one plugin's Check adds to what the last check of them all said
       const by = spec ? { ...checked?.by } : {};
@@ -473,7 +485,6 @@
       merge();
       if (r.sdkError) statusErr(new Error(r.sdkError));
       else {
-        await import("./pluginupdates.js");
         // Disabled SDK packages can still update. Keep the installed state intact.
         const checks = (r.plugins || []).map((c) =>
           c.off && c.spec?.startsWith("sdk:") ? { ...c, off: false } : c);
@@ -486,28 +497,9 @@
     draw();
     window.renderPluginDot?.();
   }
-  // why npm said nothing of a plugin, in the page's words; a git one's
-  // repository, in its own
-  function whyText(c) {
-    if (c.spec?.startsWith("sdk:")) return c.error || "";
-    if (isGit(c.spec || "")) return t("Couldn't ask {repo} for its newest commit: {error}", { repo: c.spec, error: c.limited ? limitedText(c.limited) : c.error || "" });
-    switch (c.why) {
-      case "offline": return t("npm couldn't be reached — check your connection or proxy");
-      case "limited": return t("npm is turning requests away for now (too many); try again in a few minutes");
-      case "missing": return t("npm doesn't have it");
-      default: return t("npm answered with an error: {error}", { error: c.error || "" });
-    }
-  }
-  // GitHub's rate limit used up, in the page's words as the library's
-  // skill check says it: when it lifts, and how a token raises it (#1942)
-  function limitedText(l) {
-    const d = l.until ? new Date(l.until) : null;
-    const time = d && !isNaN(d) ? d.toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit" }) : "";
-    if (l.token) return time ? t("GitHub's rate limit for your GitHub token is used up until {time}", { time })
-      : t("GitHub's rate limit for your GitHub token is used up for now");
-    return time ? t("GitHub allows 60 requests an hour without a token, used up until {time}. Add a GitHub token in Settings › Network and sharing to raise it to 5,000.", { time })
-      : t("GitHub allows 60 requests an hour without a token, used up for now. Add a GitHub token in Settings › Network and sharing to raise it to 5,000.");
-  }
+  // why npm said nothing of a plugin, in the page's words (pmWhy, in
+  // pluginupdates.js: only a check, which loads it first, has such a word)
+  const whyText = (c) => c.spec?.startsWith("sdk:") ? c.error || "" : pmWhy(c, isGit);
   const checkedAt = (at = checked?.at) => at ? new Date(at).toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit" }) : "";
 
   // the built-ins with accounts this plugin could run in their place
@@ -743,7 +735,9 @@
       b.title = t("magpie's own sign-in to this subscription is deprecated: this plugin takes its place, and accounts signed in there move to it");
       meta.append(b);
     }
-    c.append(top, sum, meta);
+    c.append(top);
+    showSource(c, l);
+    c.append(sum, meta);
     c.onclick = () => detail(l);
     c.onkeydown = (ev) => { if (ev.target === c && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); detail(l); } };
     return c;
@@ -828,10 +822,27 @@
 
   // every plugin the market can show: the list's, and the repositories
   // tagged on GitHub it doesn't list already
-  function everything(match) {
+  function everything() {
     const listed = new Set((listings || []).map((l) => l.package));
     const gh = (tagged || []).filter((l) => !(l.github.package && listed.has(l.github.package)));
-    return [...(listings || []), ...gh].filter(match);
+    return [...(listings || []), ...gh];
+  }
+
+  // Count before filtering: a search may leave just one of two identically
+  // named plugins. The grid also draws cards later, as they scroll in (#10175).
+  const sameNames = new Set();
+  const listingName = (l) => String(l.name || "").trim().toLowerCase();
+  function noteSameNames(list) {
+    sameNames.clear();
+    const seen = new Set();
+    for (const l of list) {
+      const name = listingName(l);
+      if (name && seen.has(name)) sameNames.add(name);
+      seen.add(name);
+    }
+  }
+  function showSource(box, l) {
+    if (sameNames.has(listingName(l))) box.append(el("div", "pm-source", l.github?.repo || l.package));
   }
 
   // who it is from, under its name: magpie's community, its author, or
@@ -845,7 +856,8 @@
       by.append(v);
       return by;
     }
-    by.append(el("span", "", l.npm?.publisher || l.github?.owner || l.package));
+    const author = l.npm?.publisher || l.github?.owner;
+    if (author || !sameNames.has(listingName(l))) by.append(el("span", "", author || l.package));
     if (l.github) {
       const u = el("span", "pm-chip warn");
       u.append(el("span", "dot"), el("span", "", t("Unreviewed")));
@@ -863,47 +875,6 @@
     box.onkeydown = (ev) => { if (ev.target === box && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); detail(l); } };
   };
 
-  function hero(l) {
-    const box = el("article", "pm-hero");
-    opens(box, l);
-    const top = el("div", "pm-htop");
-    const who = el("div", "pm-who");
-    const nm = el("div", "pm-name");
-    nm.append(el("b", "", l.name));
-    who.append(nm, byline(l));
-    const lg = logo(l.icon || l.npm?.icon, true, kindOf(l));
-    lg.classList.add("hero");
-    top.append(lg, who);
-    const stats = el("div", "pm-stats");
-    const stat = (v, k) => { const s = el("div", "pm-stat"); s.append(el("b", "", v), el("span", "", k)); stats.append(s); };
-    const u = usersOf(l);
-    if (u) stat(count(u), t("Users"));
-    if (hotOf(l) || !u) stat(count(hotOf(l)), t("Downloads last week"));
-    stat(t(SHORT[kindOf(l)]), t("Kind"));
-    if (l.npm?.version) stat("v" + l.npm.version, t("Version"));
-    const acts = el("div", "pm-hact");
-    const more = el("button", "pm-act ghost", t("Details"));
-    more.type = "button";
-    more.onclick = (ev) => { ev.stopPropagation(); detail(l); };
-    acts.append(actionFor(l.package, l.name, l), more);
-    box.append(el("div", "pm-eyebrow", t("Today's pick")), top, sumIn(el("p", "pm-hsum", summary(l)), l), stats, acts);
-    return box;
-  }
-  function rankList(title, note, list, line) {
-    const box = el("div", "pm-rank");
-    const h = el("div", "pm-rhead");
-    h.append(el("b", "", title), el("span", "", note));
-    box.append(h);
-    list.forEach((l, i) => {
-      const row = el("div", "pm-rrow");
-      opens(row, l);
-      const who = el("div", "pm-rwho");
-      who.append(el("b", "", l.name), el("span", "", line(l)));
-      row.append(el("span", "pm-rnum", String(i + 1)), logo(l.icon || l.npm?.icon, false, kindOf(l)), who, actionFor(l.package, l.name, l));
-      box.append(row);
-    });
-    return box;
-  }
   function recSection(all) {
     // GitHub's list too: a repository there can lead Most used or Most
     // liked, so the ranks don't move once drawn
@@ -922,13 +893,7 @@
         for (let i = 0; i < 5; i++) g.append(el("div", "sk"));
         grid.append(g);
       }
-    } else {
-      grid.append(hero(p.day));
-      if (p.used.length) grid.append(rankList(t("Most used"), t("in magpie, last week"), p.used, (l) => t(SHORT[kindOf(l)]) + " · " + t("{n} use it", { n: count(usersOf(l)) })));
-      else grid.append(rankList(t("Most downloaded"), t("last week, on npm"), p.downloaded, (l) => t(SHORT[kindOf(l)]) + " · ↓" + t("{n}/week", { n: count(hotOf(l)) })));
-      if (p.liked.length) grid.append(rankList(t("Most liked"), t("liked in magpie"), p.liked, (l) => "♥ " + count(likesOf(l)) + " · " + t(SHORT[kindOf(l)])));
-      else grid.classList.add("two");
-    }
+    } else weekDraw(grid, p, { opens, byline, showSource, logo, kindOf, usersOf, likesOf, hotOf, count, SHORT, actionFor, detail, summary, sumIn });
     sec.append(h, grid);
     return sec;
   }
@@ -1216,21 +1181,24 @@
     }
     const f = query.trim().toLowerCase();
     const match = (l) => !f || [l.name, l.package, summary(l), (l.providers || []).join(" "), l.npm?.publisher || "", l.github?.owner || ""].join(" ").toLowerCase().includes(f);
-    const all = everything(match);
+    const catalog = everything();
+    noteSameNames(catalog);
+    const all = catalog.filter(match);
     const out = [];
-    const partners = window.pmPartners?.({ f, all: everything(() => true), kindPick, srcPick, onlyNew, entryOf, kindOf, opens, npm, logo, actionFor, glyph, OUTL });
+    const partners = window.pmPartners?.({ f, all: catalog, kindPick, srcPick, onlyNew, entryOf, kindOf, opens, npm, logo, actionFor, glyph, OUTL });
     if (partners) out.push(partners);
     if (!f) {
       const rec = recSection(all);
       if (rec) out.push(rec);
       out.push(...market(all));
-      // a kind picked keeps the week's picks; pluginglide.js glides the bar up
-      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
       out.push(manual(), footer());
       if (mine?.registry) {
         out.push(regBox = regBox || el("div", "pm-registry"));
         import("./registry.js").then(() => pmRegistry(regBox, mine, askNPM), statusTErr);
       }
+      // a kind picked keeps the week's picks; pluginglide.js glides the bar
+      // up, its room at the end, never between the cards and the install bar
+      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
       const at = shelfInSight();
       replaceKeeping(body, out);
       keepShelf(at);
@@ -1294,10 +1262,20 @@
 
   // a package or a folder the market doesn't list
   function manual() {
+    const previous = body.querySelector(".pm-manual");
+    const field = previous?.querySelector(".pm-minput");
+    const placeholder = t("npm package, GitHub repo (github:owner/repo) or a folder");
+    // Market updates can arrive while the user is typing a package name
+    if (field && field.disabled === busy.has("+") &&
+        previous.querySelector(".pm-act").disabled === (busy.size > 0) &&
+        field.placeholder === placeholder &&
+        previous.dataset.picker === String(!!mine?.picker)) return previous;
     const box = el("form", "pm-manual");
+    box.dataset.picker = String(!!mine?.picker);
     box.append(el("span", "pm-mlabel", t("Have one in mind?")));
     const spec = el("input", "pm-minput");
-    spec.placeholder = t("npm package, GitHub repo (github:owner/repo) or a folder");
+    if (field) spec.value = field.value;
+    spec.placeholder = placeholder;
     spec.spellcheck = false;
     spec.autocomplete = "off";
     spec.setAttribute("aria-label", t("Plugin"));
@@ -1310,7 +1288,11 @@
       ev.preventDefault();
       const s = spec.value.trim();
       if (!s || busy.size || !await replaceOK(s, true)) return;
-      act("+", "add", { spec: s }, () => status(t("{name} is installed", { name: s }), "ok"));
+      act("+", "add", { spec: s }, () => {
+        const current = body?.querySelector(".pm-manual .pm-minput");
+        if (current?.value.trim() === s) current.value = "";
+        status(t("{name} is installed", { name: s }), "ok");
+      });
     };
     // the field and what acts on it wrap as one: when the row is too narrow
     // (a phone's 44px controls, gandli on X) the label goes above them,
@@ -1638,6 +1620,7 @@
     val.append(onoff, rm);
     r.append(val);
     if (!e.sdk) r.onclick = (ev) => { if (!ev.target.closest("button, .pm-opts, .pm-chgs")) detail(l || (isGit(e.spec) ? { package: e.spec, name: shownName(e), icon: e.icon, npm: { version: e.version, repository: gitWeb(e.spec) } } : { package: pkg, name: shownName(e), icon: e.icon, npm: { version: e.latest } })); };
+    if (!e.sdk) chk((c) => c.rowTag(e.spec, mine, nm, r));
     return r;
   }
 
@@ -1736,7 +1719,7 @@
 
   // what a plugin's page may read of magpie's: what its package.json's
   // magpie.permissions declares, each a read with no secret in it
-  const READS = { "usage:summary": "your usage totals, by model", "usage:day": "your usage by day, agent and model", "providers:list": "your providers' names" };
+  const READS = { "usage:summary": "your usage totals, by model", "usage:day": "your usage by day, agent and model", "providers:list": "your providers' names and logos" };
   const PAGES = { sessions: "Sessions", library: "Library", routing: "Routing", usage: "Usage" };
   function pageLine(p) {
     const d = el("div", "sub pm-mw pm-page");
@@ -1967,6 +1950,10 @@
     const main = el("div", "pm-dbody");
     const sum = summary(l);
     if (sum) main.append(sumIn(el("p", "pm-dsum", sum), l));
+    // the plugin check: what an install held back on, else what its
+    // package as installed has
+    const sc = main.appendChild(el("div", "lib-scanbox"));
+    chk((c) => c.sheet(entryOf(l.package), l.package, sc));
     const facts = el("div", "pm-facts");
     const fact = (k, v) => { if (!v) return; const f = el("div", "pm-fact"); f.append(el("span", "k", k), typeof v === "string" ? el("span", "v", v) : v); facts.append(f); };
     // the version installed, else npm's (L_8ang on X: a folder plugin's
@@ -2002,17 +1989,9 @@
     const share = pl?.shareButton(l.package);
     if (share) links.append(share);
     main.append(links);
-    if (l.github) {
-      const w = el("p", "pm-note warn");
-      // from npm when its author published it there from the repository
-      const from = isGit(l.package)
-        ? "Unofficial: {owner} tagged it {topic} on GitHub, and nobody at magpie has reviewed it. It is installed from the repository as it stands, and runs with your sign-in or your requests."
-        : "Unofficial: {owner} tagged it {topic} on GitHub, and nobody at magpie has reviewed it. It is installed from npm, as its author published it from the repository, and runs with your sign-in or your requests.";
-      w.append(glyph(SHIELD, 12, 1.5), el("span", "", t(from, { owner: l.github.owner, topic })));
-      main.append(w);
-    }
-    // pluginlink.js's, for a package the market doesn't list
-    main.append(l.note || "");
+    // pluginlink.js's: a package someone tagged on GitHub, one the
+    // market doesn't list
+    main.append(l.github && pl?.unofficial(l, isGit(l.package), topic) || "", l.note || "");
     if (l.replaces) main.append(el("p", "pm-note", t("magpie's own sign-in to this subscription is deprecated: this plugin takes its place, and accounts signed in there move to it.")));
     const readme = el("div", "pm-readme");
     const pageKey = l.package + "\n" + (document.documentElement.lang || "en");

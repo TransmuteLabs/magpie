@@ -54,6 +54,12 @@ type Target struct {
 	// gives it to all or none (twins.go, ggbr on Discord).
 	SameSkills []string
 	SameMCP    []string
+	// Covers are the agents plugins add that are this very client
+	// (one_client.go): magpie-agent-trae's trae-local is TRAE CN. They
+	// are no targets of their own; this one is given what they were, and
+	// covered holds them as they would have been.
+	Covers  []string
+	covered []*Target
 	// MCPVia is the extension the agent reads its MCP servers through, for
 	// one that has none of its own.
 	MCPVia string
@@ -797,6 +803,16 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = filepath.Join(d, "steering", "AGENTS.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "settings", "mcp.json"), Format: fmtKiro}
 		t.Skills = filepath.Join(d, "skills")
+	case "ante":
+		// Ante reads the servers in mcp.json in its folder (a.Dir: ANTE_HOME,
+		// else ~/.ante) under mcpServers, shared by every profile, and never
+		// writes that file: ante mcp add writes settings.json, whose
+		// mcp_servers and a project's .mcp.json replace a server of the same
+		// name (docs.antigma.ai, extend/mcp). Its skills and AGENTS.md are
+		// left alone: it loads ~/.claude/skills and ~/.agents/skills, and an
+		// ~/.ante/AGENTS.md, even an empty one, would stop it falling back
+		// to ~/.claude/CLAUDE.md
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtAnte}
 	case "juggler":
 		// Juggler reads its MCP servers from mcp.json in its config folder
 		// (agent.jugglerDir: JUGGLER_CONFIG_DIR, else ~/.juggler on macOS
@@ -1212,6 +1228,7 @@ var ownFolder = map[string]bool{
 	"hermes": true, "omp": true, "opencode": true, "mimocode": true, "droid": true,
 	"grok": true, "kigi": true, "commandcode": true, "atomcode": true, "qoder": true, "qoder-cn": true,
 	"minimax-code": true, "fx": true, "dsh": true, "qwen": true, "openclaw": true,
+	"ante": true,
 }
 
 // wslOwnFolder is the target of a, an agent in a running WSL distro that
@@ -1439,6 +1456,7 @@ func selectTargetsNow(gone bool, has func(string) bool) (out []*Target, asleep [
 		}
 		add(a, active)
 	}
+	out = oneClient(out)
 	agySharedBoth(out)
 	readsWith(out)
 	sameWith(out)
@@ -1780,6 +1798,13 @@ func Takes(q, kind string) (string, error) {
 			return "", err
 		}
 	}
+	// a plugin's agent that is a client magpie knows itself is given it
+	// as that client (one_client.go): TRAE CN for trae-local
+	if a.Plugin != "" && a.WSL == "" {
+		if by := coveredBy(a.ID); by != nil {
+			return Takes(by.Agent.ID, kind)
+		}
+	}
 	what := map[string]string{"instructions": "instructions", "mcp": "MCP servers", "skills": "skills"}[kind]
 	// one on another computer using the router (remote_agents.go) takes
 	// its servers there, while it isn't on this one: an app found by its
@@ -1811,6 +1836,13 @@ func Takes(q, kind string) (string, error) {
 		agent.WSLRunsAsked(a.WSL)
 	}
 	t := targetOf(a)
+	// one covering a plugin's agent has that agent's place for a kind it
+	// has none of its own for (one_client.go)
+	if a.WSL == "" {
+		if x := targetByID(a.ID); x != nil && len(x.Covers) > 0 {
+			t = x
+		}
+	}
 	var has bool
 	if t == nil && isAsleep(a) {
 		// one magpie saw it give instructions, MCP servers or skills a

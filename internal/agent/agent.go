@@ -105,6 +105,11 @@ type Option struct {
 	// is on (provider.IsUltraPick)
 	UltraOK bool `json:"ultraOk,omitempty"`
 	Ultra   bool `json:"ultra,omitempty"`
+	// Opens: a model for Codex's subagents that opens a task a lead on
+	// the ChatGPT backend sealed (provider.CodexAccountEntry), so a GPT
+	// lead's subagents go on it with "Codex subagents on any model" off;
+	// on any other they go only with it on (zhb10087 on X)
+	Opens bool `json:"opens,omitempty"`
 
 	// own: served on the agent's own sign-in (viaMagpie), for Same
 	own bool
@@ -184,7 +189,12 @@ type Agent struct {
 	Path    string // config file magpie edits
 	// Plugin is the spec of the plugin that adds this agent (plugged.go),
 	// "" for magpie's own
-	Plugin            string
+	Plugin string
+	// Website, Description and Descriptions are optional metadata supplied
+	// by an agent plugin (built-in agents resolve from agentAbouts via About).
+	Website           string
+	Description       string
+	Descriptions      map[string]string
 	Fields            []Field
 	Native            *NativeConnection
 	extensionMetadata *extensionAgentMetadata

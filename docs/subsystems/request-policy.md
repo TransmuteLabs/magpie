@@ -222,6 +222,8 @@ history. An unavailable window cached from a verified quota refusal can
 authorize the same recovery. The gateway records the refusal. Local recovery
 sends no further SDK requests and adds no upstream usage. Current-model
 `context_limit` and standalone compaction still return the routing refusal.
+When the previous group is disabled and no explicit summary model is set,
+a model switch creates the local checkpoint without contacting that group.
 
 OpenCode's typed `project_required` and `invalid_project` errors are local
 inference rejections before any SDK response event. They can advance to an

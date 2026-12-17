@@ -42,10 +42,12 @@ func jittered(d time.Duration) time.Duration {
 }
 
 func passingForCandidate(ctx context.Context, selected candidate, status int, header http.Header, body []byte, again int) (time.Duration, bool) {
-	if selected.p.RetryInPlaceOff {
+	if selected.p.RetryInPlaceOff || provider.ExtensionOutcome(ctx, true) != nil {
 		return 0, false
 	}
-	return passingForResponse(ctx, selected.p.ID, status, header, body, again, qwenPlanBusy(selected.p, status, body))
+	return rulesOf(selected.p).asksAgain(status, header, body, again, func(again int) (time.Duration, bool) {
+		return passingForResponse(ctx, selected.p.ID, status, header, body, again, qwenPlanBusy(selected.p, status, body))
+	})
 }
 
 // busyFor is busy for c's failure: the Qwen Token Plan's concurrency

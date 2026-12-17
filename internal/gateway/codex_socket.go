@@ -72,9 +72,16 @@ var codexSocketShun = 10 * time.Minute
 // passing fault (429, 5xx) is still codexSocketShun's.
 var codexRelayShun = 6 * time.Hour
 
-// codexDeltaLapse is how long a relay that answered a delta not as one
-// (codexDeltaIgnored) is sent each turn whole, on its socket still.
-var codexDeltaLapse = 24 * time.Hour
+// codexDeltaCool is how long a relay's conversation whose delta was
+// answered not as one (codexDeltaIgnored) is sent each turn whole, on
+// its socket still; its first turn after is a delta again. Until #10292
+// it was the whole host for 24 hours: one Claude CLI turn on a relay
+// that once left the echo out sent an OMP session's turns to the same
+// host whole for a day.
+var codexDeltaCool = 10 * time.Minute
+
+// codexDeltaNow is the clock codexNoDelta is read against.
+var codexDeltaNow = time.Now
 
 // codexSocketDial bounds the handshake, as Codex's own
 // websocket_connect_timeout does.
@@ -90,31 +97,44 @@ var (
 	// codexTooBig is the smallest message a host closed 1009 on, and
 	// until when messages that big go to it over HTTP; under codexShunMu.
 	codexTooBig = map[string]tooBig{}
-	// codexNoDelta is until when a relay's turns go whole
-	// (codexDeltaIgnored); under codexShunMu.
+	// codexNoDelta is until when a relay's conversation, by its
+	// codexKeepKey, goes whole (codexDeltaIgnored); under codexShunMu.
 	codexNoDelta = map[string]time.Time{}
 )
 
-// codexDeltaIgnored notes that host answered a turn sent after
-// previous_response_id without saying it followed that response, as a
-// relay that drops the field would; its turns go whole for
-// codexDeltaLapse.
-func codexDeltaIgnored(host string) {
+// codexDeltaIgnored notes that k's host answered k's conversation's turn
+// sent after previous_response_id without saying it followed that
+// response, as a relay that drops the field would; that conversation's
+// turns go whole for codexDeltaCool, and every other conversation to the
+// host still goes as deltas. The key is the conversation's on that host
+// and sign-in (codexKeepKeyOf), so another session never shares it.
+func codexDeltaIgnored(k *codexKept) {
+	if k.key == "" {
+		return
+	}
+	now := codexDeltaNow()
 	codexShunMu.Lock()
-	_, was := codexNoDelta[host]
-	codexNoDelta[host] = time.Now().Add(codexDeltaLapse)
+	until, was := codexNoDelta[k.key]
+	was = was && !now.After(until)
+	for key, until := range codexNoDelta {
+		if now.After(until) {
+			delete(codexNoDelta, key)
+		}
+	}
+	codexNoDelta[k.key] = now.Add(codexDeltaCool)
 	codexShunMu.Unlock()
 	if !was {
-		log.Printf("codex: %s answered a turn after previous_response_id without naming it; its turns go whole for %s", host, codexDeltaLapse)
+		log.Printf("codex: %s answered a turn after previous_response_id without naming it; this conversation's turns go whole for %s, then a delta is tried again", k.host, codexDeltaCool)
 	}
 }
 
-func codexDeltaLapsed(host string) bool {
+// codexDeltaLapsed says key's conversation goes whole (codexDeltaIgnored).
+func codexDeltaLapsed(key string) bool {
 	codexShunMu.Lock()
 	defer codexShunMu.Unlock()
-	until, ok := codexNoDelta[host]
-	if ok && time.Now().After(until) {
-		delete(codexNoDelta, host)
+	until, ok := codexNoDelta[key]
+	if ok && codexDeltaNow().After(until) {
+		delete(codexNoDelta, key)
 		return false
 	}
 	return ok
@@ -182,6 +202,11 @@ func shunCodexSocket(host string, why string, d time.Duration) {
 type codexSocket struct{ next http.RoundTripper }
 
 type translatedSocketInputKey struct{}
+
+// rebuiltSocketInputKey marks a turn magpie built from the client's
+// request (translate), not the client's body as it came: what the log of
+// a turn that doesn't carry on from the last says (codexItemShape.against).
+type rebuiltSocketInputKey struct{}
 
 func codexSocketTurn(req *http.Request) (turn, shun bool) {
 	if codexSocketOff.Load() || req.Method != http.MethodPost || req.GetBody == nil {
@@ -262,8 +287,8 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 	if wire := codexWireOf(req); wire != nil && wire.plan != nil && !copilot && !fresh {
 		plan := wire.plan
 		if plan.logicalLen <= defaultBodyLimit && gjson.GetBytes(plan.envelope, "stream").Bool() &&
-			!gjson.GetBytes(plan.envelope, "type").Exists() && !(relay && codexDeltaLapsed(req.URL.Host)) {
-			if key := codexKeepKeyPlan(req, plan); key != "" {
+			!gjson.GetBytes(plan.envelope, "type").Exists() {
+			if key := codexKeepKeyPlan(req, plan); key != "" && !(relay && codexDeltaLapsed(key)) {
 				if shape, ok := plan.codexShapeFor(key); ok && shape.fields != nil {
 					if k := codexKeepTake(key); k != nil {
 						if send, ok := plan.deltaFrame(k, req, shape); ok {
@@ -354,9 +379,10 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 		} else {
 			var send []byte
 			after := ""
-			if relay && codexDeltaLapsed(req.URL.Host) {
-				why = "the host answered a delta as a whole conversation lately"
-			} else if d, w := k.delta(body, shape, translated); w == "" {
+			rebuilt, _ := req.Context().Value(rebuiltSocketInputKey{}).(bool)
+			if relay && codexDeltaLapsed(k.key) {
+				why = "the host answered this conversation's delta as a whole conversation lately"
+			} else if d, w := k.delta(body, shape, translated, rebuilt); w == "" {
 				send = create(d)
 				if relay {
 					after = k.replyID
@@ -900,7 +926,7 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 			// a relay that answers the new input alone as a whole
 			// conversation has already started inference. Future turns go whole.
 			body.Close()
-			codexDeltaIgnored(k.host)
+			codexDeltaIgnored(k)
 			return nil, errCodexSocketUncertain
 		}
 		body.pending = append(body.pending, sseEvent(kind, frame)...)
@@ -1080,10 +1106,14 @@ type codexSocketBody struct {
 	sealed []bool
 	// relayed: output as magpie hands it on (codexKept.relayed)
 	relayed []itemSum
-	pending []byte
-	done    bool
-	err     error
-	closed  atomic.Bool
+	// shapes: output's kinds and members (codexKept.shapes)
+	shapes []codexItemShape
+	// turnless: output without a turn_id's metadata (codexKept.turnless)
+	turnless []codexTurnless
+	pending  []byte
+	done     bool
+	err      error
+	closed   atomic.Bool
 }
 
 func (b *codexSocketBody) releaseIO() {
@@ -1125,6 +1155,8 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 				b.output = append(b.output, sum)
 				b.sealed = append(b.sealed, it.Get("type").String() == "reasoning")
 				b.relayed = append(b.relayed, relayed)
+				b.shapes = append(b.shapes, codexShapeOf([]byte(it.Raw)))
+				b.turnless = append(b.turnless, codexTurnlessItem([]byte(it.Raw)))
 			} else {
 				b.shape = nil
 			}
@@ -1137,7 +1169,8 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 			// from this one
 			b.k.fields, b.k.input = b.shape.fields, b.shape.sums
 			b.k.rawInput = b.shape.rawSums
-			b.k.output, b.k.sealed, b.k.relayed, b.k.replyID = b.output, b.sealed, b.relayed, id
+			b.k.output, b.k.sealed, b.k.relayed, b.k.shapes, b.k.replyID = b.output, b.sealed, b.relayed, b.shapes, id
+			b.k.turnless = b.turnless
 			codexKeepPut(b.k)
 		} else {
 			b.k.closeNormally()

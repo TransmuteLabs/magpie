@@ -323,7 +323,7 @@ func testResponsesSocketPlanKeptDeltaNoFullPOST(t *testing.T, warmup bool, paddi
 	if !ok {
 		t.Fatal("codexShape failed on materialized turn 2")
 	}
-	stockDelta, why := simKept.delta(full2, shape2, false)
+	stockDelta, why := simKept.delta(full2, shape2, false, false)
 	if why != "" {
 		t.Fatal("stock codexKept.delta failed on materialized turn 2")
 	}

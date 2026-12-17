@@ -8,6 +8,9 @@ const { test } = require("node:test");
 const { sourceSection } = require("./fixtures/source-section.cjs");
 
 const source = fs.readFileSync(process.env.MAGPIE_APP_JS || path.resolve(__dirname, "../assets/app.js"), "utf8").replace(/\r\n/g, "\n");
+// quotanamed.js, which a card's refresh loads for a read that first names
+// its account; import() is refused in the vm, so it is read in here
+const named = fs.readFileSync(path.resolve(__dirname, "../assets/quotanamed.js"), "utf8").replace(/\r\n/g, "\n");
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const card = (user, used) => ({ provider: "claude", user, windows: [{ name: "7 days", used }] });
 
@@ -38,6 +41,8 @@ function page(m = "window") {
     }
     ${sourceSection(source, "let quotasLoading =", "function periodDays(")}
     ${sourceSection(source, "const quotaRefreshing =", "// familyQuota:")}
+    const window = globalThis;
+    ${named}
     globalThis.p = {
       requests, errors,
       seed: x => { quotas = x; },

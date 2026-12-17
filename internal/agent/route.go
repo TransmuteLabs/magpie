@@ -99,7 +99,7 @@ func sameOption(a, b Option) bool {
 		a.MaxOutput == b.MaxOutput && a.DefaultEffort == b.DefaultEffort &&
 		(a.Efforts == nil) == (b.Efforts == nil) && slices.Equal(a.Efforts, b.Efforts) &&
 		a.Same == b.Same && a.Served == b.Served && a.Alias == b.Alias && a.FastFor == b.FastFor &&
-		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra &&
+		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra && a.Opens == b.Opens &&
 		a.own == b.own && a.sub == b.sub
 }
 
